@@ -4,37 +4,38 @@ Date: 2026-12-25
 Scope: Phase 0 workspace, foundational infrastructure, and the P0.01-P0.11
 roadmap gate artifacts (grammar fixtures, memory semantics freeze, compiler
 architecture).
-Status: P0.01 and P0.05-P0.11 are approved by independent review (`completed`);
-P0.02, P0.03 and P0.04 are implemented and in `review`; proposals P1-P4 are
-accepted by Lead for Phase 0. The P0 phase gate awaits independent approval of
-P0.02-P0.04 and explicit gate sign-off. Phase 1 has not been started.
+Status: **Phase 0 approved** — the P0 phase gate is `approved` (2026-12-25) and
+all 11 Phase 0 tasks are `completed`; `planning/progress.json` reports
+`completed: 11` of 195. Independent review
+(`docs/phase-0/REVIEW-INDEPENDENT.md`) passed P0.02 and P0.03 as delivered and
+P0.04 once its documentation findings were corrected; proposals P1-P4 are
+recorded in `docs/ADR-003.md`. Phase 1 has not been started.
 
 Normative sources: `docs/*.md` (including `docs/AGENTS.md`, updated
-`docs/PHASES.md`, `docs/ADR-002.md` and `docs/ARCHITECTURE.md`) and root
-`AGENTS.md`. The pre-implementation review, contradiction list and task plan
-are in `docs/phase-0/PLAN.md`.
+`docs/PHASES.md`, `docs/ADR-002.md`, `docs/ADR-003.md` and
+`docs/ARCHITECTURE.md`) and root `AGENTS.md`. The pre-implementation review,
+contradiction list and task plan are in `docs/phase-0/PLAN.md`.
 
 ## Roadmap reconciliation (P0.01-P0.11)
 
-The `planning/` ledger is authoritative for task state. After the first
-independent review approved P0.01 and P0.05-P0.11, those eight tasks are
-`completed` (`planning/progress.json` reports `completed: 8` of 195). P0.02,
-P0.03 and P0.04 carry their deliverables and are set to `review`; the P0 phase
-gate stays `pending` until they pass review and are explicitly approved.
+The `planning/` ledger is authoritative for task state. All eleven Phase 0
+tasks are `completed` with `evidence` entries, `planning/progress.json` reports
+`completed: 11` of 195, and `phase_gates.P0` is `approved`. Phase 1-9 tasks
+remain `pending` and their gates remain `pending`.
 
-| Task | Title | Ledger status | Evidence / what remains |
+| Task | Title | Ledger status | Evidence |
 |---|---|---|---|
-| P0.01 | Specification audit | `completed` | Contradictions C1-C12 recorded in `PLAN.md`; proposals P1-P4 accepted by Lead; review approved |
-| P0.02 | Core grammar freeze | `review` | `fixtures/grammar/` manifest + 6 accept / 10 reject fixtures + README; 4 validation tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent approval pending |
-| P0.03 | Memory semantics freeze | `review` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA` with validation obligations; independent approval pending |
-| P0.04 | Compiler architecture | `review` | `docs/ARCHITECTURE.md` defines pipeline stages, per-crate interfaces, layered acyclic dependency graph and the `VerifiedMir` safety gate; independent approval pending |
-| P0.05 | Repository initialization | `completed` | Private remote `Niceiyke/yom-lang`; clean-checkout GitHub Actions CI passed (runs `51812368822`, `51812640324`) |
+| P0.01 | Specification audit | `completed` | Contradictions C1-C12 in `PLAN.md`; proposals P1-P4 recorded in `docs/ADR-003.md`; independent review approved |
+| P0.02 | Core grammar freeze | `completed` | `fixtures/grammar/` manifest + 6 accept / 10 reject fixtures + README; 4 validation tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent review passed |
+| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
+| P0.04 | Compiler architecture | `completed` | `docs/ARCHITECTURE.md` pipeline, per-crate interfaces, layered acyclic dependency graph and `VerifiedMir` safety gate; independent review Finding 1 corrected |
+| P0.05 | Repository initialization | `completed` | Private remote `Niceiyke/yom-lang`; clean-checkout GitHub Actions CI passed (runs `51812368822`, `51812640324`, `51817793782`, `51817931330`) |
 | P0.06 | Source management | `completed` | `yom-source` IDs, loading, byte spans, Unicode scalar line/column mapping, Unicode/CRLF suites; cross-map `SourceId` contract documented |
-| P0.07 | Diagnostics foundation | `completed` | Stable Phase 0 codes, human/JSON renderers, 6 diagnostic snapshots, spec-example conformance; UTF-8 wording distinguishes byte, multi-byte and truncated sequences |
+| P0.07 | Diagnostics foundation | `completed` | Stable Phase 0 codes, human/JSON renderers, 6 diagnostic snapshots, spec-example conformance; UTF-8 wording variants; missing-file related-note fallback and CRLF caret clamp tested |
 | P0.08 | CLI foundation | `completed` | Help/version commands, `--` termination for `help`, explicit `E0001`/exit 2 for unimplemented commands, exit-3 write-failure tests; 19 CLI tests |
-| P0.09 | Test infrastructure | `completed` | 74 tests (41 unit, 33 integration), 14 snapshots, 4 source fixtures + 16 grammar fixtures, exercised in CI debug and release |
+| P0.09 | Test infrastructure | `completed` | 76 tests (41 unit, 35 integration), 14 snapshots, 4 source fixtures + 16 grammar fixtures, exercised in CI debug and release |
 | P0.10 | CI infrastructure | `completed` | `.github/workflows/ci.yml`: fmt, clippy, debug build/test, release build/test with `actions/checkout@v7`; both jobs green |
-| P0.11 | Agent workflow | `completed` | `docs/AGENTS.md` and `docs/PHASES.md` governance; root `AGENTS.md` links the planning workflow and rbuild-only validation |
+| P0.11 | Agent workflow | `completed` | `docs/AGENTS.md` and `docs/PHASES.md` governance; root `AGENTS.md` links the planning workflow and rbuild-only validation; task files carry `evidence` |
 
 Planning consistency checks performed on 2026-12-25: all 195 task JSON files
 parse and satisfy `planning/task.schema.json`; IDs, phases, titles, acceptance
@@ -57,8 +58,8 @@ the previous phase's final task, all other tasks depend on the preceding task);
 | 6 | Human-readable and JSON output | `render_human` (header, location, source line + caret, related notes, help/fix lines, blank line between diagnostics) and `render_json` (schema version 1 envelope, stable key order, compact UTF-8, one trailing newline) | Snapshot tests + `serde_json` parse-back, escaping tests, Unicode column test, spec-example conformance test |
 | 7 | CLI structure for check, build, run, test | `yom_cli::run` dispatch; `Command::{Check, Build, Run, Test, New, Fmt, Inspect}` recognized from `docs/TOOLCHAIN.md`; all unimplemented commands emit explicit `E0001` and exit 2 | Integration `cli.rs`: every command exits 2, writes `E0001` in human mode (stderr) or JSON mode (stdout, empty stderr), positional args never fake success |
 | 8 | Version and help commands | `yom --help`/`-h`/`help`, `yom help <command>`, `yom <command> --help` (exit 0, stdout); `yom --version`/`-V` prints `yom 0.1.0` (exit 0); `help` parses options with the same `--` termination as commands | CLI integration tests; snapshot `help.txt`, `command_help_check.txt`, `version.txt`; remote smoke checks |
-| 9 | Unit, integration and snapshot testing infrastructure | Unit tests in library modules; integration tests `source_loading.rs`, `grammar_fixtures.rs`, `render.rs`, `cli.rs`; `yom-test-support` snapshot helper with CRLF normalization and `UPDATE_SNAPSHOTS=1`; 14 checked-in snapshots; deterministic fixtures including raw CRLF, invalid UTF-8 bytes and 16 core-grammar fixtures | `cargo test --workspace` (debug and release): 74 tests passed (41 unit, 33 integration) |
-| 10 | Formatting, linting and CI checks | `rbuild` profiles `fmt`, `clippy`, `test`, `check` in `.rbuild.json`; `.github/workflows/ci.yml` runs fmt, clippy, debug build/test and release build/test on Linux x86-64; `.gitattributes` protects fixture line endings | `rbuild --profile check`; exact four acceptance commands via rbuild; release build and release tests; rustdoc with warnings denied |
+| 9 | Unit, integration and snapshot testing infrastructure | Unit tests in library modules; integration tests `source_loading.rs`, `grammar_fixtures.rs`, `render.rs`, `cli.rs`; `yom-test-support` snapshot helper with CRLF normalization and `UPDATE_SNAPSHOTS=1`; 14 checked-in snapshots; deterministic fixtures including raw CRLF, invalid UTF-8 bytes and 16 core-grammar fixtures | `cargo test --workspace` (debug and release): 76 tests passed (41 unit, 35 integration) |
+| 10 | Formatting, linting and CI checks | `rbuild` profiles `fmt`, `clippy`, `test`, `check` in `.rbuild.json`; `.github/workflows/ci.yml` runs fmt, clippy, debug build/test and release build/test on Linux x86-64; `.gitattributes` protects fixture line endings | `rbuild --profile check`; exact four acceptance commands via rbuild; release build and release tests; rustdoc with warnings denied; independent review `REVIEW-INDEPENDENT.md` |
 
 Architectural constraints check:
 
@@ -110,15 +111,20 @@ All commands ran remotely through `rbuild` on the persistent builder container
 | `rbuild --profile check` (after review findings and P0.02-P0.04 artifacts) | passed (job `20261225T164750Z-d6791dff98de`) — fmt, clippy `-D warnings`, debug build, 74 tests |
 | `rbuild cargo test --workspace --locked --release` | passed (job `20261225T164842Z-32a37eb8fc37`) — 74 tests in release |
 | `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` (after changes) | passed (job `20261225T164909Z-c04f29c6e1f5`) |
-| GitHub Actions `CI` (push to private `Niceiyke/yom-lang`) | passed — run `51812368822` (initial push), run `51812640324` (`actions/checkout@v7` workflow update), run `51817793782` (review fixes + remaining Phase 0 artifacts, debug tests and release build/test) |
+| `rbuild --profile check` (after independent review findings fixed) | passed (job `20261225T171522Z-4fe79af00eea`) — fmt, clippy, debug build, 76 tests |
+| `rbuild cargo test --workspace --locked --release` (after review fixes) | passed (job `20261225T171638Z-b03f00df7717`) — 76 tests in release |
+| `rbuild cargo build --workspace --locked --release` (after review fixes) | passed (job `20261225T171709Z-a5e4dc542d66`) |
+| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` (after review fixes) | passed (job `20261225T171709Z-841d243a8843`) |
+| `rbuild --profile check` / release tests / rustdoc (independent review, `docs/phase-0/REVIEW-INDEPENDENT.md`) | passed — jobs `20261225T165949Z-373d5f57a85d`, `20261225T170120Z-5b6aded0dc0a`, `20261225T170054Z-d4bc698f6660` |
+| GitHub Actions `CI` (push to private `Niceiyke/yom-lang`) | passed — run `51812368822` (initial push), run `51812640324` (`actions/checkout@v7` workflow update), run `51817793782` (review fixes + remaining Phase 0 artifacts, debug tests and release build/test), run `51817931330` (final review citation) |
 
-Test inventory from `cargo test --workspace` (74 passed, 0 failed, 0 ignored;
+Test inventory from `cargo test --workspace` (76 passed, 0 failed, 0 ignored;
 identical counts in `--release`):
 
 | Crate | Unit | Integration | Snapshot files | Notes |
 |---|---|---|---|---|
 | `yom-cli` | 7 | 12 | 8 (`tests/snapshots/`) | Binary spawning, exit codes, stdout/stderr separation, JSON parse-back, help `--` termination, exit-3 write-failure tests |
-| `yom-diagnostics` | 12 | 10 | 6 (`tests/snapshots/`) | Model, catalog, renderers, escaping, Unicode columns, spec example, UTF-8 error wording variants |
+| `yom-diagnostics` | 12 | 12 | 6 (`tests/snapshots/`) | Model, catalog, renderers, escaping, Unicode columns, spec example, UTF-8 wording variants, missing-file related fallback, CRLF caret clamp |
 | `yom-source` | 20 | 11 | — (4 source + 16 grammar fixtures) | Spans, line/column, Unicode, CRLF, loading, errors, example fixture; 4 tests validate `fixtures/grammar/` manifest/corpus |
 | `yom-test-support` | 2 | 0 | — | Newline normalization |
 | `yom-lexer` | 0 | 0 | — | Scaffold only |
@@ -195,8 +201,8 @@ Implemented decisions:
     from another map resolves to this map's file at that index, so callers must
     never mix IDs across maps.
 
-Proposals accepted by Lead for Phase 0 (2026-12-25; details in `PLAN.md`
-C2-C5):
+Proposals accepted by Lead for Phase 0 and recorded in `docs/ADR-003.md`
+(2026-12-25; rationale in `PLAN.md` C2-C5):
 
 - **P1 — exit code for unimplemented commands**: `E0001` exits with code 2
   (CLI usage), because `docs/TOOLCHAIN.md` defines no dedicated code.
@@ -240,17 +246,19 @@ C2-C5):
 - **License**: Apache-2.0 is proposed pending owner approval, so Cargo
   manifests omit `license`.
 
-## 5. Remaining blockers and decisions before Phase 1
+## 5. Post-approval status and remaining work
 
-1. **Independent review of P0.02-P0.04**: these three tasks are delivered and in
-   `review`; P0.01 and P0.05-P0.11 are approved (`completed`, 8/195 in
-   `planning/progress.json`).
-2. **P0 phase gate approval**: once P0.02-P0.04 pass review, the Lead/owner must
-   explicitly approve the P0 phase gate (currently `pending` in
-   `planning/progress.json`) before Phase 1 starts. Proposals P1-P4 are
-   accepted by Lead for Phase 0.
-3. **Spec cleanups and roadmap gaps** (not blocking the P0 artifacts, required
-   before the affected phases):
+Phase 0 is approved and closed: all 11 P0 tasks are `completed`, `phase_gates.P0`
+is `approved`, and `planning/progress.json` reports `completed: 11` of 195.
+Nothing below blocks Phase 0; these items are inputs for later phases.
+
+1. **Phase 1 work-order refinement**: the 184 pending task JSON files are
+   starter templates. They now share the schema's optional `evidence` field, but
+   still lack task-specific `allowed_files`, `inputs`/`outputs`, exact fixtures,
+   unresolved-semantics notes and task-specific validation commands. Lead must
+   refine each Phase 1 work order before implementation, as required by
+   `docs/PHASES.md`.
+2. **Spec cleanups and roadmap gaps** (required before the affected phases):
    - `LANGUAGE.md` sentence about required return annotations should be clarified
      to "return annotation optional, omitted means void" (matches `GRAMMAR.md`);
      license approval (Apache-2.0).
@@ -262,18 +270,14 @@ C2-C5):
    - Roadmap additions needing spec/ADR updates before their phase: P4.17 cycle
      diagnostics, P5.19/P5.20 Git dependencies and lockfile (package registry
      protocol is an open design gate).
-   - The 195 JSON work orders are starter templates: they lack task-specific
-     `allowed_files`, `inputs`/`outputs`, fixtures and unresolved-semantics notes
-     (and `task.schema.json` has no fields for them). Lead must refine each work
-     order before implementation, as required by `docs/PHASES.md`.
-4. **Phase 1 work is intentionally unstarted**: lexer/tokens (INDENT/DEDENT,
+3. **Phase 1 is intentionally unstarted**: lexer/tokens (INDENT/DEDENT,
    escapes, span preservation), parser/AST, type checker, MIR, Cranelift,
-   runtime and real CLI commands await approval of the Phase 0 gate.
+   runtime and real CLI commands begin with the first approved P1 work order.
 
-## 6. Independent review findings and resolutions
+## 6. First independent review findings and resolutions
 
-The independent review approved P0.01 and P0.05-P0.11 with no blocking defects
-and six findings; all six are resolved:
+The first independent review approved P0.01 and P0.05-P0.11 with no blocking
+defects and six findings; all six are resolved:
 
 | # | Finding | Resolution | Verification |
 |---|---|---|---|
@@ -283,3 +287,25 @@ and six findings; all six are resolved:
 | 4 | Invalid-UTF-8 diagnostic always said "invalid byte at offset" regardless of `error_len` | Message now distinguishes a single invalid byte, an N-byte invalid sequence (`Some(n > 1)`) and an incomplete sequence at end of input (`None`) | Unit tests for `Some(1)`, `Some(3)` and `None` |
 | 5 | Exit code 3 path (stream write failure) had no test | Added `write_failure_on_help_returns_internal_exit_code`, `write_failure_on_human_diagnostic_returns_internal_exit_code` and `write_failure_on_json_diagnostic_returns_internal_exit_code` unit tests | `yom-cli` unit tests (7 total) |
 | 6 | Review evidence cited run `51812368822`, which used `actions/checkout@v4`, for the v7 workflow | Report now cites run `51812640324` for the `actions/checkout@v7` workflow and keeps `51812368822` only as the initial-push run | This report; GitHub Actions run `51812640324` verified green |
+
+## 7. Second independent review disposition and Phase 0 approval
+
+`docs/phase-0/REVIEW-INDEPENDENT.md` records the independent review of
+P0.01-P0.11 dated 2026-12-25: verdict **PASS with minor, non-blocking
+documentation findings**. P0.02 and P0.03 passed as delivered; P0.04 passed
+after Findings 1-3 were corrected. All findings are resolved:
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | `ARCHITECTURE.md` claimed `yom-test-support` was a dev-dependency of `yom-source` | Corrected: `yom-source` dev-depends on `serde_json` for manifest parsing; `yom-test-support` is a dev-dependency of `yom-diagnostics` and `yom-cli` only |
+| 2 | `PLAN.md` said "No build scripts or procedural macros are used" without scoping to workspace crates | Scoped to workspace crates/enabled features; upstream build scripts (`serde`, `serde_core`, `serde_json`) acknowledged and `serde_derive` remains uncompiled |
+| 3 | `PLAN.md` said tests write to a "unique directory" under `temp_dir` | Corrected to a uniquely named file under `std::env::temp_dir()` that is removed |
+| 4 | Human renderer dropped related-note locations for files missing from `SourceMap`; CRLF terminator spans could push carets past the visible line end | Related notes without a resolvable file now render `(<unknown>:bytes start..end)` like primary spans and JSON `<unknown>`; caret start is clamped to the visible line length; 2 new diagnostic tests |
+| 5 | Accepted proposals C2-C5 lived only in phase-0 working docs, not an ADR | Recorded in `docs/ADR-003.md` (D1 exit code 2 for unimplemented commands, D2 JSON schema v1 details, D3 code ranges, D4 newline/Unicode mapping) |
+| 6 | Task ledger files carried no evidence and `task.schema.json` had no evidence field | Added optional `evidence` string array to `planning/task.schema.json`; all 11 Phase 0 task files now carry concrete evidence entries |
+| 7 | Observation: historical authoring-order/toolchain claims are not independently reproducible | No action required; current tree, remote and CI evidence remain the source of truth |
+
+**Phase 0 gate decision:** the owner approved Phase 0 on 2026-12-25. P0.02,
+P0.03 and P0.04 are marked `completed`, all 11 Phase 0 tasks are `completed`,
+`planning/progress.json` reports `completed: 11` of 195 and
+`phase_gates.P0: "approved"`. Phase 1 remains unstarted.

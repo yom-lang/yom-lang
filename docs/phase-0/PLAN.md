@@ -83,9 +83,10 @@ Normative points that constrain Phase 0:
 | C11 | `DIAGNOSTICS.md` mentions `yom inspect ... --json` while `TOOLCHAIN.md` says `inspect` arrives later; diagnostic **code** JSON and **query envelope** JSON are different shapes. | Could wrongly implement query envelope in Phase 0. | Phase 0 implements only the diagnostics envelope (`schema_version`, `diagnostics`). Query envelope waits for `inspect`. |
 | C12 | `TOOLCHAIN.md` manifest/lockfile (`yom.json`, `yom.lock.json`) and exit code 3 internal failure have no Phase 0 trigger. | Avoid speculative implementation. | No manifest loading, no package manager, no artificial internal-failure path in Phase 0. |
 
-No contradiction blocks Phase 0 implementation. Items C2-C5 are accepted by the
-Lead as Phase 0 baseline decisions; the grammar/ownership gate (C9) is addressed
-by the P0.02-P0.04 artifacts listed in section 7 and awaits independent review.
+No contradiction blocks Phase 0 implementation. Items C2-C5 are recorded in
+`docs/ADR-003.md` as accepted baseline decisions; the grammar/ownership gate
+(C9) is addressed by the P0.02-P0.04 artifacts listed in section 7 and passed
+independent review.
 
 ## 3. Proposed workspace structure
 
@@ -155,10 +156,13 @@ Tasks are implemented in order; each is small enough to review independently.
 Rejected/not added: `clap` (hand-written parser is smaller, gives exact control
 over exit codes and JSON diagnostics, and Phase 0 has no complex options),
 `anyhow`/`thiserror` (small error types implement `Display`/`Error` directly),
-`insta` (custom snapshot helper is sufficient), `tempfile` (tests write to a
-unique directory under `std::env::temp_dir()` and clean up, or use checked-in
-fixtures). `Cargo.lock` pins transitive crates; manifests pin the direct
-versions above. No build scripts or procedural macros are used.
+`insta` (custom snapshot helper is sufficient), `tempfile` (tests write a
+uniquely named file under `std::env::temp_dir()` and remove it, or use
+checked-in fixtures). `Cargo.lock` pins transitive crates; manifests pin the
+direct versions above. No workspace crate uses a build script or procedural
+macro. Pinned upstream dependencies ship their own build scripts (`serde`,
+`serde_core`, `serde_json`), while `serde_derive` and other proc-macro crates
+are not compiled because the derive feature is disabled.
 
 ## 6. Acceptance test plan
 
@@ -186,22 +190,23 @@ this section maps the already implemented work to its Phase 0 IDs.
 
 | Task | Title | Ledger state (2026-12-25) | Evidence / remaining work |
 |---|---|---|---|
-| P0.01 | Specification audit | `completed` | `docs/phase-0/PLAN.md` contradictions C1-C12; proposals P1-P4 accepted by Lead; independent review approved |
-| P0.02 | Core grammar freeze | `review` | `fixtures/grammar/` corpus (6 accept, 10 reject) + `manifest.json` + README; validated by 4 tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent approval pending |
-| P0.03 | Memory semantics freeze | `review` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA` with phase validation obligations; no new semantics; independent approval pending |
-| P0.04 | Compiler architecture | `review` | `docs/ARCHITECTURE.md` documents pipeline, per-crate interfaces, layered acyclic dependency graph and safety gate; independent approval pending |
-| P0.05 | Repository initialization | `completed` | Clean-checkout GitHub Actions CI green (`51812368822`, `51812640324`); private remote `Niceiyke/yom-lang` |
+| P0.01 | Specification audit | `completed` | Contradictions C1-C12; proposals P1-P4 recorded in `docs/ADR-003.md`; approved |
+| P0.02 | Core grammar freeze | `completed` | `fixtures/grammar/` corpus (6 accept, 10 reject) + `manifest.json` + README; 4 tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent review passed |
+| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
+| P0.04 | Compiler architecture | `completed` | `docs/ARCHITECTURE.md` pipeline, per-crate interfaces, layered acyclic dependency graph and safety gate; independent review Finding 1 corrected |
+| P0.05 | Repository initialization | `completed` | Clean-checkout GitHub Actions CI green (`51812368822`, `51812640324`, `51817793782`, `51817931330`); private remote `Niceiyke/yom-lang` |
 | P0.06 | Source management | `completed` | `yom-source` spans, map-local IDs, loading, Unicode/CRLF mapping tests; `SourceId` cross-map contract documented |
-| P0.07 | Diagnostics foundation | `completed` | `yom-diagnostics` stable codes, human/JSON snapshots, spec-example conformance; UTF-8 diagnostic wording covers 1-byte, multi-byte and truncated sequences |
+| P0.07 | Diagnostics foundation | `completed` | `yom-diagnostics` stable codes, human/JSON snapshots, spec-example conformance; UTF-8 wording variants; related-note missing-file fallback and CRLF caret clamp tested |
 | P0.08 | CLI foundation | `completed` | `yom-cli` help/version, explicit `E0001`/exit 2 for unimplemented commands, help `--` termination, exit-3 write-failure tests |
-| P0.09 | Test infrastructure | `completed` | 74 tests (41 unit, 33 integration), 14 snapshots, 4 source fixtures + 16 grammar fixtures, CI execution (debug and release) |
+| P0.09 | Test infrastructure | `completed` | 76 tests (41 unit, 35 integration), 14 snapshots, 4 source fixtures + 16 grammar fixtures, CI execution (debug and release) |
 | P0.10 | CI infrastructure | `completed` | `.github/workflows/ci.yml` fmt, clippy, debug build/test, release build/test; both jobs green |
-| P0.11 | Agent workflow | `completed` | `docs/AGENTS.md` + `docs/PHASES.md` governance; root `AGENTS.md` points to planning workflow and rbuild-only commands |
+| P0.11 | Agent workflow | `completed` | `docs/AGENTS.md` + `docs/PHASES.md` governance; root `AGENTS.md` points to planning workflow and rbuild-only commands; task files carry `evidence` |
 
-Task status `review` means implementation and evidence are ready but the
-independent-review acceptance criterion has not been signed off yet. The
-ledger reports `completed: 8` of 195; the P0 phase gate remains `pending` until
-P0.02-P0.04 pass review and the gate is explicitly approved.
+All eleven Phase 0 tasks are `completed` with evidence entries in the ledger;
+the ledger reports `completed: 11` of 195 and the owner approved the P0 phase
+gate (`phase_gates.P0: "approved"`) on 2026-12-25. Independent review evidence
+is in `docs/phase-0/REVIEW-INDEPENDENT.md`; dispositions are in `REVIEW.md`
+sections 6-7. Phase 1 has not been started.
 
 Planning audit findings from this reconciliation:
 
@@ -209,11 +214,12 @@ Planning audit findings from this reconciliation:
   `docs/PHASES.md`, and form a strict sequential dependency chain with
   `required_phase_gate` set to the preceding phase for phases 1-9.
 - `roadmap.json`, `progress.json` and the task files agree on totals and
-  completed counts (8 completed: P0.01 and P0.05-P0.11).
+  completed counts (11 completed: P0.01-P0.11).
 - The JSON work orders are starter templates (as stated in `docs/PHASES.md`):
   they share phase-level specification lists and the four cargo validation
-  commands, and the schema has no `allowed_files`/`inputs`/`outputs` fields yet.
-  Lead must refine those per task before implementation starts.
+  commands, and the schema has no `allowed_files`/`inputs`/`outputs` fields yet
+  (it now has an optional `evidence` field used by the Phase 0 tasks). Lead
+  must refine each work order per task before implementation starts.
 - Roadmap items that need specification/ADR updates before their phase:
   P4.17 "cycle diagnostics" (beyond "cycles may leak; no claim of leak freedom"),
   P5.19/P5.20 Git dependencies and lockfile (TOOLCHAIN only promises local path

@@ -94,8 +94,10 @@ dev only: yom-test-support -> (no Yom production crate may depend on it)
 
 Current Phase 0 implementation edges are a subset:
 `yom-cli -> yom-diagnostics -> yom-source`; `yom-lexer` has no dependencies
-yet; `yom-test-support` is a dev-dependency of `yom-diagnostics`, `yom-cli`
-and (for fixture manifest parsing) `yom-source`.
+yet. Dev-dependencies are `yom-test-support` for `yom-diagnostics` and
+`yom-cli`, and `serde_json` for `yom-source` (parsing the grammar fixture
+manifest in tests) and `yom-cli` (parsing diagnostic JSON in tests).
+`yom-test-support` is not a dependency of `yom-source`.
 
 ## Dependency and boundary rules
 

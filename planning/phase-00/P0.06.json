@@ -40,5 +40,10 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "crates/yom-source/src/source_id.rs, span.rs, file.rs, map.rs, error.rs",
+    "crates/yom-source/tests/source_loading.rs (7 tests)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

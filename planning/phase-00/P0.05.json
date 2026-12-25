@@ -40,5 +40,11 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    ".rbuild.json",
+    ".github/workflows/ci.yml",
+    "private remote Niceiyke/yom-lang; GitHub Actions runs 51812368822, 51812640324, 51817793782, 51817931330",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

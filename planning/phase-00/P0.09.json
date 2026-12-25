@@ -40,5 +40,11 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "76 tests (41 unit, 35 integration) in debug and release",
+    "14 snapshots; 4 source fixtures + 16 grammar fixtures",
+    "crates/yom-source/tests/grammar_fixtures.rs",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

@@ -2,7 +2,7 @@
   "id": "P0.02",
   "phase": 0,
   "title": "Core grammar freeze",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P0.01"
   ],
@@ -40,5 +40,11 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "fixtures/grammar/manifest.json (6 accept, 10 reject fixtures)",
+    "fixtures/grammar/README.md",
+    "crates/yom-source/tests/grammar_fixtures.rs (4 tests)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

@@ -40,5 +40,11 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "crates/yom-cli/src/lib.rs, main.rs",
+    "crates/yom-cli/tests/cli.rs (12 tests)",
+    "crates/yom-cli/src/lib.rs unit tests (7 tests)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

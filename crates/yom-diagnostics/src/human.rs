@@ -39,9 +39,9 @@ fn render_diagnostic(output: &mut String, diagnostic: &Diagnostic, sources: &Sou
 
     for related in &diagnostic.related {
         let _ = write!(output, "  = {}", related.message);
-        if let Some(span) = related.span
-            && let Some(location) = location(sources, span)
-        {
+        if let Some(span) = related.span {
+            let location = location(sources, span)
+                .unwrap_or_else(|| format!("<unknown>:bytes {}..{}", span.start(), span.end()));
             let _ = write!(output, " ({location})");
         }
         output.push('\n');
@@ -87,7 +87,9 @@ fn render_span(output: &mut String, span: SourceSpan, sources: &SourceMap) {
     );
 
     let line_scalars = line_text.chars().count();
-    let start_index = start.column.saturating_sub(1);
+    // Clamp to the visible line so terminators (including CRLF's `\r\n`) do
+    // not push the caret past the end of the rendered source line.
+    let start_index = start.column.saturating_sub(1).min(line_scalars);
     let max_carets = line_scalars.saturating_sub(start_index).max(1);
     let caret_count = if end.line == start.line {
         end.column.saturating_sub(start.column).clamp(1, max_carets)

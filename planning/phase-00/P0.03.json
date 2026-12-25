@@ -2,7 +2,7 @@
   "id": "P0.03",
   "phase": 0,
   "title": "Memory semantics freeze",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P0.02"
   ],
@@ -40,5 +40,9 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "docs/ADR-002.md",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

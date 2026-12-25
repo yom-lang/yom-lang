@@ -40,5 +40,10 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    ".github/workflows/ci.yml (fmt, clippy -D warnings, debug build/test, release build/test)",
+    "GitHub Actions runs 51817793782 and 51817931330",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

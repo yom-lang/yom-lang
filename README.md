@@ -6,14 +6,16 @@ baseline lives in [`docs/`](docs/README.md); `docs/ADR-001.md` defines the ODARC
 memory architecture and `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax.
 
-**Status: Phase 0 (workspace and foundational infrastructure).** P0.01 and
-P0.05-P0.11 are approved; P0.02-P0.04 (grammar fixture corpus, memory semantics
-freeze, compiler architecture freeze) are delivered and awaiting independent
-review before the P0 gate is approved. There is no lexer, parser, type checker,
-code generator or runtime yet. The CLI exposes help, version and the documented
-command structure; all compiler commands return an explicit "not implemented"
+**Status: Phase 0 approved.** All 11 Phase 0 tasks (P0.01-P0.11) are complete
+and the P0 gate is approved (`planning/progress.json`: `completed: 11`,
+`phase_gates.P0: "approved"`). Independent review is in
+`docs/phase-0/REVIEW-INDEPENDENT.md`; its documentation findings are resolved
+in `docs/ARCHITECTURE.md`, `docs/phase-0/PLAN.md`, `docs/ADR-003.md` and the
+planning ledger. There is no lexer, parser, type checker, code generator or
+runtime yet. The CLI exposes help, version and the documented command
+structure; all compiler commands return an explicit "not implemented"
 diagnostic instead of reporting success. Phase 1 (lexer/parser/types/MIR/
-Cranelift/CLI) starts only after the Phase 0 gate is approved.
+Cranelift/CLI) is ready to start but has not been started.
 
 ## Workspace
 
@@ -38,11 +40,16 @@ Supporting files:
 - `docs/phase-0/PLAN.md` — specification review, contradictions, task
   breakdown, dependency justification and acceptance test plan (includes
   roadmap reconciliation).
-- `docs/phase-0/REVIEW.md` — Phase 0 review report.
+- `docs/phase-0/REVIEW.md` — Phase 0 review report, review-finding resolutions
+  and Phase 0 approval record.
+- `docs/phase-0/REVIEW-INDEPENDENT.md` — independent Phase 0 review evidence.
 - `docs/PHASES.md` — adopted Phase 0-9 roadmap (195 work packages and gates).
 - `docs/AGENTS.md` — role and governance rules.
 - `docs/ADR-002.md` — Phase 0 memory semantics freeze (copy/move/borrow/drop
   invariant IDs and validation obligations).
+- `docs/ADR-003.md` — accepted Phase 0 baseline decisions (unimplemented command
+  exit code, diagnostic JSON schema v1, diagnostic code ranges, newline/Unicode
+  mapping).
 - `docs/ARCHITECTURE.md` — compiler pipeline, crate interfaces and acyclic
   dependency graph.
 - `planning/` — task ledger: `roadmap.json`, `progress.json`,

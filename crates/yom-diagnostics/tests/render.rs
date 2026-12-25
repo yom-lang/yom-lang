@@ -223,6 +223,48 @@ fn multiline_span_underlines_to_the_end_of_the_start_line() {
 }
 
 #[test]
+fn related_note_with_missing_file_uses_unknown_fallback() {
+    let (sources, file) = main_sources();
+    let missing = SourceId::from_index(9);
+    let diagnostic = use_after_move(file).with_related(RelatedDiagnostic::new(
+        "missing note",
+        Some(span(missing, 1, 3)),
+    ));
+
+    let human = render_human(std::slice::from_ref(&diagnostic), &sources);
+    assert!(human.contains("  = missing note (<unknown>:bytes 1..3)\n"));
+
+    let json = render_json(std::slice::from_ref(&diagnostic), &sources);
+    let parsed: Value = serde_json::from_str(&json).expect("output is valid JSON");
+    assert_eq!(
+        parsed["diagnostics"][0]["related"][0]["span"]["file"],
+        "<unknown>"
+    );
+    assert_eq!(parsed["diagnostics"][0]["related"][0]["span"]["start"], 1);
+    assert_eq!(parsed["diagnostics"][0]["related"][0]["span"]["end"], 3);
+}
+
+#[test]
+fn human_crlf_terminator_caret_stays_at_visible_line_end() {
+    let text = "let x = 1\r\n";
+    let newline = text.find('\n').expect("newline is present");
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("src/main.yom", text);
+    let diagnostic = Diagnostic::error(DiagnosticCode::new("E2001"), "use after move")
+        .with_span(span(file, newline, newline + 1));
+    let human = render_human(&[diagnostic], &sources);
+    let lines: Vec<&str> = human.lines().collect();
+
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[0], "error[E2001]: use after move");
+    assert_eq!(lines[1], "  --> src/main.yom:1:11");
+    assert_eq!(lines[2], "  |");
+    assert_eq!(lines[3], "1 | let x = 1");
+    // The caret is clamped to the visible end of `let x = 1` (column 10).
+    assert_eq!(lines[4], format!("  |{}^", " ".repeat(10)));
+}
+
+#[test]
 fn human_output_handles_larger_line_numbers() {
     let text = "\n".repeat(11) + "let x = 1\n";
     let offset = text.find('x').expect("x is present");

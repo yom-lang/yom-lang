@@ -90,6 +90,12 @@
     },
     "review_required": {
       "type": "boolean"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   }
 }

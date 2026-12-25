@@ -38,5 +38,11 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "docs/phase-0/PLAN.md contradictions C1-C12",
+    "docs/phase-0/REVIEW.md sections 6-7",
+    "docs/ADR-003.md (accepted proposals P1-P4)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

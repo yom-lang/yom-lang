@@ -40,5 +40,12 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "docs/AGENTS.md",
+    "docs/PHASES.md",
+    "AGENTS.md",
+    "planning/task.schema.json (evidence field)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

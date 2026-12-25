@@ -40,5 +40,12 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "crates/yom-diagnostics/src/code.rs, diagnostic.rs, human.rs, json.rs",
+    "crates/yom-diagnostics/tests/render.rs (12 tests)",
+    "crates/yom-diagnostics/tests/snapshots/ (6 snapshots)",
+    "docs/ADR-003.md",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }

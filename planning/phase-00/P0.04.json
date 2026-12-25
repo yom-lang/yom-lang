@@ -2,7 +2,7 @@
   "id": "P0.04",
   "phase": 0,
   "title": "Compiler architecture",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P0.03"
   ],
@@ -40,5 +40,9 @@
     "cargo test --workspace",
     "cargo build --workspace"
   ],
-  "review_required": true
+  "review_required": true,
+  "evidence": [
+    "docs/ARCHITECTURE.md (independent review Finding 1 corrected)",
+    "docs/phase-0/REVIEW-INDEPENDENT.md"
+  ]
 }
