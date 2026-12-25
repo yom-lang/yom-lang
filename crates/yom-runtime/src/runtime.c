@@ -15,6 +15,22 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+static uint64_t yom_allocation_count = 0;
+static uint64_t yom_deallocation_count = 0;
+
+static int64_t yom_alloc_alignment(uint64_t align) {
+    if (align == 0 || (align & (align - 1)) != 0) {
+        return -1;
+    }
+    if (align < sizeof(void *)) {
+        align = sizeof(void *);
+    }
+    return (int64_t)align;
+}
+
+void yom_trap(int64_t kind, int64_t line, int64_t column);
 
 void yom_print_bool(int64_t value) {
     puts(value != 0 ? "true" : "false");
@@ -57,6 +73,10 @@ static const char *trap_name(int64_t kind) {
         return "assertion failed";
     case 4:
         return "unreachable code reached";
+    case 5:
+        return "index out of bounds";
+    case 6:
+        return "allocation failed";
     default:
         return "unknown trap";
     }
@@ -90,4 +110,56 @@ void yom_contract_trap(int64_t kind, const char *function, int64_t line,
     }
     fflush(stderr);
     abort();
+}
+
+/*
+ * Phase 2 allocator interface (P2.02). Allocation sizes/alignments are checked
+ * before calling aligned_alloc; allocation failure aborts through the normal
+ * trap path with the allocation-failure category and source position. Every
+ * successful allocation increments the allocation counter and every non-null
+ * yom_free increments the deallocation counter.
+ */
+void *yom_alloc(uint64_t size, uint64_t align, int64_t line, int64_t column) {
+    int64_t checked_align = yom_alloc_alignment(align);
+    if (checked_align < 0) {
+        yom_trap(6, line, column);
+    }
+    uint64_t alignment = (uint64_t)checked_align;
+    if (size == 0) {
+        size = 1;
+    }
+    if (size > SIZE_MAX - alignment) {
+        yom_trap(6, line, column);
+    }
+    uint64_t rounded = (size + alignment - 1) & ~(alignment - 1);
+    if (rounded == 0) {
+        yom_trap(6, line, column);
+    }
+    void *pointer = aligned_alloc(alignment, (size_t)rounded);
+    if (pointer == NULL) {
+        yom_trap(6, line, column);
+    }
+    memset(pointer, 0, (size_t)rounded);
+    yom_allocation_count += 1;
+    return pointer;
+}
+
+void yom_free(void *pointer) {
+    if (pointer == NULL) {
+        return;
+    }
+    free(pointer);
+    yom_deallocation_count += 1;
+}
+
+int64_t yom_alloc_count(void) {
+    return (int64_t)yom_allocation_count;
+}
+
+int64_t yom_free_count(void) {
+    return (int64_t)yom_deallocation_count;
+}
+
+int64_t yom_live_allocations(void) {
+    return (int64_t)(yom_allocation_count - yom_deallocation_count);
 }

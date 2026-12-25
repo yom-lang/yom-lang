@@ -8,10 +8,11 @@
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/MEMORY_MODEL.md",
-    "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Move semantics",
@@ -33,10 +34,29 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --workspace --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-ownership/**",
+    "crates/yom-mir/src/**",
+    "crates/yom-driver/src/**",
+    "crates/yom-types/src/**",
+    "fixtures/phase-2/**"
+  ],
+  "inputs": [
+    "docs/phase-2/PLAN.md P2.05",
+    "Phase 1 compiler pipeline and ADR-005 invariants"
+  ],
+  "outputs": [
+    "CFG move-state analysis",
+    "E2001 use-after-move and partial-move rejection"
+  ],
+  "fixtures": [
+    "fixtures/phase-2/ and crate tests added by this task"
+  ],
+  "unresolved_semantics": [
+    "Borrow-based parameter modes P3.01-P3.02"
+  ]
 }

@@ -8,10 +8,11 @@
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/CONTRACTS.md",
     "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
-    "docs/PHASES.md"
+    "docs/PHASES.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Old-value capture and ownership semantics",
@@ -32,10 +33,35 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --workspace --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-ast/src/**",
+    "crates/yom-parser/src/**",
+    "crates/yom-resolve/src/**",
+    "crates/yom-types/src/**",
+    "crates/yom-hir/src/**",
+    "crates/yom-mir/src/**",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-codegen/src/**",
+    "crates/yom-driver/src/**",
+    "fixtures/phase-2/**"
+  ],
+  "inputs": [
+    "docs/phase-2/PLAN.md P2.18",
+    "Phase 1 compiler pipeline and ADR-005 invariants"
+  ],
+  "outputs": [
+    "old(expr) parsing/typing/runtime capture in ensures",
+    "copyable scalar projections only",
+    "E2019 rejection cases and ownership participation"
+  ],
+  "fixtures": [
+    "fixtures/phase-2/ and crate tests added by this task"
+  ],
+  "unresolved_semantics": [
+    "Invariant old-state/trait/async contracts P3+"
+  ]
 }

@@ -7,11 +7,15 @@
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
 
 mod check;
+mod layout;
 mod literal;
 mod ops;
 mod primitive;
 
 pub use check::{TypeCheckResult, TypeInfo, check_module};
+pub use layout::{
+    FieldLayout, LayoutError, align_up, array_layout, describe_struct, struct_layout,
+};
 pub use literal::ConstValue;
 pub use ops::{
     ArithmeticError, ArithmeticOp, checked_binary, checked_neg, literal_as_i128,

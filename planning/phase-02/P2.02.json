@@ -2,16 +2,17 @@
   "id": "P2.02",
   "phase": 2,
   "title": "Allocator interface",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.01"
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/MEMORY_MODEL.md",
-    "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Allocator interface",
@@ -33,10 +34,36 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-runtime --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-runtime/src/lib.rs",
+    "crates/yom-runtime/tests/allocator.rs"
+  ],
+  "inputs": [
+    "allocation size, alignment, source line/column",
+    "docs/phase-2/PLAN.md P2.02"
+  ],
+  "outputs": [
+    "yom_alloc",
+    "yom_free",
+    "yom_alloc_count",
+    "yom_free_count",
+    "yom_live_allocations"
+  ],
+  "fixtures": [
+    "C probe programs compiled against embedded runtime archive in crates/yom-runtime/tests/allocator.rs"
+  ],
+  "unresolved_semantics": [
+    "Codegen allocation helper calls arrive with P2.03/P2.11-P2.14",
+    "System cc required on remote builder"
+  ],
+  "evidence": [
+    "docs/phase-2/PLAN.md refined work order",
+    "Allocator interface: crates/yom-runtime/src/runtime.c allocator/counters and crates/yom-runtime/tests/allocator.rs C probe tests",
+    "C allocator probe tests in crates/yom-runtime/tests/allocator.rs passed (job 20261225T230718Z-1bfa7634e666); full check 20261225T230818Z-a37845a2c92f, release 20261225T230900Z-735ab7ad4be3, docs 20261225T230953Z-66b9c26d4fe0"
+  ]
 }

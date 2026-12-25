@@ -7,9 +7,9 @@ memory architecture, `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
-**Status: Phase 0 approved (all 12 tasks including P0.12 contract semantics);
-Phase 1 approved (all 30 tasks completed; independent review and re-review
-passed).** `planning/progress.json` reports `completed: 42` of 219 with
+**Status: Phase 0 approved; Phase 1 approved (all 30 tasks completed and gate
+approved); Phase 2 started (P2.01 target data layout and P2.02 allocator
+interface implemented and in review).** `planning/progress.json` reports `completed: 42` of 219 with
 `phase_gates.P0: "approved"` and `phase_gates.P1: "approved"`. P1.01-P1.30 are
 `completed` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
 implementation, validation and approval report and

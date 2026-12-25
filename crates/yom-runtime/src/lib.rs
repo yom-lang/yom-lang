@@ -4,8 +4,10 @@
 //! archive and this crate embeds those bytes in [`RUNTIME_ARCHIVE`]; the
 //! driver materializes the archive and links it into native executables.
 //! The shim exports printing helpers (`yom_print_bool`, `yom_print_int`,
-//! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`) and fatal helpers
-//! (`yom_trap`, `yom_contract_trap`) with a versioned internal C ABI.
+//! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`), fatal helpers
+//! (`yom_trap`, `yom_contract_trap`) and the Phase 2 allocator interface
+//! (`yom_alloc`, `yom_free`, `yom_alloc_count`, `yom_free_count`,
+//! `yom_live_allocations`) with a versioned internal C ABI.
 //!
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
 //! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
@@ -202,6 +204,11 @@ mod tests {
             b"yom_print_f64".as_slice(),
             b"yom_trap".as_slice(),
             b"yom_contract_trap".as_slice(),
+            b"yom_alloc".as_slice(),
+            b"yom_free".as_slice(),
+            b"yom_alloc_count".as_slice(),
+            b"yom_free_count".as_slice(),
+            b"yom_live_allocations".as_slice(),
         ] {
             assert!(
                 archive.windows(symbol.len()).any(|window| window == symbol),
