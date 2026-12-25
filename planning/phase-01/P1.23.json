@@ -2,7 +2,7 @@
   "id": "P1.23",
   "phase": 1,
   "title": "Built-in test runner",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.22"
   ],
@@ -79,6 +79,7 @@
   "evidence": [
     "crates/yom-driver/src/test_runner.rs per-test compiled subprocess isolation, source order, substring filter, human/JSON reports, failure messages",
     "crates/yom-driver/tests/driver.rs runner tests + contracts.rs contract-failure isolation; CLI test tests",
-    "jobs 20261225T202859Z-f580f368a09e, 20261225T203328Z-6b859353d7b8"
+    "jobs 20261225T202859Z-f580f368a09e, 20261225T203328Z-6b859353d7b8",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

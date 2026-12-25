@@ -2,7 +2,7 @@
   "id": "P1.14",
   "phase": 1,
   "title": "MIR validation",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.13"
   ],
@@ -67,6 +67,7 @@
   "evidence": [
     "crates/yom-mir/src/verify.rs verify_module -> opaque VerifiedMir; CFG/local/type/const/call/initialization/return checks E9000",
     "crates/yom-mir/tests/verify.rs (12 tests including loops joins malformed targets/calls/returns/unreachable)",
-    "job 20261225T202657Z-2bd102ecd393"
+    "job 20261225T202657Z-2bd102ecd393",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

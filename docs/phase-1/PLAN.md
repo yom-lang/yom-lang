@@ -4,8 +4,8 @@ Status: Phase 1 work orders refined by Lead for implementation on branch
 `phase-1` under the owner's instruction to proceed (2026-12-25). Decisions that
 resolve foundation gaps are recorded in `docs/ADR-004.md`. P1.25-P1.30 add
 native Design by Contract per `docs/CONTRACTS.md` and `docs/ADR-002.md`; all 30
-Phase 1 tasks were implemented and are in `review` in the planning ledger
-(pending independent review and Phase 1 gate approval). All validation is run
+Phase 1 tasks were implemented, independently reviewed, and are `completed`
+after the owner approved the Phase 1 gate on 2026-12-25. All validation is run
 through `rbuild` only (`.rbuild.json`), never with a local toolchain.
 
 ## Inputs and invariants
@@ -30,7 +30,8 @@ through `rbuild` only (`.rbuild.json`), never with a local toolchain.
   workspace path dependencies.
 - Ledger policy: a finished task moves to `review` with evidence and is not
   self-approved to `completed`; dependent tasks proceed from `review` because
-  `completed` requires independent review. The Phase 1 gate stays `pending`.
+  `completed` requires independent review. All Phase 1 tasks were independently
+  reviewed/re-reviewed and the owner approved the Phase 1 gate on 2026-12-25.
 
 ## Crate creation order
 
@@ -483,8 +484,8 @@ Evidence entries record the fixture/test names and the rbuild job IDs/results.
 Snapshot updates, if needed, run through `rbuild env UPDATE_SNAPSHOTS=1 cargo
 test --workspace`, followed by downloading and reviewing changed snapshots and
 fixing remote ownership as described in `AGENTS.md`. No task is marked
-`completed` by the implementing agent; all Phase 1 tasks end in `review` and
-the P1 gate remains `pending` until independent review and owner approval.
+`completed` by the implementing agent; all Phase 1 tasks were reviewed and
+re-reviewed, and the owner approved the Phase 1 gate on 2026-12-25.
 
 ## Contract work packages (P1.25-P1.30; added by the P0.12 plan update)
 

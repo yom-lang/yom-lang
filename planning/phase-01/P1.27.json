@@ -2,7 +2,7 @@
   "id": "P1.27",
   "phase": 1,
   "title": "Contract expression type checking",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.26"
   ],
@@ -73,6 +73,7 @@
   "evidence": [
     "crates/yom-types/src/check.rs contract purity E2013 (call precedence over E2012), bool root E2012, result typing, E2007 member/index; yom-diagnostics contract codes E1106/E1107/E2012-E2014",
     "crates/yom-types/tests/contracts.rs (9 tests; all 24 fixtures exact expected_codes)",
-    "job 20261225T202128Z-ccf30c01d620, final 20261225T203621Z-d294934d99c5"
+    "job 20261225T202128Z-ccf30c01d620, final 20261225T203621Z-d294934d99c5",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

@@ -2,7 +2,7 @@
   "id": "P1.03",
   "phase": 1,
   "title": "AST definitions",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.02"
   ],
@@ -66,6 +66,7 @@
   ],
   "evidence": [
     "crates/yom-ast/src/lib.rs pure syntax nodes with SourceSpan on every node plus ContractClause/ContractKind",
-    "AST construction/span/contract unit tests passed in job 20261225T201548Z-1769323ce3eb and full gate 20261225T203621Z-d294934d99c5"
+    "AST construction/span/contract unit tests passed in job 20261225T201548Z-1769323ce3eb and full gate 20261225T203621Z-d294934d99c5",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

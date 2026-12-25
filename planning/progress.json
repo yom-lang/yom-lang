@@ -1,9 +1,9 @@
 {
-  "completed": 12,
+  "completed": 42,
   "total": 219,
   "phase_gates": {
     "P0": "approved",
-    "P1": "pending",
+    "P1": "approved",
     "P2": "pending",
     "P3": "pending",
     "P4": "pending",

@@ -2,7 +2,7 @@
   "id": "P1.10",
   "phase": 1,
   "title": "Primitive type system",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.09"
   ],
@@ -78,6 +78,7 @@
   "evidence": [
     "crates/yom-types/src/primitive.rs layouts/ranges/classification and ops.rs checked integer arithmetic/range checks",
     "crates/yom-types/tests/primitives.rs (11 tests: Linux x86-64 layouts, literal boundaries, overflow/div-zero/MIN==-1/negation)",
-    "job 20261225T202128Z-ccf30c01d620"
+    "job 20261225T202128Z-ccf30c01d620",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

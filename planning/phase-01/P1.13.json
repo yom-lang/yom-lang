@@ -2,7 +2,7 @@
   "id": "P1.13",
   "phase": 1,
   "title": "MIR and control-flow graph",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.12"
   ],
@@ -75,6 +75,7 @@
   "evidence": [
     "crates/yom-mir/src/ir.rs + lower.rs non-SSA CFG locals/blocks/instructions/terminators; HIR->MIR lower for branches/loops/short-circuit/asserts/calls/contracts",
     "crates/yom-mir/tests/lowering.rs (9 tests) + contracts.rs (11 runtime tests)",
-    "job 20261225T202657Z-2bd102ecd393"
+    "job 20261225T202657Z-2bd102ecd393",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

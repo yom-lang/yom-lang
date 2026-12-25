@@ -2,7 +2,7 @@
   "id": "P1.20",
   "phase": 1,
   "title": "Minimal runtime",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.19"
   ],
@@ -73,6 +73,7 @@
     "crates/yom-runtime/src/runtime.c C shim + build.rs embedded archive; print/trap/contract trap helpers, RUNTIME_ABI_VERSION",
     "crates/yom-runtime/src/lib.rs 4 unit tests: formatting/messages/ar archive symbols; native runtime linking tests",
     "job 20261225T203621Z-d294934d99c5",
-    "Independent review F2/F5 fixes: canonical %g float format documented in runtime.c and ADR-004 D3; recheck follow-up R3 removed the duplicated unused Rust format_f32/format_f64 helpers from yom-runtime (canonical formatter lives only in the C shim and MIR interpreter, kept in sync by differential tests); build.rs PATH cc/ar and flags documented in ADR-004 D5 and PLAN; final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each)"
+    "Independent review F2/F5 fixes: canonical %g float format documented in runtime.c and ADR-004 D3; recheck follow-up R3 removed the duplicated unused Rust format_f32/format_f64 helpers from yom-runtime (canonical formatter lives only in the C shim and MIR interpreter, kept in sync by differential tests); build.rs PATH cc/ar and flags documented in ADR-004 D5 and PLAN; final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each)",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }

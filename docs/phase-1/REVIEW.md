@@ -2,14 +2,13 @@
 
 Date: 2026-12-25
 Branch: `phase-1` (based on `main` at `771a95b` with the P0.12 contract update)
-Status: **implementation complete; findings F1-F5 from the first independent
-review (`docs/phase-1/REVIEW-INDEPENDENT.md`) are resolved and the independent
-re-review (`docs/phase-1/REVIEW-RECHECK.md`) returned PASS; residual
-non-blocking follow-ups R1-R4 were addressed; awaiting Phase 1 gate approval.**
-P1.01-P1.30 are delivered and remain in `review` in the planning ledger; they
-are not self-approved to `completed`. `planning/progress.json` therefore
-reports `completed: 12` of 219 (the Phase 0 tasks including P0.12) with
-`phase_gates.P1: "pending"`.
+Status: **Phase 1 approved.** Findings F1-F5 from the first independent review
+(`docs/phase-1/REVIEW-INDEPENDENT.md`) were resolved, the independent re-review
+(`docs/phase-1/REVIEW-RECHECK.md`) returned PASS, residual non-blocking
+follow-ups R1-R4 were addressed, and the owner approved the Phase 1 gate on
+2026-12-25. All 30 Phase 1 tasks are `completed` in the planning ledger, and
+`planning/progress.json` reports `completed: 42` of 219 with
+`phase_gates.P1: "approved"`.
 
 This report is the review/validation artifact for P1.24 and P1.30 and records
 the actual test/CI evidence. No proof or benchmark claims are made.
@@ -178,17 +177,17 @@ line/column and stdout before failure.
   `inspect --contracts`, static verification/proof status and proof-based check
   elimination belong to P2-P9. Contract failure is abort-only with no cleanup
   guarantee; passing tests are not proof.
-- Independent re-review of P1.01-P1.30 returned PASS
-  (`docs/phase-1/REVIEW-RECHECK.md`); explicit owner/Lead approval of the
-  Phase 1 gate remains required before any Phase 1 task is marked `completed`.
+- Independent review and re-review of P1.01-P1.30 passed (re-review PASS in
+  `docs/phase-1/REVIEW-RECHECK.md`); the owner approved the Phase 1 gate on
+  2026-12-25 and all 30 P1 tasks are `completed` (section 9).
 
 ## 6. Review status
 
-All P1.01-P1.30 tasks remain in `review` in `planning/phase-01/` with
-evidence. The independent re-review after F1-F5 returned **PASS** with
-non-blocking follow-ups R1-R4, all addressed in section 8. The Phase 1 gate
-remains `pending` until the owner/Lead explicitly approves it; no Phase 2 work
-has been started.
+All P1.01-P1.30 tasks are `completed` in `planning/phase-01/` with evidence.
+The independent re-review after F1-F5 returned **PASS** with non-blocking
+follow-ups R1-R4, all addressed in section 8. The owner approved the Phase 1
+gate on 2026-12-25 (section 9); `phase_gates.P1` is `"approved"` and no Phase 2
+work has been started.
 
 ## 7. Independent review findings and resolutions
 
@@ -207,8 +206,8 @@ or gate has been self-approved.
 
 The independent review's own pre-fix evidence remains in
 `docs/phase-1/REVIEW-INDEPENDENT.md` for traceability. No proof or benchmark
-claims are made from passing tests; owner/Lead approval of the Phase 1 gate
-remains outstanding.
+claims are made from passing tests; the Phase 1 gate approval is recorded in
+section 9.
 
 ## 8. Independent re-review PASS and residual follow-ups
 
@@ -224,9 +223,29 @@ addressed:
 | **R1** Deep-nesting diagnostics cascade (`E1108` plus one `E1101` per unwound level; very deep input rendered thousands of diagnostics slowly) | On expression depth-limit recovery the parser now sets `suppress_cascades`, skips the rest of the offending line while retaining the newline, and emits a single `E1108`; cascade suppression is cleared at the next declaration/statement/contract/expression boundary, so later constructs still report their own diagnostics | Parser test asserts exactly one `E1108` for depths 128/300/1000/5000/20000 and for unary/binary/block limits, and that a later malformed statement still reports `E1104`; CLI test uses depth 20000 and asserts one `E1108`, no `E1101`, no stack overflow; recovery suite job `20261225T222446Z-1e08e0398d5c` finished in 0.24s; debug/release gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
 | **R2** Expression-node limit message/ADR wording said only "nesting" | `make_expr` now reports `E1108` with "expression node count exceeds the Phase 1 limit of 128 nodes"; depth limits report "expression nesting ..." / "block nesting ..."; `docs/ADR-004.md` `E1108` row now says "Expression or block nesting, or expression node count, exceeds the Phase 1 parser limit (128)" | Parser test verifies distinct messages for expression nesting, expression node count (flat binary chain) and block nesting; job `20261225T222446Z-1e08e0398d5c` and final gates |
 | **R3** Duplicated `format_float_g` in `yom-mir` and `yom-runtime` | Removed the unused `format_f32`/`format_f64` Rust helpers and duplicate `format_float_g` from `yom-runtime`; canonical float formatting is implemented once in the MIR interpreter and independently by the C shim, with native/interpreter differential tests keeping them aligned; runtime docs updated accordingly | `crates/yom-runtime/src/lib.rs` no longer contains a duplicate formatter; final debug/release gates 323 tests include canonical float MIR/differential tests; docs job `20261225T222557Z-26e5820d414c` |
-| **R4** Stale test counts and README review wording | Updated `planning/phase-01/P1.07.json` to 10 recovery tests and `P1.22.json` to 31 CLI integration tests; `README.md` now records independent review + re-review PASS with only Phase 1 gate approval pending; added R1-R4 evidence to affected task files | Planning validator 0 issues/0 warnings/0 mismatches; README updated; final gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
+| **R4** Stale test counts and README review wording | Updated `planning/phase-01/P1.07.json` to 10 recovery tests and `P1.22.json` to 31 CLI integration tests; `README.md` records independent review + re-review PASS and the final approved status (section 9); added R1-R4 evidence to affected task files | Planning validator 0 issues/0 warnings/0 mismatches; README updated; final gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
 
-Final state after these follow-ups: all 323 tests pass in debug and release,
-rustdoc passes with `-D warnings`, `planning/progress.json` remains
-`completed: 12` of 219 with `phase_gates.P1: "pending"`, and P1.01-P1.30 remain
-in `review` awaiting explicit owner/Lead gate approval.
+Final state after these follow-ups and the owner's approval: all 323 tests pass
+in debug and release, rustdoc passes with `-D warnings`, the Phase 1 gate is
+approved, all 30 Phase 1 tasks are `completed`, and
+`planning/progress.json` reports `completed: 42` of 219.
+
+## 9. Approval and ledger record
+
+- **Owner decision:** the owner replied `approved` on 2026-12-25, approving the
+  Phase 1 gate.
+- **Independent review:** initial review returned Changes requested with F1-F5;
+  all findings were resolved and the independent re-review returned **PASS**
+  (`docs/phase-1/REVIEW-RECHECK.md`). Residual non-blocking follow-ups R1-R4
+  were then addressed (section 8).
+- **Task ledger:** P1.01-P1.30 moved from `review` to `completed` with evidence
+  appended; `planning/progress.json` reports `completed: 42` of 219 (P0.01-P0.12
+  and P1.01-P1.30) and `phase_gates.P1: "approved"`.
+- **Validation on the final tree:** `rbuild --profile check` passed (job
+  `20261225T222508Z-67096ed59b1e`, 323 tests); release workspace tests passed
+  (job `20261225T222533Z-33635634a715`, 323 tests); rustdoc passed with
+  `-D warnings` (job `20261225T222557Z-26e5820d414c`); planning validator
+  reports 0 issues, 0 warnings, 0 mismatches.
+- **Next phase:** Phase 2 has not been started. P2.01 remains `pending` with
+  `required_phase_gate: "P1"`; its work order must be refined and validated
+  before implementation as usual.

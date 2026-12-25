@@ -2,7 +2,7 @@
   "id": "P1.02",
   "phase": 1,
   "title": "Indentation-aware lexer",
-  "status": "review",
+  "status": "completed",
   "dependencies": [
     "P1.01"
   ],
@@ -76,6 +76,7 @@
   "evidence": [
     "crates/yom-lexer/src/lexer.rs indentation stack, INDENT/DEDENT, blank/comment lines, delimiter newline suppression, escapes, E1001-E1008 diagnostics",
     "crates/yom-lexer/tests/lexer.rs (16 grammar fixtures accept/reject, invalid dedent/tab/two-space/string/number/delimiter cases)",
-    "rbuild cargo test -p yom-lexer -p yom-source --locked passed; full gate job 20261225T203621Z-d294934d99c5"
+    "rbuild cargo test -p yom-lexer -p yom-source --locked passed; full gate job 20261225T203621Z-d294934d99c5",
+    "Phase 1 gate approved by owner on 2026-12-25 after independent review PASS and re-review PASS (docs/phase-1/REVIEW-RECHECK.md); final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each), docs 20261225T222557Z-26e5820d414c, CI run 51857377418"
   ]
 }
