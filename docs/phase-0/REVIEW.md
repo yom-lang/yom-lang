@@ -110,7 +110,7 @@ All commands ran remotely through `rbuild` on the persistent builder container
 | `rbuild --profile check` (after review findings and P0.02-P0.04 artifacts) | passed (job `20261225T164750Z-d6791dff98de`) — fmt, clippy `-D warnings`, debug build, 74 tests |
 | `rbuild cargo test --workspace --locked --release` | passed (job `20261225T164842Z-32a37eb8fc37`) — 74 tests in release |
 | `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` (after changes) | passed (job `20261225T164909Z-c04f29c6e1f5`) |
-| GitHub Actions `CI` (push to private `Niceiyke/yom-lang`) | passed — run `51812368822` (initial push), run `51812640324` (`actions/checkout@v7` workflow update) |
+| GitHub Actions `CI` (push to private `Niceiyke/yom-lang`) | passed — run `51812368822` (initial push), run `51812640324` (`actions/checkout@v7` workflow update), run `51817793782` (review fixes + remaining Phase 0 artifacts, debug tests and release build/test) |
 
 Test inventory from `cargo test --workspace` (74 passed, 0 failed, 0 ignored;
 identical counts in `--release`):
