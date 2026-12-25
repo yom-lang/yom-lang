@@ -2,7 +2,7 @@
   "id": "P1.03",
   "phase": 1,
   "title": "AST definitions",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.02"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "AST definitions",
@@ -32,13 +35,37 @@
   "acceptance_criteria": [
     "Represent all foundation constructs with spans",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: AST construction and span tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-ast --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-ast/Cargo.toml",
+    "crates/yom-ast/src/lib.rs",
+    "crates/yom-ast/src/**",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom-source spans",
+    "docs/GRAMMAR.md foundation EBNF"
+  ],
+  "outputs": [
+    "yom_ast module/import/function/test/param/type/block/statement/expression nodes with spans"
+  ],
+  "fixtures": [
+    "AST unit tests covering every foundation construct and span preservation"
+  ],
+  "unresolved_semantics": [
+    "AST is pure syntax: no symbols, types or resolved calls",
+    "Extended syntax is absent until phase-specific grammar fixtures exist"
+  ],
+  "evidence": [
+    "crates/yom-ast/src/lib.rs pure syntax nodes with SourceSpan on every node plus ContractClause/ContractKind",
+    "AST construction/span/contract unit tests passed in job 20261225T201548Z-1769323ce3eb and full gate 20261225T203621Z-d294934d99c5"
+  ]
 }

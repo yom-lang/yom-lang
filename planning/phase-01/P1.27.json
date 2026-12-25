@@ -1,0 +1,79 @@
+{
+  "id": "P1.27",
+  "phase": 1,
+  "title": "Contract expression type checking",
+  "status": "review",
+  "dependencies": [
+    "P1.26",
+    "P1.11"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Contract expression type checking",
+    "Reject non-bool, effectful and out-of-scope result expressions"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Reject non-bool, effectful and out-of-scope result expressions",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: contract purity/type checking tests and fixture manifest exact-code assertions"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-types -p yom-hir --locked",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/src/check.rs",
+    "crates/yom-types/src/lib.rs",
+    "crates/yom-types/tests/contracts.rs",
+    "crates/yom-diagnostics/src/code.rs"
+  ],
+  "inputs": [
+    "AST contracts",
+    "resolution results",
+    "primitive type system"
+  ],
+  "outputs": [
+    "contract purity traversal rejecting all calls with E2013",
+    "clause root bool checking with E2012 after purity precedence",
+    "result pseudo-binding typing as function return type",
+    "contract fixture type-check integration tests asserting exact expected_codes"
+  ],
+  "fixtures": [
+    "fixtures/contracts/manifest.json (24 fixtures)",
+    "fixtures/contracts/invalid/non_bool_requires.yom",
+    "fixtures/contracts/invalid/non_bool_ensures.yom",
+    "fixtures/contracts/invalid/effectful_call_requires.yom",
+    "fixtures/contracts/invalid/print_in_ensures.yom",
+    "fixtures/contracts/invalid/member_access_in_contract.yom"
+  ],
+  "unresolved_semantics": [
+    "no permitted pure intrinsics/calls in Phase 1",
+    "member/index use normal E2007",
+    "traps inside predicates remain runtime checks, not static errors"
+  ],
+  "evidence": [
+    "crates/yom-types/src/check.rs contract purity E2013 (call precedence over E2012), bool root E2012, result typing, E2007 member/index; yom-diagnostics contract codes E1106/E1107/E2012-E2014",
+    "crates/yom-types/tests/contracts.rs (9 tests; all 24 fixtures exact expected_codes)",
+    "job 20261225T202128Z-ccf30c01d620, final 20261225T203621Z-d294934d99c5"
+  ]
+}

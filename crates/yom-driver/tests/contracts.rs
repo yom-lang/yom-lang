@@ -1,0 +1,565 @@
+//! Contract runtime/diagnostic tests (P1.28-P1.30): interpreter/native
+//! equivalence for preconditions/postconditions, failure category, function
+//! name and span, evaluation order, return-value-once semantics and CLI-facing
+//! behavior.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yom_driver::{build_file, check_file, test_file};
+use yom_hir::lower_module as lower_hir;
+use yom_lexer::lex;
+use yom_mir::{
+    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module,
+    verify_module,
+};
+use yom_parser::parse;
+use yom_resolve::resolve_module;
+use yom_source::{SourceFile, SourceId, SourceMap};
+use yom_types::check_module;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("fixtures")
+        .join("phase-1")
+}
+
+fn fixture(relative: &str) -> PathBuf {
+    fixtures_dir().join(relative)
+}
+
+fn fixture_source(relative: &str) -> String {
+    fs::read_to_string(fixture(relative)).expect("fixture readable")
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "yom-contract-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("temp dir creates");
+        Self { path }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
+    let mut sources = SourceMap::new();
+    let id = sources.add_file("contract.yom", source);
+    let file = sources.file(id).expect("file").clone();
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let checked = check_module(&parsed.module, &resolved.resolution);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    let mir = lower_module(&hir).expect("MIR lowers");
+    let verified = verify_module(&mir).expect("MIR verifies");
+    (sources, verified)
+}
+
+fn span_line_column(sources: &SourceMap, span: yom_source::SourceSpan) -> (usize, usize) {
+    let file: &SourceFile = sources.file(span.file()).expect("span file exists");
+    let position = file.line_column(span.start());
+    (position.line, position.column)
+}
+
+fn source_line_column(source: &str, byte_offset: usize) -> (usize, usize) {
+    let file = SourceFile::new(SourceId::from_index(0), "contract.yom", source);
+    let position = file.line_column(byte_offset);
+    (position.line, position.column)
+}
+
+fn interpret(source: &str) -> (ExecutionResult, (usize, usize)) {
+    let (sources, verified) = verified_module(source);
+    let result = Interpreter::new().run_main(&verified);
+    let line_column = match &result.outcome {
+        ExecutionOutcome::Trapped {
+            span: Some(span), ..
+        } => span_line_column(&sources, *span),
+        _ => (0, 0),
+    };
+    (result, line_column)
+}
+
+fn build_and_run(source: &str, label: &str) -> (Output, TempDir) {
+    let temp = TempDir::new(label);
+    let source_path = temp.join("program.yom");
+    fs::write(&source_path, source).expect("source writes");
+    let executable = temp.join("program");
+    let outcome = build_file(&source_path, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "{label}: build failed: {:?}",
+        outcome.diagnostics
+    );
+    let output = Command::new(&executable)
+        .output()
+        .expect("native executable runs");
+    (output, temp)
+}
+
+fn first_line(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn assert_native_contract_failure(
+    source: &str,
+    label: &str,
+    expected_stdout: &str,
+    expected_category: &str,
+    expected_function: &str,
+    expected_line: usize,
+    expected_column: usize,
+) {
+    let (native, _temp) = build_and_run(source, label);
+    assert!(!native.status.success(), "{label}: native should abort");
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        expected_stdout,
+        "{label}: stdout"
+    );
+    let stderr_line = first_line(&native.stderr);
+    let expected = format!(
+        "fatal error: {expected_category} failed in function `{expected_function}` at line {expected_line}, column {expected_column}"
+    );
+    assert_eq!(stderr_line, expected, "{label}: fatal line");
+
+    let (interpreted, (line, column)) = interpret(source);
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
+    let expected_kind = match expected_category {
+        "precondition" => TrapKind::PreconditionFailed,
+        "postcondition" => TrapKind::PostconditionFailed,
+        other => panic!("unexpected category {other}"),
+    };
+    match interpreted.outcome {
+        ExecutionOutcome::Trapped { kind, span } => {
+            assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
+            assert!(span.is_some(), "{label}: interpreter trap span");
+            assert_eq!(
+                (line, column),
+                (expected_line, expected_column),
+                "{label}: interpreter span line/column"
+            );
+        }
+        other => panic!("{label}: expected interpreter trap, got {other:?}"),
+    }
+}
+
+#[test]
+fn contract_runtime_fixtures_check_cleanly_and_build() {
+    for relative in [
+        "valid/contract_preconditions.yom",
+        "valid/contract_postconditions.yom",
+        "invalid/contract_precondition_fail.yom",
+        "invalid/contract_postcondition_fail.yom",
+    ] {
+        let outcome = check_file(&fixture(relative));
+        assert!(
+            !outcome.has_errors(),
+            "{relative} should check cleanly: {:?}",
+            outcome.diagnostics
+        );
+    }
+}
+
+#[test]
+fn valid_contract_fixtures_run_natively_with_expected_output() {
+    let temp = TempDir::new("valid-contracts");
+    for (relative, expected_stdout) in [
+        ("valid/contract_preconditions.yom", "7\n5\n2\n"),
+        (
+            "valid/contract_postconditions.yom",
+            "7\neval\n5\n0\n10\n4\n",
+        ),
+    ] {
+        let executable = temp.join(&relative.replace('/', "-"));
+        let outcome = build_file(&fixture(relative), &executable);
+        assert!(
+            !outcome.has_errors(),
+            "{relative}: build failed: {:?}",
+            outcome.diagnostics
+        );
+        let output = Command::new(&executable)
+            .output()
+            .expect("native executable runs");
+        assert!(output.status.success(), "{relative} should succeed");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected_stdout,
+            "{relative}"
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "{relative}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn precondition_failure_matches_interpreter_and_exact_native_line() {
+    let source = fixture_source("invalid/contract_precondition_fail.yom");
+    assert_native_contract_failure(
+        &source,
+        "precondition-fail",
+        "before\n",
+        "precondition",
+        "withdraw",
+        3,
+        5,
+    );
+}
+
+#[test]
+fn postcondition_failure_matches_interpreter_and_exact_native_line() {
+    let source = fixture_source("invalid/contract_postcondition_fail.yom");
+    assert_native_contract_failure(
+        &source,
+        "postcondition-fail",
+        "start\n",
+        "postcondition",
+        "broken",
+        4,
+        5,
+    );
+}
+
+#[test]
+fn native_precondition_order_argument_effects_and_short_circuit() {
+    // Argument effects occur before precondition checks; body does not run.
+    let argument_effects = concat!(
+        "fn side() -> int:\n",
+        "    print(\"arg\")\n",
+        "    return 0\n",
+        "\n",
+        "fn f(x: int):\n",
+        "    requires x > 0\n",
+        "    print(\"body\")\n",
+        "\n",
+        "fn main():\n",
+        "    f(side())\n",
+    );
+    let (native, _temp) = build_and_run(argument_effects, "arg-effects");
+    assert!(!native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "arg\n");
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: precondition failed in function `f` at line 6, column 5"
+    );
+
+    // First false requires skips later clauses and body; later `1 / 0` is not
+    // evaluated and the failure stays a precondition failure.
+    let short_circuit = concat!(
+        "fn f():\n",
+        "    requires false\n",
+        "    requires 1 / 0 == 0\n",
+        "    print(\"body\")\n",
+        "\n",
+        "fn main():\n",
+        "    f()\n",
+    );
+    let (native, _temp) = build_and_run(short_circuit, "pre-short-circuit");
+    assert!(!native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "");
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: precondition failed in function `f` at line 2, column 5"
+    );
+    assert!(!String::from_utf8_lossy(&native.stderr).contains("division by zero"));
+
+    // Second requires failure reports the second clause span, not the first.
+    let second_clause = concat!(
+        "fn f(x: int):\n",
+        "    requires x > 0\n",
+        "    requires x < 5\n",
+        "    print(\"body\")\n",
+        "\n",
+        "fn main():\n",
+        "    f(7)\n",
+    );
+    let (native, _temp) = build_and_run(second_clause, "pre-second-clause");
+    assert!(!native.status.success());
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: precondition failed in function `f` at line 3, column 5"
+    );
+}
+
+#[test]
+fn evaluation_trap_inside_contract_keeps_underlying_category_and_span() {
+    let precondition = concat!(
+        "fn f(x: int):\n",
+        "    requires 1 / x > 0\n",
+        "    print(\"body\")\n",
+        "\n",
+        "fn main():\n",
+        "    f(0)\n",
+    );
+    let (native, _temp) = build_and_run(precondition, "pre-eval-trap");
+    assert!(!native.status.success());
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: division by zero at line 2, column 14"
+    );
+    assert!(!String::from_utf8_lossy(&native.stderr).contains("precondition failed"));
+    let (interpreted, (line, column)) = interpret(precondition);
+    assert_eq!(line, 2);
+    assert_eq!(column, 14);
+    assert!(matches!(
+        interpreted.outcome,
+        ExecutionOutcome::Trapped {
+            kind: TrapKind::DivideByZero,
+            ..
+        }
+    ));
+
+    // A trap evaluating the return expression skips postconditions.
+    let return_trap = concat!(
+        "fn f() -> int:\n",
+        "    ensures false\n",
+        "    return 1 / 0\n",
+        "\n",
+        "fn main():\n",
+        "    print(f())\n",
+    );
+    let (native, _temp) = build_and_run(return_trap, "return-eval-trap");
+    assert!(!native.status.success());
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: division by zero at line 3, column 12"
+    );
+    assert!(!String::from_utf8_lossy(&native.stderr).contains("postcondition failed"));
+}
+
+#[test]
+fn native_postconditions_run_on_every_return_and_void_fallthrough() {
+    let passing = concat!(
+        "fn clamp(value: int, low: int, high: int) -> int:\n",
+        "    ensures result >= low\n",
+        "    ensures result <= high\n",
+        "    if value < low:\n",
+        "        return low\n",
+        "    if value > high:\n",
+        "        return high\n",
+        "    return value\n",
+        "\n",
+        "fn explicit_void(x: int):\n",
+        "    ensures x > 0\n",
+        "    return\n",
+        "\n",
+        "fn implicit_void(x: int):\n",
+        "    ensures x > 0\n",
+        "    let copy = x\n",
+        "\n",
+        "fn clauses_only(x: int):\n",
+        "    ensures x > 0\n",
+        "\n",
+        "fn main():\n",
+        "    print(clamp(-3, 0, 10))\n",
+        "    explicit_void(1)\n",
+        "    implicit_void(2)\n",
+        "    clauses_only(3)\n",
+    );
+    let (native, _temp) = build_and_run(passing, "post-pass");
+    assert!(native.status.success(), "{}", first_line(&native.stderr));
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "0\n");
+
+    for (label, source, expected_line) in [
+        (
+            "implicit",
+            concat!(
+                "fn implicit_void(x: int):\n",
+                "    ensures x > 0\n",
+                "    let copy = x\n",
+                "\n",
+                "fn main():\n",
+                "    implicit_void(0)\n",
+            ),
+            2,
+        ),
+        (
+            "explicit",
+            concat!(
+                "fn explicit_void(x: int):\n",
+                "    ensures x > 0\n",
+                "    return\n",
+                "\n",
+                "fn main():\n",
+                "    explicit_void(0)\n",
+            ),
+            2,
+        ),
+        (
+            "clauses-only",
+            concat!(
+                "fn clauses_only(x: int):\n",
+                "    ensures x > 0\n",
+                "\n",
+                "fn main():\n",
+                "    clauses_only(0)\n",
+            ),
+            2,
+        ),
+    ] {
+        let (native, _temp) = build_and_run(source, label);
+        assert!(!native.status.success(), "{label}");
+        let function = if label == "implicit" {
+            "implicit_void"
+        } else if label == "explicit" {
+            "explicit_void"
+        } else {
+            "clauses_only"
+        };
+        assert_eq!(
+            first_line(&native.stderr),
+            format!(
+                "fatal error: postcondition failed in function `{function}` at line {expected_line}, column 5"
+            ),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn return_value_is_evaluated_once_and_postcondition_runs_after_body_effects() {
+    let once = concat!(
+        "fn five() -> int:\n",
+        "    print(\"eval\")\n",
+        "    return 5\n",
+        "\n",
+        "fn f() -> int:\n",
+        "    ensures result == 5\n",
+        "    ensures result > 0\n",
+        "    return five()\n",
+        "\n",
+        "fn main():\n",
+        "    print(f())\n",
+    );
+    let (native, _temp) = build_and_run(once, "eval-once");
+    assert!(native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "eval\n5\n");
+
+    let after_body = concat!(
+        "fn f() -> int:\n",
+        "    ensures result > 100\n",
+        "    print(\"body\")\n",
+        "    return 5\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    print(f())\n",
+        "    print(\"after\")\n",
+    );
+    let (native, _temp) = build_and_run(after_body, "post-after-body");
+    assert!(!native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "before\nbody\n");
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: postcondition failed in function `f` at line 2, column 5"
+    );
+}
+
+#[test]
+fn ensures_short_circuits_on_first_false_clause_and_span_anchor_is_keyword() {
+    let source = concat!(
+        "fn f() -> int:\n",
+        "    ensures false\n",
+        "    ensures 1 / 0 == 0\n",
+        "    return 1\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    print(f())\n",
+        "    print(\"after\")\n",
+    );
+    let (native, _temp) = build_and_run(source, "post-short-circuit");
+    assert!(!native.status.success());
+    assert_eq!(String::from_utf8_lossy(&native.stdout), "before\n");
+    assert_eq!(
+        first_line(&native.stderr),
+        "fatal error: postcondition failed in function `f` at line 2, column 5"
+    );
+    assert!(!String::from_utf8_lossy(&native.stderr).contains("division by zero"));
+}
+
+#[test]
+fn source_line_column_helper_agrees_with_clause_anchor() {
+    let source = "fn f(x: int) -> int:\n    ensures result == x\n    return x\n";
+    let offset = source.find("ensures").expect("ensures present");
+    assert_eq!(source_line_column(source, offset), (2, 5));
+}
+
+#[test]
+fn test_runner_isolates_contract_failures_between_tests() {
+    let temp = TempDir::new("runner-contracts");
+    let source_path = temp.join("tests.yom");
+    fs::write(
+        &source_path,
+        concat!(
+            "fn positive(x: int) -> int:\n",
+            "    requires x > 0\n",
+            "    ensures result == x\n",
+            "    return x\n",
+            "\n",
+            "test \"passes\":\n",
+            "    assert positive(3) == 3\n",
+            "\n",
+            "test \"contract fails\":\n",
+            "    let value = positive(0)\n",
+            "    assert value == 0\n",
+            "\n",
+            "test \"still runs\":\n",
+            "    assert true\n",
+        ),
+    )
+    .expect("test source writes");
+    let outcome = test_file(&source_path, None);
+    assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
+    let report = outcome.report.expect("report");
+    assert_eq!(report.passed, 2);
+    assert_eq!(report.failed, 1);
+    assert!(report.tests[0].passed);
+    assert!(!report.tests[1].passed);
+    let message = report.tests[1].message.as_deref().unwrap_or("");
+    assert!(
+        message.contains("precondition failed in function `positive` at line 2, column 5"),
+        "{message}"
+    );
+    assert!(report.tests[2].passed);
+}

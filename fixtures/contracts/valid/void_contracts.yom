@@ -1,0 +1,9 @@
+fn explicit(flag: bool):
+    requires flag or not flag
+    ensures true
+    return
+
+fn implicit(limit: int):
+    requires limit >= 0
+    ensures limit >= 0
+    let copy = limit

@@ -2,7 +2,7 @@
   "id": "P1.15",
   "phase": 1,
   "title": "Reference MIR interpreter",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.14"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Reference MIR interpreter",
@@ -32,13 +35,48 @@
   "acceptance_criteria": [
     "Execute arithmetic control flow and calls",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: reference MIR interpreter execution/trap tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-mir --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/src/lib.rs",
+    "crates/yom-mir/tests/interpreter.rs"
+  ],
+  "inputs": [
+    "&VerifiedMir",
+    "entry/test selection"
+  ],
+  "outputs": [
+    "Interpreter",
+    "ExecutionOutcome",
+    "interpret_main",
+    "interpret_test",
+    "captured stdout",
+    "trap kind/span",
+    "limits"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/arith_control.yom",
+    "fixtures/phase-1/valid/factorial.yom",
+    "fixtures/phase-1/valid/hello.yom",
+    "fixtures/phase-1/valid/print_builtins.yom",
+    "fixtures/phase-1/invalid/div_zero.yom",
+    "fixtures/phase-1/invalid/overflow_runtime.yom"
+  ],
+  "unresolved_semantics": [
+    "Interpreter executes verified MIR only",
+    "Step and recursion limits protect host tests",
+    "Native runtime aborts; interpreter reports traps to caller"
+  ],
+  "evidence": [
+    "crates/yom-mir/src/interpret.rs reference interpreter over VerifiedMir with captured stdout, traps/spans, step/recursion limits, contract traps",
+    "crates/yom-mir/tests/interpreter.rs (11 tests) + contracts.rs (11 tests)",
+    "job 20261225T202657Z-2bd102ecd393"
+  ]
 }

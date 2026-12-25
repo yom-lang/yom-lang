@@ -1,0 +1,82 @@
+{
+  "id": "P1.26",
+  "phase": 1,
+  "title": "Contract AST and HIR representation",
+  "status": "review",
+  "dependencies": [
+    "P1.25",
+    "P1.12"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Contract AST and HIR representation",
+    "Preserve clause spans and owner IDs through lowering"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Preserve clause spans and owner IDs through lowering",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: contract resolution/HIR lowering tests with owner IDs and spans"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-resolve -p yom-hir --locked",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-ast/src/lib.rs",
+    "crates/yom-resolve/src/symbol.rs",
+    "crates/yom-resolve/src/resolve.rs",
+    "crates/yom-resolve/src/lib.rs",
+    "crates/yom-resolve/tests/**",
+    "crates/yom-hir/src/lib.rs",
+    "crates/yom-hir/src/lower.rs",
+    "crates/yom-hir/tests/**"
+  ],
+  "inputs": [
+    "parsed AST contract clauses",
+    "resolution scopes/symbols",
+    "type side tables for HIR expression types"
+  ],
+  "outputs": [
+    "SymbolKind::Result read-only pseudo-binding in non-void ensures",
+    "E2014/E2002 contract scope diagnostics",
+    "HirContractClause { owner, ordinal, kind, span, expr } and HirFunction::contracts/result_symbol",
+    "AST/HIR tests preserving clause spans, owner IDs and ordinals"
+  ],
+  "fixtures": [
+    "fixtures/contracts/valid/*.yom",
+    "fixtures/contracts/invalid/result_in_requires.yom",
+    "fixtures/contracts/invalid/result_in_void_ensures.yom",
+    "fixtures/contracts/invalid/result_in_body_unbound.yom",
+    "fixtures/contracts/invalid/local_in_requires.yom"
+  ],
+  "unresolved_semantics": [
+    "result pseudo-binding shadows a parameter named result only inside non-void ensures",
+    "body locals are not visible to contract expressions",
+    "purity/type checking is P1.27; runtime checks P1.28-P1.29"
+  ],
+  "evidence": [
+    "crates/yom-resolve SymbolKind::Result contract resolution/E2014/E2002; crates/yom-hir HirContractClause owner/ordinal/span/expr and result_symbol",
+    "crates/yom-hir/tests/contracts.rs (8 tests); yom-resolve/yom-types contract scope tests",
+    "job 20261225T202128Z-ccf30c01d620, final 20261225T203621Z-d294934d99c5"
+  ]
+}

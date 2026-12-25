@@ -101,3 +101,9 @@ phase roadmap and `planning/` is the task ledger (`roadmap.json`,
 
 `docs/AGENTS.md` governs roles and semantics; the rbuild section above governs
 how commands run.
+
+## Contracts
+
+Native Design by Contract is specified in `docs/CONTRACTS.md` and
+`docs/ADR-002.md`. Agents MUST preserve contracts and never remove unproven
+checks or claim proof from tests. Roadmap: 219 work packages.

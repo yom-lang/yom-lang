@@ -1,0 +1,7 @@
+fn withdraw(balance: int, amount: int) -> int
+  requires (Gt Name(amount) Int(0))
+  requires (Le Name(amount) Name(balance))
+  ensures (Ge Name(result) Int(0))
+  ensures (Eq Name(result) (Sub Name(balance) Name(amount)))
+  block
+    return (Sub Name(balance) Name(amount))

@@ -4,7 +4,8 @@
   "title": "Release candidate",
   "status": "pending",
   "dependencies": [
-    "P9.10"
+    "P9.10",
+    "P9.18"
   ],
   "required_phase_gate": "P8",
   "specifications": [

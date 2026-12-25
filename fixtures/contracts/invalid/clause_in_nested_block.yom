@@ -1,0 +1,4 @@
+fn bad(flag: bool):
+    if flag:
+        requires true
+        return

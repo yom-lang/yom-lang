@@ -2,7 +2,7 @@
   "id": "P1.20",
   "phase": 1,
   "title": "Minimal runtime",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.19"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Minimal runtime",
@@ -32,13 +35,43 @@
   "acceptance_criteria": [
     "Provide entry point printing and fatal errors",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: runtime unit tests and static archive symbol checks"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-runtime --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-runtime/Cargo.toml",
+    "crates/yom-runtime/src/lib.rs",
+    "crates/yom-runtime/tests/runtime.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "runtime C ABI calls emitted by yom-codegen"
+  ],
+  "outputs": [
+    "staticlib+rlib yom-runtime",
+    "print helpers",
+    "trap helper",
+    "RUNTIME_ABI_VERSION",
+    "host formatting tests"
+  ],
+  "fixtures": [
+    "runtime host formatting unit tests",
+    "exported symbol checks in libyom_runtime.a"
+  ],
+  "unresolved_semantics": [
+    "No allocator/RC/string ownership until Phase 2",
+    "Generated objects use libc puts/strcmp for strings",
+    "Trap prints source line:column and aborts; no stack trace"
+  ],
+  "evidence": [
+    "crates/yom-runtime/src/runtime.c C shim + build.rs embedded archive; print/trap/contract trap helpers, RUNTIME_ABI_VERSION",
+    "crates/yom-runtime/src/lib.rs 4 unit tests: formatting/messages/ar archive symbols; native runtime linking tests",
+    "job 20261225T203621Z-d294934d99c5"
+  ]
 }

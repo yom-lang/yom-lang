@@ -1,0 +1,11 @@
+[package]
+name = "yom-ast"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-source.workspace = true
+
+[lints]
+workspace = true

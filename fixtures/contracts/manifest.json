@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "description": "P0.12 Native Design by Contract fixture corpus. Valid fixtures must be accepted by the Phase 1 contract lexer/parser/resolver/type checker; invalid fixtures must be rejected with exactly the diagnostic codes listed in expected_codes (ordered as reported; currently one code per fixture). Later-phase constructs (invariant, old, resource/error/trait/async contracts, proof status) are represented only by negative reserved-keyword fixtures in this corpus.",
+  "diagnostic_codes": {
+    "E1106": "Misplaced or out-of-order contract clause (requires/ensures outside the valid function prefix)",
+    "E1107": "Reserved contract keyword old/invariant used before its phase",
+    "E2012": "Contract expression does not have type bool",
+    "E2013": "Contract expression is not pure / calls are not allowed in Phase 1 contracts",
+    "E2014": "result used outside ensures of a non-void function",
+    "E2002": "Undefined name (for example a body local referenced from the contract prefix)",
+    "E1104": "Expected an expression after a contract keyword",
+    "E2007": "Invalid/unsupported operation for the type, including member access or indexing in a contract predicate"
+  },
+  "fixtures": [
+    {
+      "id": "valid_withdraw",
+      "path": "valid/withdraw.yom",
+      "expect": "accept",
+      "category": "arithmetic",
+      "phase": "P1",
+      "rule": "CONTRACTS.md function contracts example; requires prefix, ensures with result",
+      "reason": "Two requires and two ensures use only parameters, literals, arithmetic and comparisons."
+    },
+    {
+      "id": "valid_void_contracts",
+      "path": "valid/void_contracts.yom",
+      "expect": "accept",
+      "category": "void",
+      "phase": "P1",
+      "rule": "CONTRACTS.md postconditions on every normal return including implicit void return",
+      "reason": "One void function returns explicitly and another falls through after a body statement; neither ensures references result."
+    },
+    {
+      "id": "valid_short_circuit_order",
+      "path": "valid/short_circuit_order.yom",
+      "expect": "accept",
+      "category": "short-circuit",
+      "phase": "P1",
+      "rule": "CONTRACTS.md requires before ensures, short-circuiting predicates",
+      "reason": "Multiple requires and ensures use and/or/not in a contiguous prefix before the body."
+    },
+    {
+      "id": "valid_early_return",
+      "path": "valid/early_return.yom",
+      "expect": "accept",
+      "category": "control-flow",
+      "phase": "P1",
+      "rule": "CONTRACTS.md ensures execute on every normal return exactly once",
+      "reason": "The function has three return paths; all ensures clauses are pure and reference parameters plus result."
+    },
+    {
+      "id": "valid_primitive_ops",
+      "path": "valid/primitive_ops.yom",
+      "expect": "accept",
+      "category": "primitives",
+      "phase": "P1",
+      "rule": "CONTRACTS.md Phase 1 profile: primitive expressions and contextual literal typing",
+      "reason": "Predicates exercise bool, int, u8, float and string equality without calls or effects."
+    },
+    {
+      "id": "valid_contracts_only",
+      "path": "valid/contracts_only.yom",
+      "expect": "accept",
+      "category": "syntax",
+      "phase": "P1",
+      "rule": "CONTRACTS.md Phase 1 profile function_body grammar allows clauses with no statements",
+      "reason": "A void function body consists only of a requires and an ensures clause, ending with an implicit void return."
+    },
+    {
+      "id": "invalid_requires_after_ensures",
+      "path": "invalid/requires_after_ensures.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Grammar requires clauses precede ensures clauses",
+      "reason": "requires appears after an ensures clause."
+    },
+    {
+      "id": "invalid_requires_after_statement",
+      "path": "invalid/requires_after_statement.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Contract clauses are a contiguous prefix of the function body",
+      "reason": "A requires clause appears after a let statement in the body."
+    },
+    {
+      "id": "invalid_ensures_after_statement",
+      "path": "invalid/ensures_after_statement.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Contract clauses are a contiguous prefix of the function body",
+      "reason": "An ensures clause appears after a let statement."
+    },
+    {
+      "id": "invalid_ensures_in_test",
+      "path": "invalid/ensures_in_test.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Contract clauses are only allowed in function bodies, not test blocks",
+      "reason": "A test body starts with an ensures clause."
+    },
+    {
+      "id": "invalid_clause_in_nested_block",
+      "path": "invalid/clause_in_nested_block.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Contract clauses are only allowed in the function prefix, not nested blocks",
+      "reason": "A requires clause appears inside an if block."
+    },
+    {
+      "id": "invalid_requires_at_top_level",
+      "path": "invalid/requires_at_top_level.yom",
+      "expect": "reject",
+      "category": "placement",
+      "phase": "P1",
+      "expected_codes": [
+        "E1106"
+      ],
+      "rule": "Contract clauses are only allowed in function bodies",
+      "reason": "A requires clause appears at module top level before a function declaration."
+    },
+    {
+      "id": "invalid_result_in_requires",
+      "path": "invalid/result_in_requires.yom",
+      "expect": "reject",
+      "category": "scope",
+      "phase": "P1",
+      "expected_codes": [
+        "E2014"
+      ],
+      "rule": "CONTRACTS.md result pseudo-binding is only valid in ensures of non-void functions",
+      "reason": "A requires clause references result."
+    },
+    {
+      "id": "invalid_result_in_void_ensures",
+      "path": "invalid/result_in_void_ensures.yom",
+      "expect": "reject",
+      "category": "scope",
+      "phase": "P1",
+      "expected_codes": [
+        "E2014"
+      ],
+      "rule": "CONTRACTS.md result pseudo-binding is only valid in ensures of non-void functions",
+      "reason": "An ensures clause of a void function references result."
+    },
+    {
+      "id": "invalid_result_in_body_unbound",
+      "path": "invalid/result_in_body_unbound.yom",
+      "expect": "reject",
+      "category": "scope",
+      "phase": "P1",
+      "expected_codes": [
+        "E2002"
+      ],
+      "rule": "result is contextual and not a binding in function bodies",
+      "reason": "The function body references result without declaring a local or parameter with that name."
+    },
+    {
+      "id": "invalid_non_bool_requires",
+      "path": "invalid/non_bool_requires.yom",
+      "expect": "reject",
+      "category": "type",
+      "phase": "P1",
+      "expected_codes": [
+        "E2012"
+      ],
+      "rule": "CONTRACTS.md each contract expression MUST have type bool",
+      "reason": "The requires predicate is an int expression x + 1."
+    },
+    {
+      "id": "invalid_non_bool_ensures",
+      "path": "invalid/non_bool_ensures.yom",
+      "expect": "reject",
+      "category": "type",
+      "phase": "P1",
+      "expected_codes": [
+        "E2012"
+      ],
+      "rule": "CONTRACTS.md each contract expression MUST have type bool",
+      "reason": "The ensures predicate is an int expression x."
+    },
+    {
+      "id": "invalid_effectful_call_requires",
+      "path": "invalid/effectful_call_requires.yom",
+      "expect": "reject",
+      "category": "purity",
+      "phase": "P1",
+      "expected_codes": [
+        "E2013"
+      ],
+      "rule": "CONTRACTS.md Phase 1 purity whitelist rejects all calls in contract expressions",
+      "reason": "A requires clause calls a user-defined function."
+    },
+    {
+      "id": "invalid_print_in_ensures",
+      "path": "invalid/print_in_ensures.yom",
+      "expect": "reject",
+      "category": "purity",
+      "phase": "P1",
+      "expected_codes": [
+        "E2013"
+      ],
+      "rule": "CONTRACTS.md contract predicates must not perform IO; print is a call and rejected",
+      "reason": "An ensures clause calls the print builtin."
+    },
+    {
+      "id": "invalid_old_capture_p1",
+      "path": "invalid/old_capture_p1.yom",
+      "expect": "reject",
+      "category": "reserved",
+      "phase": "P1",
+      "expected_codes": [
+        "E1107"
+      ],
+      "rule": "CONTRACTS.md old is reserved for P2.18 and rejected in Phase 1",
+      "reason": "An ensures clause uses old(x)."
+    },
+    {
+      "id": "invalid_invariant_p1",
+      "path": "invalid/invariant_p1.yom",
+      "expect": "reject",
+      "category": "reserved",
+      "phase": "P1",
+      "expected_codes": [
+        "E1107"
+      ],
+      "rule": "CONTRACTS.md invariant is reserved for P2.17 and rejected in Phase 1",
+      "reason": "A function body uses the reserved keyword invariant. This fixture checks reserved-keyword rejection (E1107) only; valid P2.17 invariant placement in structs and loop bodies is specified later and is not represented in the Phase 1 core grammar."
+    },
+    {
+      "id": "invalid_local_in_requires",
+      "path": "invalid/local_in_requires.yom",
+      "expect": "reject",
+      "category": "scope",
+      "phase": "P1",
+      "expected_codes": [
+        "E2002"
+      ],
+      "rule": "CONTRACTS.md contract expressions only see parameters and result, not body locals",
+      "reason": "A requires clause references a local declared later in the body."
+    },
+    {
+      "id": "invalid_malformed_clause_missing_expr",
+      "path": "invalid/malformed_clause_missing_expr.yom",
+      "expect": "reject",
+      "category": "syntax",
+      "phase": "P1",
+      "expected_codes": [
+        "E1104"
+      ],
+      "rule": "Grammar requires = requires expr NEWLINE",
+      "reason": "A requires keyword is followed immediately by a newline with no predicate expression."
+    },
+    {
+      "id": "invalid_member_access_in_contract",
+      "path": "invalid/member_access_in_contract.yom",
+      "expect": "reject",
+      "category": "purity",
+      "phase": "P1",
+      "expected_codes": [
+        "E2007"
+      ],
+      "rule": "CONTRACTS.md Phase 1 purity whitelist excludes member access; unsupported operations use E2007",
+      "reason": "A requires clause accesses x.field on an int parameter."
+    }
+  ]
+}

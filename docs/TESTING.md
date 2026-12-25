@@ -1,3 +1,5 @@
 # Testing
 
 Native `test "name":` declarations discovered by compiler; assert failure reports source span. Initial runner isolates tests in subprocesses because panic aborts; deterministic order, filter, JSON results, nonzero on failure. Later coverage, memory and benchmarks. Test suites: lexer/parser snapshots; type/ownership negative cases with expected codes; MIR verifier; interpreter/native differential; C ABI fixtures; fuzz parser and MIR; sanitizer runtime; concurrency stress and model checking RC. Required regressions: use-after-move/free, double drop, uninitialized/partial init, bounds, overflow, alias conflicts, weak upgrade race, cycles documented, cancellation cleanup, FFI ownership. CI Linux x86-64 debug/release. No phase complete with failing conformance tests. Benchmarks report compiler version, hardware, workload and repeated measurements; compare Go/Rust/Python only equivalent workloads.
+
+Contract conformance includes negative fixtures, release parity, differential tests and proof-status checks.

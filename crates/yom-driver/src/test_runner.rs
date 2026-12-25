@@ -1,0 +1,103 @@
+//! Isolated subprocess execution for the built-in test runner.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yom_codegen::EntryPoint;
+use yom_diagnostics::Diagnostic;
+use yom_mir::VerifiedMir;
+use yom_source::SourceMap;
+
+use crate::linker::link_entry;
+use crate::pipeline::{TestCaseResult, TestReport, internal_diagnostic};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TestTempDir {
+    path: PathBuf,
+}
+
+impl TestTempDir {
+    fn new() -> Result<Self, Box<Diagnostic>> {
+        let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("yom-tests-{}-{counter}", std::process::id()));
+        fs::create_dir_all(&path).map_err(|error| {
+            Box::new(internal_diagnostic(format!(
+                "cannot create test temporary directory `{}`: {error}",
+                path.display()
+            )))
+        })?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) fn run_tests(
+    sources: &SourceMap,
+    verified: &VerifiedMir,
+    filter: Option<&str>,
+) -> Result<TestReport, Box<Diagnostic>> {
+    let temp_dir = TestTempDir::new()?;
+    let mut tests = Vec::new();
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+
+    let module = verified.module();
+    for (index, test) in module.tests.iter().enumerate() {
+        if let Some(filter) = filter
+            && !test.name.contains(filter)
+        {
+            continue;
+        }
+        let executable = temp_dir.path().join(format!("test-{index}"));
+        link_entry(sources, verified, EntryPoint::Test(index), &executable)?;
+        let output = Command::new(&executable).output().map_err(|error| {
+            internal_diagnostic(format!("failed to run test `{}`: {error}", test.name))
+        })?;
+        let test_passed = output.status.success();
+        let message = if test_passed {
+            None
+        } else {
+            Some(describe_failure(&output.status, &output.stderr))
+        };
+        if test_passed {
+            passed += 1;
+        } else {
+            failed += 1;
+        }
+        tests.push(TestCaseResult {
+            name: test.name.clone(),
+            index,
+            passed: test_passed,
+            message,
+        });
+    }
+
+    Ok(TestReport {
+        tests,
+        passed,
+        failed,
+    })
+}
+
+fn describe_failure(status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        return line.to_owned();
+    }
+    match status.code() {
+        Some(code) => format!("test exited with status {code}"),
+        None => "test terminated by signal".to_owned(),
+    }
+}

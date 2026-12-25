@@ -1,0 +1,16 @@
+fn positive(x: int) -> int:
+    requires x > 0
+    ensures result == x
+    return x
+
+fn checked(x: int, y: int) -> int:
+    requires x != 0
+    requires 10 / x > 0
+    requires y >= 0
+    ensures result == 10 / x
+    return 10 / x
+
+fn main():
+    print(positive(7))
+    print(checked(2, 0))
+    print(checked(5, 3))

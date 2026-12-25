@@ -1,0 +1,41 @@
+{
+  "id": "P7.28",
+  "phase": 7,
+  "title": "Static contract analysis",
+  "status": "pending",
+  "dependencies": [
+    "P7.27"
+  ],
+  "required_phase_gate": "P6",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md"
+  ],
+  "scope": [
+    "Static contract analysis",
+    "Report proven, violated, unknown and unsupported without false proofs"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Report proven, violated, unknown and unsupported without false proofs",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

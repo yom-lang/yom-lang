@@ -2,7 +2,7 @@
   "id": "P1.10",
   "phase": 1,
   "title": "Primitive type system",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.09"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Primitive type system",
@@ -32,13 +35,49 @@
   "acceptance_criteria": [
     "Check primitive representation and overflow rules",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: primitive representation/range/checked-op tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-types --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/Cargo.toml",
+    "crates/yom-types/src/lib.rs",
+    "crates/yom-types/src/primitive.rs",
+    "crates/yom-types/src/ops.rs",
+    "crates/yom-types/tests/primitives.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom-source spans",
+    "yom-diagnostics",
+    "docs/TYPE_SYSTEM.md primitives"
+  ],
+  "outputs": [
+    "Type",
+    "Primitive",
+    "Layout",
+    "integer range/checked-op helpers",
+    "TypeInfo",
+    "TypeCheckResult"
+  ],
+  "fixtures": [
+    "primitive layout tests",
+    "signed/unsigned boundary and checked arithmetic tests",
+    "unknown/void type tests"
+  ],
+  "unresolved_semantics": [
+    "int and i64 (float and f64) are distinct names with equal representation",
+    "usize is 8 bytes for the Linux x86-64 target",
+    "Struct/enum/generic types arrive later"
+  ],
+  "evidence": [
+    "crates/yom-types/src/primitive.rs layouts/ranges/classification and ops.rs checked integer arithmetic/range checks",
+    "crates/yom-types/tests/primitives.rs (11 tests: Linux x86-64 layouts, literal boundaries, overflow/div-zero/MIN==-1/negation)",
+    "job 20261225T202128Z-ccf30c01d620"
+  ]
 }

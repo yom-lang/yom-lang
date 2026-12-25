@@ -16,10 +16,8 @@ use std::fmt;
 /// | `E0101` | [`SOURCE_READ_FAILED`](Self::SOURCE_READ_FAILED) | Source file could not be read |
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
 ///
-/// Proposed ranges for later phases: `E0xxx` driver/CLI/source loading,
-/// `E1xxx` lexer/parser, `E2xxx` types/ownership (`E2001` stays reserved for
-/// "use after move" as shown in `docs/DIAGNOSTICS.md`), `E9xxx` internal
-/// compiler errors.
+/// Phase 1 adds the lexer/parser (`E1xxx`), name/type (`E2xxx`), driver
+/// (`E0103`) and internal (`E9xxx`) codes documented in `docs/ADR-004.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiagnosticCode(&'static str);
 
@@ -34,6 +32,74 @@ impl DiagnosticCode {
     pub const SOURCE_READ_FAILED: Self = Self::new("E0101");
     /// Source file bytes are not valid UTF-8.
     pub const SOURCE_INVALID_UTF8: Self = Self::new("E0102");
+    /// Build or run requested but the module has no entry point `main`.
+    pub const MISSING_ENTRY_POINT: Self = Self::new("E0103");
+
+    /// Invalid character or raw NUL byte in source.
+    pub const INVALID_CHARACTER: Self = Self::new("E1001");
+    /// Tab character used where the language forbids tabs.
+    pub const TAB_CHARACTER: Self = Self::new("E1002");
+    /// Indentation is not a multiple of four spaces / not a four-space step.
+    pub const INVALID_INDENTATION: Self = Self::new("E1003");
+    /// Dedent does not match any open indentation level.
+    pub const INCONSISTENT_DEDENT: Self = Self::new("E1004");
+    /// String literal is not closed before the end of the line or file.
+    pub const UNTERMINATED_STRING: Self = Self::new("E1005");
+    /// Unsupported escape sequence in a string literal.
+    pub const INVALID_ESCAPE: Self = Self::new("E1006");
+    /// Malformed numeric literal (digit-led identifier, overflow, bad float).
+    pub const INVALID_NUMBER: Self = Self::new("E1007");
+    /// Delimiter is unclosed, unmatched or mismatched.
+    pub const DELIMITER_ERROR: Self = Self::new("E1008");
+
+    /// Generic unexpected-token / syntax error.
+    pub const SYNTAX_ERROR: Self = Self::new("E1101");
+    /// Expected an indented block after a block-introducing colon.
+    pub const EXPECTED_BLOCK: Self = Self::new("E1102");
+    /// Chained comparisons are rejected in the foundation grammar.
+    pub const CHAINED_COMPARISON: Self = Self::new("E1103");
+    /// Expected an expression or operand.
+    pub const EXPECTED_EXPRESSION: Self = Self::new("E1104");
+    /// Assignment is a statement, not an expression.
+    pub const ASSIGNMENT_EXPRESSION: Self = Self::new("E1105");
+    /// Contract clause is misplaced or out of order (requires/ensures prefix rules).
+    pub const CONTRACT_CLAUSE_PLACEMENT: Self = Self::new("E1106");
+    /// Reserved contract keyword (`old`/`invariant`) used before its phase.
+    pub const RESERVED_CONTRACT_KEYWORD: Self = Self::new("E1107");
+
+    /// Reference to a name with no visible declaration.
+    pub const UNDEFINED_NAME: Self = Self::new("E2002");
+    /// Duplicate declaration in the same scope or duplicate function/test name.
+    pub const DUPLICATE_NAME: Self = Self::new("E2003");
+    /// Assignment to an immutable binding.
+    pub const IMMUTABLE_ASSIGNMENT: Self = Self::new("E2004");
+    /// Expression or initializer type does not match the expected type.
+    pub const TYPE_MISMATCH: Self = Self::new("E2005");
+    /// Type name is unknown or invalid in this position.
+    pub const UNKNOWN_TYPE: Self = Self::new("E2006");
+    /// Operator, member, index or other operation is invalid for the type.
+    pub const INVALID_OPERATION: Self = Self::new("E2007");
+    /// Integer literal does not fit the target integer type.
+    pub const LITERAL_OUT_OF_RANGE: Self = Self::new("E2008");
+    /// Non-void function does not return a value on every path.
+    pub const MISSING_RETURN: Self = Self::new("E2009");
+    /// Call target is not callable or arguments do not match its signature.
+    pub const INVALID_CALL: Self = Self::new("E2010");
+    /// Invalid entry point or misplaced control-flow statement.
+    pub const INVALID_CONTROL_FLOW: Self = Self::new("E2011");
+    /// Contract expression does not have type `bool`.
+    pub const CONTRACT_NOT_BOOL: Self = Self::new("E2012");
+    /// Contract expression is not pure (calls are rejected in Phase 1 contracts).
+    pub const CONTRACT_NOT_PURE: Self = Self::new("E2013");
+    /// `result` used outside `ensures` of a non-void function.
+    pub const RESULT_OUT_OF_SCOPE: Self = Self::new("E2014");
+
+    /// Internal compiler error: malformed MIR rejected by the verifier.
+    pub const INVALID_MIR: Self = Self::new("E9000");
+    /// Internal compiler error: inconsistent compiler state.
+    pub const INTERNAL_ERROR: Self = Self::new("E9001");
+    /// Internal compiler error: object emission or linking failed.
+    pub const CODEGEN_ERROR: Self = Self::new("E9002");
 
     /// Creates a diagnostic code from a static string.
     ///
@@ -87,6 +153,63 @@ mod tests {
     fn phase_0_codes_are_unique() {
         let unique: HashSet<&str> = PHASE_0_CATALOG.iter().map(|code| code.as_str()).collect();
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
+    }
+
+    const PHASE_1_CATALOG: [DiagnosticCode; 30] = [
+        DiagnosticCode::MISSING_ENTRY_POINT,
+        DiagnosticCode::INVALID_CHARACTER,
+        DiagnosticCode::TAB_CHARACTER,
+        DiagnosticCode::INVALID_INDENTATION,
+        DiagnosticCode::INCONSISTENT_DEDENT,
+        DiagnosticCode::UNTERMINATED_STRING,
+        DiagnosticCode::INVALID_ESCAPE,
+        DiagnosticCode::INVALID_NUMBER,
+        DiagnosticCode::DELIMITER_ERROR,
+        DiagnosticCode::SYNTAX_ERROR,
+        DiagnosticCode::EXPECTED_BLOCK,
+        DiagnosticCode::CHAINED_COMPARISON,
+        DiagnosticCode::EXPECTED_EXPRESSION,
+        DiagnosticCode::ASSIGNMENT_EXPRESSION,
+        DiagnosticCode::CONTRACT_CLAUSE_PLACEMENT,
+        DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
+        DiagnosticCode::UNDEFINED_NAME,
+        DiagnosticCode::DUPLICATE_NAME,
+        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+        DiagnosticCode::TYPE_MISMATCH,
+        DiagnosticCode::UNKNOWN_TYPE,
+        DiagnosticCode::INVALID_OPERATION,
+        DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        DiagnosticCode::MISSING_RETURN,
+        DiagnosticCode::INVALID_CALL,
+        DiagnosticCode::INVALID_CONTROL_FLOW,
+        DiagnosticCode::CONTRACT_NOT_BOOL,
+        DiagnosticCode::CONTRACT_NOT_PURE,
+        DiagnosticCode::RESULT_OUT_OF_SCOPE,
+        DiagnosticCode::INVALID_MIR,
+    ];
+
+    #[test]
+    fn phase_1_codes_follow_the_code_format_and_are_unique() {
+        let mut all: Vec<&str> = PHASE_0_CATALOG.iter().map(|code| code.as_str()).collect();
+        all.extend(PHASE_1_CATALOG.iter().map(|code| code.as_str()));
+        all.extend([
+            DiagnosticCode::INTERNAL_ERROR.as_str(),
+            DiagnosticCode::CODEGEN_ERROR.as_str(),
+        ]);
+        for text in &all {
+            assert_eq!(text.len(), 5, "code {text:?} must be five characters");
+            assert!(text.starts_with('E'), "code {text:?} must start with E");
+            assert!(
+                text[1..].bytes().all(|byte| byte.is_ascii_digit()),
+                "code {text:?} must end with four digits"
+            );
+        }
+        let unique: HashSet<&str> = all.iter().copied().collect();
+        assert_eq!(unique.len(), all.len());
+        assert!(
+            !unique.contains("E2001"),
+            "E2001 stays reserved for Phase 2"
+        );
     }
 
     #[test]

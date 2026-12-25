@@ -1,0 +1,19 @@
+[package]
+name = "yom-types"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-ast.workspace = true
+yom-diagnostics.workspace = true
+yom-resolve.workspace = true
+yom-source.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+yom-lexer.workspace = true
+yom-parser.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,3 @@
+fn bad(x: int):
+    invariant x > 0
+    return

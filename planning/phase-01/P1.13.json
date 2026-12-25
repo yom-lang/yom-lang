@@ -2,7 +2,7 @@
   "id": "P1.13",
   "phase": 1,
   "title": "MIR and control-flow graph",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.12"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "MIR and control-flow graph",
@@ -32,13 +35,46 @@
   "acceptance_criteria": [
     "Validate branches locals and terminators",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: MIR/CFG lowering and structure tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-mir --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-mir/Cargo.toml",
+    "crates/yom-mir/src/lib.rs",
+    "crates/yom-mir/src/ir.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/tests/lowering.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom_hir::HirModule",
+    "yom-types types/constants"
+  ],
+  "outputs": [
+    "MirModule",
+    "MirFunction",
+    "MirTest",
+    "BasicBlock",
+    "Instruction",
+    "Terminator",
+    "lower_module"
+  ],
+  "fixtures": [
+    "MIR lowering tests for if/else, while, break/continue, short-circuit, assert, calls, recursion"
+  ],
+  "unresolved_semantics": [
+    "Phase 1 MIR is non-SSA with stack-slot-friendly locals",
+    "Calls are instructions in Phase 1; ownership instructions arrive later"
+  ],
+  "evidence": [
+    "crates/yom-mir/src/ir.rs + lower.rs non-SSA CFG locals/blocks/instructions/terminators; HIR->MIR lower for branches/loops/short-circuit/asserts/calls/contracts",
+    "crates/yom-mir/tests/lowering.rs (9 tests) + contracts.rs (11 runtime tests)",
+    "job 20261225T202657Z-2bd102ecd393"
+  ]
 }

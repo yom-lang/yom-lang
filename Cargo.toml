@@ -1,11 +1,20 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/yom-ast",
     "crates/yom-cli",
+    "crates/yom-codegen",
     "crates/yom-diagnostics",
+    "crates/yom-driver",
+    "crates/yom-hir",
     "crates/yom-lexer",
+    "crates/yom-mir",
+    "crates/yom-parser",
+    "crates/yom-resolve",
+    "crates/yom-runtime",
     "crates/yom-source",
     "crates/yom-test-support",
+    "crates/yom-types",
 ]
 
 [workspace.package]
@@ -13,11 +22,25 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+cranelift-codegen = { version = "=0.139.1", default-features = false, features = ["std", "x86"] }
+cranelift-frontend = { version = "=0.139.1", default-features = false, features = ["std"] }
+cranelift-module = { version = "=0.139.1", default-features = false, features = ["std"] }
+cranelift-object = { version = "=0.139.1", default-features = false }
 serde = "=1.0.230"
 serde_json = "=1.0.157"
+yom-ast = { path = "crates/yom-ast" }
+yom-codegen = { path = "crates/yom-codegen" }
 yom-diagnostics = { path = "crates/yom-diagnostics" }
+yom-driver = { path = "crates/yom-driver" }
+yom-hir = { path = "crates/yom-hir" }
+yom-lexer = { path = "crates/yom-lexer" }
+yom-mir = { path = "crates/yom-mir" }
+yom-parser = { path = "crates/yom-parser" }
+yom-resolve = { path = "crates/yom-resolve" }
+yom-runtime = { path = "crates/yom-runtime" }
 yom-source = { path = "crates/yom-source" }
 yom-test-support = { path = "crates/yom-test-support" }
+yom-types = { path = "crates/yom-types" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

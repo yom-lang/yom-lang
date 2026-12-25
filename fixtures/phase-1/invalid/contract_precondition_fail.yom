@@ -1,0 +1,11 @@
+fn withdraw(balance: int, amount: int) -> int:
+    requires amount > 0
+    requires amount <= balance
+    ensures result >= 0
+    ensures result == balance - amount
+    return balance - amount
+
+fn main():
+    print("before")
+    print(withdraw(5, 10))
+    print("after")

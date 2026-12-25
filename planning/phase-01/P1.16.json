@@ -2,7 +2,7 @@
   "id": "P1.16",
   "phase": 1,
   "title": "Cranelift integration",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.15"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Cranelift integration",
@@ -32,13 +35,47 @@
   "acceptance_criteria": [
     "Emit minimal native function using pinned Cranelift",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: Cranelift object emission tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-codegen --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-codegen/Cargo.toml",
+    "crates/yom-codegen/src/lib.rs",
+    "crates/yom-codegen/src/**",
+    "crates/yom-codegen/tests/object.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "&VerifiedMir",
+    "pinned Cranelift 0.139.1",
+    "x86_64-unknown-linux-gnu ISA"
+  ],
+  "outputs": [
+    "emit_object",
+    "EntryPoint",
+    "ObjectArtifact",
+    "CodegenError",
+    "ELF object bytes"
+  ],
+  "fixtures": [
+    "minimal function object emission",
+    "main/test entry wrappers",
+    "invalid entry rejection"
+  ],
+  "unresolved_semantics": [
+    "Linux x86-64 System V target only",
+    "No raw-MIR codegen API",
+    "No optimization levels or debug info"
+  ],
+  "evidence": [
+    "crates/yom-codegen/src/lib.rs, abi.rs, emit.rs pinned Cranelift 0.139.1 x86_64 Linux object emission only from VerifiedMir",
+    "crates/yom-codegen/tests/object.rs (10 tests: ELF64/x86_64, entry wrappers, missing entry, deterministic objects, runtime symbols)",
+    "job 20261225T203621Z-d294934d99c5"
+  ]
 }

@@ -1,0 +1,79 @@
+{
+  "id": "P1.30",
+  "phase": 1,
+  "title": "Contract violation diagnostics",
+  "status": "review",
+  "dependencies": [
+    "P1.29"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Contract violation diagnostics",
+    "Compare failure code, span and release/debug behavior"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Compare failure code, span and release/debug behavior",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: contract violation differential/CLI/release-parity tests and review report"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-driver -p yom-cli --locked",
+    "rbuild cargo test --workspace --locked --release",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-driver/tests/differential.rs",
+    "crates/yom-driver/tests/contracts.rs",
+    "crates/yom-cli/tests/cli.rs",
+    "crates/yom-codegen/tests/**",
+    "crates/yom-runtime/tests/**",
+    "docs/phase-1/REVIEW.md",
+    "fixtures/phase-1/**"
+  ],
+  "inputs": [
+    "interpreter trap outcomes for contract failures/evaluation traps",
+    "native fatal stderr from contract trap runtime entry",
+    "CLI run/test behavior"
+  ],
+  "outputs": [
+    "differential comparison of stable failure category, function name, line/column, stdout before failure and debug/release parity",
+    "contract runtime fixtures and tests for precondition/postcondition failures and evaluation traps",
+    "CLI run/test contract failure behavior tests and review report evidence"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/contract_preconditions.yom",
+    "fixtures/phase-1/valid/contract_postconditions.yom",
+    "fixtures/phase-1/invalid/contract_precondition_fail.yom",
+    "fixtures/phase-1/invalid/contract_postcondition_fail.yom"
+  ],
+  "unresolved_semantics": [
+    "inspect/verify/test --contracts and proof status belong to P7",
+    "resource/error/trait/async contract diagnostics belong to P3-P6",
+    "no false proof claims; passing tests are not proofs"
+  ],
+  "evidence": [
+    "crates/yom-driver/tests/contracts.rs interpreter/native exact failure category, function name, line/column, stdout-before-failure and evaluation-trap preservation; CLI run/test contract behavior tests",
+    "crates/yom-cli/tests/cli.rs contract violation/run/tests isolation; docs/phase-1/REVIEW.md",
+    "debug job 20261225T203621Z-d294934d99c5, release job 20261225T203659Z-d8bbf59f7cb8 (checks active in release), docs 20261225T203659Z-569af4eb2bf2"
+  ]
+}

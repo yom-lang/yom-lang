@@ -1,0 +1,95 @@
+{
+  "id": "P0.12",
+  "phase": 0,
+  "title": "Contract semantics and specification",
+  "status": "completed",
+  "dependencies": [
+    "P0.01"
+  ],
+  "required_phase_gate": null,
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/DIAGNOSTICS.md",
+    "docs/ADR-004.md"
+  ],
+  "scope": [
+    "Contract semantics and specification",
+    "Approve syntax, purity, abort policy, old capture and phase boundaries"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Approve syntax, purity, abort policy, old capture and phase boundaries",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-source --test contract_fixtures --locked",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --locked --release",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/GRAMMAR.md",
+    "docs/DIAGNOSTICS.md",
+    "docs/ADR-004.md",
+    "docs/DECISIONS.md",
+    "docs/phase-0/CONTRACTS_REVIEW.md",
+    "fixtures/contracts/**",
+    "crates/yom-source/tests/contract_fixtures.rs",
+    "planning/phase-00/P0.12.json",
+    "planning/progress.json"
+  ],
+  "inputs": [
+    "docs/CONTRACTS.md Native Design by Contract specification",
+    "docs/ADR-002.md contract decision",
+    "docs/GRAMMAR.md foundation EBNF and P1 contract reservation",
+    "docs/PHASES.md contract work packages and phase boundaries",
+    "P1.25-P1.30 and later contract task work orders"
+  ],
+  "outputs": [
+    "docs/CONTRACTS.md Phase 1 normative profile (P0.12): syntax, scope/result, purity whitelist, evaluation/failure semantics, abbreviation/parity, clause identity, diagnostics and phase boundaries",
+    "docs/GRAMMAR.md formal P1 function-body/contract grammar",
+    "fixtures/contracts/manifest.json, README.md, 6 valid and 18 invalid fixtures",
+    "crates/yom-source/tests/contract_fixtures.rs text-level validation (5 tests)",
+    "docs/phase-0/CONTRACTS_REVIEW.md validation and independent review report"
+  ],
+  "fixtures": [
+    "fixtures/contracts/manifest.json (24 fixtures: 6 accept, 18 reject)",
+    "fixtures/contracts/valid/*.yom (withdraw, void_contracts, short_circuit_order, early_return, primitive_ops, contracts_only)",
+    "fixtures/contracts/invalid/*.yom (placement E1106, scope E2014/E2002, type E2012, purity E2013/E2007, reserved E1107, syntax E1104)",
+    "crates/yom-source/tests/contract_fixtures.rs manifest/spec/defect validation"
+  ],
+  "unresolved_semantics": [
+    "P1.25-P1.30 implement this frozen profile; P1 syntax/purity/runtime behavior is normative and must not change silently",
+    "invariant and old are reserved and rejected E1107 in P1; P2.17/P2.18 own their semantics and valid placement",
+    "Resource/error/trait/async contract scopes and proof status belong to P3-P9 per the phase-boundary table",
+    "No static proof/SMT verification or contract inspection CLI in Phase 1"
+  ],
+  "evidence": [
+    "docs/CONTRACTS.md Phase 1 normative profile (P0.12): syntax, scope/result, purity whitelist, evaluation/failure semantics, abort/parity, clause identity, diagnostics, phase boundaries",
+    "docs/GRAMMAR.md formal P1 function-body/contract grammar",
+    "docs/ADR-002.md status records P0.12 approval of the Phase 1 contract profile; docs/DECISIONS.md updated",
+    "docs/ADR-004.md D2 contract diagnostic allocation and corrected D5 runtime description",
+    "fixtures/contracts/manifest.json (24 fixtures: 6 accept, 18 reject), README.md",
+    "crates/yom-source/tests/contract_fixtures.rs (5 tests) passed: rbuild cargo test -p yom-source --test contract_fixtures --locked jobs 20261225T195406Z-add7133f56f4 and re-reviewer 20261225T195218Z-a6df8868c494",
+    "rbuild --profile check job 20261225T195215Z-50eaca824022 passed",
+    "rbuild cargo test --workspace --locked --release job 20261225T195215Z-33ab9fb942bb passed",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked job 20261225T195047Z-19820549bdcf passed",
+    "docs/phase-0/CONTRACTS_REVIEW.md: initial independent review FAIL findings resolved; independent re-review PASS (2026-12-25); owner approval/gate record"
+  ]
+}

@@ -1,0 +1,47 @@
+fn next() -> int:
+    print("eval")
+    return 5
+
+fn positive(x: int) -> int:
+    requires x > 0
+    ensures result == x
+    return x
+
+fn side_effect_once() -> int:
+    ensures result == 5
+    ensures result > 0
+    return next()
+
+fn explicit_void(x: int):
+    requires x >= 0
+    ensures x >= 0
+    return
+
+fn implicit_void(x: int):
+    requires x >= 0
+    ensures x >= 0
+    let copy = x
+
+fn contracts_only(x: int):
+    requires x > 0
+    ensures x > 0
+
+fn clamp(value: int, low: int, high: int) -> int:
+    requires low <= high
+    ensures result >= low
+    ensures result <= high
+    if value < low:
+        return low
+    if value > high:
+        return high
+    return value
+
+fn main():
+    print(positive(7))
+    print(side_effect_once())
+    explicit_void(1)
+    implicit_void(2)
+    contracts_only(3)
+    print(clamp(-5, 0, 10))
+    print(clamp(15, 0, 10))
+    print(clamp(4, 0, 10))

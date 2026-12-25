@@ -1,0 +1,4 @@
+fn bad(x: int) -> int:
+    ensures result == x
+    requires x > 0
+    return x

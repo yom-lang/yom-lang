@@ -1,0 +1,4 @@
+fn bad(x: int) -> int:
+    let y = x
+    ensures result == y
+    return y

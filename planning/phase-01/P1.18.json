@@ -2,7 +2,7 @@
   "id": "P1.18",
   "phase": 1,
   "title": "Control-flow code generation",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.17"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Control-flow code generation",
@@ -32,13 +35,42 @@
   "acceptance_criteria": [
     "Compile loops and branches",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: control-flow codegen tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-codegen --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-codegen/src/control.rs",
+    "crates/yom-codegen/src/lib.rs",
+    "crates/yom-codegen/tests/control.rs"
+  ],
+  "inputs": [
+    "VerifiedMir CFG blocks/terminators"
+  ],
+  "outputs": [
+    "Cranelift block/branch/jump lowering",
+    "stack-slot locals",
+    "trap blocks",
+    "return lowering"
+  ],
+  "fixtures": [
+    "if/else CFG",
+    "while/break/continue CFG",
+    "short-circuit and/or",
+    "assert trap",
+    "factorial/control programs"
+  ],
+  "unresolved_semantics": [
+    "Locals use stack slots; no SSA construction pass",
+    "No ownership drop lowering yet"
+  ],
+  "evidence": [
+    "crates/yom-codegen/src/emit.rs basic block/branch/jump/stack-slot locals/return/trap-block lowering",
+    "native hello/arith_control/factorial/control-flow differential tests and object tests",
+    "jobs 20261225T202859Z-f580f368a09e, release 20261225T203659Z-d8bbf59f7cb8"
+  ]
 }

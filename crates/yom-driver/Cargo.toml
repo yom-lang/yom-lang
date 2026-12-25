@@ -1,0 +1,20 @@
+[package]
+name = "yom-driver"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-codegen.workspace = true
+yom-diagnostics.workspace = true
+yom-hir.workspace = true
+yom-lexer.workspace = true
+yom-mir.workspace = true
+yom-parser.workspace = true
+yom-resolve.workspace = true
+yom-runtime.workspace = true
+yom-source.workspace = true
+yom-types.workspace = true
+
+[lints]
+workspace = true

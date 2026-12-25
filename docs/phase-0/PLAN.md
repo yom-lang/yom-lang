@@ -7,6 +7,12 @@ define, it is marked **proposal** and awaits Lead/owner acceptance. See section 
 for reconciliation with the adopted P0.01-P0.11 roadmap in `docs/PHASES.md` and
 the `planning/` task ledger.
 
+Note (contracts update, 2026-12-25): the roadmap was later extended to 219 work
+packages by the Native Design by Contract specification (`docs/CONTRACTS.md`,
+`docs/ADR-002.md`). The Phase 0 memory semantics freeze previously numbered
+ADR-002 is now `docs/ADR-005.md`. Task counts recorded below are from the
+Phase 0 approval at that time.
+
 ## 1. Specification review
 
 Documents reviewed: `AGENTS.md`, `docs/README.md`, `PHASES.md`, `COMPILER.md`,
@@ -78,7 +84,7 @@ Normative points that constrain Phase 0:
 | C6 | `GRAMMAR.md` foundation `type = IDENT` cannot express `Shared[T]`, `Option[T]`, `Result[T,E]` from `TYPE_SYSTEM.md` / `MEMORY_MODEL.md`; `match`, `for`, `with`, `?`, `unsafe`, `parallel`, `resource`, `extern "C"` appear in other specs without complete grammar. | Ambiguity if Phase 0 tried to freeze or lex all syntax. | Phase 0 freezes only the core EBNF as review material and implements no lexer. Extended grammar remains an open design gate (`DECISIONS.md`) to resolve before phases 3-6. Not blocking Phase 0. |
 | C7 | `LANGUAGE.md`: "Functions require parameter and return annotations (omitted return means void)" is self-contradictory on the return annotation. | Parser ambiguity in Phase 1. | Interpret as: parameter annotations required, return annotation optional with omitted meaning `void`; this matches `GRAMMAR.md` (`[ "->" type ]`). Reported for spec cleanup; no code affected in Phase 0. |
 | C8 | `TOOLCHAIN.md` lists seven commands; Phase 0 requirements only mandate structure for `check`, `build`, `run`, `test`. | Extra commands should neither silently succeed nor look like typos. | Recognize all seven documented commands (`check`, `build`, `run`, `test`, `new`, `fmt`, `inspect`) and return explicit `E0001` errors for each; no command pretends to work. |
-| C9 | `PHASES.md` originally scoped Phase 0 as "Freeze core grammar, ADR, workspace; review examples and ownership rules", broader than the workspace/infrastructure objective. The roadmap was subsequently replaced by 11 work packages (P0.01-P0.11) in `docs/PHASES.md`. | Workspace/infrastructure work covers only part of the new Phase 0 gate. | Delivered workspace/infrastructure (P0.01, P0.05-P0.11) and the remaining gate artifacts: grammar fixture corpus (P0.02, `fixtures/grammar/`), memory semantics freeze (P0.03, `docs/ADR-002.md`) and compiler architecture freeze (P0.04, `docs/ARCHITECTURE.md`). P0.02-P0.04 await independent review; no spec semantics were changed. |
+| C9 | `PHASES.md` originally scoped Phase 0 as "Freeze core grammar, ADR, workspace; review examples and ownership rules", broader than the workspace/infrastructure objective. The roadmap was subsequently replaced by 11 work packages (P0.01-P0.11) in `docs/PHASES.md`. | Workspace/infrastructure work covers only part of the new Phase 0 gate. | Delivered workspace/infrastructure (P0.01, P0.05-P0.11) and the remaining gate artifacts: grammar fixture corpus (P0.02, `fixtures/grammar/`), memory semantics freeze (P0.03, `docs/ADR-005.md`) and compiler architecture freeze (P0.04, `docs/ARCHITECTURE.md`). P0.02-P0.04 await independent review; no spec semantics were changed. |
 | C10 | `docs/README.md` says Apache-2.0 is proposed pending owner approval. | Declaring a license in Cargo metadata would assert unapproved status. | Omit `license` from Cargo manifests; note pending approval in the review report. |
 | C11 | `DIAGNOSTICS.md` mentions `yom inspect ... --json` while `TOOLCHAIN.md` says `inspect` arrives later; diagnostic **code** JSON and **query envelope** JSON are different shapes. | Could wrongly implement query envelope in Phase 0. | Phase 0 implements only the diagnostics envelope (`schema_version`, `diagnostics`). Query envelope waits for `inspect`. |
 | C12 | `TOOLCHAIN.md` manifest/lockfile (`yom.json`, `yom.lock.json`) and exit code 3 internal failure have no Phase 0 trigger. | Avoid speculative implementation. | No manifest loading, no package manager, no artificial internal-failure path in Phase 0. |
@@ -192,7 +198,7 @@ this section maps the already implemented work to its Phase 0 IDs.
 |---|---|---|---|
 | P0.01 | Specification audit | `completed` | Contradictions C1-C12; proposals P1-P4 recorded in `docs/ADR-003.md`; approved |
 | P0.02 | Core grammar freeze | `completed` | `fixtures/grammar/` corpus (6 accept, 10 reject) + `manifest.json` + README; 4 tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent review passed |
-| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
+| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-005.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
 | P0.04 | Compiler architecture | `completed` | `docs/ARCHITECTURE.md` pipeline, per-crate interfaces, layered acyclic dependency graph and safety gate; independent review Finding 1 corrected |
 | P0.05 | Repository initialization | `completed` | Clean-checkout GitHub Actions CI green (`51812368822`, `51812640324`, `51817793782`, `51817931330`); private remote `Niceiyke/yom-lang` |
 | P0.06 | Source management | `completed` | `yom-source` spans, map-local IDs, loading, Unicode/CRLF mapping tests; `SourceId` cross-map contract documented |

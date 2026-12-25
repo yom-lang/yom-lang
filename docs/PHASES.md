@@ -24,8 +24,9 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P0.09 | Test infrastructure | Run positive and negative fixtures in CI |
 | P0.10 | CI infrastructure | Run fmt clippy build and tests automatically |
 | P0.11 | Agent workflow | Require independent review and blocked dependency handling |
+| P0.12 | Contract semantics and specification | Approve syntax, purity, abort policy, old capture and phase boundaries |
 
-**Exit gate:** Approved grammar, ownership ADR, workspace and green CI; CLI help/version work.
+**Exit gate:** Approved grammar, ownership ADR, workspace and green CI; CLI help/version work. Contract gate: Approve syntax, purity, abort policy, old capture and phase boundaries.
 
 ## Phase 1 — Native compiler
 
@@ -55,8 +56,14 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P1.22 | CLI build/check/run | Check build run and check exit codes |
 | P1.23 | Built-in test runner | Discover tests and report failed assertions |
 | P1.24 | Differential compiler testing | Compare native and interpreter output and failures |
+| P1.25 | Contract keywords and grammar | Parse requires and ensures prefix; reject misplaced clauses |
+| P1.26 | Contract AST and HIR representation | Preserve clause spans and owner IDs through lowering |
+| P1.27 | Contract expression type checking | Reject non-bool, effectful and out-of-scope result expressions |
+| P1.28 | Runtime precondition checking | Check once before body effects in interpreter and native builds |
+| P1.29 | Runtime postcondition checking | Check every normal return once, including void; preserve return value |
+| P1.30 | Contract violation diagnostics | Compare failure code, span and release/debug behavior |
 
-**Exit gate:** Native factorial and hello programs, loops, functions and tests; interpreter/native equivalence.
+**Exit gate:** Native factorial and hello programs, loops, functions and tests; interpreter/native equivalence. Contract gate: Compare failure code, span and release/debug behavior.
 
 ## Phase 2 — Owned memory
 
@@ -78,8 +85,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P2.14 | Bounds checking | Reject or trap invalid indices |
 | P2.15 | Memory instrumentation | Count allocations and drops in fixtures |
 | P2.16 | Ownership conformance | Stress moves branches and destruction |
+| P2.17 | Structure and loop invariants | Test construction, allowed mutation boundaries, loop entry/back edges and exits |
+| P2.18 | Old-value capture and ownership semantics | Capture scalar projections once; reject owned snapshots and moved reads |
 
-**Exit gate:** Owned strings and structs; use-after-move rejected; no double drops in instrumented tests.
+**Exit gate:** Owned strings and structs; use-after-move rejected; no double drops in instrumented tests. Contract gate: Capture scalar projections once; reject owned snapshots and moved reads.
 
 ## Phase 3 — Borrowing and resources
 
@@ -101,8 +110,11 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P3.14 | Panic behavior | Specify abort versus supported unwind behavior |
 | P3.15 | Destructor validation | Reject fallible destructor signatures |
 | P3.16 | Resource test fixtures | Verify mock resource cleanup order |
+| P3.17 | Resource contracts | Check resource boundaries without double drop or invalid access |
+| P3.18 | Contracts during error propagation | Check Err returns and verify normal cleanup; distinguish abort |
+| P3.19 | Contract expression purity enforcement | Reject effects, unsafe calls, suspension and unknown termination |
 
-**Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected.
+**Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.
 
 ## Phase 4 — Shared memory and generics
 
@@ -126,8 +138,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P4.16 | Iteration protocols | Validate iteration and mutation restrictions |
 | P4.17 | Cycle diagnostics | Document leaks and warn on detectable cycles |
 | P4.18 | Memory stress testing | Stress RC and weak races using host runtime tests |
+| P4.19 | Generic and trait contracts | Type-check predicates for permitted type arguments |
+| P4.20 | Contract inheritance and refinement | Reject stronger preconditions and unproved weakening |
 
-**Exit gate:** Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented.
+**Exit gate:** Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.
 
 ## Phase 5 — Practical applications
 
@@ -186,8 +200,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P6.22 | HTTP server | Serve concurrent requests |
 | P6.23 | Concurrency stress tests | Stress cancellation and race invariants |
 | P6.24 | Dogfood HTTP service | Run load fixture and verify shutdown |
+| P6.25 | Async function contracts | Test first-poll checks, normal completion and cancellation distinction |
+| P6.26 | Concurrency-aware invariants | Reject unguarded shared mutable reads and escaping borrows |
 
-**Exit gate:** HTTP service, structured task joining, cancellation cleanup and race tests.
+**Exit gate:** HTTP service, structured task joining, cancellation cleanup and race tests. Contract gate: Reject unguarded shared mutable reads and escaping borrows.
 
 ## Phase 7 — Tooling and optimization
 
@@ -219,8 +235,12 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P7.24 | Allocation reuse | Reuse only uniquely owned compatible allocations |
 | P7.25 | Incremental compilation | Invalidate cache on changed inputs |
 | P7.26 | Performance regression suite | Compare reproducible baseline and optimized runs |
+| P7.27 | Public contract inspection API | Validate versioned JSON clause IDs, spans and enforcement status |
+| P7.28 | Static contract analysis | Report proven, violated, unknown and unsupported without false proofs |
+| P7.29 | Proven redundant-check elimination | Preserve traps and semantics; differential tests and proof evidence |
+| P7.30 | Contract-aware property testing | Generate valid inputs and negative fixtures; never equate tests with proofs |
 
-**Exit gate:** Formatter idempotence, LSP integration, versioned JSON queries and measured optimizations.
+**Exit gate:** Formatter idempotence, LSP integration, versioned JSON queries and measured optimizations. Contract gate: Generate valid inputs and negative fixtures; never equate tests with proofs.
 
 ## Phase 8 — Production hardening
 
@@ -248,8 +268,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P8.20 | Real industrial workload | Run bounded edge connector workload |
 | P8.21 | Performance characterization | Publish methodology and results |
 | P8.22 | Release distribution | Verify installation and uninstall |
+| P8.23 | Optional SMT solver integration | Bound solver time; unknown retains checks; ordinary builds need no solver |
+| P8.24 | Contract verification fuzzing | Fuzz predicates and proof/backend equivalence; reject false proof claims |
 
-**Exit gate:** Target conformance, fuzzing, long-running workload and documented benchmarks.
+**Exit gate:** Target conformance, fuzzing, long-running workload and documented benchmarks. Contract gate: Fuzz predicates and proof/backend equivalence; reject false proof claims.
 
 ## Phase 9 — Stable release
 
@@ -271,8 +293,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P9.14 | Security response policy | Publish vulnerability reporting process |
 | P9.15 | Final dogfood validation | Run representative production-like application |
 | P9.16 | Stable release | Approve release only after all gates pass |
+| P9.17 | Contract semantics stabilization | Freeze normative grammar, enforcement and compatibility policy |
+| P9.18 | Contract soundness review | Independent review of runtime checks, proof assumptions and ownership interaction |
 
-**Exit gate:** Independent safety review, compatibility policy, release matrix and signed-off release.
+**Exit gate:** Independent safety review, compatibility policy, release matrix and signed-off release. Contract gate: Independent review of runtime checks, proof assumptions and ownership interaction.
 
 ## Dogfood and constraints
 First dogfood: small local remote-build CLI subset, not a full rewrite. Later: HTTP service, semantic API integration, bounded industrial edge workload. No mandatory tracing GC or cycle collector. Atomic RC initially; restricted borrows; no asynchronous destructors initially. Generic monomorphization and Linux-first are proposed implementation choices. Resolve Option/Result representation before P3 (generic built-ins or concrete specialization); full user generics arrive P4. Preserve source trivia early for later formatter. Runtime race tests precede language concurrency. Git dependencies must be pinned before use. Independent safety review is a release blocker, not a claim of proven soundness.

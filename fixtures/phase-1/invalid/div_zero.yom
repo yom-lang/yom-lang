@@ -1,0 +1,5 @@
+fn main() -> int:
+    let zero = 0
+    let x = 10 / zero
+    print(x)
+    return 0

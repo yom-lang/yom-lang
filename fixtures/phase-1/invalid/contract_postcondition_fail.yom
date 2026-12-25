@@ -1,0 +1,10 @@
+fn broken(x: int) -> int:
+    requires x > 0
+    ensures result == x
+    ensures result > 100
+    return x
+
+fn main():
+    print("start")
+    print(broken(5))
+    print("never")

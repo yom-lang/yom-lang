@@ -2,7 +2,7 @@
   "id": "P1.09",
   "phase": 1,
   "title": "Name resolution",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.08"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Name resolution",
@@ -32,13 +35,42 @@
   "acceptance_criteria": [
     "Reject undefined and duplicate names",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: name resolution positive/negative tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-resolve --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-resolve/src/lib.rs",
+    "crates/yom-resolve/src/resolve.rs",
+    "crates/yom-resolve/tests/resolution.rs"
+  ],
+  "inputs": [
+    "yom_ast::Module",
+    "symbol tables/scopes"
+  ],
+  "outputs": [
+    "resolve_module",
+    "ResolveResult",
+    "resolved declaration/use spans",
+    "E2002/E2003 diagnostics"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/invalid/undefined_name.yom",
+    "fixtures/phase-1/invalid/duplicate_name.yom",
+    "recursive call resolution",
+    "nested shadowing resolution"
+  ],
+  "unresolved_semantics": [
+    "Imports introduce no names",
+    "Member/field names are not resolved in Phase 1"
+  ],
+  "evidence": [
+    "crates/yom-resolve/src/resolve.rs resolve_module symbol table/name spans, E2002/E2003, recursive/forward calls, contract scope/result rules",
+    "crates/yom-resolve/tests/resolution.rs (11 tests) + contract scope tests via yom-types/tests/contracts.rs exact E2014/E2002",
+    "jobs 20261225T202128Z-ccf30c01d620, 20261225T203621Z-d294934d99c5"
+  ]
 }

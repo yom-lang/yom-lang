@@ -2,7 +2,7 @@
   "id": "P1.02",
   "phase": 1,
   "title": "Indentation-aware lexer",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.01"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Indentation-aware lexer",
@@ -32,13 +35,47 @@
   "acceptance_criteria": [
     "Test nested indentation blank lines and invalid dedents",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: grammar fixture lexer accept/reject tests and indentation/diagnostic tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-lexer --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-lexer/src/lib.rs",
+    "crates/yom-lexer/src/lexer.rs",
+    "crates/yom-lexer/src/diagnostic.rs",
+    "crates/yom-diagnostics/src/code.rs",
+    "crates/yom-lexer/tests/lexer.rs",
+    "crates/yom-lexer/tests/grammar_fixtures.rs",
+    "crates/yom-lexer/tests/snapshots/**"
+  ],
+  "inputs": [
+    "SourceFile from yom-source",
+    "fixtures/grammar/manifest.json",
+    "fixtures/grammar/**/*.yom"
+  ],
+  "outputs": [
+    "yom_lexer::lex",
+    "LexResult",
+    "INDENT/DEDENT/NEWLINE tokens",
+    "E1001-E1008 diagnostics"
+  ],
+  "fixtures": [
+    "fixtures/grammar/valid/*.yom (6 accept)",
+    "fixtures/grammar/invalid/*.yom (10 reject)",
+    "nested indentation/blank/comment/CRLF/EOF dedent cases"
+  ],
+  "unresolved_semantics": [
+    "Tabs forbidden in leading indentation and token whitespace; allowed inside strings only via escape",
+    "Indentation levels must be multiples of four spaces",
+    "Newlines inside () and [] are ignored; raw NUL rejected"
+  ],
+  "evidence": [
+    "crates/yom-lexer/src/lexer.rs indentation stack, INDENT/DEDENT, blank/comment lines, delimiter newline suppression, escapes, E1001-E1008 diagnostics",
+    "crates/yom-lexer/tests/lexer.rs (16 grammar fixtures accept/reject, invalid dedent/tab/two-space/string/number/delimiter cases)",
+    "rbuild cargo test -p yom-lexer -p yom-source --locked passed; full gate job 20261225T203621Z-d294934d99c5"
+  ]
 }

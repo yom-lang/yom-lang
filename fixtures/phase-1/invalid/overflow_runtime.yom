@@ -1,0 +1,6 @@
+fn main() -> int:
+    let a: i8 = 127
+    let b: i8 = 1
+    let c = a + b
+    print(c)
+    return 0

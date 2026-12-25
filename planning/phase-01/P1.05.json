@@ -2,7 +2,7 @@
   "id": "P1.05",
   "phase": 1,
   "title": "Statement parser",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.04"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Statement parser",
@@ -32,13 +35,39 @@
   "acceptance_criteria": [
     "Parse declarations assignments branches and loops",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: statement parser and block structure tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-parser --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/src/stmt.rs",
+    "crates/yom-parser/tests/statements.rs",
+    "crates/yom-parser/tests/snapshots/**"
+  ],
+  "inputs": [
+    "token stream",
+    "yom-ast statements and blocks"
+  ],
+  "outputs": [
+    "statement parser for bindings, assignments, expression statements, return, assert, if/else, while, break, continue"
+  ],
+  "fixtures": [
+    "fixtures/grammar/valid/statement_forms.yom",
+    "fixtures/grammar/valid/indentation_and_blocks.yom",
+    "fixtures/grammar/invalid/missing_indent.yom",
+    "statement/block negative cases"
+  ],
+  "unresolved_semantics": [
+    "Bindings always require an initializer",
+    "for/match/with/resource/unsafe are not foundation grammar"
+  ],
+  "evidence": [
+    "crates/yom-parser/src/parser.rs statement parsing let/var/assign/compound/return/assert/if/else/while/break/continue and blocks",
+    "crates/yom-parser/tests/statements.rs (7 tests incl. grammar indentation/statement fixtures and missing indent E1102)"
+  ]
 }

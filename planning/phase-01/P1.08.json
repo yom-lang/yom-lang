@@ -2,7 +2,7 @@
   "id": "P1.08",
   "phase": 1,
   "title": "Symbol tables and scopes",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.07"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Symbol tables and scopes",
@@ -32,13 +35,44 @@
   "acceptance_criteria": [
     "Test nested scopes and shadowing",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: symbol table/scope tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-resolve --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-resolve/Cargo.toml",
+    "crates/yom-resolve/src/lib.rs",
+    "crates/yom-resolve/src/scope.rs",
+    "crates/yom-resolve/src/symbol.rs",
+    "crates/yom-resolve/tests/scopes.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom-ast nodes",
+    "yom-source/yom-diagnostics"
+  ],
+  "outputs": [
+    "SymbolId",
+    "Symbol",
+    "SymbolKind",
+    "SymbolTable",
+    "ScopeStack",
+    "declare/lookup behavior"
+  ],
+  "fixtures": [
+    "scope unit/integration tests: nested scopes, shadowing, same-scope duplicates, parameter/local scope"
+  ],
+  "unresolved_semantics": [
+    "Symbol IDs are module-local",
+    "Function parameters and top-level body share one scope"
+  ],
+  "evidence": [
+    "crates/yom-resolve/src/scope.rs ScopeStack same-scope duplicate rejection, nested shadowing, sibling isolation",
+    "scope unit tests 3 passed; resolution tests job 20261225T202128Z-ccf30c01d620"
+  ]
 }

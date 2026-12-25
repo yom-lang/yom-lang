@@ -1,10 +1,10 @@
 {
-  "total": 195,
+  "total": 219,
   "phases": [
     {
       "id": 0,
       "name": "Engineering foundation",
-      "exit_gate": "Approved grammar, ownership ADR, workspace and green CI; CLI help/version work.",
+      "exit_gate": "Approved grammar, ownership ADR, workspace and green CI; CLI help/version work. Contract gate: Approve syntax, purity, abort policy, old capture and phase boundaries.",
       "tasks": [
         "P0.01",
         "P0.02",
@@ -16,13 +16,14 @@
         "P0.08",
         "P0.09",
         "P0.10",
-        "P0.11"
+        "P0.11",
+        "P0.12"
       ]
     },
     {
       "id": 1,
       "name": "Native compiler",
-      "exit_gate": "Native factorial and hello programs, loops, functions and tests; interpreter/native equivalence.",
+      "exit_gate": "Native factorial and hello programs, loops, functions and tests; interpreter/native equivalence. Contract gate: Compare failure code, span and release/debug behavior.",
       "tasks": [
         "P1.01",
         "P1.02",
@@ -47,13 +48,19 @@
         "P1.21",
         "P1.22",
         "P1.23",
-        "P1.24"
+        "P1.24",
+        "P1.25",
+        "P1.26",
+        "P1.27",
+        "P1.28",
+        "P1.29",
+        "P1.30"
       ]
     },
     {
       "id": 2,
       "name": "Owned memory",
-      "exit_gate": "Owned strings and structs; use-after-move rejected; no double drops in instrumented tests.",
+      "exit_gate": "Owned strings and structs; use-after-move rejected; no double drops in instrumented tests. Contract gate: Capture scalar projections once; reject owned snapshots and moved reads.",
       "tasks": [
         "P2.01",
         "P2.02",
@@ -70,13 +77,15 @@
         "P2.13",
         "P2.14",
         "P2.15",
-        "P2.16"
+        "P2.16",
+        "P2.17",
+        "P2.18"
       ]
     },
     {
       "id": 3,
       "name": "Borrowing and resources",
-      "exit_gate": "Scoped cleanup on all supported exits; alias and escape violations rejected.",
+      "exit_gate": "Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.",
       "tasks": [
         "P3.01",
         "P3.02",
@@ -93,13 +102,16 @@
         "P3.13",
         "P3.14",
         "P3.15",
-        "P3.16"
+        "P3.16",
+        "P3.17",
+        "P3.18",
+        "P3.19"
       ]
     },
     {
       "id": 4,
       "name": "Shared memory and generics",
-      "exit_gate": "Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented.",
+      "exit_gate": "Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.",
       "tasks": [
         "P4.01",
         "P4.02",
@@ -118,7 +130,9 @@
         "P4.15",
         "P4.16",
         "P4.17",
-        "P4.18"
+        "P4.18",
+        "P4.19",
+        "P4.20"
       ]
     },
     {
@@ -153,7 +167,7 @@
     {
       "id": 6,
       "name": "Concurrency and networking",
-      "exit_gate": "HTTP service, structured task joining, cancellation cleanup and race tests.",
+      "exit_gate": "HTTP service, structured task joining, cancellation cleanup and race tests. Contract gate: Reject unguarded shared mutable reads and escaping borrows.",
       "tasks": [
         "P6.01",
         "P6.02",
@@ -178,13 +192,15 @@
         "P6.21",
         "P6.22",
         "P6.23",
-        "P6.24"
+        "P6.24",
+        "P6.25",
+        "P6.26"
       ]
     },
     {
       "id": 7,
       "name": "Tooling and optimization",
-      "exit_gate": "Formatter idempotence, LSP integration, versioned JSON queries and measured optimizations.",
+      "exit_gate": "Formatter idempotence, LSP integration, versioned JSON queries and measured optimizations. Contract gate: Generate valid inputs and negative fixtures; never equate tests with proofs.",
       "tasks": [
         "P7.01",
         "P7.02",
@@ -211,13 +227,17 @@
         "P7.23",
         "P7.24",
         "P7.25",
-        "P7.26"
+        "P7.26",
+        "P7.27",
+        "P7.28",
+        "P7.29",
+        "P7.30"
       ]
     },
     {
       "id": 8,
       "name": "Production hardening",
-      "exit_gate": "Target conformance, fuzzing, long-running workload and documented benchmarks.",
+      "exit_gate": "Target conformance, fuzzing, long-running workload and documented benchmarks. Contract gate: Fuzz predicates and proof/backend equivalence; reject false proof claims.",
       "tasks": [
         "P8.01",
         "P8.02",
@@ -240,13 +260,15 @@
         "P8.19",
         "P8.20",
         "P8.21",
-        "P8.22"
+        "P8.22",
+        "P8.23",
+        "P8.24"
       ]
     },
     {
       "id": 9,
       "name": "Stable release",
-      "exit_gate": "Independent safety review, compatibility policy, release matrix and signed-off release.",
+      "exit_gate": "Independent safety review, compatibility policy, release matrix and signed-off release. Contract gate: Independent review of runtime checks, proof assumptions and ownership interaction.",
       "tasks": [
         "P9.01",
         "P9.02",
@@ -263,7 +285,9 @@
         "P9.13",
         "P9.14",
         "P9.15",
-        "P9.16"
+        "P9.16",
+        "P9.17",
+        "P9.18"
       ]
     }
   ]

@@ -3,71 +3,92 @@
 Yom is a statically typed, native-compiled programming language: Python-like
 readability, Rust-inspired safety, Go-like build and deployment. The design
 baseline lives in [`docs/`](docs/README.md); `docs/ADR-001.md` defines the ODARC
-memory architecture and `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
-syntax.
+memory architecture, `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
+syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
+Contract.
 
-**Status: Phase 0 approved.** All 11 Phase 0 tasks (P0.01-P0.11) are complete
-and the P0 gate is approved (`planning/progress.json`: `completed: 11`,
-`phase_gates.P0: "approved"`). Independent review is in
-`docs/phase-0/REVIEW-INDEPENDENT.md`; its documentation findings are resolved
-in `docs/ARCHITECTURE.md`, `docs/phase-0/PLAN.md`, `docs/ADR-003.md` and the
-planning ledger. There is no lexer, parser, type checker, code generator or
-runtime yet. The CLI exposes help, version and the documented command
-structure; all compiler commands return an explicit "not implemented"
-diagnostic instead of reporting success. Phase 1 (lexer/parser/types/MIR/
-Cranelift/CLI) is ready to start but has not been started.
+**Status: Phase 0 approved (all 12 tasks including P0.12 contract semantics);
+Phase 1 implementation complete and awaiting independent review / gate
+approval.** `planning/progress.json` reports `completed: 12` of 219 with
+`phase_gates.P0: "approved"` and `phase_gates.P1: "pending"`. P1.01-P1.30 are
+in `review` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
+implementation and validation report. Independent review evidence for P0.12 is
+in `docs/phase-0/CONTRACTS_REVIEW.md`; Phase 0 review evidence is in
+`docs/phase-0/REVIEW.md` and `docs/phase-0/REVIEW-INDEPENDENT.md`.
+
+The Phase 1 native pipeline is implemented: indentation-aware lexer, parser and
+error recovery, AST, name resolution/scopes, primitive type checker with
+contextual literal typing, typed HIR, CFG MIR with verifier (`VerifiedMir`),
+reference MIR interpreter, pinned Cranelift 0.139.1 x86-64 Linux object
+emission, minimal embedded C-shim runtime, driver/linker, CLI `check` / `build`
+/ `run` / `test` and isolated subprocess test runner. Native Design by Contract
+`requires` / `ensures` clauses (with contextual `result`, purity/type checks,
+runtime pre/postcondition checks and exact clause-kind/function/span fatal
+lines) are implemented; `old` and `invariant` are reserved and rejected in
+Phase 1 (`E1107`).
 
 ## Workspace
 
 | Crate | Purpose |
 |---|---|
 | `crates/yom-source` | `SourceFile`/`SourceMap` loading, `SourceId`, byte `Span`/`SourceSpan`, 1-based Unicode-scalar `LineColumn` mapping, `SourceError` |
-| `crates/yom-diagnostics` | Stable `DiagnosticCode`s, `Diagnostic`/`Severity`/`Fix`, human renderer, schema-version-1 JSON renderer |
-| `crates/yom-lexer` | Phase 0 scaffold only; the lexer is Phase 1 work |
+| `crates/yom-diagnostics` | Stable diagnostic codes, `Diagnostic`/`Severity`/`Fix`/`RelatedDiagnostic`, human renderer, schema-v1 JSON renderer |
+| `crates/yom-lexer` | Indentation-aware lexer (INDENT/DEDENT, newlines in delimiters, comments, string escapes, contract keywords), diagnostics E1001-E1008 |
+| `crates/yom-ast` | Pure syntax nodes with spans, including contract clauses |
+| `crates/yom-parser` | Module/function/test/statement/expression parser, contract prefix grammar, recovery |
+| `crates/yom-resolve` | Symbol tables, scopes, shadowing, name resolution, contract `result` scope |
+| `crates/yom-types` | Primitive layouts/ranges/checked arithmetic, inference/type checking, contract purity/bool rules |
+| `crates/yom-hir` | Typed HIR with resolved symbols, types, call targets, contract owner/ordinal/span metadata |
+| `crates/yom-mir` | CFG MIR, verifier -> opaque `VerifiedMir`, reference interpreter, contract pre/postcondition lowering |
+| `crates/yom-codegen` | Cranelift x86-64 Linux object emission from `VerifiedMir` only |
+| `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, numeric trap, contract trap) |
+| `crates/yom-driver` | Pipeline orchestration, linking with system `cc`, test subprocess runner |
 | `crates/yom-cli` | `yom` binary and testable `yom_cli::run` library entry point |
 | `crates/yom-test-support` | Internal (`publish = false`) snapshot assertion helper for tests |
 
-Every crate sets `unsafe_code = "forbid"` through workspace lints. Compiler
-crates never depend on `yom-cli`.
+Every production crate forbids `unsafe_code` through workspace lints; the
+runtime C shim's C ABI invariants are documented in `src/runtime.c`.
 
-Supporting files:
+## Fixtures and supporting files
 
-- `examples/hello.yom` — core-grammar example from `docs/LANGUAGE.md` (review
-  fixture, not compiled yet).
-- `fixtures/grammar/` — Phase 0 core-grammar fixture corpus (`manifest.json`,
-  6 accept and 10 reject fixtures, README) validated by
-  `crates/yom-source/tests/grammar_fixtures.rs`.
-- `docs/phase-0/PLAN.md` — specification review, contradictions, task
-  breakdown, dependency justification and acceptance test plan (includes
-  roadmap reconciliation).
-- `docs/phase-0/REVIEW.md` — Phase 0 review report, review-finding resolutions
-  and Phase 0 approval record.
-- `docs/phase-0/REVIEW-INDEPENDENT.md` — independent Phase 0 review evidence.
-- `docs/PHASES.md` — adopted Phase 0-9 roadmap (195 work packages and gates).
-- `docs/AGENTS.md` — role and governance rules.
-- `docs/ADR-002.md` — Phase 0 memory semantics freeze (copy/move/borrow/drop
+- `examples/hello.yom` - core-grammar example; byte-identical to
+  `fixtures/phase-1/valid/hello.yom`, compiled and executed natively in tests
+  (prints `Yom` three times and exits 0).
+- `fixtures/grammar/` - Phase 0 core-grammar corpus (6 accept, 10 reject).
+- `fixtures/contracts/` - P0.12 contract corpus (6 accept, 18 reject, manifest
+  with exact expected diagnostic codes and README); consumed by P1.25-P1.27.
+- `fixtures/phase-1/` - semantic/native/runtime fixtures for arithmetic,
+  factorial, hello, printing, tests, traps and runtime contracts.
+- `docs/phase-0/` - specification audit, review reports, independent review and
+  P0.12 contract review.
+- `docs/phase-1/PLAN.md` - refined P1.01-P1.30 work orders.
+- `docs/phase-1/REVIEW.md` - Phase 1 implementation and validation report.
+- `docs/ADR-002.md` - Native Design by Contract decision (P0.12 approval).
+- `docs/ADR-003.md` - Phase 0 baseline JSON/diagnostic/newline decisions.
+- `docs/ADR-004.md` - Phase 1 compiler decisions (crate edges, diagnostic
+  catalog, MIR/runtime/CLI behavior).
+- `docs/ADR-005.md` - Phase 0 memory semantics freeze (copy/move/borrow/drop
   invariant IDs and validation obligations).
-- `docs/ADR-003.md` — accepted Phase 0 baseline decisions (unimplemented command
-  exit code, diagnostic JSON schema v1, diagnostic code ranges, newline/Unicode
-  mapping).
-- `docs/ARCHITECTURE.md` — compiler pipeline, crate interfaces and acyclic
+- `docs/ARCHITECTURE.md` - compiler pipeline, crate interfaces and acyclic
   dependency graph.
-- `planning/` — task ledger: `roadmap.json`, `progress.json`,
-  `task.schema.json`, and `phase-00/P0.01.json` … `phase-09/P9.16.json`.
-- `.github/workflows/ci.yml` — Linux CI: format check, clippy, debug build/test
-  and release build/test.
-- `.rbuild.json` — remote builder configuration and cargo profiles.
+- `planning/` - task ledger (`roadmap.json`, `progress.json`,
+  `task.schema.json`, `phase-00/` .. `phase-09/`).
+- `.github/workflows/ci.yml` - Linux CI: format check, clippy, debug
+  build/test and release build/test.
+- `.rbuild.json` - remote builder configuration and cargo profiles.
 
 ## Building and testing
 
-All compilation and testing runs remotely through
-[`rbuild`](AGENTS.md); never run cargo builds or tests locally.
+All compilation and testing runs remotely through [`rbuild`](AGENTS.md); never
+run cargo builds or tests locally.
 
 ```powershell
 rbuild --profile check   # cargo fmt --check + clippy -D warnings + build + test
 rbuild --profile fmt     # cargo fmt --all -- --check
 rbuild --profile clippy  # cargo clippy --workspace --all-targets -- -D warnings
 rbuild --profile test    # cargo test --workspace --locked
+rbuild cargo test --workspace --locked --release
+rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked
 rbuild                   # cargo check --workspace --all-targets --locked
 ```
 
@@ -76,24 +97,35 @@ Run the CLI on the builder:
 ```powershell
 rbuild cargo run --locked -p yom-cli -- --help
 rbuild cargo run --locked -p yom-cli -- --version
+rbuild cargo run --locked -p yom-cli -- check fixtures/phase-1/valid/hello.yom
+rbuild cargo run --locked -p yom-cli -- run fixtures/phase-1/valid/hello.yom
 ```
 
-## CLI behavior in Phase 0
+## CLI behavior in Phase 1
 
-- `yom --help`, `yom -h`, `yom help` and `yom <command> --help` exit `0` and
-  write to stdout.
-- `yom --version` / `yom -V` print `yom 0.1.0` and exit `0`.
-- `check`, `build`, `run`, `test` (and the documented later commands `new`,
-  `fmt`, `inspect`) are recognized but unimplemented. They emit diagnostic
-  `E0001` and exit `2` (no output is written to stdout in human mode and none to
-  stderr in `--json` mode).
-- Invalid invocations emit diagnostic `E0002` and exit `2`.
-- Exit codes follow `docs/TOOLCHAIN.md`: `0` success, `1` user compilation/test
-  error (reserved), `2` CLI usage, `3` internal failure.
-
-JSON diagnostics use the schema in `docs/DIAGNOSTICS.md`; the Phase 0 field
-details are documented in `docs/phase-0/PLAN.md` and the crate docs of
-`yom-diagnostics`.
+- `yom check <FILE> [--json]` lexes, parses, resolves, type-checks and verifies
+  MIR. Exit `0` success, `1` user compile/source error, `3` internal error.
+- `yom build <FILE> [-o <OUTPUT>] [--json]` emits a Linux x86-64 executable
+  (default `target/x86_64-unknown-linux-gnu/debug/<stem>`). Failed compilation
+  or linking never leaves an executable artifact.
+- `yom run <FILE> [--json]` builds to a temporary executable, runs it and
+  preserves a successful program's exit status `0-255`; a program terminated by
+  a trap/signal returns `1`. Program stdout/stderr pass through.
+- `yom test <FILE> [--filter <SUBSTRING>] [--json]` compiles and runs each
+  selected test in an isolated subprocess in source order, reports human or
+  JSON results, and returns `1` if any test fails.
+- Compile diagnostics go to human stderr by default, or schema-v1 JSON on
+  stdout with `--json`. Successful JSON `check`/`build` emit an empty
+  diagnostics envelope. `yom test --json` emits its test report schema.
+- `new`, `fmt` and `inspect` remain recognized but unimplemented: diagnostic
+  `E0001`, exit `2`.
+- Invalid invocations emit `E0002`, exit `2`. Exit codes follow
+  `docs/TOOLCHAIN.md`: `0` success, `1` user compilation/test error, `2` CLI
+  usage, `3` internal failure (plus `yom run` program exit statuses).
+- Contracts: `requires`/`ensures` clauses run in interpreter and native builds
+  in debug and release; false clauses native-fail with
+  `fatal error: <precondition|postcondition> failed in function \`<name>\` at
+  line L, column C` and abort after flushing stdout. Checks cannot be disabled.
 
 ## Snapshots
 
@@ -102,7 +134,8 @@ Snapshot tests compare checked-in files under `crates/*/tests/snapshots/` using
 on the builder:
 
 ```powershell
-rbuild env UPDATE_SNAPSHOTS=1 cargo test --workspace
+rbuild env UPDATE_SNAPSHOTS=1 cargo test --workspace --locked
+rbuild --no-sync chown -R 1002:1002 /workspace
 rbuild --download crates
 ```
 

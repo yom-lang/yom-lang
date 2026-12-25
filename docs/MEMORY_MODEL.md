@@ -17,3 +17,5 @@ Arena[T] owns elements; handles include arena identity, slot and generation. get
 
 ## Validation
 MIR ownership analysis precedes drop/retain insertion. Optimizations must preserve observable destruction order and alias semantics. Differential interpreter, fuzzing, negative tests and sanitizers required. Memory safety conditional on correct compiler/runtime and unsafe code contracts.
+
+Contract predicates and old captures obey ODARC; no implicit ownership duplication or escaping borrows. See CONTRACTS.md.

@@ -1,0 +1,3 @@
+requires true
+fn main():
+    return

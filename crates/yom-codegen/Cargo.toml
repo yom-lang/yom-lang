@@ -1,0 +1,24 @@
+[package]
+name = "yom-codegen"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+yom-diagnostics.workspace = true
+yom-mir.workspace = true
+yom-source.workspace = true
+yom-types.workspace = true
+
+[dev-dependencies]
+yom-hir.workspace = true
+yom-lexer.workspace = true
+yom-parser.workspace = true
+yom-resolve.workspace = true
+
+[lints]
+workspace = true

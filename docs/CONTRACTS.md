@@ -1,0 +1,237 @@
+# Native Design by Contract
+
+Status: adopted design direction; staged implementation, subject to phase-gate review. ADR-002 governs contracts; ADR-001 remains authoritative for ownership.
+
+## Function contracts (P1)
+```yom
+fn withdraw(balance: int, amount: int) -> int:
+    requires amount > 0
+    requires amount <= balance
+    ensures result >= 0
+    ensures result == balance - amount
+    return balance - amount
+```
+Contracts form a contiguous prefix of the function body, requires before ensures. Each expression MUST have type bool; clauses are evaluated in source order, short-circuiting on failure. Preconditions execute once after argument binding and before body effects. Postconditions execute once on every normal return, including implicit void return, after evaluating the return value and before transferring it to the caller. `result` is a read-only pseudo-binding only in ensures of non-void functions. Return value evaluation must not be duplicated. Contract references cannot extend lifetimes. Initially only primitive expressions and explicitly permitted pure intrinsics are supported. Reject other calls until purity analysis is available. Assertions are ordinary statement-level checks, including in tests.
+
+## Purity and failure
+Contract expressions MUST NOT mutate observable state, perform IO, allocate externally visible resources, consume values, suspend, spawn, use unsafe operations or invoke unverified foreign code. P1 uses a conservative syntactic whitelist; P3 extends this to checked pure calls, rejecting unknown effects and recursive/nonterminating calls unless a termination rule is approved. Arithmetic and bounds checks remain active inside contracts. A trap during evaluation is a contract evaluation failure, not success. Violations are programming errors, not Result errors. Checks remain enabled in debug and release. Initial panic policy is abort-only: emit a diagnostic and terminate nonzero; no destructor guarantee on abort. If supported unwinding is introduced, it MUST use normal drop elaboration and never run a destructor twice. Normal return and `?` retain their existing cleanup guarantees. No option may silently disable checks. A verifier may remove a check only after proving equivalence including evaluation traps and observable behavior.
+
+## Old values and invariants (P2 onward)
+```yom
+struct BankAccount:
+    balance: int
+    invariant self.balance >= 0
+
+    fn deposit(mut self, amount: int):
+        requires amount > 0
+        ensures self.balance == old(self.balance) + amount
+        self.balance += amount
+```
+`old(expr)` is permitted only in ensures; evaluate once at entry after preconditions and before body effects. Initially capture only copyable scalar projections, not entire owned values, resources, references or mutable shared graphs. Reject moved/unavailable post-state references. No implicit deep copy. Capture slots participate in ordinary drop analysis. The full example requires P3 mutable receivers. Structure invariants initially apply to supported value structs at completed construction and public method entry/normal exit; mutation may temporarily break an invariant only under exclusive access. P2 must resolve field visibility and direct mutation rules: invariant-bearing fields cannot be externally mutated except via checked operations. Destruction of partially initialized objects must not evaluate invariants. Loop invariants appear at the start of a loop body and are checked before the first condition evaluation and at each back edge, including continue; check on break/normal loop exit where state remains in scope. Loop invariant implementation is part of P2.17. No guarantee of loop termination follows from an invariant.
+
+## Errors, resources, traits and concurrency
+P3: ensures observes every normal return, including Err returned by `?`; use match or short-circuit guards for variant-specific conditions. Preconditions run before body resource acquisition; postconditions must not access dropped locals. Resource invariant boundaries exclude destruction and partially initialized state. Do not introduce fallible destructors. P4: trait contracts are inherited; implementations cannot strengthen preconditions or weaken postconditions. Initially require identical inherited clauses or additive postconditions; richer refinement requires proof or a later ADR. Generic predicates must type-check for all permitted type arguments. P6: async preconditions run at first execution (not future creation), postconditions at successful task completion including normal Err; cancellation is not a normal return. Cancellation cleanup follows CONCURRENCY. No borrow across await introduced by a contract. Concurrent invariant checks require an exclusive guard or immutable snapshot; never inspect unsynchronized mutable state.
+
+## Compiler and verification
+Preserve clause kind, source span, owner symbol and stable clause ID in AST/HIR. Lower checks to explicit MIR branches and failure terminators, with capture locals and a shared return-check path. MIR validator checks dominance, initialization, ownership and cleanup. Interpreter and native backend must agree on check order, output and failure category. Runtime diagnostics include clause kind, span and function, without dumping sensitive argument values by default.
+
+P7 exposes `yom inspect --contracts --json`, `yom verify [--function NAME]`, and `yom test --contracts`. Inspection never executes user code. JSON records clause ID, kind, span, expression, verification status and enforcement separately. Status: proven, violated, unknown, unsupported; runtime_checked may be exposed as an enforcement status or compatibility display label, never a proof. A passing test is not proof. Static verification must model checked arithmetic and actual language semantics. P8 optional SMT integration (e.g. Z3) is isolated, version-pinned and bounded by timeout; unknown/timeout retains runtime checks. No solver required for ordinary builds. Unsupported expressions remain runtime checked. Proof-based elimination requires independently reviewed soundness assumptions and differential tests.
+
+## Phase 1 normative profile (P0.12)
+
+This profile freezes the subset implemented by P1.25-P1.30 so the syntax,
+scope, purity, diagnostics, failure behavior and phase boundaries are
+unambiguous. It refines, and does not weaken, the sections above.
+
+### Syntax and placement
+
+- `requires` and `ensures` are reserved keywords together with `invariant` and
+  `old`. `result` is contextual (an ordinary identifier outside the scope rule
+  below). The function-body grammar is:
+
+  ```ebnf
+  function = [ "pub" ] "fn" IDENT "(" [ params ] ")" [ "->" type ] ":" function_body ;
+  function_body = NEWLINE INDENT
+                  [ requires { requires } ]
+                  [ ensures { ensures } ]
+                  { statement }
+                  DEDENT ;
+  requires = "requires" expr NEWLINE ;
+  ensures = "ensures" expr NEWLINE ;
+  ```
+
+  A `function_body` block contains at least one clause or statement (the lexer
+  only produces `INDENT` for a non-blank line). `block` for `if`, `while` and
+  `test` declarations is unchanged and never accepts contract clauses.
+- Contract clauses form a contiguous prefix of a function body: zero or more
+  `requires` followed by zero or more `ensures`. A clause after any statement,
+  a `requires` after an `ensures`, or a clause in a test, nested block or
+  module top level is rejected with `E1106`.
+- A clause is one logical line (`expr` may span physical lines inside `()` /
+  `[]`, as elsewhere). A clause without an expression is an ordinary syntax
+  error (`E1104`).
+- `invariant` and `old` are reserved for P2.17/P2.18. Any use in Phase 1 is
+  rejected with `E1107`, including `old(...)` in a contract expression.
+
+### Scope and `result`
+
+- Contract expressions may refer only to the function's parameters and, in an
+  `ensures` clause of a non-void function, the read-only `result`
+  pseudo-binding. Body locals are not in scope in the prefix; a reference to
+  one is an undefined name (`E2002`).
+- In `ensures` of a non-void function, `result` always denotes the return value
+  (type: the declared return type), shadowing any parameter named `result`.
+  It cannot be written (clauses contain expressions only; no assignment).
+- In `requires`, in `ensures` of a `void` function, and in the body, `result`
+  is an ordinary identifier: a parameter/local with that name may be
+  referenced normally, otherwise an unbound `result` in a contract clause is
+  reported as out-of-scope with `E2014`. An unbound `result` in the body is an
+  ordinary undefined name (`E2002`).
+- A parameter named `result` is allowed; the shadowing rule above applies only
+  inside non-void `ensures`.
+
+### Purity whitelist
+
+Phase 1 uses a conservative syntactic whitelist for contract expressions:
+
+- Allowed: bool/int/float/string literals; reads of parameters and of
+  `result`; unary `not`/`-`; binary `+ - * / % == != < <= > >= and or`;
+  grouping parentheses.
+- Forbidden: every call expression (including `print`, `old(...)`, and calls to
+  otherwise pure-looking user functions) is rejected with `E2013`. There are
+  no permitted pure intrinsics in Phase 1. Member/index expressions remain
+  unsupported operations (`E2007`). Assignments are not expressions.
+- Normal type rules, contextual literal typing and checked arithmetic apply
+  inside contracts. Each clause expression must have type `bool`; otherwise the
+  checker reports `E2012` on the expression. Evaluation traps remain active.
+
+### Evaluation order and failure semantics
+
+- Call arguments are evaluated by the caller as usual before the callee starts.
+  Inside the callee, parameter binding completes, then every `requires` clause
+  is evaluated once in source order. When a clause evaluates to `false`, no
+  later clause and no body statement executes. After all preconditions pass,
+  the body executes.
+- On every normal return, all `ensures` clauses run once in source order
+  before control transfers to the caller. For a value-returning function the
+  return expression (explicit `return`; non-void functions cannot fall through)
+  is evaluated exactly once into a temporary value before any `ensures` clause
+  runs, with `result` referring to that temporary; only then is the value
+  transferred to the caller. For a `void` function there is no value temporary:
+  explicit `return` and implicit fallthrough at the end of the body run every
+  `ensures` clause once and then return void. A postcondition failure therefore
+  aborts before returning to the caller, after body effects already performed.
+- Clause evaluation short-circuits on the first false clause. Within one
+  predicate, `and`/`or` retain their normal left-to-right short-circuit
+  behavior.
+- A clause that evaluates to `false` is a contract failure with the stable
+  failure category `precondition failed` or `postcondition failed`, at the
+  clause span (from the `requires`/`ensures` keyword through the end of the
+  expression, excluding the newline). The reported line and column are the
+  1-based position of the start of that clause span (the keyword). The native
+  fatal line has exactly this shape:
+
+  ```text
+  fatal error: precondition failed in function `withdraw` at line 2, column 5
+  fatal error: postcondition failed in function `withdraw` at line 4, column 5
+  ```
+
+  The owning function name is the declared Yom function name. The interpreter
+  reports the same failure category (`precondition failed`/`postcondition
+  failed`) and clause span to its caller.
+- If evaluating a predicate traps (for example integer overflow or division by
+  zero), the trap's own stable failure category (`integer overflow`,
+  `division by zero`, etc.) and expression span are reported and the contract
+  evaluation fails by aborting; a trap is never treated as `true` or as a
+  normal predicate false. The trapping span is the span of the innermost
+  checked expression whose evaluation traps (for example the `a / zero` binary
+  expression, not the enclosing clause). Postconditions do not run when
+  return-expression evaluation traps. Native evaluation-trap lines keep the
+  existing `fatal error: <category> at line L, column C` shape (using the
+  trapping expression's start position); no contract-clause wording replaces
+  the underlying trap category.
+- The initial panic policy is abort-only: the native process flushes stdout,
+  writes the fatal line to stderr and calls `abort()` (nonzero termination);
+  no destructor or cleanup guarantee is made on contract failure. Normal
+  returns keep existing cleanup guarantees. The interpreter reports the same
+  trap category and span to its caller without aborting the host process.
+- Checks are unconditional: no compiler/runtime option may disable them.
+  Release and debug builds execute the same checks in the same order and
+  produce the same failure category/span. Passing tests are not proof.
+
+### Clause identity and representation
+
+- Each clause has a stable identity within its owning function: the owning
+  function's resolved symbol plus a zero-based ordinal assigned in source order
+  across the function's contract prefix (`requires` clauses first, then
+  `ensures`). AST preserves clause kind, expression and span; HIR additionally
+  preserves the owner `SymbolId`, stable ordinal and resolved types/spans.
+- MIR lowers each check to explicit branches with failure trap terminators and
+  a shared return-check path; return values are held in an ordinary MIR local
+  and evaluated once. Contract `result` is not an implicitly duplicated
+  expression.
+- Runtime diagnostics include clause kind, owning function, line and column;
+  argument values are not dumped.
+
+### Diagnostic precedence and fixtures
+
+The compiler reports errors in deterministic precedence order:
+
+1. Lexical errors (`E1xxx`) stop the pipeline before parsing.
+2. Parsing reports reserved-keyword `E1107` (`old`/`invariant`, before any
+   call/purity/type analysis) and placement `E1106` (misplaced/out-of-order
+   clauses) or `E1104` (missing clause expression); parser recovery consumes
+   the malformed clause line without inventing unrelated type errors.
+3. Name resolution reports `E2014` (unbound `result` outside non-void
+   `ensures`) and `E2002` (unbound names, including body locals referenced from
+   the prefix) and stops before type checking.
+4. Type checking of a contract predicate first applies the purity whitelist:
+   every call expression is `E2013`, and a predicate containing a call is not
+   additionally checked for `E2012`/operand type errors from that call
+   (non-call operand errors elsewhere in the predicate may still be reported).
+   Pure predicates are type-checked normally; if the root type is non-bool
+   (and no operand error already made it the error recovery type), the clause
+   reports `E2012`. Member/index expressions use `E2007`. Normal operand type
+   errors remain `E2005`.
+
+In `fixtures/contracts/manifest.json`, `expected_codes` is the **complete
+diagnostic-code multiset** expected for that fixture, in the order the
+diagnostics are reported (each fixture currently has exactly one code). Phase 1
+tests assert equality with the reported error codes, so recovery must not add
+cascade diagnostics for these fixtures. `diagnostic_codes` is the authoritative
+code legend for the corpus.
+
+### Phase 1 diagnostic codes
+
+| Code | Meaning |
+|---|---|
+| `E1104` | Expected an expression (for example a contract keyword followed immediately by a newline) — existing parser code |
+| `E1106` | Misplaced or out-of-order contract clause (`requires`/`ensures` outside the valid function prefix) |
+| `E1107` | Reserved contract keyword `old`/`invariant` used before its phase |
+| `E2002` | Undefined name, including a body local referenced from the contract prefix — existing resolution code |
+| `E2007` | Invalid/unsupported operation for the type, including member access or indexing in a contract predicate — existing type code |
+| `E2012` | Contract expression does not have type `bool` |
+| `E2013` | Contract expression is not pure / calls are not allowed in Phase 1 contracts |
+| `E2014` | `result` used outside `ensures` of a non-void function |
+
+The Phase 1 contract codes are added to the `yom-diagnostics` catalog in
+P1.25/P1.27 and to `docs/ADR-004.md` D2 alongside the existing codes listed
+above.
+
+### Phase boundaries
+
+| Phase | Contract scope |
+|---|---|
+| P1 (P1.25-P1.30) | Function `requires`/`ensures` syntax, AST/HIR preservation, pure primitive predicate checking, `result`, runtime checks and diagnostics in interpreter/native; `old`/`invariant` reserved and rejected |
+| P2 (P2.17-P2.18) | Structure/loop invariants; `old(...)` capture (copyable scalar projections once at entry after preconditions, before body effects); reject owned snapshots/moved reads |
+| P3 (P3.17-P3.19) | Resource contracts at boundaries, `ensures` on `Err`/`?` normal returns with cleanup, checked pure calls and unknown-effect/termination rejection |
+| P4 (P4.19-P4.20) | Trait contract inheritance; reject stronger preconditions or unproved weakening; generic predicates must type-check for all permitted type arguments |
+| P5 | No contract work package; contract rules from P1-P4 remain in force |
+| P6 (P6.25-P6.26) | Async preconditions at first execution, postconditions on successful completion, cancellation not a normal return; no contract-introduced borrows across `await`; concurrent invariant checks require an exclusive guard or immutable snapshot, rejecting unguarded shared mutable reads and escaping borrows |
+| P7 (P7.27-P7.30) | `inspect --contracts`, `verify`, `test --contracts`, proof/enforcement status, valid input generation and negative fixtures; proof-based redundant-check elimination requires evidence and independently reviewed soundness assumptions; tests are never proofs |
+| P8 (P8.23-P8.24) | Predicate/proof/backend fuzzing and differential equivalence; optional bounded solver integration with unknown/timeout retaining runtime checks and no solver required for ordinary builds; reject false proof claims |
+| P9 (P9.17-P9.18) | Contract semantics stabilization and independent soundness review of runtime checks, proof assumptions and ownership interaction |
+
+## Conformance
+
+Positive and negative fixtures cover entry/exit order, early returns, void, Err, short circuit, failed clauses, release parity, illegal effects, old capture, moved values, invariant boundaries, trait refinement, async cancellation, race-free checks and solver unknown. Tests compare interpreter/native behavior and ensure no false proof claims. P9 independent review is a release gate.

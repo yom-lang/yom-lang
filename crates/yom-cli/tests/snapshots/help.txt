@@ -4,10 +4,10 @@ Statically typed, native-compiled programming language
 Usage: yom <COMMAND> [OPTIONS]
 
 Commands:
-  check    Type-check the current project (not implemented yet)
-  build    Build the current project (not implemented yet)
-  run      Build and run the current project (not implemented yet)
-  test     Build and run the project's tests (not implemented yet)
+  check    Type-check a Yom source file
+  build    Build a Yom source file into a native executable
+  run      Build and run a Yom source file
+  test     Build and run the tests declared in a source file
   new      Create a new project (not implemented yet)
   fmt      Format source files (not implemented yet)
   inspect  Inspect compiler data (not implemented yet)

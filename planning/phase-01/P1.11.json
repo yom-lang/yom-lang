@@ -2,7 +2,7 @@
   "id": "P1.11",
   "phase": 1,
   "title": "Type inference and checking",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.10"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Type inference and checking",
@@ -32,13 +35,51 @@
   "acceptance_criteria": [
     "Reject mismatched types and immutable assignment",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: type inference/checking positive and negative fixture tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-types --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/src/**",
+    "crates/yom-types/tests/checking.rs",
+    "fixtures/phase-1/valid/**",
+    "fixtures/phase-1/invalid/**"
+  ],
+  "inputs": [
+    "yom_ast::Module",
+    "yom_resolve::Resolution"
+  ],
+  "outputs": [
+    "check_module",
+    "contextual literal typing",
+    "local inference",
+    "function/call checks",
+    "E2002-E2011 diagnostics"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/arith_control.yom",
+    "fixtures/phase-1/valid/factorial.yom",
+    "fixtures/phase-1/valid/hello.yom",
+    "fixtures/phase-1/valid/print_builtins.yom",
+    "fixtures/phase-1/valid/tests.yom",
+    "fixtures/phase-1/invalid/type_mismatch.yom",
+    "fixtures/phase-1/invalid/immutable_assign.yom",
+    "fixtures/phase-1/invalid/overflow_literal.yom",
+    "fixtures/phase-1/invalid/missing_return.yom",
+    "fixtures/phase-1/invalid/member_index.yom"
+  ],
+  "unresolved_semantics": [
+    "No implicit numeric conversions",
+    "Local inference only, no whole-program inference",
+    "Strings support equality/print only; imports ignored semantically"
+  ],
+  "evidence": [
+    "crates/yom-types/src/check.rs contextual literal typing, local inference, calls/print, mutability, all-path return, contract purity/bool rules",
+    "crates/yom-types/tests/checking.rs (12 tests) + contracts.rs (9 tests, all 24 P0.12 contract fixtures exact expected_codes)",
+    "jobs 20261225T202128Z-ccf30c01d620, 20261225T203621Z-d294934d99c5"
+  ]
 }

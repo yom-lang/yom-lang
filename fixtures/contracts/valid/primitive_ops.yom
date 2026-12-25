@@ -1,0 +1,7 @@
+fn predicates(i: int, u: u8, f: float, text: string, flag: bool) -> bool:
+    requires u <= 255
+    requires f >= 0.0 or f < 0.0
+    requires not flag or flag
+    ensures result == (text == "ok")
+    ensures (i + 1) * 2 % 3 != 4
+    return text == "ok"

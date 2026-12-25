@@ -1,0 +1,20 @@
+[package]
+name = "yom-mir"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-diagnostics.workspace = true
+yom-hir.workspace = true
+yom-resolve.workspace = true
+yom-source.workspace = true
+yom-types.workspace = true
+
+[dev-dependencies]
+yom-lexer.workspace = true
+yom-parser.workspace = true
+yom-resolve.workspace = true
+
+[lints]
+workspace = true

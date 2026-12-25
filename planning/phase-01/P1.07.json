@@ -2,7 +2,7 @@
   "id": "P1.07",
   "phase": 1,
   "title": "Parser error recovery",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.06"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Parser error recovery",
@@ -32,13 +35,43 @@
   "acceptance_criteria": [
     "Recover from malformed input without hanging",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: parser recovery tests (termination and diagnostic collection)"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-parser --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/src/recovery.rs",
+    "crates/yom-parser/tests/recovery.rs"
+  ],
+  "inputs": [
+    "malformed token streams from lexer/parser tests"
+  ],
+  "outputs": [
+    "synchronization-based recovery",
+    "bounded parser progress",
+    "multiple E11xx diagnostics",
+    "partial module recovery"
+  ],
+  "fixtures": [
+    "truncated signature",
+    "stray closing delimiters",
+    "repeated junk tokens",
+    "empty token stream",
+    "deeply nested parentheses",
+    "malformed fixtures from fixtures/grammar/invalid"
+  ],
+  "unresolved_semantics": [
+    "Recovered AST need not be type-correct",
+    "Driver stops before later stages on any lexical/parse diagnostic"
+  ],
+  "evidence": [
+    "crates/yom-parser recovery loops/synchronization in parser.rs",
+    "crates/yom-parser/tests/recovery.rs (8 tests: malformed signatures, junk, deep nesting, deterministic diagnostics)",
+    "full gate job 20261225T203621Z-d294934d99c5"
+  ]
 }

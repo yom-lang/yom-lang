@@ -5,6 +5,12 @@ Scope: Phase 0 implementation (P0.01-P0.11), including the P0.02-P0.04 gate
 artifacts in `review` state.
 Reviewer verdict: **PASS with minor, non-blocking documentation findings.**
 
+Note (contracts update, 2026-12-25): the roadmap was later extended to 219 work
+packages by the Native Design by Contract specification (`docs/CONTRACTS.md`,
+`docs/ADR-002.md`). The Phase 0 memory semantics freeze previously numbered
+ADR-002 is now `docs/ADR-005.md`. Task counts below are from this review at
+that time.
+
 No correctness, safety or architecture defects were found in the Phase 0 code.
 P0.02 and P0.03 pass independent review as delivered; P0.04 passes once the
 factual error in `docs/ARCHITECTURE.md:97-98` is corrected (plus wording fixes
@@ -45,7 +51,7 @@ all 195 `required_phase_gate` values are correct, statuses are 8 `completed`,
 |---|---|---|
 | P0.01 Specification audit | **Pass** | `docs/phase-0/PLAN.md` C1-C12; spot-checked claims are accurate (serde_core's `[target."cfg(any())".dependencies.serde_derive]` confirmed in registry source; JSON schema matches `docs/DIAGNOSTICS.md`; newline/column rules match implementation) |
 | P0.02 Core grammar freeze | **Pass** | 16 fixtures (6 accept / 10 reject) match `docs/GRAMMAR.md` and `docs/LANGUAGE.md`; all 16 files, manifest, README and raw bytes (tab, 2-space, 6-space dedent, CRLF, invalid UTF-8) inspected; 4 validation tests pass |
-| P0.03 Memory semantics freeze | **Pass** | `docs/ADR-002.md` invariants (`INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`) faithfully codify `docs/ADR-001.md`, `docs/MEMORY_MODEL.md`, `docs/TYPE_SYSTEM.md`; no new semantics |
+| P0.03 Memory semantics freeze | **Pass** | `docs/ADR-005.md` invariants (`INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`) faithfully codify `docs/ADR-001.md`, `docs/MEMORY_MODEL.md`, `docs/TYPE_SYSTEM.md`; no new semantics |
 | P0.04 Compiler architecture | **Pass after one doc fix** | Pipeline, crate interfaces and 11-layer dependency graph in `docs/ARCHITECTURE.md`; every edge points to a lower layer (acyclic). See Finding 1 |
 | P0.05 Repository initialization | **Pass** | Workspace, committed `Cargo.lock`, private remote, green CI on clean checkout |
 | P0.06 Source management | **Pass** | `yom-source`: 20 unit + 7 integration tests; `Span`/`SourceSpan` private invariants, map-local `SourceId`, 1-based Unicode-scalar `LineColumn`, `\n`-only line breaks, CRLF handling, UTF-8 errors with offsets |

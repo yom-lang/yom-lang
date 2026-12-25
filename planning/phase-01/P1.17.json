@@ -2,7 +2,7 @@
   "id": "P1.17",
   "phase": 1,
   "title": "Arithmetic code generation",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.16"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Arithmetic code generation",
@@ -32,13 +35,43 @@
   "acceptance_criteria": [
     "Compare checked arithmetic and overflow behavior",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: arithmetic codegen emission tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-codegen --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-codegen/src/arith.rs",
+    "crates/yom-codegen/src/lib.rs",
+    "crates/yom-codegen/tests/arith.rs"
+  ],
+  "inputs": [
+    "VerifiedMir arithmetic/comparison/copy/const/print instructions"
+  ],
+  "outputs": [
+    "native lowering for checked integer arithmetic",
+    "float arithmetic",
+    "comparisons",
+    "string equality",
+    "trap calls with span line/column"
+  ],
+  "fixtures": [
+    "integer width boundary cases",
+    "MIN/-1 and divide-by-zero traps",
+    "float division by zero",
+    "string equality",
+    "bool not/comparisons"
+  ],
+  "unresolved_semantics": [
+    "Runtime trap calls abort; execution validation happens in P1.21/P1.24",
+    "Float overflow is IEEE inf, integer overflow traps"
+  ],
+  "evidence": [
+    "crates/yom-codegen/src/emit.rs checked integer add/sub/mul/neg/div/rem, float arithmetic/zero checks, comparisons, string strcmp equality, trap calls",
+    "native arithmetic/overflow/div-zero/trap tests in yom-driver/tests/driver.rs, differential.rs, contracts.rs",
+    "jobs 20261225T202859Z-f580f368a09e, 20261225T203621Z-d294934d99c5, release 20261225T203659Z-d8bbf59f7cb8"
+  ]
 }

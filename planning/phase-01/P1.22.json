@@ -2,7 +2,7 @@
   "id": "P1.22",
   "phase": 1,
   "title": "CLI build/check/run",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.21"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "CLI build/check/run",
@@ -32,13 +35,48 @@
   "acceptance_criteria": [
     "Check build run and check exit codes",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: CLI build/check/run integration tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-cli --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-cli/Cargo.toml",
+    "crates/yom-cli/src/**",
+    "crates/yom-cli/tests/**",
+    "crates/yom-driver/src/**",
+    "README.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "inputs": [
+    "CLI argv",
+    "source files",
+    "driver results"
+  ],
+  "outputs": [
+    "check/build/run commands",
+    "--json/-o/-- handling",
+    "exit code mapping 0/1/2/3",
+    "stdout/stderr separation",
+    "updated help text"
+  ],
+  "fixtures": [
+    "CLI success/compile-error/source-error/usage/JSON tests",
+    "run exit-code propagation",
+    "build artifact execution",
+    "unimplemented command tests"
+  ],
+  "unresolved_semantics": [
+    "Explicit source file required; yom.json manifests wait for Phase 5",
+    "No --release profile",
+    "run preserves program exit 0-255; JSON build/check envelope is empty diagnostics on success"
+  ],
+  "evidence": [
+    "crates/yom-cli/src/lib.rs check/build/run/test, --json, -o, --filter, --, exit codes 0/1/2/3, JSON stdout/human stderr, help/snapshots",
+    "crates/yom-cli/tests/cli.rs (29 tests) + 8 unit tests; new/fmt/inspect remain E0001 exit 2",
+    "job 20261225T203328Z-6b859353d7b8, final 20261225T203621Z-d294934d99c5"
+  ]
 }

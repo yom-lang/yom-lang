@@ -1,0 +1,82 @@
+{
+  "id": "P1.29",
+  "phase": 1,
+  "title": "Runtime postcondition checking",
+  "status": "review",
+  "dependencies": [
+    "P1.28"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Runtime postcondition checking",
+    "Check every normal return once, including void; preserve return value"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Check every normal return once, including void; preserve return value",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: runtime postcondition interpreter/native tests and shared return-check lowering"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-mir -p yom-codegen -p yom-driver --locked",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-mir/src/ir.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/tests/**",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-codegen/tests/**",
+    "crates/yom-driver/tests/**",
+    "fixtures/phase-1/valid/contract_postconditions.yom",
+    "fixtures/phase-1/invalid/contract_postcondition_fail.yom"
+  ],
+  "inputs": [
+    "HIR ensures clauses and result pseudo-binding",
+    "function return types and return paths"
+  ],
+  "outputs": [
+    "TrapKind::PostconditionFailed",
+    "shared MIR ensures block with single return-value temporary local",
+    "all explicit returns and implicit void fallthrough route through ensures once",
+    "interpreter/native postcondition checks before returning to caller",
+    "tests for early returns, void bodies, return side effects once"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/contract_postconditions.yom",
+    "fixtures/phase-1/invalid/contract_postcondition_fail.yom",
+    "inline return-evaluated-once, clauses-only, early-return, void cases"
+  ],
+  "unresolved_semantics": [
+    "Err/? cleanup contracts belong to P3.18",
+    "old/invariant remain P2.17/P2.18",
+    "abort-only postcondition failure"
+  ],
+  "evidence": [
+    "crates/yom-mir shared ensures block, $result local, all explicit returns/implicit void fallthrough route through ensures once; TrapKind::PostconditionFailed; return value evaluated once",
+    "crates/yom-mir/tests/contracts.rs postcondition tests; crates/yom-driver/tests/contracts.rs native early-return/void/clauses-only/side-effect-once/after-body tests; fixtures phase-1 contract_postconditions/contract_postcondition_fail",
+    "job 20261225T202859Z-f580f368a09e, release 20261225T203659Z-d8bbf59f7cb8"
+  ]
+}

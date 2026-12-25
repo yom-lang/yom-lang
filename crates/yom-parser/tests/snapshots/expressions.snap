@@ -1,0 +1,8 @@
+fn precedence(a: int, b: int, c: int, p: bool, q: bool) -> bool
+  block
+    let arithmetic = (Sub (Add Name(a) (Mul Name(b) Name(c))) (Rem (Div Name(a) Name(b)) Name(c)))
+    let comparison = (Lt (Add Name(a) Name(b)) (Mul Name(c) Name(a)))
+    let equality = (Eq Name(a) (Add Name(b) Name(c)))
+    let logical = (Or Unary(Not, Name(p)) (And Name(q) (Eq Name(p) Name(q))))
+    let chained = Index(Member(Call(Name(f), [Int(1)]), member), Int(0))
+    return Name(logical)

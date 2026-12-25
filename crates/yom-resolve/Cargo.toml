@@ -1,0 +1,17 @@
+[package]
+name = "yom-resolve"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-ast.workspace = true
+yom-diagnostics.workspace = true
+yom-source.workspace = true
+
+[dev-dependencies]
+yom-lexer.workspace = true
+yom-parser.workspace = true
+
+[lints]
+workspace = true

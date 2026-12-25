@@ -1,0 +1,20 @@
+fn main() -> int:
+    let a = 7
+    let b = 3
+    var total = a * b + 2
+    if total > 20:
+        total -= 1
+    else:
+        total += 10
+    var i = 0
+    var sum = 0
+    while i < 5:
+        i += 1
+        if i == 2:
+            continue
+        if i == 5:
+            break
+        sum += i
+    assert sum == 8
+    assert total == 22
+    return 0

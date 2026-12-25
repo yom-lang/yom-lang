@@ -1,0 +1,81 @@
+{
+  "id": "P1.25",
+  "phase": 1,
+  "title": "Contract keywords and grammar",
+  "status": "review",
+  "dependencies": [
+    "P1.07"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Contract keywords and grammar",
+    "Parse requires and ensures prefix; reject misplaced clauses"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Parse requires and ensures prefix; reject misplaced clauses",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: contract lexer/parser tests and contract fixtures"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-lexer -p yom-ast -p yom-parser --locked",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-lexer/src/token.rs",
+    "crates/yom-lexer/src/lexer.rs",
+    "crates/yom-ast/src/lib.rs",
+    "crates/yom-parser/src/lib.rs",
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/src/expr.rs",
+    "crates/yom-diagnostics/src/code.rs",
+    "crates/yom-lexer/tests/**",
+    "crates/yom-parser/tests/**",
+    "fixtures/contracts/**"
+  ],
+  "inputs": [
+    "docs/CONTRACTS.md Phase 1 normative profile (P0.12)",
+    "docs/GRAMMAR.md formal P1 function-body contract grammar",
+    "fixtures/contracts/manifest.json"
+  ],
+  "outputs": [
+    "Keyword::{Requires,Ensures,Invariant,Old}",
+    "AST ContractKind/ContractClause and Function::contracts",
+    "parser function_body requires*/ensures* prefix and misplaced-clause diagnostics E1106/E1107/E1104",
+    "lexer/parser contract snapshots and fixture tests"
+  ],
+  "fixtures": [
+    "fixtures/contracts/valid/*.yom (6 accept)",
+    "fixtures/contracts/invalid placement/reserved/syntax fixtures",
+    "contract keyword token snapshot"
+  ],
+  "unresolved_semantics": [
+    "result remains a contextual identifier, not a keyword",
+    "old/invariant are reserved and rejected E1107 in P1; P2 semantics not implemented",
+    "contract-only void bodies are accepted; clauses only in function body prefixes"
+  ],
+  "evidence": [
+    "crates/yom-lexer Keyword::{Requires,Ensures,Invariant,Old}; yom-ast ContractKind/ContractClause/Function::contracts; yom-parser function_body prefix + E1106/E1107/E1104",
+    "crates/yom-parser/tests/contracts.rs (10 tests incl. contracts.snap); parser/lexer/ast suite job 20261225T201548Z-1769323ce3eb",
+    "full gate job 20261225T203621Z-d294934d99c5"
+  ]
+}

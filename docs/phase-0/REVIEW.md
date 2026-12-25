@@ -11,8 +11,14 @@ all 11 Phase 0 tasks are `completed`; `planning/progress.json` reports
 P0.04 once its documentation findings were corrected; proposals P1-P4 are
 recorded in `docs/ADR-003.md`. Phase 1 has not been started.
 
+Note (contracts update, 2026-12-25): the roadmap was later extended to 219 work
+packages by the Native Design by Contract specification (`docs/CONTRACTS.md`,
+`docs/ADR-002.md`). The Phase 0 memory semantics freeze previously numbered
+ADR-002 is now `docs/ADR-005.md`. Task counts below are from the Phase 0
+approval at that time.
+
 Normative sources: `docs/*.md` (including `docs/AGENTS.md`, updated
-`docs/PHASES.md`, `docs/ADR-002.md`, `docs/ADR-003.md` and
+`docs/PHASES.md`, `docs/ADR-005.md`, `docs/ADR-003.md` and
 `docs/ARCHITECTURE.md`) and root `AGENTS.md`. The pre-implementation review,
 contradiction list and task plan are in `docs/phase-0/PLAN.md`.
 
@@ -27,7 +33,7 @@ remain `pending` and their gates remain `pending`.
 |---|---|---|---|
 | P0.01 | Specification audit | `completed` | Contradictions C1-C12 in `PLAN.md`; proposals P1-P4 recorded in `docs/ADR-003.md`; independent review approved |
 | P0.02 | Core grammar freeze | `completed` | `fixtures/grammar/` manifest + 6 accept / 10 reject fixtures + README; 4 validation tests in `crates/yom-source/tests/grammar_fixtures.rs`; independent review passed |
-| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-002.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
+| P0.03 | Memory semantics freeze | `completed` | `docs/ADR-005.md` freezes `INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`, `INV-SHARED`, `INV-ARENA`; independent review passed |
 | P0.04 | Compiler architecture | `completed` | `docs/ARCHITECTURE.md` pipeline, per-crate interfaces, layered acyclic dependency graph and `VerifiedMir` safety gate; independent review Finding 1 corrected |
 | P0.05 | Repository initialization | `completed` | Private remote `Niceiyke/yom-lang`; clean-checkout GitHub Actions CI passed (runs `51812368822`, `51812640324`, `51817793782`, `51817931330`) |
 | P0.06 | Source management | `completed` | `yom-source` IDs, loading, byte spans, Unicode scalar line/column mapping, Unicode/CRLF suites; cross-map `SourceId` contract documented |
@@ -79,7 +85,7 @@ Architectural constraints check:
   CLI; `yom_cli::run` only parses arguments and renders diagnostics.
 - **No garbage collector / ODARC preserved**: no memory-management or runtime
   code was added; `docs/ADR-001.md` and `docs/MEMORY_MODEL.md` are unchanged;
-  `docs/ADR-002.md` only codifies their existing invariants for the Phase 0
+  `docs/ADR-005.md` only codifies their existing invariants for the Phase 0
   freeze.
 - **No speculative features**: no lexer tokens, parser, type checker, manifest
   loader, package manager or runtime exists yet.
@@ -188,7 +194,7 @@ Implemented decisions:
    corpus in Phase 0 (schema, uniqueness, UTF-8 loading, four-space
    indentation, declared defects); Phase 1 lexer/parser tests must consume the
    same manifest for accept/reject assertions.
-9. **Memory semantics freeze (P0.03)**: `docs/ADR-002.md` records stable
+9. **Memory semantics freeze (P0.03)**: `docs/ADR-005.md` records stable
    invariant IDs (`INV-COPY`, `INV-MOVE`, `INV-BORROW`, `INV-DROP`, `INV-INIT`,
    `INV-SHARED`, `INV-ARENA`) with roadmap validation obligations; it codifies
    `ADR-001`/`MEMORY_MODEL.md`/`TYPE_SYSTEM.md` without changing semantics.

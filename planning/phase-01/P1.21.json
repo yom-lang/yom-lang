@@ -2,7 +2,7 @@
   "id": "P1.21",
   "phase": 1,
   "title": "Object emission and linking",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.20"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Object emission and linking",
@@ -32,13 +35,49 @@
   "acceptance_criteria": [
     "Link object and execute on Linux",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: driver build/link/execute tests on Linux x86-64"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-driver --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-driver/Cargo.toml",
+    "crates/yom-driver/src/lib.rs",
+    "crates/yom-driver/src/**",
+    "crates/yom-driver/tests/build.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "source files",
+    "frontend pipeline",
+    "VerifiedMir",
+    "yom-codegen object",
+    "libyom_runtime.a",
+    "system cc"
+  ],
+  "outputs": [
+    "yom-driver compile/check/build API",
+    "object emission/linking",
+    "runtime archive discovery",
+    "E9002 linker diagnostics",
+    "no executable on failed compile"
+  ],
+  "fixtures": [
+    "hello.yom",
+    "factorial.yom built and executed on Linux x86-64",
+    "linker failure/missing runtime cases"
+  ],
+  "unresolved_semantics": [
+    "Linux x86-64 ELF first; system cc required",
+    "No cross-compilation, manifest, or installation layout"
+  ],
+  "evidence": [
+    "crates/yom-driver/src/pipeline.rs + linker.rs compile/check/build pipeline, embedded runtime archive materialization, cc linking, E9002 internal errors, temp cleanup",
+    "crates/yom-driver/tests/driver.rs (13 tests) + linker unit tests; hello/factorial/traps build and execute on Linux x86-64",
+    "job 20261225T202859Z-f580f368a09e"
+  ]
 }

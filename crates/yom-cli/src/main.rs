@@ -17,5 +17,5 @@ fn main() -> ExitCode {
     let code = yom_cli::run(&args, &mut stdout, &mut stderr);
     let _ = stdout.flush();
     let _ = stderr.flush();
-    ExitCode::from(code.code())
+    ExitCode::from(code)
 }

@@ -2,7 +2,7 @@
   "id": "P1.23",
   "phase": 1,
   "title": "Built-in test runner",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.22"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Built-in test runner",
@@ -32,13 +35,50 @@
   "acceptance_criteria": [
     "Discover tests and report failed assertions",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: built-in test discovery/isolation/reporting tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-driver --locked",
+    "rbuild cargo test -p yom-cli --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-driver/src/test_runner.rs",
+    "crates/yom-driver/src/lib.rs",
+    "crates/yom-driver/tests/tests_runner.rs",
+    "crates/yom-cli/src/lib.rs",
+    "crates/yom-cli/tests/cli.rs",
+    "fixtures/phase-1/valid/tests.yom",
+    "fixtures/phase-1/invalid/**"
+  ],
+  "inputs": [
+    "source file test declarations",
+    "test filter",
+    "EntryPoint::Test codegen mode",
+    "runtime executable"
+  ],
+  "outputs": [
+    "discover tests in source order",
+    "substring filter",
+    "isolated subprocess per test",
+    "human/JSON report",
+    "nonzero exit on failure"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/tests.yom",
+    "filter cases",
+    "no-test file",
+    "compile-error test source"
+  ],
+  "unresolved_semantics": [
+    "No coverage/benchmarks/parallel retries",
+    "Duplicate test names in one module rejected by resolver"
+  ],
+  "evidence": [
+    "crates/yom-driver/src/test_runner.rs per-test compiled subprocess isolation, source order, substring filter, human/JSON reports, failure messages",
+    "crates/yom-driver/tests/driver.rs runner tests + contracts.rs contract-failure isolation; CLI test tests",
+    "jobs 20261225T202859Z-f580f368a09e, 20261225T203328Z-6b859353d7b8"
+  ]
 }

@@ -2,7 +2,7 @@
   "id": "P1.04",
   "phase": 1,
   "title": "Expression parser",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.03"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Expression parser",
@@ -32,13 +35,49 @@
   "acceptance_criteria": [
     "Verify precedence associativity and malformed expressions",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: expression parser precedence/associativity snapshots and malformed-expression tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-parser --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-parser/Cargo.toml",
+    "crates/yom-parser/src/lib.rs",
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/src/expr.rs",
+    "crates/yom-parser/tests/expressions.rs",
+    "crates/yom-parser/tests/snapshots/**",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom-lexer Token stream",
+    "yom-ast expression nodes"
+  ],
+  "outputs": [
+    "yom_parser::parse",
+    "ParseResult",
+    "Pratt expression parser",
+    "precedence/associativity snapshots"
+  ],
+  "fixtures": [
+    "fixtures/grammar/valid/expressions_precedence.yom",
+    "fixtures/grammar/valid/postfix_chains.yom",
+    "fixtures/grammar/invalid/chained_comparison.yom",
+    "fixtures/grammar/invalid/missing_operand.yom",
+    "fixtures/grammar/invalid/assignment_expression.yom"
+  ],
+  "unresolved_semantics": [
+    "Chained comparisons rejected with E1103",
+    "Assignment in expression position is E1105",
+    "Member/index parse only; semantic rejection belongs to P1.11"
+  ],
+  "evidence": [
+    "crates/yom-parser/src/expr.rs Pratt precedence/associativity, grouping-aware chained comparison rejection E1103, assignment expression E1105, E1104 missing operands",
+    "crates/yom-parser/tests/expressions.rs (9 tests incl. precedence snapshot expressions.snap and grouped comparisons)",
+    "parser suite job 20261225T201548Z-1769323ce3eb; full gate 20261225T203621Z-d294934d99c5"
+  ]
 }

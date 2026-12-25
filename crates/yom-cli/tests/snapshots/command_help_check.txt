@@ -1,9 +1,7 @@
-check: Type-check the current project
+check: Type-check a Yom source file
 
-Usage: yom check [OPTIONS]
+Usage: yom check [OPTIONS] <FILE>
 
 Options:
       --json  Emit machine-readable diagnostics as JSON on stdout
   -h, --help  Print help
-
-Status: not implemented yet. Invoking this command returns error E0001.

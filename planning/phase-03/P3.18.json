@@ -1,0 +1,41 @@
+{
+  "id": "P3.18",
+  "phase": 3,
+  "title": "Contracts during error propagation",
+  "status": "pending",
+  "dependencies": [
+    "P3.17"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md"
+  ],
+  "scope": [
+    "Contracts during error propagation",
+    "Check Err returns and verify normal cleanup; distinguish abort"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Check Err returns and verify normal cleanup; distinguish abort",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

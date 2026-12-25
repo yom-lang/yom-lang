@@ -2,7 +2,7 @@
   "id": "P1.06",
   "phase": 1,
   "title": "Function parser",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.05"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Function parser",
@@ -32,13 +35,41 @@
   "acceptance_criteria": [
     "Parse signatures bodies and returns",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: function/test/module parser tests and all 16 grammar fixtures"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-parser --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-parser/src/lib.rs",
+    "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/tests/modules.rs",
+    "crates/yom-parser/tests/grammar_fixtures.rs",
+    "crates/yom-parser/tests/snapshots/**"
+  ],
+  "inputs": [
+    "token stream",
+    "yom-ast module/import/function/test nodes"
+  ],
+  "outputs": [
+    "parse_module",
+    "import/pub fn/function signature/body/test declaration parsing",
+    "grammar manifest accept/reject test"
+  ],
+  "fixtures": [
+    "fixtures/grammar/valid/*.yom (6 accept)",
+    "fixtures/grammar/invalid/*.yom (rejected with E1xxx)"
+  ],
+  "unresolved_semantics": [
+    "Imports are parsed and preserved, not loaded",
+    "async fn and extended declarations are out of scope"
+  ],
+  "evidence": [
+    "crates/yom-parser function/module/import/test parsing and function_body contract prefix",
+    "crates/yom-parser/tests/modules.rs (all 16 grammar fixtures accept/reject) + contracts.rs (10 tests)",
+    "parser/contract tests job 20261225T201548Z-1769323ce3eb and 20261225T201422Z-2719b65bcdd3"
+  ]
 }

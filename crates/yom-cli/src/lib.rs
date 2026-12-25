@@ -1,22 +1,30 @@
 //! Command-line front end for the Yom compiler.
 //!
 //! Compiler logic lives in the library crates; this crate only parses
-//! arguments, renders diagnostics and selects process exit codes. In Phase 0
-//! the CLI exposes help and version plus the documented command structure.
-//! Recognized compiler commands are not implemented yet and therefore return
-//! an explicit `E0001` diagnostic with exit code 2 instead of reporting
-//! success.
+//! arguments, selects output streams and process exit codes, renders
+//! diagnostics/results and delegates compilation/build/run/test orchestration
+//! to `yom-driver`. `new`, `fmt` and `inspect` are recognized but remain
+//! unimplemented and return `E0001` with exit code 2.
 
 use std::fmt::Write as _;
+use std::fs;
 use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command as ProcessCommand;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode, render_human, render_json};
+use yom_driver::{
+    BuildOutcome, CheckOutcome, TestReport, TestRunOutcome, build_file, check_file, test_file,
+};
 use yom_source::SourceMap;
 
 /// Compiler version reported by `yom --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Process exit codes defined by `docs/TOOLCHAIN.md`.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Compiler process exit codes defined by `docs/TOOLCHAIN.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ExitCode {
@@ -80,64 +88,89 @@ impl Command {
 
     const fn summary(self) -> &'static str {
         match self {
-            Self::Check => "Type-check the current project",
-            Self::Build => "Build the current project",
-            Self::Run => "Build and run the current project",
-            Self::Test => "Build and run the project's tests",
+            Self::Check => "Type-check a Yom source file",
+            Self::Build => "Build a Yom source file into a native executable",
+            Self::Run => "Build and run a Yom source file",
+            Self::Test => "Build and run the tests declared in a source file",
             Self::New => "Create a new project",
             Self::Fmt => "Format source files",
             Self::Inspect => "Inspect compiler data",
         }
     }
+
+    const fn implemented(self) -> bool {
+        matches!(self, Self::Check | Self::Build | Self::Run | Self::Test)
+    }
 }
 
 enum Outcome {
-    Stdout(String),
+    /// Text written to stdout with a fixed exit code.
+    Stdout { text: String, exit: u8 },
+    /// Diagnostics rendered as human text on stderr or JSON on stdout.
     Diagnostics {
         diagnostics: Vec<Diagnostic>,
+        sources: SourceMap,
         json: bool,
-        exit: ExitCode,
+        exit: u8,
+    },
+    /// Raw bytes written to stdout/stderr (for `yom run`).
+    Raw {
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        exit: u8,
     },
 }
 
 /// Runs the CLI with `args` (excluding the program name), writing output to
-/// `stdout` and `stderr`.
+/// `stdout` and `stderr`, and returns the process exit code.
 ///
-/// This entry point performs no process-level I/O beyond the supplied
-/// streams, which keeps CLI behavior directly testable.
-pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCode {
+/// `yom run` may return a launched program's exit status (0-255), 1 when a
+/// program terminates by signal, 2 for CLI usage errors, and 3 for internal
+/// compiler/tool failures.
+pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     match dispatch(args) {
-        Outcome::Stdout(text) => {
-            if write_stream(stdout, &text) {
-                ExitCode::Success
+        Outcome::Stdout { text, exit } => {
+            if write_stream(stdout, text.as_bytes()) {
+                exit
             } else {
-                ExitCode::Internal
+                ExitCode::Internal.code()
             }
         }
         Outcome::Diagnostics {
             diagnostics,
+            sources,
             json,
             exit,
         } => {
-            let sources = SourceMap::new();
             let rendered = if json {
                 render_json(&diagnostics, &sources)
             } else {
                 render_human(&diagnostics, &sources)
             };
-            let stream: &mut dyn Write = if json { &mut *stdout } else { &mut *stderr };
-            if write_stream(stream, &rendered) {
+            let stream: &mut dyn Write = if json { stdout } else { stderr };
+            if write_stream(stream, rendered.as_bytes()) {
                 exit
             } else {
-                ExitCode::Internal
+                ExitCode::Internal.code()
+            }
+        }
+        Outcome::Raw {
+            stdout: out_bytes,
+            stderr: err_bytes,
+            exit,
+        } => {
+            if !write_stream(stdout, &out_bytes) || !write_stream(stderr, &err_bytes) {
+                ExitCode::Internal.code()
+            } else {
+                exit
             }
         }
     }
 }
 
-fn write_stream(stream: &mut dyn Write, text: &str) -> bool {
+fn write_stream(stream: &mut dyn Write, bytes: &[u8]) -> bool {
     stream
-        .write_all(text.as_bytes())
+        .write_all(bytes)
         .and_then(|()| stream.flush())
         .is_ok()
 }
@@ -153,7 +186,7 @@ fn dispatch(args: &[String]) -> Outcome {
 
     match first.as_str() {
         "-h" | "--help" => match rest.first() {
-            None => Outcome::Stdout(top_help()),
+            None => stdout_text(top_help(), ExitCode::Success),
             Some(extra) => usage_error(
                 format!(
                     "unexpected argument `{extra}` after `{first}`; run `yom --help` for usage"
@@ -162,7 +195,7 @@ fn dispatch(args: &[String]) -> Outcome {
             ),
         },
         "-V" | "--version" => match rest.first() {
-            None => Outcome::Stdout(format!("yom {VERSION}\n")),
+            None => stdout_text(format!("yom {VERSION}\n"), ExitCode::Success),
             Some(extra) => usage_error(
                 format!(
                     "unexpected argument `{extra}` after `{first}`; run `yom --help` for usage"
@@ -189,6 +222,13 @@ fn dispatch(args: &[String]) -> Outcome {
     }
 }
 
+fn stdout_text(text: impl Into<String>, exit: ExitCode) -> Outcome {
+    Outcome::Stdout {
+        text: text.into(),
+        exit: exit.code(),
+    }
+}
+
 fn dispatch_help(rest: &[String]) -> Outcome {
     let mut options_ended = false;
     let mut json_requested = false;
@@ -208,7 +248,7 @@ fn dispatch_help(rest: &[String]) -> Outcome {
         match value {
             "--" => options_ended = true,
             "--json" => json_requested = true,
-            "-h" | "--help" => return Outcome::Stdout(top_help()),
+            "-h" | "--help" => return stdout_text(top_help(), ExitCode::Success),
             option if option.starts_with('-') => {
                 return usage_error(
                     format!("unknown option `{option}` for `yom help`; run `yom --help` for usage"),
@@ -233,9 +273,9 @@ fn dispatch_help(rest: &[String]) -> Outcome {
     }
 
     match target {
-        None => Outcome::Stdout(top_help()),
+        None => stdout_text(top_help(), ExitCode::Success),
         Some(target) => match Command::from_name(target) {
-            Some(command) => Outcome::Stdout(command_help(command)),
+            Some(command) => stdout_text(command_help(command), ExitCode::Success),
             None => usage_error(
                 format!("unknown command `{target}`; run `yom --help` for usage"),
                 json_requested,
@@ -244,18 +284,53 @@ fn dispatch_help(rest: &[String]) -> Outcome {
     }
 }
 
+#[derive(Default)]
+struct ParsedOptions {
+    json: bool,
+    output: Option<String>,
+    filter: Option<String>,
+    positionals: Vec<String>,
+}
+
 fn dispatch_command(command: Command, rest: &[String]) -> Outcome {
     let json_requested = has_json_flag(rest);
     let mut options_ended = false;
+    let mut parsed = ParsedOptions::default();
+    let mut index = 0usize;
 
-    for argument in rest {
+    while index < rest.len() {
+        let argument = rest[index].as_str();
+        index += 1;
         if options_ended {
+            parsed.positionals.push(argument.to_owned());
             continue;
         }
-        match argument.as_str() {
+        match argument {
             "--" => options_ended = true,
-            "-h" | "--help" => return Outcome::Stdout(command_help(command)),
-            "--json" => {}
+            "-h" | "--help" => return stdout_text(command_help(command), ExitCode::Success),
+            "--json" => parsed.json = true,
+            "-o" if command == Command::Build => {
+                let Some(value) = rest.get(index) else {
+                    return usage_error(
+                        "option `-o` for command `build` requires a path; run `yom build --help` for usage"
+                            .to_owned(),
+                        json_requested,
+                    );
+                };
+                index += 1;
+                parsed.output = Some(value.clone());
+            }
+            "--filter" if command == Command::Test => {
+                let Some(value) = rest.get(index) else {
+                    return usage_error(
+                        "option `--filter` for command `test` requires a substring; run `yom test --help` for usage"
+                            .to_owned(),
+                        json_requested,
+                    );
+                };
+                index += 1;
+                parsed.filter = Some(value.clone());
+            }
             value if value.starts_with('-') => {
                 return usage_error(
                     format!(
@@ -266,10 +341,56 @@ fn dispatch_command(command: Command, rest: &[String]) -> Outcome {
                     json_requested,
                 );
             }
-            _ => {}
+            positional => parsed.positionals.push(positional.to_owned()),
         }
     }
 
+    if !command.implemented() {
+        return unimplemented_command(command, parsed.json);
+    }
+
+    let source = match parsed.positionals.as_slice() {
+        [file] => PathBuf::from(file),
+        [] => {
+            return usage_error(
+                format!(
+                    "missing source file for command `{}`; run `yom {} --help` for usage",
+                    command.name(),
+                    command.name()
+                ),
+                parsed.json,
+            );
+        }
+        [_, extra, ..] => {
+            return usage_error(
+                format!(
+                    "unexpected argument `{extra}` for command `{}`; run `yom {} --help` for usage",
+                    command.name(),
+                    command.name()
+                ),
+                parsed.json,
+            );
+        }
+    };
+
+    match command {
+        Command::Check => run_check(&source, parsed.json),
+        Command::Build => {
+            let output = parsed
+                .output
+                .map(PathBuf::from)
+                .unwrap_or_else(|| default_output_path(&source));
+            run_build(&source, &output, parsed.json)
+        }
+        Command::Run => run_run(&source, parsed.json),
+        Command::Test => run_test(&source, parsed.filter.as_deref(), parsed.json),
+        Command::New | Command::Fmt | Command::Inspect => {
+            unreachable!("unimplemented commands return before source validation")
+        }
+    }
+}
+
+fn unimplemented_command(command: Command, json: bool) -> Outcome {
     Outcome::Diagnostics {
         diagnostics: vec![Diagnostic::error(
             DiagnosticCode::UNIMPLEMENTED_COMMAND,
@@ -278,9 +399,220 @@ fn dispatch_command(command: Command, rest: &[String]) -> Outcome {
                 command.name()
             ),
         )],
-        json: json_requested,
-        exit: ExitCode::Usage,
+        sources: SourceMap::new(),
+        json,
+        exit: ExitCode::Usage.code(),
     }
+}
+
+fn run_check(source: &Path, json: bool) -> Outcome {
+    let CheckOutcome {
+        diagnostics,
+        sources,
+        internal,
+    } = check_file(source);
+    if diagnostics.is_empty() {
+        return Outcome::Diagnostics {
+            diagnostics,
+            sources,
+            json,
+            exit: ExitCode::Success.code(),
+        };
+    }
+    Outcome::Diagnostics {
+        diagnostics,
+        sources,
+        json,
+        exit: diagnostic_exit(internal),
+    }
+}
+
+fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
+    let BuildOutcome {
+        diagnostics,
+        sources,
+        internal,
+        artifact,
+    } = build_file(source, output);
+    if !diagnostics.is_empty() {
+        return Outcome::Diagnostics {
+            diagnostics,
+            sources,
+            json,
+            exit: diagnostic_exit(internal),
+        };
+    }
+    if json {
+        return Outcome::Diagnostics {
+            diagnostics: Vec::new(),
+            sources,
+            json,
+            exit: ExitCode::Success.code(),
+        };
+    }
+    let path = artifact.unwrap_or_else(|| output.to_path_buf());
+    stdout_text(format!("built {}\n", path.display()), ExitCode::Success)
+}
+
+fn run_run(source: &Path, json: bool) -> Outcome {
+    let suffix = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let executable = std::env::temp_dir().join(format!("yom-run-{}-{suffix}", std::process::id()));
+    let build = build_file(source, &executable);
+    if !build.diagnostics.is_empty() {
+        return Outcome::Diagnostics {
+            diagnostics: build.diagnostics,
+            sources: build.sources,
+            json,
+            exit: diagnostic_exit(build.internal),
+        };
+    }
+    let result = ProcessCommand::new(&executable).output();
+    let _ = fs::remove_file(&executable);
+    match result {
+        Ok(output) => {
+            let exit = match output.status.code() {
+                Some(0) => 0,
+                Some(code) => code as u8,
+                None => ExitCode::UserError.code(),
+            };
+            Outcome::Raw {
+                stdout: output.stdout,
+                stderr: output.stderr,
+                exit,
+            }
+        }
+        Err(error) => Outcome::Diagnostics {
+            diagnostics: vec![Diagnostic::error(
+                DiagnosticCode::CODEGEN_ERROR,
+                format!(
+                    "internal compiler error: failed to run built program `{}`: {error}",
+                    executable.display()
+                ),
+            )],
+            sources: SourceMap::new(),
+            json,
+            exit: ExitCode::Internal.code(),
+        },
+    }
+}
+
+fn run_test(source: &Path, filter: Option<&str>, json: bool) -> Outcome {
+    let TestRunOutcome {
+        diagnostics,
+        sources,
+        internal,
+        report,
+    } = test_file(source, filter);
+    if !diagnostics.is_empty() {
+        return Outcome::Diagnostics {
+            diagnostics,
+            sources,
+            json,
+            exit: diagnostic_exit(internal),
+        };
+    }
+    let Some(report) = report else {
+        return Outcome::Diagnostics {
+            diagnostics: vec![Diagnostic::error(
+                DiagnosticCode::CODEGEN_ERROR,
+                "internal compiler error: test runner returned no report".to_owned(),
+            )],
+            sources,
+            json,
+            exit: ExitCode::Internal.code(),
+        };
+    };
+    let exit = if report.failed == 0 {
+        ExitCode::Success.code()
+    } else {
+        ExitCode::UserError.code()
+    };
+    if json {
+        Outcome::Stdout {
+            text: render_test_report_json(&report),
+            exit,
+        }
+    } else {
+        let (test_stdout, test_stderr) = render_test_report_human(&report);
+        Outcome::Raw {
+            stdout: test_stdout.into_bytes(),
+            stderr: test_stderr.into_bytes(),
+            exit,
+        }
+    }
+}
+
+fn diagnostic_exit(internal: bool) -> u8 {
+    if internal {
+        ExitCode::Internal.code()
+    } else {
+        ExitCode::UserError.code()
+    }
+}
+
+fn render_test_report_json(report: &TestReport) -> String {
+    let mut output = String::new();
+    output.push_str("{\"schema_version\":1,\"tests\":[");
+    for (index, test) in report.tests.iter().enumerate() {
+        if index > 0 {
+            output.push(',');
+        }
+        let name = serde_json::to_string(&test.name).unwrap_or_else(|_| "\"\"".to_owned());
+        let status = if test.passed { "passed" } else { "failed" };
+        let message = match &test.message {
+            Some(message) => serde_json::to_string(message).unwrap_or_else(|_| "null".to_owned()),
+            None => "null".to_owned(),
+        };
+        let _ = write!(
+            output,
+            "{{\"name\":{name},\"status\":\"{status}\",\"message\":{message}}}"
+        );
+    }
+    let _ = writeln!(
+        output,
+        "],\"passed\":{},\"failed\":{}}}",
+        report.passed, report.failed
+    );
+    output
+}
+
+fn render_test_report_human(report: &TestReport) -> (String, String) {
+    let mut output = String::new();
+    let mut errors = String::new();
+    for test in &report.tests {
+        let _ = writeln!(
+            output,
+            "test {:?} ... {}",
+            test.name,
+            if test.passed { "ok" } else { "FAILED" }
+        );
+        if !test.passed {
+            let message = test.message.as_deref().unwrap_or("test failed");
+            let _ = writeln!(errors, "test {:?} failed: {message}", test.name);
+        }
+    }
+    let header = if report.failed == 0 { "ok" } else { "FAILED" };
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    let _ = writeln!(
+        output,
+        "test result: {header}. {} passed; {} failed",
+        report.passed, report.failed
+    );
+    (output, errors)
+}
+
+fn default_output_path(source: &Path) -> PathBuf {
+    let stem = source
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("program");
+    Path::new("target")
+        .join("x86_64-unknown-linux-gnu")
+        .join("debug")
+        .join(stem)
 }
 
 fn has_json_flag(args: &[String]) -> bool {
@@ -295,8 +627,9 @@ fn usage_error(message: String, json: bool) -> Outcome {
             DiagnosticCode::INVALID_CLI_USAGE,
             message,
         )],
+        sources: SourceMap::new(),
         json,
-        exit: ExitCode::Usage,
+        exit: ExitCode::Usage.code(),
     }
 }
 
@@ -306,11 +639,17 @@ fn top_help() -> String {
     output.push_str("Statically typed, native-compiled programming language\n");
     output.push_str("\nUsage: yom <COMMAND> [OPTIONS]\n\nCommands:\n");
     for command in COMMANDS {
+        let suffix = if command.implemented() {
+            ""
+        } else {
+            " (not implemented yet)"
+        };
         let _ = writeln!(
             output,
-            "  {:<8} {} (not implemented yet)",
+            "  {:<8} {}{}",
             command.name(),
-            command.summary()
+            command.summary(),
+            suffix
         );
     }
     output.push_str("  help     Print this help or help for a command\n");
@@ -321,26 +660,48 @@ fn top_help() -> String {
 }
 
 fn command_help(command: Command) -> String {
-    format!(
-        "{name}: {summary}\n\
-         \n\
-         Usage: yom {name} [OPTIONS]\n\
-         \n\
-         Options:\n\
-         \x20     --json  Emit machine-readable diagnostics as JSON on stdout\n\
-         \x20 -h, --help  Print help\n\
-         \n\
-         Status: not implemented yet. Invoking this command returns error E0001.\n",
-        name = command.name(),
-        summary = command.summary(),
-    )
+    let name = command.name();
+    let summary = command.summary();
+    let usage = if command.implemented() {
+        format!("Usage: yom {name} [OPTIONS] <FILE>")
+    } else {
+        format!("Usage: yom {name} [OPTIONS]")
+    };
+    let mut options = String::new();
+    match command {
+        Command::Check => {}
+        Command::Build => {
+            options.push_str(
+                "  -o <OUTPUT>  Write the executable to OUTPUT\n\
+                 \x20              (default: target/x86_64-unknown-linux-gnu/debug/<stem>)\n",
+            );
+        }
+        Command::Run => {}
+        Command::Test => {
+            options.push_str(
+                "      --filter <SUBSTRING>  Run only tests whose name contains SUBSTRING\n",
+            );
+        }
+        Command::New | Command::Fmt | Command::Inspect => {}
+    }
+    options.push_str("      --json  Emit machine-readable diagnostics as JSON on stdout\n");
+    options.push_str("  -h, --help  Print help\n");
+    let status = if command.implemented() {
+        String::new()
+    } else {
+        "\nStatus: not implemented yet. Invoking this command returns error E0001.\n".to_owned()
+    };
+    format!("{name}: {summary}\n\n{usage}\n\nOptions:\n{options}{status}")
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::{self, Write};
 
-    use super::{COMMANDS, Command, ExitCode, VERSION, command_help, run, top_help};
+    use super::{
+        COMMANDS, Command, ExitCode, VERSION, command_help, render_test_report_json, run, top_help,
+    };
+    use yom_driver::{TestCaseResult, TestReport};
 
     struct FailingWriter;
 
@@ -367,6 +728,12 @@ mod tests {
         }
         assert_eq!(Command::from_name("bogus"), None);
         assert_eq!(Command::from_name("--help"), None);
+        for name in ["check", "build", "run", "test"] {
+            assert!(Command::from_name(name).expect("implemented").implemented());
+        }
+        for name in ["new", "fmt", "inspect"] {
+            assert!(!Command::from_name(name).expect("recognized").implemented());
+        }
     }
 
     #[test]
@@ -392,11 +759,52 @@ mod tests {
         assert!(help.contains("Usage: yom <COMMAND> [OPTIONS]"));
         for command in COMMANDS {
             assert!(help.contains(command.name()));
-            assert!(
-                command_help(command).contains(&format!("Usage: yom {} [OPTIONS]", command.name()))
-            );
+            let command_text = command_help(command);
+            if command.implemented() {
+                assert!(
+                    command_text
+                        .contains(&format!("Usage: yom {} [OPTIONS] <FILE>", command.name()))
+                );
+                assert!(!command_text.contains("not implemented"));
+            } else {
+                assert!(command_text.contains(&format!("Usage: yom {} [OPTIONS]", command.name())));
+                assert!(command_text.contains("error E0001"));
+            }
         }
         assert!(help.contains("help     Print this help"));
+    }
+
+    #[test]
+    fn test_report_json_escapes_names_and_messages() {
+        let report = TestReport {
+            tests: vec![
+                TestCaseResult {
+                    name: "quote\"name".to_owned(),
+                    index: 0,
+                    passed: true,
+                    message: None,
+                },
+                TestCaseResult {
+                    name: "fails".to_owned(),
+                    index: 1,
+                    passed: false,
+                    message: Some("line 1\nline 2".to_owned()),
+                },
+            ],
+            passed: 1,
+            failed: 1,
+        };
+        let json = render_test_report_json(&report);
+        assert!(json.ends_with('\n'));
+        let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["tests"][0]["name"], "quote\"name");
+        assert_eq!(parsed["tests"][0]["status"], "passed");
+        assert_eq!(parsed["tests"][0]["message"], serde_json::Value::Null);
+        assert_eq!(parsed["tests"][1]["status"], "failed");
+        assert_eq!(parsed["tests"][1]["message"], "line 1\nline 2");
+        assert_eq!(parsed["passed"], 1);
+        assert_eq!(parsed["failed"], 1);
     }
 
     #[test]
@@ -404,7 +812,7 @@ mod tests {
         let mut failing = FailingWriter;
         let mut stderr = Vec::new();
         let code = run(&args(&["--help"]), &mut failing, &mut stderr);
-        assert_eq!(code, ExitCode::Internal);
+        assert_eq!(code, ExitCode::Internal.code());
         assert!(stderr.is_empty());
     }
 
@@ -413,16 +821,16 @@ mod tests {
         let mut stdout = Vec::new();
         let mut failing = FailingWriter;
         let code = run(&args(&["build"]), &mut stdout, &mut failing);
-        assert_eq!(code, ExitCode::Internal);
+        assert_eq!(code, ExitCode::Internal.code());
         assert!(stdout.is_empty());
     }
 
     #[test]
     fn write_failure_on_json_diagnostic_returns_internal_exit_code() {
-        let mut failing = FailingWriter;
         let mut stderr = Vec::new();
+        let mut failing = FailingWriter;
         let code = run(&args(&["build", "--json"]), &mut failing, &mut stderr);
-        assert_eq!(code, ExitCode::Internal);
+        assert_eq!(code, ExitCode::Internal.code());
         assert!(stderr.is_empty());
     }
 }

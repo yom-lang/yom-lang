@@ -1,0 +1,4 @@
+fn bad(x: int) -> int:
+    requires local > 0
+    let local = x
+    return local

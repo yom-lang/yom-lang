@@ -2,7 +2,7 @@
   "id": "P1.01",
   "phase": 1,
   "title": "Token definitions",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P0.11"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Token definitions",
@@ -32,13 +35,46 @@
   "acceptance_criteria": [
     "Snapshot token kinds and spans",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: token snapshots and lexer unit tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-lexer --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-lexer/Cargo.toml",
+    "crates/yom-lexer/src/lib.rs",
+    "crates/yom-lexer/src/token.rs",
+    "crates/yom-lexer/tests/token_snapshots.rs",
+    "crates/yom-lexer/tests/snapshots/**",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom-source SourceSpan",
+    "docs/GRAMMAR.md core lexical forms",
+    "docs/ADR-004.md D3"
+  ],
+  "outputs": [
+    "yom_lexer::Token",
+    "TokenKind",
+    "Keyword",
+    "Literal",
+    "Token snapshot files"
+  ],
+  "fixtures": [
+    "keyword/operator/literal token snapshot",
+    "string escape token snapshot",
+    "comment/newline/indent token snapshot"
+  ],
+  "unresolved_semantics": [
+    "No speculative override/async/generic tokens",
+    "Token display format is test-internal and may evolve"
+  ],
+  "evidence": [
+    "crates/yom-lexer/src/token.rs with Token/TokenKind/Keyword/Literal spans",
+    "crates/yom-lexer/tests/token_snapshots.rs + 5 snapshots (core/indent/empty/eof/literals)",
+    "rbuild cargo test -p yom-lexer --locked: 4 snapshot tests, 15 lexer tests, 4 runtime/token checks passed (jobs 20261225T201548Z-1769323ce3eb, 20261225T203621Z-d294934d99c5)"
+  ]
 }

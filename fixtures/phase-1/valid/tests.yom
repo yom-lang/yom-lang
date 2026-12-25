@@ -1,0 +1,17 @@
+fn add(a: int, b: int) -> int:
+    return a + b
+
+test "adds":
+    assert add(2, 3) == 5
+
+test "fails intentionally":
+    assert add(2, 2) == 5
+
+test "still runs":
+    assert add(1, 1) == 2
+
+test "loop":
+    var i = 0
+    while i < 3:
+        i += 1
+    assert i == 3

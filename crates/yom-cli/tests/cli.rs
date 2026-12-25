@@ -1,15 +1,31 @@
-//! Integration tests that execute the `yom` binary and check streams and exit codes.
+//! Integration tests that execute the `yom` binary and check streams, exit
+//! codes, diagnostics and test-runner reports.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use yom_test_support::assert_snapshot;
 
 const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots");
 const DOCUMENTED_COMMANDS: [&str; 7] = ["check", "build", "run", "test", "new", "fmt", "inspect"];
+const IMPLEMENTED_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
+const UNIMPLEMENTED_COMMANDS: [&str; 3] = ["new", "fmt", "inspect"];
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn yom(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_yom"))
+        .args(args)
+        .output()
+        .expect("failed to execute yom binary")
+}
+
+fn yom_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_yom"))
+        .current_dir(dir)
         .args(args)
         .output()
         .expect("failed to execute yom binary")
@@ -25,6 +41,66 @@ fn stdout(output: &Output) -> String {
 
 fn stderr(output: &Output) -> String {
     text(&output.stderr)
+}
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("fixtures")
+        .join("phase-1")
+}
+
+fn fixture(relative: &str) -> String {
+    fixtures_dir().join(relative).to_string_lossy().into_owned()
+}
+
+fn contract_fixture(relative: &str) -> String {
+    fixtures_dir()
+        .parent()
+        .expect("fixtures directory has parent")
+        .join("contracts")
+        .join(relative)
+        .to_string_lossy()
+        .into_owned()
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("yom-cli-{label}-{}-{counter}", std::process::id()));
+        fs::create_dir_all(&path).expect("temp dir creates");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+
+    fn write(&self, name: &str, source: &str) -> PathBuf {
+        let path = self.join(name);
+        fs::write(&path, source).expect("source writes");
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn parse_json(output: &Output) -> Value {
+    serde_json::from_str(&stdout(output)).expect("stdout is valid JSON")
 }
 
 #[test]
@@ -69,10 +145,20 @@ fn command_help_is_available_for_every_documented_command() {
         let output = yom(&[command, "--help"]);
         assert_eq!(output.status.code(), Some(0), "command: {command}");
         assert_eq!(stderr(&output), "", "command: {command}");
-        assert!(
-            stdout(&output).contains(&format!("Usage: yom {command} [OPTIONS]")),
-            "command: {command}"
-        );
+        let help = stdout(&output);
+        if IMPLEMENTED_COMMANDS.contains(&command) {
+            assert!(
+                help.contains(&format!("Usage: yom {command} [OPTIONS] <FILE>")),
+                "command: {command}: {help}"
+            );
+            assert!(!help.contains("not implemented yet"));
+        } else {
+            assert!(
+                help.contains(&format!("Usage: yom {command} [OPTIONS]")),
+                "command: {command}: {help}"
+            );
+            assert!(help.contains("error E0001"));
+        }
     }
 }
 
@@ -92,8 +178,30 @@ fn version_flags_print_the_compiler_version() {
 }
 
 #[test]
-fn documented_commands_fail_explicitly_in_human_mode() {
-    for command in DOCUMENTED_COMMANDS {
+fn implemented_commands_require_a_source_file() {
+    for command in IMPLEMENTED_COMMANDS {
+        let human = yom(&[command]);
+        assert_eq!(human.status.code(), Some(2), "command: {command}");
+        assert_eq!(stdout(&human), "", "command: {command}");
+        assert!(
+            stderr(&human).contains("error[E0002]"),
+            "command: {command}: {}",
+            stderr(&human)
+        );
+        assert!(stderr(&human).contains("missing source file"));
+
+        let json = yom(&[command, "--json"]);
+        assert_eq!(json.status.code(), Some(2), "command: {command}");
+        assert_eq!(stderr(&json), "", "command: {command}");
+        let parsed = parse_json(&json);
+        assert_eq!(parsed["diagnostics"][0]["code"], "E0002");
+        assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+    }
+}
+
+#[test]
+fn unimplemented_commands_fail_explicitly_in_human_mode() {
+    for command in UNIMPLEMENTED_COMMANDS {
         let output = yom(&[command]);
         assert_eq!(output.status.code(), Some(2), "command: {command}");
         assert_eq!(stdout(&output), "", "command: {command}");
@@ -107,17 +215,22 @@ fn documented_commands_fail_explicitly_in_human_mode() {
         );
     }
 
-    let build = yom(&["build"]);
-    assert_snapshot(SNAPSHOT_DIR, "unimplemented_build.txt", &stderr(&build));
+    let fmt = yom(&["fmt"]);
+    assert_snapshot(SNAPSHOT_DIR, "unimplemented_fmt.txt", &stderr(&fmt));
+
+    let with_args = yom(&["new", "my_project"]);
+    assert_eq!(with_args.status.code(), Some(2));
+    assert!(stderr(&with_args).contains("error[E0001]"));
+    assert!(stderr(&with_args).contains("command `new` is not implemented yet"));
 }
 
 #[test]
 fn unimplemented_commands_fail_explicitly_in_json_mode() {
-    let output = yom(&["check", "--json"]);
+    let output = yom(&["inspect", "--json"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stderr(&output), "");
     let json = stdout(&output);
-    assert_snapshot(SNAPSHOT_DIR, "unimplemented_check.json", &json);
+    assert_snapshot(SNAPSHOT_DIR, "unimplemented_inspect.json", &json);
 
     let parsed: Value = serde_json::from_str(&json).expect("stdout is valid JSON");
     assert_eq!(parsed["schema_version"], 1);
@@ -132,26 +245,302 @@ fn unimplemented_commands_fail_explicitly_in_json_mode() {
 }
 
 #[test]
-fn unimplemented_commands_with_path_arguments_still_fail_explicitly() {
-    let human = yom(&["build", "src/main.yom"]);
-    assert_eq!(human.status.code(), Some(2));
+fn check_accepts_valid_sources_in_human_and_json_modes() {
+    let source = fixture("valid/hello.yom");
+    let human = yom(&["check", &source]);
+    assert_eq!(human.status.code(), Some(0));
     assert_eq!(stdout(&human), "");
-    assert!(stderr(&human).contains("error[E0001]"));
-    assert!(stderr(&human).contains("command `build` is not implemented yet"));
+    assert_eq!(stderr(&human), "");
 
-    let json = yom(&["build", "--json", "src/main.yom"]);
-    assert_eq!(json.status.code(), Some(2));
+    let json = yom(&["check", "--json", &source]);
+    assert_eq!(json.status.code(), Some(0));
     assert_eq!(stderr(&json), "");
-    let parsed: Value = serde_json::from_str(&stdout(&json)).expect("stdout is valid JSON");
-    assert_eq!(parsed["diagnostics"][0]["code"], "E0001");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"], Value::Array(Vec::new()));
 }
 
 #[test]
-fn double_dash_stops_option_parsing() {
-    let output = yom(&["check", "--", "--json"]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(stdout(&output), "");
-    assert!(stderr(&output).starts_with("error[E0001]: command `check` is not implemented yet"));
+fn check_reports_type_errors_in_human_and_json_modes() {
+    let source = fixture("invalid/immutable_assign.yom");
+    let human = yom(&["check", &source]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    let rendered = stderr(&human);
+    assert!(rendered.contains("error[E2004]"), "{rendered}");
+    assert!(rendered.contains("immutable_assign.yom"), "{rendered}");
+    assert!(rendered.contains("cannot assign to immutable binding `x`"));
+
+    let json = yom(&["check", &source, "--json"]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E2004");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert!(parsed["diagnostics"][0]["span"]["file"].is_string());
+    assert!(parsed["diagnostics"][0]["span"]["start"].is_number());
+}
+
+#[test]
+fn check_missing_source_is_a_user_error_not_usage() {
+    let missing = "definitely-missing-yom-source-file.yom";
+    let human = yom(&["check", missing]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    assert!(
+        stderr(&human).contains("error[E0100]"),
+        "{}",
+        stderr(&human)
+    );
+
+    let json = yom(&["check", missing, "--json"]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0100");
+    assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+}
+
+#[test]
+fn double_dash_stops_option_parsing_for_implemented_commands() {
+    let temp = TempDir::new("double-dash");
+    let source = fixture("valid/hello.yom");
+    let as_file = temp.join("--json");
+    fs::write(&as_file, "fn main():\n    return\n").expect("write source");
+
+    let parsed_as_file = yom(&["check", "--", as_file.to_str().expect("utf8 path")]);
+    assert_eq!(
+        parsed_as_file.status.code(),
+        Some(0),
+        "{}",
+        stderr(&parsed_as_file)
+    );
+
+    let json_after_dash = yom(&["check", "--", "--json"]);
+    assert_eq!(json_after_dash.status.code(), Some(1));
+    assert_eq!(stdout(&json_after_dash), "");
+    assert!(stderr(&json_after_dash).contains("error[E0100]"));
+
+    let json_before_dash = yom(&["check", "--json", "--", &source]);
+    assert_eq!(json_before_dash.status.code(), Some(0));
+    assert_eq!(stderr(&json_before_dash), "");
+    assert_eq!(
+        stdout(&json_before_dash),
+        "{\"schema_version\":1,\"diagnostics\":[]}\n"
+    );
+}
+
+#[test]
+fn build_creates_and_runs_an_executable_with_custom_output() {
+    let temp = TempDir::new("build-o");
+    let output = temp.join("hello-bin");
+    let source = fixture("valid/hello.yom");
+    let build = yom(&["build", "-o", output.to_str().expect("utf8 path"), &source]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    assert_eq!(stdout(&build), format!("built {}\n", output.display()));
+    assert_eq!(stderr(&build), "");
+    assert!(output.is_file());
+
+    let run = Command::new(&output).output().expect("run built binary");
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
+}
+
+#[test]
+fn build_json_output_is_diagnostics_envelope_and_artifact_is_runnable() {
+    let temp = TempDir::new("build-json");
+    let output = temp.join("factorial-bin");
+    let source = fixture("valid/factorial.yom");
+    let build = yom(&[
+        "build",
+        "--json",
+        "-o",
+        output.to_str().expect("utf8 path"),
+        &source,
+    ]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    assert_eq!(stderr(&build), "");
+    let parsed = parse_json(&build);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"], Value::Array(Vec::new()));
+    let run = Command::new(&output).output().expect("run built binary");
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "120\n");
+}
+
+#[test]
+fn build_uses_default_target_path_relative_to_working_directory() {
+    let temp = TempDir::new("default-target");
+    let source = fixture("valid/hello.yom");
+    let build = yom_in(temp.path(), &["build", &source]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    let default_output = temp
+        .path()
+        .join("target")
+        .join("x86_64-unknown-linux-gnu")
+        .join("debug")
+        .join("hello");
+    assert!(default_output.is_file(), "{}", default_output.display());
+    assert_eq!(
+        stdout(&build),
+        "built target/x86_64-unknown-linux-gnu/debug/hello\n"
+    );
+    let run = Command::new(&default_output).output().expect("run binary");
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
+}
+
+#[test]
+fn build_failure_reports_diagnostics_and_creates_no_artifact() {
+    let temp = TempDir::new("build-fail");
+    let output = temp.join("should-not-exist");
+    let source = fixture("invalid/type_mismatch.yom");
+    let build = yom(&["build", "-o", output.to_str().expect("utf8 path"), &source]);
+    assert_eq!(build.status.code(), Some(1));
+    assert_eq!(stdout(&build), "");
+    assert!(stderr(&build).contains("error[E2005]"));
+    assert!(!output.exists());
+
+    let json = yom(&["build", "--json", &source]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    assert_eq!(parse_json(&json)["diagnostics"][0]["code"], "E2005");
+}
+
+#[test]
+fn run_executes_program_and_preserves_its_exit_status() {
+    let temp = TempDir::new("run");
+    let hello = fixture("valid/hello.yom");
+    let run = yom(&["run", &hello]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
+    assert_eq!(stderr(&run), "");
+
+    let source = temp.write("exit.yom", "fn main() -> int:\n    return 7\n");
+    let run = yom(&["run", source.to_str().expect("utf8 path")]);
+    assert_eq!(run.status.code(), Some(7));
+    assert_eq!(stdout(&run), "");
+    assert_eq!(stderr(&run), "");
+}
+
+#[test]
+fn run_reports_compile_errors_and_runtime_traps_with_correct_codes() {
+    let temp = TempDir::new("run-errors");
+    let invalid = fixture("invalid/immutable_assign.yom");
+    let json = yom(&["run", "--json", &invalid]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    assert_eq!(parse_json(&json)["diagnostics"][0]["code"], "E2004");
+
+    let trap = temp.write(
+        "trap.yom",
+        "fn main():\n    print(\"before\")\n    assert false\n    print(\"after\")\n",
+    );
+    let run = yom(&["run", trap.to_str().expect("utf8 path")]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(stdout(&run), "before\n");
+    assert!(stderr(&run).contains("fatal error: assertion failed"));
+}
+
+#[test]
+fn test_command_reports_human_results_and_failure_details() {
+    let source = fixture("valid/tests.yom");
+    let output = yom(&["test", &source]);
+    assert_eq!(output.status.code(), Some(1));
+    let out = stdout(&output);
+    assert!(out.contains("test \"adds\" ... ok"), "{out}");
+    assert!(
+        out.contains("test \"fails intentionally\" ... FAILED"),
+        "{out}"
+    );
+    assert!(out.contains("test \"still runs\" ... ok"), "{out}");
+    assert!(out.contains("test \"loop\" ... ok"), "{out}");
+    assert!(
+        out.contains("test result: FAILED. 3 passed; 1 failed"),
+        "{out}"
+    );
+    let err = stderr(&output);
+    assert!(
+        err.contains("test \"fails intentionally\" failed:"),
+        "{err}"
+    );
+    assert!(err.contains("assertion failed"), "{err}");
+}
+
+#[test]
+fn test_command_json_reports_schema_and_escapes_results() {
+    let source = fixture("valid/tests.yom");
+    let output = yom(&["test", "--json", &source]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), "");
+    let parsed = parse_json(&output);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["passed"], 3);
+    assert_eq!(parsed["failed"], 1);
+    let tests = parsed["tests"].as_array().expect("tests array");
+    assert_eq!(tests.len(), 4);
+    assert_eq!(tests[0]["name"], "adds");
+    assert_eq!(tests[0]["status"], "passed");
+    assert_eq!(tests[0]["message"], Value::Null);
+    assert_eq!(tests[1]["status"], "failed");
+    assert!(
+        tests[1]["message"]
+            .as_str()
+            .expect("message")
+            .contains("assertion failed")
+    );
+    assert_eq!(tests[2]["status"], "passed");
+    assert_eq!(tests[3]["status"], "passed");
+}
+
+#[test]
+fn test_command_supports_filter_usage_errors_and_success_codes() {
+    let source = fixture("valid/tests.yom");
+    let filtered = yom(&["test", "--filter", "still", &source]);
+    assert_eq!(filtered.status.code(), Some(0), "{}", stderr(&filtered));
+    let out = stdout(&filtered);
+    assert!(out.contains("test \"still runs\" ... ok"));
+    assert!(!out.contains("test \"adds\""));
+    assert!(out.contains("test result: ok. 1 passed; 0 failed"));
+    assert_eq!(stderr(&filtered), "");
+
+    let json = yom(&["test", "--json", "--filter", "loop", &source]);
+    assert_eq!(json.status.code(), Some(0));
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["passed"], 1);
+    assert_eq!(parsed["failed"], 0);
+    assert_eq!(parsed["tests"].as_array().expect("tests").len(), 1);
+    assert_eq!(parsed["tests"][0]["name"], "loop");
+
+    let no_match = yom(&["test", "--json", "--filter", "absent", &source]);
+    assert_eq!(no_match.status.code(), Some(0));
+    let parsed = parse_json(&no_match);
+    assert_eq!(parsed["passed"], 0);
+    assert_eq!(parsed["failed"], 0);
+    assert_eq!(parsed["tests"], Value::Array(Vec::new()));
+
+    let missing_value = yom(&["test", &source, "--filter"]);
+    assert_eq!(missing_value.status.code(), Some(2));
+    assert!(stderr(&missing_value).contains("error[E0002]"));
+
+    let none = yom(&["test", &fixture("valid/factorial.yom")]);
+    assert_eq!(none.status.code(), Some(0));
+    assert!(stdout(&none).contains("test result: ok. 0 passed; 0 failed"));
+}
+
+#[test]
+fn test_command_compile_errors_use_diagnostics_in_both_modes() {
+    let source = fixture("invalid/type_mismatch.yom");
+    let human = yom(&["test", &source]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    assert!(stderr(&human).contains("error[E2005]"));
+
+    let json = yom(&["test", "--json", &source]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    assert_eq!(parse_json(&json)["diagnostics"][0]["code"], "E2005");
 }
 
 #[test]
@@ -212,6 +601,136 @@ fn unknown_command_option_supports_json_output() {
     assert_eq!(parsed["diagnostics"][0]["code"], "E0002");
     assert_eq!(parsed["diagnostics"][0]["severity"], "error");
     assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+}
+
+#[test]
+fn extra_positional_arguments_are_usage_errors() {
+    let source = fixture("valid/hello.yom");
+    let output = yom(&["check", &source, "extra"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("unexpected argument `extra`"));
+}
+
+#[test]
+fn check_accepts_valid_contract_fixtures_and_reports_contract_codes() {
+    for relative in [
+        "valid/withdraw.yom",
+        "valid/void_contracts.yom",
+        "valid/early_return.yom",
+        "valid/contracts_only.yom",
+    ] {
+        let source = contract_fixture(relative);
+        let output = yom(&["check", "--json", &source]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{relative}: {}",
+            stderr(&output)
+        );
+        assert_eq!(stderr(&output), "");
+        assert_eq!(parse_json(&output)["diagnostics"], Value::Array(Vec::new()));
+    }
+
+    for (relative, code) in [
+        ("invalid/old_capture_p1.yom", "E1107"),
+        ("invalid/result_in_requires.yom", "E2014"),
+        ("invalid/non_bool_requires.yom", "E2012"),
+        ("invalid/print_in_ensures.yom", "E2013"),
+        ("invalid/requires_after_ensures.yom", "E1106"),
+        ("invalid/member_access_in_contract.yom", "E2007"),
+    ] {
+        let source = contract_fixture(relative);
+        let output = yom(&["check", "--json", &source]);
+        assert_eq!(output.status.code(), Some(1), "{relative}");
+        assert_eq!(stderr(&output), "");
+        let parsed = parse_json(&output);
+        assert_eq!(
+            parsed["diagnostics"].as_array().expect("diagnostics").len(),
+            1,
+            "{relative}"
+        );
+        assert_eq!(parsed["diagnostics"][0]["code"], code, "{relative}");
+    }
+}
+
+#[test]
+fn run_reports_contract_violations_with_exact_function_and_span() {
+    let precondition = fixture("invalid/contract_precondition_fail.yom");
+    let output = yom(&["run", &precondition]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "before\n");
+    assert_eq!(
+        stderr(&output),
+        "fatal error: precondition failed in function `withdraw` at line 3, column 5\n"
+    );
+
+    let postcondition = fixture("invalid/contract_postcondition_fail.yom");
+    let output = yom(&["run", &postcondition]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "start\n");
+    assert_eq!(
+        stderr(&output),
+        "fatal error: postcondition failed in function `broken` at line 4, column 5\n"
+    );
+}
+
+#[test]
+fn test_command_isolates_contract_failures_and_reports_spans() {
+    let temp = TempDir::new("cli-contracts");
+    let source = temp.write(
+        "tests.yom",
+        concat!(
+            "fn positive(x: int) -> int:\n",
+            "    requires x > 0\n",
+            "    ensures result == x\n",
+            "    return x\n",
+            "\n",
+            "test \"passes\":\n",
+            "    assert positive(3) == 3\n",
+            "\n",
+            "test \"contract fails\":\n",
+            "    let value = positive(0)\n",
+            "    assert value == 0\n",
+            "\n",
+            "test \"still runs\":\n",
+            "    assert true\n",
+        ),
+    );
+    let path = source.to_string_lossy().into_owned();
+
+    let human = yom(&["test", &path]);
+    assert_eq!(human.status.code(), Some(1));
+    let out = stdout(&human);
+    assert!(out.contains("test \"passes\" ... ok"), "{out}");
+    assert!(out.contains("test \"contract fails\" ... FAILED"), "{out}");
+    assert!(out.contains("test \"still runs\" ... ok"), "{out}");
+    assert!(
+        out.contains("test result: FAILED. 2 passed; 1 failed"),
+        "{out}"
+    );
+    let err = stderr(&human);
+    assert!(err.contains("test \"contract fails\" failed:"), "{err}");
+    assert!(
+        err.contains("precondition failed in function `positive` at line 2, column 5"),
+        "{err}"
+    );
+
+    let json = yom(&["test", "--json", &path]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["passed"], 2);
+    assert_eq!(parsed["failed"], 1);
+    let tests = parsed["tests"].as_array().expect("tests");
+    assert_eq!(tests[1]["status"], "failed");
+    assert!(
+        tests[1]["message"]
+            .as_str()
+            .expect("message")
+            .contains("precondition failed in function `positive` at line 2, column 5")
+    );
+    assert_eq!(tests[2]["status"], "passed");
 }
 
 #[test]

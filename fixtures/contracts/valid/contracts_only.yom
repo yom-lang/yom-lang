@@ -1,0 +1,3 @@
+fn contracts_only(value: int):
+    requires value > 0
+    ensures value > 0

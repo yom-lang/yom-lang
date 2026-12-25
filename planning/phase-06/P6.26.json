@@ -1,0 +1,41 @@
+{
+  "id": "P6.26",
+  "phase": 6,
+  "title": "Concurrency-aware invariants",
+  "status": "pending",
+  "dependencies": [
+    "P6.25"
+  ],
+  "required_phase_gate": "P5",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md"
+  ],
+  "scope": [
+    "Concurrency-aware invariants",
+    "Reject unguarded shared mutable reads and escaping borrows"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Reject unguarded shared mutable reads and escaping borrows",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

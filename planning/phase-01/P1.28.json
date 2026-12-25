@@ -1,0 +1,88 @@
+{
+  "id": "P1.28",
+  "phase": 1,
+  "title": "Runtime precondition checking",
+  "status": "review",
+  "dependencies": [
+    "P1.27",
+    "P1.24"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/PHASES.md",
+    "docs/GRAMMAR.md",
+    "docs/ADR-004.md",
+    "docs/phase-1/PLAN.md"
+  ],
+  "scope": [
+    "Runtime precondition checking",
+    "Check once before body effects in interpreter and native builds"
+  ],
+  "out_of_scope": [
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
+  ],
+  "deliverables": [
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
+  ],
+  "acceptance_criteria": [
+    "Check once before body effects in interpreter and native builds",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted",
+    "Refined work order satisfied: runtime precondition interpreter/native tests and codegen/runtime support"
+  ],
+  "validation_commands": [
+    "rbuild cargo test -p yom-mir -p yom-codegen -p yom-runtime -p yom-driver --locked",
+    "rbuild --profile check"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-mir/src/ir.rs",
+    "crates/yom-mir/src/lower.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/interpret.rs",
+    "crates/yom-mir/src/lib.rs",
+    "crates/yom-mir/tests/**",
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-codegen/src/lib.rs",
+    "crates/yom-codegen/tests/**",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-runtime/src/lib.rs",
+    "crates/yom-driver/tests/**",
+    "fixtures/phase-1/valid/contract_preconditions.yom",
+    "fixtures/phase-1/invalid/contract_precondition_fail.yom"
+  ],
+  "inputs": [
+    "HIR requires clauses with typed bool expressions and spans",
+    "verified MIR",
+    "runtime C shim contract trap entry"
+  ],
+  "outputs": [
+    "TrapKind::PreconditionFailed",
+    "MIR precondition branches/trap blocks before body instructions",
+    "interpreter contract precondition trap with clause span",
+    "native codegen yom_contract_trap call with function name and clause line/column",
+    "precondition differential/runtime tests"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/contract_preconditions.yom",
+    "fixtures/phase-1/invalid/contract_precondition_fail.yom",
+    "inline short-circuit/argument-order/evaluation-trap cases"
+  ],
+  "unresolved_semantics": [
+    "postconditions are P1.29; full diagnostics comparison is P1.30",
+    "abort-only failure provides no cleanup guarantee",
+    "no proof/static elimination"
+  ],
+  "evidence": [
+    "crates/yom-mir TrapKind::PreconditionFailed + entry-block requires branches/trap blocks; yom-codegen yom_contract_trap call with function-name data; runtime contract trap",
+    "crates/yom-mir/tests/contracts.rs precondition order/short-circuit/argument effects/evaluation-trap tests; crates/yom-driver/tests/contracts.rs native exact fatal lines; fixtures phase-1 contract_preconditions/contract_precondition_fail",
+    "job 20261225T202859Z-f580f368a09e, release 20261225T203659Z-d8bbf59f7cb8"
+  ]
+}

@@ -2,7 +2,7 @@
   "id": "P1.24",
   "phase": 1,
   "title": "Differential compiler testing",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.23"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Differential compiler testing",
@@ -32,13 +35,45 @@
   "acceptance_criteria": [
     "Compare native and interpreter output and failures",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: differential interpreter/native tests and review report"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-driver --locked",
+    "rbuild cargo test --workspace --locked --release",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-driver/tests/differential.rs",
+    "crates/yom-codegen/tests/**",
+    "fixtures/phase-1/**",
+    "docs/phase-1/REVIEW.md"
+  ],
+  "inputs": [
+    "fixtures/phase-1 sources",
+    "interpreter oracle",
+    "native build/execute pipeline"
+  ],
+  "outputs": [
+    "differential harness comparing stdout, exit status, and trap category",
+    "documented observed equivalence"
+  ],
+  "fixtures": [
+    "fixtures/phase-1/valid/factorial.yom",
+    "fixtures/phase-1/valid/hello.yom",
+    "fixtures/phase-1/valid/arith_control.yom",
+    "fixtures/phase-1/valid/print_builtins.yom",
+    "fixtures/phase-1/invalid/overflow_runtime.yom",
+    "fixtures/phase-1/invalid/div_zero.yom"
+  ],
+  "unresolved_semantics": [
+    "Native trap runs abort; differential comparison normalizes trap exit class and category",
+    "No optimization differentials until later phases"
+  ],
+  "evidence": [
+    "crates/yom-driver/tests/differential.rs interpreter/native comparisons for fixtures, arithmetic widths, control flow, calls, traps and exit codes; contract differential checks in tests/contracts.rs",
+    "docs/phase-1/REVIEW.md implementation/validation report",
+    "debug job 20261225T203621Z-d294934d99c5, release job 20261225T203659Z-d8bbf59f7cb8"
+  ]
 }

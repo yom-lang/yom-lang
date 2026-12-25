@@ -1,0 +1,303 @@
+//! Name resolution tests: nested scopes, shadowing, undefined and duplicate
+//! names, builtin and function symbol resolution.
+
+use yom_ast::Module;
+use yom_diagnostics::DiagnosticCode;
+use yom_lexer::lex;
+use yom_parser::parse;
+use yom_resolve::{ResolveOutput, SymbolKind, resolve_module};
+use yom_source::{SourceFile, SourceId, SourceSpan};
+
+fn parse_source(source: &str) -> Module {
+    let file = SourceFile::new(SourceId::from_index(0), "test.yom", source);
+    let lexed = lex(&file);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "lex diagnostics: {:?}",
+        lexed.diagnostics
+    );
+    let parsed = parse(&lexed.tokens);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    parsed.module
+}
+
+fn resolve(source: &str) -> ResolveOutput {
+    resolve_module(&parse_source(source))
+}
+
+fn spans_of(source: &str, needle: &str) -> Vec<SourceSpan> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    while let Some(index) = source[offset..].find(needle) {
+        let start = offset + index;
+        let end = start + needle.len();
+        let is_boundary =
+            |byte: Option<u8>| !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_');
+        let before = if start == 0 {
+            None
+        } else {
+            Some(source.as_bytes()[start - 1])
+        };
+        let after = source.as_bytes().get(end).copied();
+        offset = end;
+        if is_boundary(before) && is_boundary(after) {
+            spans.push(
+                SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span"),
+            );
+        }
+    }
+    spans
+}
+
+fn codes(output: &ResolveOutput) -> Vec<String> {
+    output
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn nested_scopes_resolve_uses_to_the_shadowing_binding() {
+    let source = concat!(
+        "fn main():\n",
+        "    let x = 1\n",
+        "    if true:\n",
+        "        let x = 2\n",
+        "        let y = x\n",
+        "    let z = x\n",
+    );
+    let module = parse_source(source);
+    let output = resolve_module(&module);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+
+    let x_spans = spans_of(source, "x");
+    // Occurrences: outer decl, inner decl, y initializer use, z initializer use.
+    assert_eq!(x_spans.len(), 4);
+    let outer_decl = output.resolution.symbol_at(x_spans[0]).expect("outer decl");
+    let inner_decl = output.resolution.symbol_at(x_spans[1]).expect("inner decl");
+    let inner_use = output.resolution.symbol_at(x_spans[2]).expect("inner use");
+    let outer_use = output.resolution.symbol_at(x_spans[3]).expect("outer use");
+
+    assert_ne!(outer_decl, inner_decl);
+    assert_eq!(inner_use, inner_decl);
+    assert_eq!(outer_use, outer_decl);
+
+    let symbols = output.resolution.symbols();
+    assert_eq!(
+        symbols.get(outer_decl).map(|s| s.kind),
+        Some(SymbolKind::Local)
+    );
+    assert_eq!(symbols.get(outer_decl).map(|s| s.scope_depth), Some(2));
+    assert_eq!(symbols.get(inner_decl).map(|s| s.scope_depth), Some(3));
+    assert_eq!(symbols.get(outer_decl).map(|s| s.mutable), Some(false));
+}
+
+#[test]
+fn initializer_is_resolved_before_its_binding_is_in_scope() {
+    // Outer x is visible to the shadowing inner initializer.
+    let source = concat!(
+        "fn main():\n",
+        "    let x = 1\n",
+        "    if true:\n",
+        "        let x = x\n",
+    );
+    let module = parse_source(source);
+    let output = resolve_module(&module);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let x_spans = spans_of(source, "x");
+    assert_eq!(x_spans.len(), 3);
+    let outer = output.resolution.symbol_at(x_spans[0]).expect("outer decl");
+    let inner_decl = output.resolution.symbol_at(x_spans[1]).expect("inner decl");
+    let inner_use = output.resolution.symbol_at(x_spans[2]).expect("inner use");
+    assert_ne!(outer, inner_decl);
+    assert_eq!(inner_use, outer);
+
+    // At top level there is no outer binding, so `let y = y` is undefined.
+    let output = resolve("fn main():\n    let y = y\n");
+    assert!(codes(&output).contains(&DiagnosticCode::UNDEFINED_NAME.as_str().to_owned()));
+}
+
+#[test]
+fn same_scope_duplicate_is_rejected_with_related_span() {
+    let source = concat!("fn main():\n", "    let x = 1\n", "    var x = 2\n",);
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["E2003".to_owned()]);
+    let diagnostic = &output.diagnostics[0];
+    assert_eq!(diagnostic.code, DiagnosticCode::DUPLICATE_NAME);
+    assert!(diagnostic.message.contains("duplicate declaration of `x`"));
+    assert_eq!(diagnostic.related.len(), 1);
+    assert!(
+        diagnostic.related[0]
+            .message
+            .contains("previous declaration")
+    );
+    assert!(diagnostic.related[0].span.is_some());
+}
+
+#[test]
+fn parameter_and_local_share_the_function_scope() {
+    let output = resolve(concat!("fn f(a: int):\n", "    let a = 1\n",));
+    assert!(codes(&output).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+    let kinds: Vec<SymbolKind> = output
+        .resolution
+        .symbols()
+        .symbols()
+        .iter()
+        .map(|symbol| symbol.kind)
+        .collect();
+    assert!(kinds.contains(&SymbolKind::Parameter));
+    assert!(kinds.contains(&SymbolKind::Local));
+}
+
+#[test]
+fn duplicate_parameters_are_rejected() {
+    let output = resolve("fn f(a: int, a: int):\n    return\n");
+    assert_eq!(codes(&output), vec!["E2003".to_owned()]);
+}
+
+#[test]
+fn sibling_nested_scopes_do_not_leak_bindings() {
+    let output = resolve(concat!(
+        "fn main():\n",
+        "    if true:\n",
+        "        let inner = 1\n",
+        "    if true:\n",
+        "        let copy = inner\n",
+    ));
+    assert_eq!(codes(&output), vec!["E2002".to_owned()]);
+    assert!(output.diagnostics[0].message.contains("`inner`"));
+}
+
+#[test]
+fn undefined_names_and_undefined_calls_are_reported() {
+    let source = concat!(
+        "fn main():\n",
+        "    let a = missing\n",
+        "    missing_call(1)\n",
+        "    missing = 2\n",
+    );
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["E2002", "E2002", "E2002"]);
+    assert_eq!(output.diagnostics.len(), 3);
+    for diagnostic in &output.diagnostics {
+        assert_eq!(diagnostic.code, DiagnosticCode::UNDEFINED_NAME);
+        assert!(diagnostic.span.is_some());
+    }
+}
+
+#[test]
+fn functions_are_resolved_globally_for_forward_and_recursive_calls() {
+    let source = concat!(
+        "fn main():\n",
+        "    let value = later(1)\n",
+        "    print(value)\n",
+        "\n",
+        "fn later(n: int) -> int:\n",
+        "    return later(n - 1)\n",
+    );
+    let module = parse_source(source);
+    let output = resolve_module(&module);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let later_spans = spans_of(source, "later");
+    // Call in `main`, function declaration, recursive call.
+    assert_eq!(later_spans.len(), 3);
+    let first = output.resolution.symbol_at(later_spans[0]).expect("call");
+    let declaration = output
+        .resolution
+        .symbol_at(later_spans[1])
+        .expect("declaration");
+    let recursive = output
+        .resolution
+        .symbol_at(later_spans[2])
+        .expect("recursive call");
+    assert_eq!(first, declaration);
+    assert_eq!(recursive, declaration);
+    assert_eq!(
+        output.resolution.symbols().get(declaration).map(|s| s.kind),
+        Some(SymbolKind::Function)
+    );
+
+    let print_use = spans_of(source, "print")[0];
+    let print_symbol = output.resolution.symbol_at(print_use).expect("print use");
+    let print = output
+        .resolution
+        .symbols()
+        .get(print_symbol)
+        .expect("print symbol");
+    assert_eq!(print.kind, SymbolKind::Builtin);
+    assert!(print.is_print_builtin());
+    assert_eq!(print.scope_depth, 1);
+    assert!(print.span.is_none());
+}
+
+#[test]
+fn duplicate_function_test_and_builtin_names_are_rejected() {
+    let duplicate_function = resolve("fn f():\n    return\nfn f():\n    return\n");
+    assert!(
+        codes(&duplicate_function).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned())
+    );
+
+    let duplicate_test =
+        resolve("test \"same\":\n    assert true\ntest \"same\":\n    assert true\n");
+    assert!(codes(&duplicate_test).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+
+    let redefine_print = resolve("fn print(x: int):\n    return\n");
+    assert!(codes(&redefine_print).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+
+    let shadow_print = resolve("fn main():\n    if true:\n        let print = 1\n");
+    assert!(codes(&shadow_print).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+}
+
+#[test]
+fn tests_have_independent_scopes() {
+    let output = resolve(concat!(
+        "test \"one\":\n",
+        "    let x = 1\n",
+        "    assert x == 1\n",
+        "test \"two\":\n",
+        "    let x = 2\n",
+        "    assert x == 2\n",
+    ));
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    // Each test has its own local x, so both test bodies resolve cleanly.
+    let locals = output
+        .resolution
+        .symbols()
+        .symbols()
+        .iter()
+        .filter(|symbol| symbol.kind == SymbolKind::Local)
+        .count();
+    assert_eq!(locals, 2);
+}
+
+#[test]
+fn resolution_records_all_name_uses_inside_expressions() {
+    let source = concat!(
+        "fn f(a: int) -> int:\n",
+        "    return a\n",
+        "fn main():\n",
+        "    let x = f(1) + f(2)\n",
+        "    assert x == 3\n",
+    );
+    let module = parse_source(source);
+    let output = resolve_module(&module);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let f_spans = spans_of(source, "f");
+    assert_eq!(f_spans.len(), 3);
+    let ids: Vec<_> = f_spans
+        .iter()
+        .map(|span| output.resolution.symbol_at(*span).expect("f symbol"))
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]));
+    let x_spans = spans_of(source, "x");
+    assert_eq!(x_spans.len(), 2);
+    assert_eq!(
+        output.resolution.symbol_at(x_spans[0]),
+        output.resolution.symbol_at(x_spans[1])
+    );
+}

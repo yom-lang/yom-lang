@@ -1,0 +1,14 @@
+KW_fn 0..2
+IDENT(main) 3..7
+( 7..8
+) 8..9
+: 9..10
+NEWLINE 10..11
+INDENT 11..15
+KW_let 15..18
+IDENT(x) 19..20
+= 21..22
+INT(1) 23..24
+NEWLINE 24..24
+DEDENT 24..24
+EOF 24..24

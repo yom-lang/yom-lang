@@ -1,0 +1,3 @@
+test "bad":
+    ensures true
+    assert true

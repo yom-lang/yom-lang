@@ -1,0 +1,18 @@
+KW_let 0..3
+IDENT(a) 4..5
+= 6..7
+FLOAT(1.5) 8..11
+NEWLINE 11..12
+KW_let 12..15
+IDENT(b) 16..17
+= 18..19
+INT(1) 20..21
+. 21..22
+IDENT(foo) 22..25
+NEWLINE 25..26
+KW_let 26..29
+IDENT(c) 30..31
+= 32..33
+STRING("tab:\t quote:\" slash:\\") 34..60
+NEWLINE 60..61
+EOF 61..61

@@ -2,7 +2,7 @@
   "id": "P1.19",
   "phase": 1,
   "title": "Function calls and ABI",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.18"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Function calls and ABI",
@@ -32,13 +35,41 @@
   "acceptance_criteria": [
     "Verify argument return and recursive calls",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: function call/ABI codegen tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-codegen --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-codegen/src/abi.rs",
+    "crates/yom-codegen/src/lib.rs",
+    "crates/yom-codegen/tests/abi.rs"
+  ],
+  "inputs": [
+    "VerifiedMir functions/calls/parameters/returns"
+  ],
+  "outputs": [
+    "internal function symbols",
+    "System V ABI signatures",
+    "direct/recursive call lowering",
+    "main wrapper"
+  ],
+  "fixtures": [
+    "recursive factorial",
+    "multi-argument functions",
+    "argument evaluation order",
+    "void/bool/string/float signatures"
+  ],
+  "unresolved_semantics": [
+    "Direct named calls only; no closures or extern ABI",
+    "Runtime ABI is internal and versioned with the compiler"
+  ],
+  "evidence": [
+    "crates/yom-codegen/src/abi.rs + emit.rs yom_fn_<name>/yom_test_<index> symbols, System V signatures, recursive/direct calls, main/test wrappers",
+    "driver builds/runs factorial recursion, factorial(5)=120; differential call/argument-order/string/void ABI tests",
+    "jobs 20261225T202859Z-f580f368a09e, 20261225T203621Z-d294934d99c5"
+  ]
 }

@@ -1,0 +1,4 @@
+fn bad(x: int) -> int:
+    let y = x
+    requires x > 0
+    return y

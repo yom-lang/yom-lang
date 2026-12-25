@@ -4,5 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[dependencies]
+yom-diagnostics.workspace = true
+yom-source.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+yom-test-support.workspace = true
+
 [lints]
 workspace = true

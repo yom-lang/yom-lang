@@ -2,7 +2,7 @@
   "id": "P1.12",
   "phase": 1,
   "title": "Typed HIR lowering",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.11"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "Typed HIR lowering",
@@ -32,13 +35,46 @@
   "acceptance_criteria": [
     "Preserve resolved types and spans",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: typed HIR lowering tests (types, symbols, spans)"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-hir --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-hir/Cargo.toml",
+    "crates/yom-hir/src/lib.rs",
+    "crates/yom-hir/src/**",
+    "crates/yom-hir/tests/lowering.rs",
+    "Cargo.toml",
+    "Cargo.lock"
+  ],
+  "inputs": [
+    "yom_ast::Module",
+    "yom_resolve::ResolveResult",
+    "yom_types::TypeInfo"
+  ],
+  "outputs": [
+    "HirModule",
+    "HirFunction",
+    "HirTest",
+    "HirStmt",
+    "HirExpr",
+    "CallTarget",
+    "lower_module"
+  ],
+  "fixtures": [
+    "HIR lowering tests for functions, tests, control flow, calls, print, negative literals, spans"
+  ],
+  "unresolved_semantics": [
+    "No CFG or backend types in HIR",
+    "Phase 1 ownership category is Copy scalar/literal"
+  ],
+  "evidence": [
+    "crates/yom-hir/src/lib.rs + lower.rs typed HIR with resolved symbols/call targets/typed constants/spans; HirContractClause owner/ordinal/result_symbol",
+    "crates/yom-hir/tests/lowering.rs (7 tests) + contracts.rs (8 tests: owner IDs, ordinals, spans, result binding, shadowing)",
+    "jobs 20261225T202128Z-ccf30c01d620, 20261225T203621Z-d294934d99c5"
+  ]
 }

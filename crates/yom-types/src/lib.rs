@@ -1,0 +1,20 @@
+//! Primitive types, checked integer semantics and type checking for Yom.
+//!
+//! `yom-types` owns the primitive type representations and layouts, literal
+//! range and checked-arithmetic helpers, contextual literal typing, local
+//! inference, function signature checking, mutability checks and all-path
+//! return checking. It consumes an AST module and its name resolution and
+//! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
+
+mod check;
+mod literal;
+mod ops;
+mod primitive;
+
+pub use check::{TypeCheckResult, TypeInfo, check_module};
+pub use literal::ConstValue;
+pub use ops::{
+    ArithmeticError, ArithmeticOp, checked_binary, checked_neg, literal_as_i128,
+    negative_literal_fits, unsigned_literal_fits,
+};
+pub use primitive::{Layout, OwnershipCategory, Primitive, Type};

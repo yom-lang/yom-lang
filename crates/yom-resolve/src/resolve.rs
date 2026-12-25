@@ -1,0 +1,363 @@
+//! Name resolution over a parsed module.
+
+use std::collections::HashMap;
+
+use yom_ast::{
+    Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind,
+    Test,
+};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
+use yom_source::SourceSpan;
+
+use crate::scope::ScopeStack;
+use crate::symbol::{Resolution, SymbolId, SymbolKind};
+
+/// The result of resolving one module.
+#[derive(Clone, Debug)]
+pub struct ResolveOutput {
+    /// The symbol table and resolved name spans.
+    pub resolution: Resolution,
+    /// Resolution diagnostics (`E2002`, `E2003`).
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ResolveOutput {
+    /// Returns whether any resolution error was reported.
+    pub fn has_errors(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+}
+
+/// Resolves names in `module`, producing a symbol table, resolved spans and
+/// diagnostics.
+///
+/// Resolution is resilient: after an undefined or duplicate name it records
+/// what it can and continues so multiple diagnostics can be reported. The
+/// driver stops before type checking when [`ResolveOutput::has_errors`] is
+/// true.
+pub fn resolve_module(module: &Module) -> ResolveOutput {
+    let mut resolver = Resolver::new();
+    resolver.resolve_module(module);
+    ResolveOutput {
+        resolution: resolver.resolution,
+        diagnostics: resolver.diagnostics,
+    }
+}
+
+struct Resolver {
+    resolution: Resolution,
+    scopes: ScopeStack,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Resolver {
+    fn new() -> Self {
+        Self {
+            resolution: Resolution::new(),
+            scopes: ScopeStack::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn resolve_module(&mut self, module: &Module) {
+        // Module scope (depth 1) holds the builtin, all functions, and is the
+        // outer scope seen from function/test scopes.
+        self.scopes.push_scope();
+        let print_id =
+            self.resolution
+                .symbols_mut()
+                .insert("print", SymbolKind::Builtin, false, None, 1);
+        let _ = self.scopes.declare("print", print_id);
+
+        // Predeclare all functions so calls can refer forward and recurse.
+        for function in &module.functions {
+            self.declare(&function.name, SymbolKind::Function, false, true);
+        }
+
+        // Test names share a textual namespace for deterministic test reports.
+        let mut test_names: HashMap<String, SourceSpan> = HashMap::new();
+        for test in &module.tests {
+            if let Some(previous) = test_names.get(&test.name).copied() {
+                let span = test.name_span;
+                let name = test.name.clone();
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::DUPLICATE_NAME,
+                        format!("duplicate test name `{name}`"),
+                    )
+                    .with_span(span)
+                    .with_related(RelatedDiagnostic::new(
+                        format!("previous test `{name}` declared here"),
+                        Some(previous),
+                    )),
+                );
+            } else {
+                test_names.insert(test.name.clone(), test.name_span);
+            }
+        }
+
+        for function in &module.functions {
+            self.resolve_function(function);
+        }
+        for test in &module.tests {
+            self.resolve_test(test);
+        }
+        self.scopes.pop_scope();
+    }
+
+    fn resolve_function(&mut self, function: &Function) {
+        self.scopes.push_scope();
+        for param in &function.params {
+            self.declare(&param.name, SymbolKind::Parameter, false, true);
+        }
+        // Contract clauses see parameters plus the read-only `result`
+        // pseudo-binding in ensures of non-void functions. Body locals are not
+        // in scope because clauses are resolved before the body.
+        let non_void = function
+            .return_type
+            .as_ref()
+            .is_some_and(|ty| ty.name.name != "void");
+        let mut result_symbol: Option<SymbolId> = None;
+        for clause in &function.contracts {
+            let allow_result = non_void && clause.kind == ContractKind::Ensures;
+            self.resolve_contract_clause(clause, allow_result, &mut result_symbol);
+        }
+        // Parameters and the top-level body statements share one scope; only
+        // nested blocks push additional scopes.
+        self.resolve_block(&function.body, false);
+        self.scopes.pop_scope();
+    }
+
+    fn resolve_contract_clause(
+        &mut self,
+        clause: &ContractClause,
+        allow_result: bool,
+        result_symbol: &mut Option<SymbolId>,
+    ) {
+        self.resolve_contract_expr(&clause.expr, allow_result, result_symbol);
+    }
+
+    fn resolve_contract_expr(
+        &mut self,
+        expr: &Expr,
+        allow_result: bool,
+        result_symbol: &mut Option<SymbolId>,
+    ) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_) => {}
+            ExprKind::Name(ident) => {
+                if ident.name == "result" {
+                    if allow_result {
+                        let symbol = match *result_symbol {
+                            Some(symbol) => symbol,
+                            None => {
+                                let symbol = self.resolution.symbols_mut().insert(
+                                    "result",
+                                    SymbolKind::Result,
+                                    false,
+                                    None,
+                                    self.scopes.depth(),
+                                );
+                                *result_symbol = Some(symbol);
+                                symbol
+                            }
+                        };
+                        self.resolution.record(ident.span, symbol);
+                    } else if let Some(symbol) = self.scopes.lookup("result") {
+                        self.resolution.record(ident.span, symbol);
+                    } else {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                DiagnosticCode::RESULT_OUT_OF_SCOPE,
+                                "`result` is only available in `ensures` of a non-void function",
+                            )
+                            .with_span(ident.span),
+                        );
+                    }
+                } else {
+                    self.resolve_name_use(ident);
+                }
+            }
+            ExprKind::Unary { operand, .. } => {
+                self.resolve_contract_expr(operand, allow_result, result_symbol);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.resolve_contract_expr(left, allow_result, result_symbol);
+                self.resolve_contract_expr(right, allow_result, result_symbol);
+            }
+            ExprKind::Call { callee, args } => {
+                self.resolve_contract_expr(callee, allow_result, result_symbol);
+                for arg in args {
+                    self.resolve_contract_expr(arg, allow_result, result_symbol);
+                }
+            }
+            ExprKind::Member { object, .. } => {
+                self.resolve_contract_expr(object, allow_result, result_symbol);
+            }
+            ExprKind::Index { object, index } => {
+                self.resolve_contract_expr(object, allow_result, result_symbol);
+                self.resolve_contract_expr(index, allow_result, result_symbol);
+            }
+        }
+    }
+
+    fn resolve_test(&mut self, test: &Test) {
+        self.scopes.push_scope();
+        self.resolve_block(&test.body, false);
+        self.scopes.pop_scope();
+    }
+
+    fn resolve_block(&mut self, block: &Block, push_scope: bool) {
+        if push_scope {
+            self.scopes.push_scope();
+        }
+        for statement in &block.statements {
+            self.resolve_statement(statement);
+        }
+        if push_scope {
+            self.scopes.pop_scope();
+        }
+    }
+
+    fn resolve_statement(&mut self, statement: &Stmt) {
+        match &statement.kind {
+            StmtKind::Let {
+                mutable,
+                name,
+                value,
+                ..
+            } => {
+                // The initializer is resolved before the new binding is in
+                // scope, so `let x = x` cannot refer to itself.
+                self.resolve_expr(value);
+                self.declare(name, SymbolKind::Local, *mutable, true);
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.resolve_expr(value);
+                self.resolve_name_use(target);
+            }
+            StmtKind::Expr(expr) => self.resolve_expr(expr),
+            StmtKind::Return { value } => {
+                if let Some(value) = value {
+                    self.resolve_expr(value);
+                }
+            }
+            StmtKind::Assert { condition } => self.resolve_expr(condition),
+            StmtKind::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.resolve_expr(condition);
+                self.resolve_block(then_block, true);
+                if let Some(else_block) = else_block {
+                    self.resolve_block(else_block, true);
+                }
+            }
+            StmtKind::While { condition, body } => {
+                self.resolve_expr(condition);
+                self.resolve_block(body, true);
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+
+    fn resolve_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_) => {}
+            ExprKind::Name(ident) => self.resolve_name_use(ident),
+            ExprKind::Unary { operand, .. } => self.resolve_expr(operand),
+            ExprKind::Binary { left, right, .. } => {
+                self.resolve_expr(left);
+                self.resolve_expr(right);
+            }
+            ExprKind::Call { callee, args } => {
+                self.resolve_expr(callee);
+                for arg in args {
+                    self.resolve_expr(arg);
+                }
+            }
+            ExprKind::Member { object, .. } => self.resolve_expr(object),
+            ExprKind::Index { object, index } => {
+                self.resolve_expr(object);
+                self.resolve_expr(index);
+            }
+        }
+    }
+
+    fn resolve_name_use(&mut self, ident: &Ident) {
+        match self.scopes.lookup(&ident.name) {
+            Some(symbol) => self.resolution.record(ident.span, symbol),
+            None => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::UNDEFINED_NAME,
+                        format!("undefined name `{}`", ident.name),
+                    )
+                    .with_span(ident.span),
+                );
+            }
+        }
+    }
+
+    fn declare(
+        &mut self,
+        ident: &Ident,
+        kind: SymbolKind,
+        mutable: bool,
+        record_declaration: bool,
+    ) -> SymbolId {
+        let depth = self.scopes.depth();
+        let id = self.resolution.symbols_mut().insert(
+            ident.name.clone(),
+            kind,
+            mutable,
+            Some(ident.span),
+            depth,
+        );
+        if record_declaration {
+            self.resolution.record(ident.span, id);
+        }
+
+        if ident.name == "print" && kind != SymbolKind::Builtin {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::DUPLICATE_NAME,
+                    "`print` is a builtin and cannot be redefined or shadowed",
+                )
+                .with_span(ident.span),
+            );
+            return id;
+        }
+
+        if let Err(existing) = self.scopes.declare(ident.name.clone(), id) {
+            let mut diagnostic = Diagnostic::error(
+                DiagnosticCode::DUPLICATE_NAME,
+                format!(
+                    "duplicate declaration of `{}` in the same scope",
+                    ident.name
+                ),
+            )
+            .with_span(ident.span);
+            if let Some(previous) = self
+                .resolution
+                .symbols()
+                .get(existing)
+                .and_then(|symbol| symbol.span)
+            {
+                diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
+                    format!("previous declaration of `{}` here", ident.name),
+                    Some(previous),
+                ));
+            }
+            self.diagnostics.push(diagnostic);
+        }
+        id
+    }
+}

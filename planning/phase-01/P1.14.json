@@ -2,7 +2,7 @@
   "id": "P1.14",
   "phase": 1,
   "title": "MIR validation",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P1.13"
   ],
@@ -13,7 +13,10 @@
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/COMPILER.md",
-    "docs/TESTING.md"
+    "docs/TESTING.md",
+    "docs/ADR-004.md",
+    "docs/ARCHITECTURE.md",
+    "docs/phase-1/PLAN.md"
   ],
   "scope": [
     "MIR validation",
@@ -32,13 +35,38 @@
   "acceptance_criteria": [
     "Reject malformed MIR before execution",
     "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent reviewer accepts changes",
+    "Refined work order satisfied: MIR verifier malformed acceptance/rejection tests"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-mir --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/src/lib.rs",
+    "crates/yom-mir/tests/verify.rs"
+  ],
+  "inputs": [
+    "arbitrary yom_mir::MirModule"
+  ],
+  "outputs": [
+    "verify_module",
+    "VerifiedMir opaque token",
+    "E9000 malformed-MIR diagnostics"
+  ],
+  "fixtures": [
+    "verifier positive tests on all valid lowered fixtures",
+    "malformed MIR cases for targets/types/calls/initialization/returns"
+  ],
+  "unresolved_semantics": [
+    "Definite initialization is must-analysis on all paths",
+    "Unreachable but well-formed blocks are allowed"
+  ],
+  "evidence": [
+    "crates/yom-mir/src/verify.rs verify_module -> opaque VerifiedMir; CFG/local/type/const/call/initialization/return checks E9000",
+    "crates/yom-mir/tests/verify.rs (12 tests including loops joins malformed targets/calls/returns/unreachable)",
+    "job 20261225T202657Z-2bd102ecd393"
+  ]
 }

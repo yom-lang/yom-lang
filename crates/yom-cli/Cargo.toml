@@ -13,11 +13,12 @@ name = "yom_cli"
 path = "src/lib.rs"
 
 [dependencies]
+serde_json.workspace = true
 yom-diagnostics.workspace = true
+yom-driver.workspace = true
 yom-source.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 yom-test-support.workspace = true
 
 [lints]

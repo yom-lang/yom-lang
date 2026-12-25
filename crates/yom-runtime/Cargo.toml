@@ -1,0 +1,11 @@
+[package]
+name = "yom-runtime"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[lints]
+workspace = true
