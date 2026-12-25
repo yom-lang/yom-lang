@@ -71,11 +71,11 @@ fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
     (sources, verified)
 }
 
-fn compare_source(label: &str, source: &str) {
+fn compare_source(label: &str, source: &str) -> String {
     let temp = TempDir::new(label);
     let source_path = temp.join("program.yom");
     fs::write(&source_path, source).expect("source writes");
-    compare_path(label, &source_path, source, &temp);
+    compare_path(label, &source_path, source, &temp)
 }
 
 fn compare_fixture(label: &str, relative: &str) {
@@ -85,7 +85,7 @@ fn compare_fixture(label: &str, relative: &str) {
     compare_path(label, &path, &source, &temp);
 }
 
-fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) {
+fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) -> String {
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
 
@@ -136,6 +136,52 @@ fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) {
         }
         other => panic!("{label}: unexpected interpreter outcome {other:?}"),
     }
+
+    interpreted.stdout
+}
+
+#[test]
+fn interpreter_and_native_agree_on_canonical_float_printing() {
+    let output = compare_source(
+        "floats",
+        concat!(
+            "fn main():\n",
+            "    print(1000000.0)\n",
+            "    print(1.23456789)\n",
+            "    let f: f32 = 1.23456789\n",
+            "    print(f)\n",
+            "    print(0.0001)\n",
+            "    print(0.00001)\n",
+            "    print(123456.0)\n",
+            "    print(1234567.0)\n",
+            "    print(-1.23456789)\n",
+            "    print(-0.000012345678)\n",
+            "    print(999999.9)\n",
+            "    print(9.999999)\n",
+            "    print(9.999994)\n",
+            "    print(1.0 / 3.0)\n",
+            "    print(2.0 / 3.0)\n",
+        ),
+    );
+    assert_eq!(
+        output,
+        concat!(
+            "1e+06\n",
+            "1.23457\n",
+            "1.23457\n",
+            "0.0001\n",
+            "1e-05\n",
+            "123456\n",
+            "1.23457e+06\n",
+            "-1.23457\n",
+            "-1.23457e-05\n",
+            "1e+06\n",
+            "10\n",
+            "9.99999\n",
+            "0.333333\n",
+            "0.666667\n",
+        )
+    );
 }
 
 #[test]

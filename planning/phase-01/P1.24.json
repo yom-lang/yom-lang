@@ -74,6 +74,7 @@
   "evidence": [
     "crates/yom-driver/tests/differential.rs interpreter/native comparisons for fixtures, arithmetic widths, control flow, calls, traps and exit codes; contract differential checks in tests/contracts.rs",
     "docs/phase-1/REVIEW.md implementation/validation report",
-    "debug job 20261225T203621Z-d294934d99c5, release job 20261225T203659Z-d8bbf59f7cb8"
+    "debug job 20261225T203621Z-d294934d99c5, release job 20261225T203659Z-d8bbf59f7cb8",
+    "Independent review F2 fix: canonical float differential test covers large/small values, f32/f64, >6 significant digits and rounding boundary cases (1000000.0, 1.23456789, f32 1.23456789, 0.0001, 0.00001, 123456.0, 1234567.0, negatives, 999999.9, 9.999999, 9.999994, 1.0/3.0, 2.0/3.0); job 20261225T215344Z-46396c2e6f0f and final debug/release gates 20261225T215629Z-005813e53aea / 20261225T215709Z-7d0192ed230b"
   ]
 }

@@ -78,6 +78,7 @@
   "evidence": [
     "crates/yom-driver/src/pipeline.rs + linker.rs compile/check/build pipeline, embedded runtime archive materialization, cc linking, E9002 internal errors, temp cleanup",
     "crates/yom-driver/tests/driver.rs (13 tests) + linker unit tests; hello/factorial/traps build and execute on Linux x86-64",
-    "job 20261225T202859Z-f580f368a09e"
+    "job 20261225T202859Z-f580f368a09e",
+    "Independent review F1/F5 fixes: build_file checks verified module for main before codegen and returns user diagnostic E0103 (internal false, no artifact) while check_file still accepts no-main modules; driver test build_without_main_reports_missing_entry_point_as_user_error; PLAN now documents embedded RUNTIME_ARCHIVE and no YOM_RUNTIME_LIB lookup; full gate job 20261225T215629Z-005813e53aea and release 20261225T215709Z-7d0192ed230b"
   ]
 }

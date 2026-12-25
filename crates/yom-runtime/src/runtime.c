@@ -31,6 +31,12 @@ void yom_print_uint(uint64_t value) {
     fflush(stdout);
 }
 
+/*
+ * Canonical float print format (docs/ADR-004.md D3): printf("%g") with the
+ * default precision of 6 significant digits, trailing fractional zeros
+ * removed, and a signed at-least-two-digit exponent for scientific notation.
+ * The MIR interpreter implements the same format.
+ */
 void yom_print_f32(float value) {
     printf("%g\n", (double)value);
     fflush(stdout);

@@ -23,6 +23,35 @@ fn empty_and_eof_only_streams_terminate() {
 }
 
 #[test]
+fn non_eof_terminated_token_slices_terminate() {
+    let span = yom_source::SourceSpan::new(
+        yom_source::SourceId::from_index(0),
+        yom_source::Span::new(0, 1).expect("valid span"),
+    );
+    for token in [
+        yom_lexer::Token {
+            kind: yom_lexer::TokenKind::Newline,
+            span,
+        },
+        yom_lexer::Token {
+            kind: yom_lexer::TokenKind::Keyword(yom_lexer::Keyword::Fn),
+            span,
+        },
+        yom_lexer::Token {
+            kind: yom_lexer::TokenKind::Identifier("stray".to_owned()),
+            span,
+        },
+    ] {
+        let parsed = yom_parser::parse(std::slice::from_ref(&token));
+        assert!(
+            parsed.module.span.end() <= span.end() + 1,
+            "token {:?}",
+            token.kind
+        );
+    }
+}
+
+#[test]
 fn recovers_after_malformed_function_and_parses_later_function() {
     let source = concat!(
         "fn broken(a: , b: int):\n",
@@ -109,16 +138,82 @@ fn stray_closing_delimiters_and_junk_do_not_hang() {
 
 #[test]
 fn deeply_nested_expressions_terminate() {
-    let depth = 64;
-    let source = format!(
-        "fn main():\n    let x = {}1{}\n",
-        "(".repeat(depth),
-        ")".repeat(depth)
-    );
-    let (lexed, parsed) = parse_source(&source);
-    assert!(lexed.diagnostics.is_empty());
-    assert!(parsed.diagnostics.is_empty());
-    assert_eq!(parsed.module.functions[0].body.statements.len(), 1);
+    for depth in [64usize, 100, 127] {
+        let source = format!(
+            "fn main():\n    let x = {}1{}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let (lexed, parsed) = parse_source(&source);
+        assert!(lexed.diagnostics.is_empty(), "depth {depth}");
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "depth {depth}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.module.functions[0].body.statements.len(), 1);
+    }
+}
+
+#[test]
+fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
+    for depth in [128usize, 300, 1000, 5000] {
+        let source = format!(
+            "fn main():\n    let x = {}1{}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        let (lexed, parsed) = parse_source(&source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "depth {depth}: {:?}",
+            lexed.diagnostics
+        );
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP),
+            "depth {depth} should report E1108"
+        );
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code.as_str().starts_with("E11")),
+            "depth {depth}: {:?}",
+            parsed.diagnostics
+        );
+    }
+
+    for (label, source) in [
+        (
+            "unary",
+            format!("fn main():\n    let x = {}true\n", "not ".repeat(300)),
+        ),
+        (
+            "binary",
+            format!("fn main():\n    let x = {}1\n", "1 + ".repeat(300)),
+        ),
+        (
+            "block",
+            format!(
+                "fn main():\n{}    let x = 1\n",
+                (0..300)
+                    .map(|level| format!("{}if true:\n", "    ".repeat(level + 1)))
+                    .collect::<String>()
+            ),
+        ),
+    ] {
+        let (_, parsed) = parse_source(&source);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP),
+            "{label} nesting should report E1108"
+        );
+    }
 }
 
 #[test]

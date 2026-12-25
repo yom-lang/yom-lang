@@ -171,10 +171,97 @@ impl Value {
             Self::Bool(value) => value.to_string(),
             Self::Int(value) => value.to_string(),
             Self::Uint(value) => value.to_string(),
-            Self::F32(value) => value.to_string(),
-            Self::F64(value) => value.to_string(),
+            Self::F32(value) => format_float_g((*value).into()),
+            Self::F64(value) => format_float_g(*value),
             Self::String(value) => value.clone(),
         }
+    }
+}
+
+/// Formats a float using the canonical Phase 1 `%g` format (precision 6).
+///
+/// This matches the native runtime's `printf("%g", (double)value)` exactly:
+/// six significant digits, trailing fractional zeros removed, fixed notation
+/// for decimal exponents -4..=5 and signed two-digit scientific exponents
+/// otherwise. Both `f32` and `f64` are formatted after exact promotion to
+/// `f64`, matching C's default-argument promotion of `float` in `printf`.
+fn format_float_g(value: f64) -> String {
+    if value.is_nan() {
+        return if value.is_sign_negative() {
+            "-nan".to_owned()
+        } else {
+            "nan".to_owned()
+        };
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() {
+            "-inf".to_owned()
+        } else {
+            "inf".to_owned()
+        };
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() {
+            "-0".to_owned()
+        } else {
+            "0".to_owned()
+        };
+    }
+
+    const PRECISION: usize = 6;
+    let negative = value.is_sign_negative();
+    let magnitude = value.abs();
+    let scientific = format!("{:.*e}", PRECISION - 1, magnitude);
+    let (mantissa, exponent_text) = scientific
+        .split_once('e')
+        .expect("scientific formatting includes an exponent");
+    let exponent: i32 = exponent_text
+        .parse()
+        .expect("scientific exponent is an integer");
+    let digits: String = mantissa
+        .chars()
+        .filter(|character| *character != '.')
+        .collect();
+    debug_assert_eq!(digits.len(), PRECISION);
+
+    let rendered = if (-4..PRECISION as i32).contains(&exponent) {
+        let point = exponent + 1;
+        if point <= 0 {
+            let mut fraction = "0".repeat((-point) as usize);
+            fraction.push_str(&digits);
+            let fraction = fraction.trim_end_matches('0');
+            if fraction.is_empty() {
+                "0".to_owned()
+            } else {
+                format!("0.{fraction}")
+            }
+        } else if point as usize >= digits.len() {
+            digits
+        } else {
+            let (integer, fraction) = digits.split_at(point as usize);
+            let fraction = fraction.trim_end_matches('0');
+            if fraction.is_empty() {
+                integer.to_owned()
+            } else {
+                format!("{integer}.{fraction}")
+            }
+        }
+    } else {
+        let fraction = digits[1..].trim_end_matches('0');
+        let mantissa = if fraction.is_empty() {
+            digits[..1].to_owned()
+        } else {
+            format!("{}.{}", &digits[..1], fraction)
+        };
+        let sign = if exponent < 0 { '-' } else { '+' };
+        let absolute = exponent.unsigned_abs();
+        format!("{mantissa}e{sign}{absolute:02}")
+    };
+
+    if negative {
+        format!("-{rendered}")
+    } else {
+        rendered
     }
 }
 

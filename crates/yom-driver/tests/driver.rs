@@ -134,6 +134,29 @@ fn source_loading_errors_are_spanless_user_diagnostics() {
 }
 
 #[test]
+fn deeply_nested_source_reports_nesting_limit_without_crashing() {
+    let temp = TempDir::new("deep");
+    let source = write_source(
+        &temp,
+        "deep.yom",
+        &format!(
+            "fn main():\n    let x = {}1{}\n",
+            "(".repeat(1000),
+            ")".repeat(1000)
+        ),
+    );
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        outcome.diagnostics[0].code,
+        DiagnosticCode::NESTING_TOO_DEEP
+    );
+    let message = &outcome.diagnostics[0].message;
+    assert!(message.contains("nesting"), "{message}");
+}
+
+#[test]
 fn syntax_errors_stop_before_semantic_stages() {
     let temp = TempDir::new("syntax");
     let source = write_source(&temp, "bad.yom", "fn main():\n    let x = 1 +\n");
@@ -221,6 +244,35 @@ fn native_main_exit_code_is_preserved() {
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let status = Command::new(&output).status().expect("run exit binary");
     assert_eq!(status.code(), Some(7));
+}
+
+#[test]
+fn build_without_main_reports_missing_entry_point_as_user_error() {
+    let temp = TempDir::new("missing-main");
+    let source = write_source(&temp, "library.yom", "fn helper() -> int:\n    return 1\n");
+    let checked = check_file(&source);
+    assert!(
+        !checked.has_errors(),
+        "check accepts modules without main: {:?}",
+        checked.diagnostics
+    );
+    assert!(!checked.internal);
+
+    let output = temp.join("should-not-exist");
+    let outcome = build_file(&source, &output);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert!(outcome.artifact.is_none());
+    assert!(!output.exists());
+    assert_eq!(outcome.diagnostics.len(), 1);
+    assert_eq!(
+        outcome.diagnostics[0].code,
+        DiagnosticCode::MISSING_ENTRY_POINT
+    );
+    let message = &outcome.diagnostics[0].message;
+    assert!(message.contains("missing entry point"), "{message}");
+    assert!(message.contains("`main`"), "{message}");
+    assert!(!message.contains("internal compiler error"), "{message}");
 }
 
 #[test]

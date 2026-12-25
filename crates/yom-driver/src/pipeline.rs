@@ -238,6 +238,22 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: None,
         };
     };
+    if !verified
+        .module()
+        .functions
+        .iter()
+        .any(|function| function.name == "main")
+    {
+        return BuildOutcome {
+            diagnostics: vec![Diagnostic::error(
+                DiagnosticCode::MISSING_ENTRY_POINT,
+                "missing entry point: function `main` was not found",
+            )],
+            sources: analysis.sources,
+            internal: false,
+            artifact: None,
+        };
+    }
     match crate::linker::link_entry(&analysis.sources, verified, EntryPoint::Main, output) {
         Ok(()) => BuildOutcome {
             diagnostics: Vec::new(),

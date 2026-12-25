@@ -4,10 +4,31 @@ use yom_ast::{BinaryOp, Expr, ExprKind, Ident, UnaryOp};
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::{Keyword, TokenKind};
 
-use crate::parser::Parser;
+use crate::parser::{MAX_NESTING_DEPTH, Parser};
 
 impl Parser<'_> {
     pub(crate) fn parse_expr(&mut self) -> Expr {
+        let outermost = self.expression_nesting == 0;
+        if outermost {
+            self.expression_nodes = 0;
+            self.expression_limit_reported = false;
+        }
+        if self.expression_nesting >= MAX_NESTING_DEPTH {
+            let span = self.current().span;
+            if !self.expression_limit_reported {
+                self.expression_limit_reported = true;
+                self.report_nesting_limit(span, "expression");
+            }
+            let empty = self.make_span(span.start(), span.start());
+            return self.error_expression(empty);
+        }
+        self.expression_nesting += 1;
+        let expr = self.parse_expr_inner();
+        self.expression_nesting -= 1;
+        expr
+    }
+
+    fn parse_expr_inner(&mut self) -> Expr {
         let expr = self.parse_or();
         if matches!(
             self.current().kind,
@@ -135,9 +156,22 @@ impl Parser<'_> {
         };
         if let Some(op) = op {
             let start = self.bump().span;
-            let operand = self.parse_unary();
+            let operand = if self.expression_nesting >= MAX_NESTING_DEPTH {
+                let span = self.current().span;
+                if !self.expression_limit_reported {
+                    self.expression_limit_reported = true;
+                    self.report_nesting_limit(span, "expression");
+                }
+                let empty = self.make_span(span.start(), span.start());
+                self.error_expression(empty)
+            } else {
+                self.expression_nesting += 1;
+                let operand = self.parse_unary();
+                self.expression_nesting -= 1;
+                operand
+            };
             let span = self.make_span(start.start(), operand.span.end().max(start.end()));
-            return Expr::new(
+            return self.make_expr(
                 ExprKind::Unary {
                     op,
                     operand: Box::new(operand),
@@ -161,7 +195,7 @@ impl Parser<'_> {
                         .or_else(|| args.last().map(|arg| arg.span.end()))
                         .unwrap_or(open.span.end());
                     let span = self.make_span(expr.span.start(), end.max(expr.span.end()));
-                    expr = Expr::new(
+                    expr = self.make_expr(
                         ExprKind::Call {
                             callee: Box::new(expr),
                             args,
@@ -174,7 +208,7 @@ impl Parser<'_> {
                     let field = self.expect_identifier("a member name after `.`");
                     let span =
                         self.make_span(expr.span.start(), field.span.end().max(expr.span.end()));
-                    expr = Expr::new(
+                    expr = self.make_expr(
                         ExprKind::Member {
                             object: Box::new(expr),
                             field,
@@ -191,7 +225,7 @@ impl Parser<'_> {
                         .map(|token| token.span.end())
                         .unwrap_or_else(|| index.span.end().max(open.span.end()));
                     let span = self.make_span(expr.span.start(), end.max(expr.span.end()));
-                    expr = Expr::new(
+                    expr = self.make_expr(
                         ExprKind::Index {
                             object: Box::new(expr),
                             index: Box::new(index),
@@ -243,27 +277,27 @@ impl Parser<'_> {
         match kind {
             TokenKind::Int(value) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::IntLit(value), span)
+                self.make_expr(ExprKind::IntLit(value), span)
             }
             TokenKind::Float(value) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::FloatLit(value), span)
+                self.make_expr(ExprKind::FloatLit(value), span)
             }
             TokenKind::String(value) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::StringLit(value), span)
+                self.make_expr(ExprKind::StringLit(value), span)
             }
             TokenKind::Keyword(Keyword::True) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::BoolLit(true), span)
+                self.make_expr(ExprKind::BoolLit(true), span)
             }
             TokenKind::Keyword(Keyword::False) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::BoolLit(false), span)
+                self.make_expr(ExprKind::BoolLit(false), span)
             }
             TokenKind::Identifier(name) => {
                 let span = self.bump().span;
-                Expr::new(ExprKind::Name(Ident::new(name, span)), span)
+                self.make_expr(ExprKind::Name(Ident::new(name, span)), span)
             }
             TokenKind::LParen => {
                 self.bump();
@@ -280,7 +314,7 @@ impl Parser<'_> {
                 );
                 let rhs = self.parse_expr();
                 let span = self.make_span(op.span.start(), rhs.span.end().max(op.span.end()));
-                Expr::new(ExprKind::Name(error_ident(span)), span)
+                self.make_expr(ExprKind::Name(error_ident(span)), span)
             }
             TokenKind::Keyword(Keyword::Old) => {
                 let old_token = self.bump();
@@ -319,7 +353,7 @@ impl Parser<'_> {
                     }
                 }
                 let span = self.make_span(old_token.span.start(), end);
-                Expr::new(ExprKind::Name(error_ident(span)), span)
+                self.make_expr(ExprKind::Name(error_ident(span)), span)
             }
             TokenKind::Keyword(Keyword::Invariant) => {
                 let token = self.bump();
@@ -328,7 +362,7 @@ impl Parser<'_> {
                     "`invariant` is reserved for Phase 2 contracts and is not supported in Phase 1",
                     token.span,
                 );
-                Expr::new(ExprKind::Name(error_ident(token.span)), token.span)
+                self.make_expr(ExprKind::Name(error_ident(token.span)), token.span)
             }
             _ => {
                 let span = self.current().span;
@@ -338,17 +372,15 @@ impl Parser<'_> {
                     format!("expected an expression, found `{found}`"),
                     span,
                 );
-                Expr::new(
-                    ExprKind::Name(error_ident(self.make_span(span.start(), span.start()))),
-                    self.make_span(span.start(), span.start()),
-                )
+                let empty = self.make_span(span.start(), span.start());
+                self.make_expr(ExprKind::Name(error_ident(empty)), empty)
             }
         }
     }
 
-    fn binary(&self, op: BinaryOp, left: Expr, right: Expr) -> Expr {
+    fn binary(&mut self, op: BinaryOp, left: Expr, right: Expr) -> Expr {
         let span = self.make_span(left.span.start(), right.span.end().max(left.span.end()));
-        Expr::new(
+        self.make_expr(
             ExprKind::Binary {
                 op,
                 left: Box::new(left),

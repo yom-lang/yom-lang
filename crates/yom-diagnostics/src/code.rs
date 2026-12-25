@@ -66,6 +66,8 @@ impl DiagnosticCode {
     pub const CONTRACT_CLAUSE_PLACEMENT: Self = Self::new("E1106");
     /// Reserved contract keyword (`old`/`invariant`) used before its phase.
     pub const RESERVED_CONTRACT_KEYWORD: Self = Self::new("E1107");
+    /// Expression or block nesting exceeds the Phase 1 parser depth limit.
+    pub const NESTING_TOO_DEEP: Self = Self::new("E1108");
 
     /// Reference to a name with no visible declaration.
     pub const UNDEFINED_NAME: Self = Self::new("E2002");
@@ -155,7 +157,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 30] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 31] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,
@@ -172,6 +174,7 @@ mod tests {
         DiagnosticCode::ASSIGNMENT_EXPRESSION,
         DiagnosticCode::CONTRACT_CLAUSE_PLACEMENT,
         DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
+        DiagnosticCode::NESTING_TOO_DEEP,
         DiagnosticCode::UNDEFINED_NAME,
         DiagnosticCode::DUPLICATE_NAME,
         DiagnosticCode::IMMUTABLE_ASSIGNMENT,

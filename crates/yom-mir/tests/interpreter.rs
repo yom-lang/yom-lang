@@ -197,6 +197,37 @@ fn failing_test_reports_assertion_trap_and_span() {
 }
 
 #[test]
+fn float_printing_uses_canonical_g_format() {
+    assert_exited(
+        &run_main(concat!(
+            "fn main():\n",
+            "    print(1000000.0)\n",
+            "    print(1.23456789)\n",
+            "    let f: f32 = 1.23456789\n",
+            "    print(f)\n",
+            "    print(0.0001)\n",
+            "    print(0.00001)\n",
+            "    print(123456.0)\n",
+            "    print(1234567.0)\n",
+            "    print(-1.23456789)\n",
+            "    print(-0.000012345678)\n",
+        )),
+        concat!(
+            "1e+06\n",
+            "1.23457\n",
+            "1.23457\n",
+            "0.0001\n",
+            "1e-05\n",
+            "123456\n",
+            "1.23457e+06\n",
+            "-1.23457\n",
+            "-1.23457e-05\n",
+        ),
+        0,
+    );
+}
+
+#[test]
 fn main_exit_code_is_the_low_eight_bits_of_int_result() {
     assert_exited(&run_main("fn main() -> int:\n    return 0\n"), "", 0);
     assert_exited(&run_main("fn main() -> int:\n    return 42\n"), "", 42);

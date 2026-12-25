@@ -26,19 +26,31 @@ impl ParseResult {
 
 /// Parses a token stream into a module and parse diagnostics.
 ///
-/// The parser never panics or loops forever on malformed input. It expects the
-/// token stream to end in [`TokenKind::Eof`] (as produced by `yom-lexer`); an
-/// empty slice is treated as a single EOF token at offset zero.
+/// The parser never panics, hangs, or recursively descends without bound on
+/// malformed input. A token stream that does not end in [`TokenKind::Eof`] has
+/// a synthetic EOF appended at the last token's end offset (an empty slice is
+/// treated as a single EOF token at offset zero), matching `yom-lexer`'s
+/// guarantee while keeping library callers safe.
 pub fn parse(tokens: &[Token]) -> ParseResult {
-    let synthetic_eof;
-    let tokens = if tokens.is_empty() {
-        synthetic_eof = Token {
-            kind: TokenKind::Eof,
-            span: SourceSpan::new(SourceId::from_index(0), Span::empty(0)),
-        };
-        std::slice::from_ref(&synthetic_eof)
-    } else {
+    let synthetic;
+    let tokens = if tokens
+        .last()
+        .is_some_and(|token| matches!(token.kind, TokenKind::Eof))
+    {
         tokens
+    } else {
+        let mut owned = Vec::with_capacity(tokens.len() + 1);
+        owned.extend_from_slice(tokens);
+        let span = match tokens.last() {
+            Some(last) => SourceSpan::new(last.span.file(), Span::empty(last.span.end())),
+            None => SourceSpan::new(SourceId::from_index(0), Span::empty(0)),
+        };
+        owned.push(Token {
+            kind: TokenKind::Eof,
+            span,
+        });
+        synthetic = owned;
+        &synthetic
     };
     let mut parser = Parser::new(tokens);
     let module = parser.parse_module();
@@ -48,11 +60,18 @@ pub fn parse(tokens: &[Token]) -> ParseResult {
     }
 }
 
+pub(crate) const MAX_NESTING_DEPTH: usize = 128;
+pub(crate) const MAX_EXPRESSION_NODES: usize = 128;
+
 pub(crate) struct Parser<'a> {
     pub(crate) tokens: &'a [Token],
     pub(crate) pos: usize,
     pub(crate) file: SourceId,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) expression_nesting: usize,
+    pub(crate) expression_nodes: usize,
+    pub(crate) expression_limit_reported: bool,
+    pub(crate) block_nesting: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -66,7 +85,37 @@ impl<'a> Parser<'a> {
             pos: 0,
             file,
             diagnostics: Vec::new(),
+            expression_nesting: 0,
+            expression_nodes: 0,
+            expression_limit_reported: false,
+            block_nesting: 0,
         }
+    }
+
+    pub(crate) fn report_nesting_limit(&mut self, span: SourceSpan, what: &str) {
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::NESTING_TOO_DEEP,
+                format!("{what} nesting exceeds the Phase 1 limit of {MAX_NESTING_DEPTH} levels"),
+            )
+            .with_span(span),
+        );
+    }
+
+    pub(crate) fn error_expression(&self, span: SourceSpan) -> Expr {
+        Expr::new(ExprKind::Name(Ident::new("<error>", span)), span)
+    }
+
+    pub(crate) fn make_expr(&mut self, kind: ExprKind, span: SourceSpan) -> Expr {
+        if self.expression_nodes >= MAX_EXPRESSION_NODES {
+            if !self.expression_limit_reported {
+                self.expression_limit_reported = true;
+                self.report_nesting_limit(span, "expression");
+            }
+            return self.error_expression(span);
+        }
+        self.expression_nodes += 1;
+        Expr::new(kind, span)
     }
 
     pub(crate) fn current(&self) -> &Token {
@@ -456,6 +505,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_block(&mut self) -> Block {
+        if self.block_nesting >= MAX_NESTING_DEPTH {
+            let span = self.current().span;
+            self.report_nesting_limit(span, "block");
+            self.pos = self.tokens.len().saturating_sub(1);
+            let empty = self.make_span(span.start(), span.start());
+            return Block {
+                statements: Vec::new(),
+                span: empty,
+            };
+        }
+        self.block_nesting += 1;
+        let block = self.parse_block_inner();
+        self.block_nesting -= 1;
+        block
+    }
+
+    fn parse_block_inner(&mut self) -> Block {
         if self.eat(&TokenKind::Newline).is_some() {
             if let Some(indent) = self.eat(&TokenKind::Indent) {
                 let mut statements = Vec::new();
@@ -631,7 +697,7 @@ impl<'a> Parser<'a> {
                     span,
                 );
                 let empty = self.make_span(span.start(), span.start());
-                Expr::new(ExprKind::Name(Ident::new("<error>", empty)), empty)
+                self.error_expression(empty)
             } else {
                 self.parse_expr()
             };

@@ -332,6 +332,101 @@ fn double_dash_stops_option_parsing_for_implemented_commands() {
 }
 
 #[test]
+fn check_reports_nesting_limit_as_e1108_without_crashing() {
+    let temp = TempDir::new("nesting");
+    let moderate = temp.write(
+        "moderate.yom",
+        &format!(
+            "fn main():\n    let x = {}1{}\n",
+            "(".repeat(100),
+            ")".repeat(100)
+        ),
+    );
+    let ok = yom(&["check", moderate.to_str().expect("utf8 path")]);
+    assert_eq!(ok.status.code(), Some(0), "{}", stderr(&ok));
+    assert_eq!(stderr(&ok), "");
+
+    let deep = temp.write(
+        "deep.yom",
+        &format!(
+            "fn main():\n    let x = {}1{}\n",
+            "(".repeat(2000),
+            ")".repeat(2000)
+        ),
+    );
+    let path = deep.to_str().expect("utf8 path");
+    let human = yom(&["check", path]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    let rendered = stderr(&human);
+    assert!(rendered.contains("error[E1108]"), "{rendered}");
+    assert!(!rendered.contains("stack overflow"), "{rendered}");
+    assert!(!rendered.contains("E9002"), "{rendered}");
+
+    let json = yom(&["check", "--json", path]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E1108");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert!(parsed["diagnostics"][0]["span"]["file"].is_string());
+}
+
+#[test]
+fn build_and_run_report_missing_main_as_e0103_user_error() {
+    let temp = TempDir::new("missing-main");
+    let source = temp.write("library.yom", "fn helper() -> int:\n    return 1\n");
+    let path = source.to_str().expect("utf8 path");
+
+    let check = yom(&["check", path]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    assert_eq!(stdout(&check), "");
+    assert_eq!(stderr(&check), "");
+
+    let output = temp.join("library-bin");
+    let build = yom(&["build", "-o", output.to_str().expect("utf8 path"), path]);
+    assert_eq!(build.status.code(), Some(1));
+    assert_eq!(stdout(&build), "");
+    let rendered = stderr(&build);
+    assert!(rendered.contains("error[E0103]"), "{rendered}");
+    assert!(rendered.contains("missing entry point"), "{rendered}");
+    assert!(rendered.contains("`main`"), "{rendered}");
+    assert!(!rendered.contains("E9002"), "{rendered}");
+    assert!(!rendered.contains("internal compiler error"), "{rendered}");
+    assert!(!output.exists());
+
+    let json = yom(&["build", "--json", path]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(
+        parsed["diagnostics"].as_array().expect("diagnostics").len(),
+        1
+    );
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0103");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+    let message = parsed["diagnostics"][0]["message"]
+        .as_str()
+        .expect("message");
+    assert!(message.contains("missing entry point"), "{message}");
+    assert!(!message.contains("internal compiler error"), "{message}");
+
+    let run = yom(&["run", path]);
+    assert_eq!(run.status.code(), Some(1));
+    assert_eq!(stdout(&run), "");
+    let rendered = stderr(&run);
+    assert!(rendered.contains("error[E0103]"), "{rendered}");
+    assert!(!rendered.contains("internal compiler error"), "{rendered}");
+
+    let run_json = yom(&["run", "--json", path]);
+    assert_eq!(run_json.status.code(), Some(1));
+    assert_eq!(stderr(&run_json), "");
+    assert_eq!(parse_json(&run_json)["diagnostics"][0]["code"], "E0103");
+}
+
+#[test]
 fn build_creates_and_runs_an_executable_with_custom_output() {
     let temp = TempDir::new("build-o");
     let output = temp.join("hello-bin");

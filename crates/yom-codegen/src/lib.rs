@@ -217,15 +217,6 @@ pub(crate) fn trap_location(sources: &SourceMap, span: SourceSpan) -> (i64, i64)
     }
 }
 
-/// Returns the display name for a Yom type used in internal errors.
-#[allow(dead_code)]
-pub(crate) fn type_name(ty: Type) -> String {
-    match ty {
-        Type::Primitive(primitive) => primitive.name().to_owned(),
-        Type::Error => "<error>".to_owned(),
-    }
-}
-
 /// Returns whether `ty` is the Phase 1 `int` entry return type.
 pub(crate) fn is_entry_int_type(ty: Type) -> bool {
     ty == Type::Primitive(Primitive::Int)

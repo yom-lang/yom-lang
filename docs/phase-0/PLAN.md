@@ -221,11 +221,13 @@ Planning audit findings from this reconciliation:
   `required_phase_gate` set to the preceding phase for phases 1-9.
 - `roadmap.json`, `progress.json` and the task files agree on totals and
   completed counts (11 completed: P0.01-P0.11).
-- The JSON work orders are starter templates (as stated in `docs/PHASES.md`):
-  they share phase-level specification lists and the four cargo validation
-  commands, and the schema has no `allowed_files`/`inputs`/`outputs` fields yet
-  (it now has an optional `evidence` field used by the Phase 0 tasks). Lead
-  must refine each work order per task before implementation starts.
+- The JSON work orders were Phase 0 starter templates: they share phase-level
+  specification lists and the four cargo validation commands. At Phase 0 the
+  schema had only an optional `evidence` field; `planning/task.schema.json` now
+  also defines optional `allowed_files`, `inputs`, `outputs`, `fixtures` and
+  `unresolved_semantics`, and the refined Phase 1 work orders use them. Lead
+  must still refine each later-phase work order per task before implementation
+  starts.
 - Roadmap items that need specification/ADR updates before their phase:
   P4.17 "cycle diagnostics" (beyond "cycles may leak; no claim of leak freedom"),
   P5.19/P5.20 Git dependencies and lockfile (TOOLCHAIN only promises local path

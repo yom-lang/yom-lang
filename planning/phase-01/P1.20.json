@@ -72,6 +72,7 @@
   "evidence": [
     "crates/yom-runtime/src/runtime.c C shim + build.rs embedded archive; print/trap/contract trap helpers, RUNTIME_ABI_VERSION",
     "crates/yom-runtime/src/lib.rs 4 unit tests: formatting/messages/ar archive symbols; native runtime linking tests",
-    "job 20261225T203621Z-d294934d99c5"
+    "job 20261225T203621Z-d294934d99c5",
+    "Independent review F2/F5 fixes: canonical %g float format documented in runtime.c and ADR-004 D3; yom-runtime format_f32/format_f64 aligned and tested for large/small/f32/f64/>6-digit values; build.rs PATH cc/ar and flags documented in ADR-004 D5 and PLAN; full gate job 20261225T215629Z-005813e53aea and release 20261225T215709Z-7d0192ed230b"
   ]
 }

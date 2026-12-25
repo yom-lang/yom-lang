@@ -77,6 +77,7 @@
   "evidence": [
     "crates/yom-mir/src/interpret.rs reference interpreter over VerifiedMir with captured stdout, traps/spans, step/recursion limits, contract traps",
     "crates/yom-mir/tests/interpreter.rs (11 tests) + contracts.rs (11 tests)",
-    "job 20261225T202657Z-2bd102ecd393"
+    "job 20261225T202657Z-2bd102ecd393",
+    "Independent review F2 fix: interpreter Value::format_for_print uses canonical %g precision 6 via format_float_g (matches native runtime); float_printing_uses_canonical_g_format test; full gate job 20261225T215629Z-005813e53aea and release 20261225T215709Z-7d0192ed230b"
   ]
 }
