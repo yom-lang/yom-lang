@@ -1,0 +1,42 @@
+{
+  "id": "P2.02",
+  "phase": 2,
+  "title": "Allocator interface",
+  "status": "pending",
+  "dependencies": [
+    "P2.01"
+  ],
+  "required_phase_gate": "P1",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md"
+  ],
+  "scope": [
+    "Allocator interface",
+    "Track allocation failure and matching deallocation"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Track allocation failure and matching deallocation",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

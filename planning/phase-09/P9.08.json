@@ -1,0 +1,43 @@
+{
+  "id": "P9.08",
+  "phase": 9,
+  "title": "Package compatibility",
+  "status": "pending",
+  "dependencies": [
+    "P9.07"
+  ],
+  "required_phase_gate": "P8",
+  "specifications": [
+    "docs/LANGUAGE.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/CONCURRENCY.md",
+    "docs/TESTING.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "scope": [
+    "Package compatibility",
+    "Define dependency version rules"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Define dependency version rules",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

@@ -1,0 +1,6 @@
+fn precedence(a: int, b: int, c: int, p: bool, q: bool) -> bool:
+    let arithmetic = a + b * c - a / b % c
+    let comparison = a + b < c * a
+    let equality = a == b + c
+    let logical = not p or q and p == q
+    return logical

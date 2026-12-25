@@ -215,6 +215,41 @@ fn unknown_command_option_supports_json_output() {
 }
 
 #[test]
+fn help_command_terminates_options_with_double_dash() {
+    let after_double_dash = yom(&["help", "--", "--json"]);
+    assert_eq!(after_double_dash.status.code(), Some(2));
+    assert_eq!(stdout(&after_double_dash), "");
+    assert_eq!(
+        stderr(&after_double_dash),
+        "error[E0002]: unknown command `--json`; run `yom --help` for usage\n"
+    );
+
+    let target_after_double_dash = yom(&["help", "--", "check"]);
+    let direct = yom(&["help", "check"]);
+    assert_eq!(target_after_double_dash.status.code(), Some(0));
+    assert_eq!(stderr(&target_after_double_dash), "");
+    assert_eq!(stdout(&target_after_double_dash), stdout(&direct));
+
+    let unknown_option = yom(&["help", "--bogus"]);
+    assert_eq!(unknown_option.status.code(), Some(2));
+    assert_eq!(stdout(&unknown_option), "");
+    assert_eq!(
+        stderr(&unknown_option),
+        "error[E0002]: unknown option `--bogus` for `yom help`; run `yom --help` for usage\n"
+    );
+
+    let json = yom(&["help", "--bogus", "--json"]);
+    assert_eq!(json.status.code(), Some(2));
+    assert_eq!(stderr(&json), "");
+    let parsed: Value = serde_json::from_str(&stdout(&json)).expect("stdout is valid JSON");
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0002");
+    assert_eq!(
+        parsed["diagnostics"][0]["message"],
+        "unknown option `--bogus` for `yom help`; run `yom --help` for usage"
+    );
+}
+
+#[test]
 fn misplaced_help_arguments_are_usage_errors() {
     let help_unknown = yom(&["help", "bogus"]);
     assert_eq!(help_unknown.status.code(), Some(2));

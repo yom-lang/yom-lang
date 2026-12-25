@@ -1,0 +1,43 @@
+{
+  "id": "P9.04",
+  "phase": 9,
+  "title": "Concurrency safety audit",
+  "status": "pending",
+  "dependencies": [
+    "P9.03"
+  ],
+  "required_phase_gate": "P8",
+  "specifications": [
+    "docs/LANGUAGE.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/CONCURRENCY.md",
+    "docs/TESTING.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "scope": [
+    "Concurrency safety audit",
+    "Obtain independent concurrency review"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Obtain independent concurrency review",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

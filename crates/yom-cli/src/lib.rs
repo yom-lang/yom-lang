@@ -190,26 +190,57 @@ fn dispatch(args: &[String]) -> Outcome {
 }
 
 fn dispatch_help(rest: &[String]) -> Outcome {
-    let json = has_json_flag(rest);
-    let targets: Vec<&str> = rest
-        .iter()
-        .map(String::as_str)
-        .filter(|argument| *argument != "--json" && *argument != "--")
-        .collect();
+    let mut options_ended = false;
+    let mut json_requested = false;
+    let mut target: Option<&str> = None;
+    let mut extra: Option<&str> = None;
 
-    match targets.as_slice() {
-        [] => Outcome::Stdout(top_help()),
-        [target] => match Command::from_name(target) {
+    for argument in rest {
+        let value = argument.as_str();
+        if options_ended {
+            if target.is_none() {
+                target = Some(value);
+            } else if extra.is_none() {
+                extra = Some(value);
+            }
+            continue;
+        }
+        match value {
+            "--" => options_ended = true,
+            "--json" => json_requested = true,
+            "-h" | "--help" => return Outcome::Stdout(top_help()),
+            option if option.starts_with('-') => {
+                return usage_error(
+                    format!("unknown option `{option}` for `yom help`; run `yom --help` for usage"),
+                    json_requested || has_json_flag(rest),
+                );
+            }
+            positional => {
+                if target.is_none() {
+                    target = Some(positional);
+                } else if extra.is_none() {
+                    extra = Some(positional);
+                }
+            }
+        }
+    }
+
+    if let Some(extra) = extra {
+        return usage_error(
+            format!("unexpected argument `{extra}` after `yom help`; run `yom --help` for usage"),
+            json_requested,
+        );
+    }
+
+    match target {
+        None => Outcome::Stdout(top_help()),
+        Some(target) => match Command::from_name(target) {
             Some(command) => Outcome::Stdout(command_help(command)),
             None => usage_error(
                 format!("unknown command `{target}`; run `yom --help` for usage"),
-                json,
+                json_requested,
             ),
         },
-        [_, extra, ..] => usage_error(
-            format!("unexpected argument `{extra}` after `yom help`; run `yom --help` for usage"),
-            json,
-        ),
     }
 }
 
@@ -307,7 +338,25 @@ fn command_help(command: Command) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMMANDS, Command, ExitCode, VERSION, command_help, top_help};
+    use std::io::{self, Write};
+
+    use super::{COMMANDS, Command, ExitCode, VERSION, command_help, run, top_help};
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buffer: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "stream closed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
 
     #[test]
     fn documented_commands_are_recognized() {
@@ -348,5 +397,32 @@ mod tests {
             );
         }
         assert!(help.contains("help     Print this help"));
+    }
+
+    #[test]
+    fn write_failure_on_help_returns_internal_exit_code() {
+        let mut failing = FailingWriter;
+        let mut stderr = Vec::new();
+        let code = run(&args(&["--help"]), &mut failing, &mut stderr);
+        assert_eq!(code, ExitCode::Internal);
+        assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn write_failure_on_human_diagnostic_returns_internal_exit_code() {
+        let mut stdout = Vec::new();
+        let mut failing = FailingWriter;
+        let code = run(&args(&["build"]), &mut stdout, &mut failing);
+        assert_eq!(code, ExitCode::Internal);
+        assert!(stdout.is_empty());
+    }
+
+    #[test]
+    fn write_failure_on_json_diagnostic_returns_internal_exit_code() {
+        let mut failing = FailingWriter;
+        let mut stderr = Vec::new();
+        let code = run(&args(&["build", "--json"]), &mut failing, &mut stderr);
+        assert_eq!(code, ExitCode::Internal);
+        assert!(stderr.is_empty());
     }
 }

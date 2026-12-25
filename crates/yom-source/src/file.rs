@@ -125,6 +125,9 @@ impl SourceFile {
     }
 
     /// Returns whether `span` refers to this file and lies within its bounds.
+    ///
+    /// The span's [`SourceId`] is only meaningful with the map that produced
+    /// it; a span from another map is not validated against this file's map.
     pub fn contains(&self, span: SourceSpan) -> bool {
         span.file() == self.id && span.end() <= self.text.len()
     }

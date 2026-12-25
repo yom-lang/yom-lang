@@ -6,11 +6,14 @@ baseline lives in [`docs/`](docs/README.md); `docs/ADR-001.md` defines the ODARC
 memory architecture and `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax.
 
-**Status: Phase 0 (workspace and foundational infrastructure).** There is no
-lexer, parser, type checker, code generator or runtime yet. The CLI exposes help,
-version and the documented command structure; all compiler commands return an
-explicit "not implemented" diagnostic instead of reporting success. Phase 1
-(lexer/parser/types/MIR/Cranelift/CLI) starts only after Phase 0 review.
+**Status: Phase 0 (workspace and foundational infrastructure).** P0.01 and
+P0.05-P0.11 are approved; P0.02-P0.04 (grammar fixture corpus, memory semantics
+freeze, compiler architecture freeze) are delivered and awaiting independent
+review before the P0 gate is approved. There is no lexer, parser, type checker,
+code generator or runtime yet. The CLI exposes help, version and the documented
+command structure; all compiler commands return an explicit "not implemented"
+diagnostic instead of reporting success. Phase 1 (lexer/parser/types/MIR/
+Cranelift/CLI) starts only after the Phase 0 gate is approved.
 
 ## Workspace
 
@@ -29,11 +32,23 @@ Supporting files:
 
 - `examples/hello.yom` — core-grammar example from `docs/LANGUAGE.md` (review
   fixture, not compiled yet).
+- `fixtures/grammar/` — Phase 0 core-grammar fixture corpus (`manifest.json`,
+  6 accept and 10 reject fixtures, README) validated by
+  `crates/yom-source/tests/grammar_fixtures.rs`.
 - `docs/phase-0/PLAN.md` — specification review, contradictions, task
-  breakdown, dependency justification and acceptance test plan.
+  breakdown, dependency justification and acceptance test plan (includes
+  roadmap reconciliation).
 - `docs/phase-0/REVIEW.md` — Phase 0 review report.
+- `docs/PHASES.md` — adopted Phase 0-9 roadmap (195 work packages and gates).
+- `docs/AGENTS.md` — role and governance rules.
+- `docs/ADR-002.md` — Phase 0 memory semantics freeze (copy/move/borrow/drop
+  invariant IDs and validation obligations).
+- `docs/ARCHITECTURE.md` — compiler pipeline, crate interfaces and acyclic
+  dependency graph.
+- `planning/` — task ledger: `roadmap.json`, `progress.json`,
+  `task.schema.json`, and `phase-00/P0.01.json` … `phase-09/P9.16.json`.
 - `.github/workflows/ci.yml` — Linux CI: format check, clippy, debug build/test
-  and release build.
+  and release build/test.
 - `.rbuild.json` — remote builder configuration and cargo profiles.
 
 ## Building and testing

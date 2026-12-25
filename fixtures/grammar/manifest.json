@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "description": "Phase 0 core-grammar fixture corpus. Positive fixtures must be accepted by the Phase 1 lexer/parser; negative fixtures must be rejected with a syntax/lexical diagnostic in the named category. Extended language syntax outside the foundation EBNF in docs/GRAMMAR.md is out of scope.",
+  "fixtures": [
+    {
+      "id": "valid_indentation_and_blocks",
+      "path": "valid/indentation_and_blocks.yom",
+      "expect": "accept",
+      "category": "indentation",
+      "rule": "GRAMMAR.md block/INDENT/DEDENT; LANGUAGE.md four spaces per indentation level",
+      "reason": "Nested blocks, else branches, loops and blank lines follow the core block grammar."
+    },
+    {
+      "id": "valid_statement_forms",
+      "path": "valid/statement_forms.yom",
+      "expect": "accept",
+      "category": "statement",
+      "rule": "GRAMMAR.md module, import, function, test, binding, assignment and statement forms",
+      "reason": "Exercises import, pub fn, typed binding, bare assignment, compound assignment, assert, if/else, return and test declarations."
+    },
+    {
+      "id": "valid_expressions_precedence",
+      "path": "valid/expressions_precedence.yom",
+      "expect": "accept",
+      "category": "expression",
+      "rule": "GRAMMAR.md Pratt precedence: or; and; equality; comparison; additive; multiplicative; prefix not/minus; postfix",
+      "reason": "Uses every binary precedence level and prefix not without chained comparisons."
+    },
+    {
+      "id": "valid_postfix_chains",
+      "path": "valid/postfix_chains.yom",
+      "expect": "accept",
+      "category": "expression",
+      "rule": "GRAMMAR.md postfix call, member and index expressions",
+      "reason": "Exercises call, member access, indexing and chained postfix expressions."
+    },
+    {
+      "id": "valid_string_escapes",
+      "path": "valid/string_escapes.yom",
+      "expect": "accept",
+      "category": "string",
+      "rule": "GRAMMAR.md strings support escaped quote, backslash, newline and tab",
+      "reason": "Contains the four supported escape sequences in one string literal."
+    },
+    {
+      "id": "valid_comments_blank_lines",
+      "path": "valid/comments_and_blank_lines.yom",
+      "expect": "accept",
+      "category": "indentation",
+      "rule": "LANGUAGE.md # comments; GRAMMAR.md lexer ignores blank/comment-only lines and emits pending DEDENT at EOF",
+      "reason": "Comment-only and blank lines inside and after a block must not affect indentation; EOF closes pending blocks."
+    },
+    {
+      "id": "invalid_tab_indentation",
+      "path": "invalid/tab_indentation.yom",
+      "expect": "reject",
+      "category": "indentation",
+      "rule": "LANGUAGE.md: four spaces per indentation level, no tabs",
+      "reason": "A tab character is used for indentation."
+    },
+    {
+      "id": "invalid_misaligned_dedent",
+      "path": "invalid/misaligned_dedent.yom",
+      "expect": "reject",
+      "category": "indentation",
+      "rule": "GRAMMAR.md: lexer emits DEDENT using an indentation stack",
+      "reason": "Dedent to six spaces matches neither the enclosing four-space level nor the inner eight-space level."
+    },
+    {
+      "id": "invalid_two_space_indent",
+      "path": "invalid/two_space_indent.yom",
+      "expect": "reject",
+      "category": "indentation",
+      "rule": "LANGUAGE.md: four spaces per indentation level",
+      "reason": "A two-space indent is not a four-space indentation level."
+    },
+    {
+      "id": "invalid_missing_indent",
+      "path": "invalid/missing_indent.yom",
+      "expect": "reject",
+      "category": "indentation",
+      "rule": "GRAMMAR.md: block = NEWLINE INDENT statement { statement } DEDENT",
+      "reason": "A function body statement after ':' is not indented."
+    },
+    {
+      "id": "invalid_chained_comparison",
+      "path": "invalid/chained_comparison.yom",
+      "expect": "reject",
+      "category": "expression",
+      "rule": "GRAMMAR.md: chained comparisons rejected initially",
+      "reason": "The expression a < b < c chains two comparison operators."
+    },
+    {
+      "id": "invalid_assignment_expression",
+      "path": "invalid/assignment_expression.yom",
+      "expect": "reject",
+      "category": "expression",
+      "rule": "GRAMMAR.md: assignment is a statement, not expression",
+      "reason": "The binding initializer contains an assignment expression x = 1."
+    },
+    {
+      "id": "invalid_missing_operand",
+      "path": "invalid/missing_operand.yom",
+      "expect": "reject",
+      "category": "expression",
+      "rule": "GRAMMAR.md: PrattExpression binary operators require a right operand",
+      "reason": "The addition operator at end of line has no right operand."
+    },
+    {
+      "id": "invalid_escape_sequence",
+      "path": "invalid/invalid_escape.yom",
+      "expect": "reject",
+      "category": "string",
+      "rule": "GRAMMAR.md: strings support escaped quote, backslash, newline and tab; invalid escapes rejected",
+      "reason": "The string contains the unsupported escape \\q."
+    },
+    {
+      "id": "invalid_unterminated_string",
+      "path": "invalid/unterminated_string.yom",
+      "expect": "reject",
+      "category": "string",
+      "rule": "GRAMMAR.md: newline terminates statements; string must be closed",
+      "reason": "The string literal is not closed before the end of the line."
+    },
+    {
+      "id": "invalid_identifier_starts_with_digit",
+      "path": "invalid/identifier_starts_with_digit.yom",
+      "expect": "reject",
+      "category": "lexical",
+      "rule": "LANGUAGE.md: identifiers are ASCII letters, digits and underscore, not starting with a digit",
+      "reason": "The binding name 1value starts with a digit."
+    }
+  ]
+}

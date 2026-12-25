@@ -1,0 +1,44 @@
+{
+  "id": "P0.03",
+  "phase": 0,
+  "title": "Memory semantics freeze",
+  "status": "review",
+  "dependencies": [
+    "P0.02"
+  ],
+  "required_phase_gate": null,
+  "specifications": [
+    "docs/GRAMMAR.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/ADR-001.md",
+    "docs/COMPILER.md",
+    "docs/DIAGNOSTICS.md",
+    "docs/AGENTS.md"
+  ],
+  "scope": [
+    "Memory semantics freeze",
+    "Approve copy move borrow and drop invariants"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Approve copy move borrow and drop invariants",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

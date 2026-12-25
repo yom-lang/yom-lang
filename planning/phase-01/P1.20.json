@@ -1,0 +1,44 @@
+{
+  "id": "P1.20",
+  "phase": 1,
+  "title": "Minimal runtime",
+  "status": "pending",
+  "dependencies": [
+    "P1.19"
+  ],
+  "required_phase_gate": "P0",
+  "specifications": [
+    "docs/GRAMMAR.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md"
+  ],
+  "scope": [
+    "Minimal runtime",
+    "Provide entry point printing and fatal errors"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Provide entry point printing and fatal errors",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

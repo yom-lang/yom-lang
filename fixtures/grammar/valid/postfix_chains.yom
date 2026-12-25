@@ -1,0 +1,6 @@
+fn postfix(values: int, f: int) -> int:
+    let first = values[0]
+    let called = f(1, 2)
+    let field = called.value
+    let chained = f(1).member[0]
+    return first

@@ -1,0 +1,41 @@
+{
+  "id": "P5.10",
+  "phase": 5,
+  "title": "Standard library loading",
+  "status": "pending",
+  "dependencies": [
+    "P5.09"
+  ],
+  "required_phase_gate": "P4",
+  "specifications": [
+    "docs/INTEROP.md",
+    "docs/STDLIB.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "scope": [
+    "Standard library loading",
+    "Load standard modules deterministically"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Load standard modules deterministically",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

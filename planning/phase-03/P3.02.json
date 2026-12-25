@@ -1,0 +1,43 @@
+{
+  "id": "P3.02",
+  "phase": 3,
+  "title": "Borrow representation",
+  "status": "pending",
+  "dependencies": [
+    "P3.01"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md"
+  ],
+  "scope": [
+    "Borrow representation",
+    "Represent borrow start and end in MIR"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Represent borrow start and end in MIR",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

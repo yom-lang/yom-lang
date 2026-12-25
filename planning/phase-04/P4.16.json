@@ -1,0 +1,42 @@
+{
+  "id": "P4.16",
+  "phase": 4,
+  "title": "Iteration protocols",
+  "status": "pending",
+  "dependencies": [
+    "P4.15"
+  ],
+  "required_phase_gate": "P3",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/RUNTIME.md",
+    "docs/STDLIB.md"
+  ],
+  "scope": [
+    "Iteration protocols",
+    "Validate iteration and mutation restrictions"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Validate iteration and mutation restrictions",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

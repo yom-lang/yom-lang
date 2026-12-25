@@ -1,0 +1,43 @@
+{
+  "id": "P3.01",
+  "phase": 3,
+  "title": "Parameter ownership modes",
+  "status": "pending",
+  "dependencies": [
+    "P2.16"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md"
+  ],
+  "scope": [
+    "Parameter ownership modes",
+    "Check read mut and take calls"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Check read mut and take calls",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

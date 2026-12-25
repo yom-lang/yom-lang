@@ -1,0 +1,4 @@
+fn check(flag: bool):
+    if flag:
+        let inner = 1
+      let outer = 2

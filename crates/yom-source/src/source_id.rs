@@ -5,6 +5,12 @@ use std::fmt;
 /// Identifiers are allocated sequentially from zero and stay stable for the
 /// lifetime of the map. The numeric value is an internal handle; diagnostics
 /// render the file's display name, never this number.
+///
+/// Identifiers are **map-local**, not globally unique. An ID is only meaningful
+/// with the `SourceMap` that allocated it: the same index from another map
+/// refers to a different file, and mixing IDs across maps can silently resolve
+/// to the wrong file. Always pass a [`SourceId`] together with the map that
+/// produced it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SourceId(usize);
 

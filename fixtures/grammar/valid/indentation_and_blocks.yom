@@ -1,0 +1,20 @@
+fn classify(value: int) -> int:
+    if value < 0:
+        return -1
+    else:
+        if value == 0:
+            return 0
+        else:
+            return 1
+
+fn main():
+    var count = 0
+    while count < 3:
+        if count == 1:
+            count += 1
+            continue
+        else:
+            count += 1
+
+    let result = classify(count)
+    assert result == 1

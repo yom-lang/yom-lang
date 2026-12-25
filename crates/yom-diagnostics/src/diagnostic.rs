@@ -201,14 +201,25 @@ impl Diagnostic {
                 }
             }
             SourceError::InvalidUtf8 {
-                path, valid_up_to, ..
-            } => Self::error(
-                DiagnosticCode::SOURCE_INVALID_UTF8,
-                format!(
-                    "source file `{}` is not valid UTF-8 (invalid byte at offset {valid_up_to})",
-                    path.display()
-                ),
-            ),
+                path,
+                valid_up_to,
+                error_len,
+            } => {
+                let detail = match error_len {
+                    Some(1) => format!("invalid byte at offset {valid_up_to}"),
+                    Some(length) => {
+                        format!("invalid {length}-byte sequence at offset {valid_up_to}")
+                    }
+                    None => format!("incomplete sequence at end of input, offset {valid_up_to}"),
+                };
+                Self::error(
+                    DiagnosticCode::SOURCE_INVALID_UTF8,
+                    format!(
+                        "source file `{}` is not valid UTF-8 ({detail})",
+                        path.display()
+                    ),
+                )
+            }
         }
     }
 }
@@ -328,5 +339,35 @@ mod tests {
             "source file `bad.yom` is not valid UTF-8 (invalid byte at offset 17)"
         );
         assert!(diagnostic.span.is_none());
+    }
+
+    #[test]
+    fn describes_multi_byte_invalid_utf8_sequences() {
+        let error = SourceError::InvalidUtf8 {
+            path: PathBuf::from("bad.yom"),
+            valid_up_to: 4,
+            error_len: Some(3),
+        };
+        let diagnostic = Diagnostic::from_source_error(&error);
+        assert_eq!(diagnostic.code, DiagnosticCode::SOURCE_INVALID_UTF8);
+        assert_eq!(
+            diagnostic.message,
+            "source file `bad.yom` is not valid UTF-8 (invalid 3-byte sequence at offset 4)"
+        );
+    }
+
+    #[test]
+    fn describes_incomplete_utf8_sequences() {
+        let error = SourceError::InvalidUtf8 {
+            path: PathBuf::from("bad.yom"),
+            valid_up_to: 1,
+            error_len: None,
+        };
+        let diagnostic = Diagnostic::from_source_error(&error);
+        assert_eq!(diagnostic.code, DiagnosticCode::SOURCE_INVALID_UTF8);
+        assert_eq!(
+            diagnostic.message,
+            "source file `bad.yom` is not valid UTF-8 (incomplete sequence at end of input, offset 1)"
+        );
     }
 }

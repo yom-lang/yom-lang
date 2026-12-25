@@ -1,0 +1,6 @@
+# Module comment
+fn main():
+    # Comment inside block
+
+    let value = 1
+    # Comment-only line at the end of the file

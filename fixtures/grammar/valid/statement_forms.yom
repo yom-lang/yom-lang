@@ -1,0 +1,19 @@
+import std.io
+
+pub fn add(a: int, b: int) -> int:
+    return a + b
+
+fn main():
+    let answer: int = add(2, 3)
+    var count = 0
+    count = answer
+    count += 1
+    count -= 1
+    assert count == answer
+    if count == answer:
+        return
+    else:
+        return
+
+test "addition":
+    assert add(2, 3) == 5

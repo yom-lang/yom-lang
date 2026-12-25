@@ -1,0 +1,43 @@
+{
+  "id": "P3.04",
+  "phase": 3,
+  "title": "Exclusive mutation",
+  "status": "pending",
+  "dependencies": [
+    "P3.03"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md"
+  ],
+  "scope": [
+    "Exclusive mutation",
+    "Reject conflicting mutable and read aliases"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Reject conflicting mutable and read aliases",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

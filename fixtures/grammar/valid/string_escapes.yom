@@ -1,0 +1,3 @@
+fn escapes():
+    let text = "quote: \" backslash: \\ newline: \n tab: \t"
+    assert text == ""

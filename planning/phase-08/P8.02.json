@@ -1,0 +1,42 @@
+{
+  "id": "P8.02",
+  "phase": 8,
+  "title": "Generational handles",
+  "status": "pending",
+  "dependencies": [
+    "P8.01"
+  ],
+  "required_phase_gate": "P7",
+  "specifications": [
+    "docs/RUNTIME.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md",
+    "docs/INTEROP.md"
+  ],
+  "scope": [
+    "Generational handles",
+    "Reject stale and wrong-arena handles"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Reject stale and wrong-arena handles",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

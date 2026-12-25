@@ -1,0 +1,41 @@
+{
+  "id": "P5.16",
+  "phase": 5,
+  "title": "Time utilities",
+  "status": "pending",
+  "dependencies": [
+    "P5.15"
+  ],
+  "required_phase_gate": "P4",
+  "specifications": [
+    "docs/INTEROP.md",
+    "docs/STDLIB.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "scope": [
+    "Time utilities",
+    "Test durations and timestamps"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Test durations and timestamps",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

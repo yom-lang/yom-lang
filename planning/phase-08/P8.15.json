@@ -1,0 +1,42 @@
+{
+  "id": "P8.15",
+  "phase": 8,
+  "title": "Differential fuzzing",
+  "status": "pending",
+  "dependencies": [
+    "P8.14"
+  ],
+  "required_phase_gate": "P7",
+  "specifications": [
+    "docs/RUNTIME.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md",
+    "docs/INTEROP.md"
+  ],
+  "scope": [
+    "Differential fuzzing",
+    "Compare interpreter and native executions"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Compare interpreter and native executions",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

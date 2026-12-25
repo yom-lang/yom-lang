@@ -52,7 +52,12 @@ impl SourceMap {
         Ok(self.add_file(name, text))
     }
 
-    /// Returns the file with `id`, if it belongs to this map.
+    /// Returns the file at `id`'s index, if that index is in range.
+    ///
+    /// `id` must have been allocated by this map. Identifiers are not tagged
+    /// with map identity, so an ID from another map whose index is in range
+    /// resolves to this map's file at that index. Never mix IDs across maps;
+    /// [`SourceId`] documents this map-local contract.
     pub fn file(&self, id: SourceId) -> Option<&SourceFile> {
         self.files.get(id.index()).filter(|file| file.id() == id)
     }

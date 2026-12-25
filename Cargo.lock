@@ -118,6 +118,9 @@ version = "0.1.0"
 [[package]]
 name = "yom-source"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "yom-test-support"

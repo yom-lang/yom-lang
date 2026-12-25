@@ -1,0 +1,43 @@
+{
+  "id": "P7.02",
+  "phase": 7,
+  "title": "Formatter",
+  "status": "pending",
+  "dependencies": [
+    "P7.01"
+  ],
+  "required_phase_gate": "P6",
+  "specifications": [
+    "docs/DIAGNOSTICS.md",
+    "docs/TOOLCHAIN.md",
+    "docs/COMPILER.md",
+    "docs/IR.md",
+    "docs/TESTING.md"
+  ],
+  "scope": [
+    "Formatter",
+    "Verify formatter idempotence"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Verify formatter idempotence",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

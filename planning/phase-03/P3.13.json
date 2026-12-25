@@ -1,0 +1,43 @@
+{
+  "id": "P3.13",
+  "phase": 3,
+  "title": "Cleanup control flow",
+  "status": "pending",
+  "dependencies": [
+    "P3.12"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/MEMORY_MODEL.md",
+    "docs/LANGUAGE.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md"
+  ],
+  "scope": [
+    "Cleanup control flow",
+    "Test return break continue and error cleanup"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Test return break continue and error cleanup",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

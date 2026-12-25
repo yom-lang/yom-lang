@@ -79,4 +79,25 @@ Notes:
    locally as a workaround.
 
 
-Lead owns spec and phase gates; Explorer investigates libraries and design alternatives; Builder implements bounded tasks; Reviewer independently checks correctness and safety. Each task includes spec references, inputs/outputs, allowed files, acceptance tests and dependencies. Never silently change semantics; submit ADR proposal. No unsafe Rust without documented invariant and review. No unverified benchmark claims. Run cargo fmt/check/test/clippy and conformance suite; use existing remote build workflow if available. Commit small changes; report commands, failures and remaining risks. Reviewer blocks unsafe or incomplete work; Lead resolves conflicting changes. Maintain deterministic fixtures and avoid speculative features.
+## Planning and task workflow
+
+`docs/AGENTS.md` defines role and governance rules; `docs/PHASES.md` is the
+phase roadmap and `planning/` is the task ledger (`roadmap.json`,
+`progress.json`, `task.schema.json`, `phase-NN/Px.yy.json`).
+
+- Task states follow `docs/PHASES.md`:
+  `pending -> ready -> in_progress -> testing -> review -> completed`;
+  `blocked`, `failed` and `changes_requested` do not unlock dependents.
+- A task moves to `completed` only after its independent review passes; phase
+  gates require explicit Lead/owner approval. Update the task file (and
+  `planning/progress.json` when `completed` counts or gate states change) with
+  the evidence.
+- The JSON task files are starter work orders. Before implementing a task,
+  refine its allowed files, exact fixtures, inputs/outputs, task-specific
+  validation commands and unresolved semantics.
+- Validation commands in task files still run through rbuild only (see above),
+  never locally.
+- Never start Phase 1 or later work until the preceding phase gate is approved.
+
+`docs/AGENTS.md` governs roles and semantics; the rbuild section above governs
+how commands run.

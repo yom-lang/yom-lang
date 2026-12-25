@@ -1,0 +1,43 @@
+{
+  "id": "P9.14",
+  "phase": 9,
+  "title": "Security response policy",
+  "status": "pending",
+  "dependencies": [
+    "P9.13"
+  ],
+  "required_phase_gate": "P8",
+  "specifications": [
+    "docs/LANGUAGE.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/CONCURRENCY.md",
+    "docs/TESTING.md",
+    "docs/TOOLCHAIN.md"
+  ],
+  "scope": [
+    "Security response policy",
+    "Publish vulnerability reporting process"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Publish vulnerability reporting process",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo test --workspace",
+    "cargo build --workspace"
+  ],
+  "review_required": true
+}

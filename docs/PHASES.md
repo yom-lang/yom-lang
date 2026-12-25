@@ -1,16 +1,281 @@
-# Phases
+# Yom implementation roadmap
 
-Each phase requires green CI, examples, negative tests and updated spec; no dates promised.
-| Phase | Deliverable | Exit gate |
+Status: proposed execution baseline. No dates promised. All tasks start pending. ODARC and confirmed language features remain unchanged.
+
+## Governance
+Every task requires applicable positive and negative tests, green CI, examples, updated specifications and independent review. Lead resolves contradictions through ADRs before implementation. No placeholder success. Advanced optimizations follow correctness. Dependencies below are conservative sequential defaults; Lead may parallelize independent work after documenting interface and dependency changes. Phase gates require explicit approval.
+
+Status: pending → ready → in_progress → testing → review → completed; blocked, failed and changes_requested do not unlock dependents.
+
+Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --workspace`, plus applicable conformance, differential, sanitizer and benchmark checks. Record actual results; no unverified claims.
+
+## Phase 0 — Engineering foundation
+
+| ID | Work package | Acceptance target |
 |---|---|---|
-| 0 | Freeze core grammar, ADR, workspace | review examples and ownership rules |
-| 1 | Lexer/parser/types/MIR/Cranelift/CLI | native hello, arithmetic, loops, functions, tests |
-| 2 | Owned heap, strings, structs, drops | differential tests, no double drop |
-| 3 | Borrows, resources, Result/Option | cleanup and alias negative tests |
-| 4 | Shared/Weak, generics, collections | RC race/overflow tests, cycle documentation |
-| 5 | C ABI, filesystem, JSON, packages | SQLite fixture and usable CLI utility |
-| 6 | Async/parallel, sync, networking | cancellation and data-race tests, HTTP service |
-| 7 | LSP, formatter, semantic API, optimizations | stable JSON schema and measured improvements |
-| 8 | Arenas, cross targets, hardening | fuzzing, portability, real workload |
-| 9 | v1 stabilization | compatibility policy, independent safety review |
-First dogfood project: small remote-build CLI subset, not full rewrite. Later edge connector or agent runtime. Advanced optimizations cannot precede correctness.
+| P0.01 | Specification audit | Review contradictions and record resolutions |
+| P0.02 | Core grammar freeze | Validate valid and invalid indentation and expression fixtures |
+| P0.03 | Memory semantics freeze | Approve copy move borrow and drop invariants |
+| P0.04 | Compiler architecture | Document crate interfaces and acyclic dependencies |
+| P0.05 | Repository initialization | Build workspace from clean checkout |
+| P0.06 | Source management | Verify Unicode byte spans and line mapping |
+| P0.07 | Diagnostics foundation | Snapshot human and JSON errors with stable codes |
+| P0.08 | CLI foundation | Check help version and nonzero unsupported command exits |
+| P0.09 | Test infrastructure | Run positive and negative fixtures in CI |
+| P0.10 | CI infrastructure | Run fmt clippy build and tests automatically |
+| P0.11 | Agent workflow | Require independent review and blocked dependency handling |
+
+**Exit gate:** Approved grammar, ownership ADR, workspace and green CI; CLI help/version work.
+
+## Phase 1 — Native compiler
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P1.01 | Token definitions | Snapshot token kinds and spans |
+| P1.02 | Indentation-aware lexer | Test nested indentation blank lines and invalid dedents |
+| P1.03 | AST definitions | Represent all foundation constructs with spans |
+| P1.04 | Expression parser | Verify precedence associativity and malformed expressions |
+| P1.05 | Statement parser | Parse declarations assignments branches and loops |
+| P1.06 | Function parser | Parse signatures bodies and returns |
+| P1.07 | Parser error recovery | Recover from malformed input without hanging |
+| P1.08 | Symbol tables and scopes | Test nested scopes and shadowing |
+| P1.09 | Name resolution | Reject undefined and duplicate names |
+| P1.10 | Primitive type system | Check primitive representation and overflow rules |
+| P1.11 | Type inference and checking | Reject mismatched types and immutable assignment |
+| P1.12 | Typed HIR lowering | Preserve resolved types and spans |
+| P1.13 | MIR and control-flow graph | Validate branches locals and terminators |
+| P1.14 | MIR validation | Reject malformed MIR before execution |
+| P1.15 | Reference MIR interpreter | Execute arithmetic control flow and calls |
+| P1.16 | Cranelift integration | Emit minimal native function using pinned Cranelift |
+| P1.17 | Arithmetic code generation | Compare checked arithmetic and overflow behavior |
+| P1.18 | Control-flow code generation | Compile loops and branches |
+| P1.19 | Function calls and ABI | Verify argument return and recursive calls |
+| P1.20 | Minimal runtime | Provide entry point printing and fatal errors |
+| P1.21 | Object emission and linking | Link object and execute on Linux |
+| P1.22 | CLI build/check/run | Check build run and check exit codes |
+| P1.23 | Built-in test runner | Discover tests and report failed assertions |
+| P1.24 | Differential compiler testing | Compare native and interpreter output and failures |
+
+**Exit gate:** Native factorial and hello programs, loops, functions and tests; interpreter/native equivalence.
+
+## Phase 2 — Owned memory
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P2.01 | Target data layout | Verify sizes alignment and offsets |
+| P2.02 | Allocator interface | Track allocation failure and matching deallocation |
+| P2.03 | Owned heap values | Represent unique heap ownership |
+| P2.04 | Copyability analysis | Reject implicit copies of noncopyable values |
+| P2.05 | Move semantics | Reject use after move |
+| P2.06 | Initialization analysis | Reject uninitialized reads on all paths |
+| P2.07 | Drop elaboration | Insert exactly one drop per live owner |
+| P2.08 | Partial initialization | Drop only initialized fields |
+| P2.09 | Struct declarations | Validate field construction and access |
+| P2.10 | Struct methods | Resolve receiver modes and methods |
+| P2.11 | String implementation | Validate UTF-8 and owned string destruction |
+| P2.12 | Fixed-size arrays | Check array layout and indexing |
+| P2.13 | Dynamic buffers | Grow buffers without leaks or overflow |
+| P2.14 | Bounds checking | Reject or trap invalid indices |
+| P2.15 | Memory instrumentation | Count allocations and drops in fixtures |
+| P2.16 | Ownership conformance | Stress moves branches and destruction |
+
+**Exit gate:** Owned strings and structs; use-after-move rejected; no double drops in instrumented tests.
+
+## Phase 3 — Borrowing and resources
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P3.01 | Parameter ownership modes | Check read mut and take calls |
+| P3.02 | Borrow representation | Represent borrow start and end in MIR |
+| P3.03 | Borrow lifetime analysis | Reject access beyond borrow scope |
+| P3.04 | Exclusive mutation | Reject conflicting mutable and read aliases |
+| P3.05 | Borrow escape analysis | Reject returning or storing restricted borrows |
+| P3.06 | Enum foundation | Validate discriminants and payload layout |
+| P3.07 | Pattern matching | Check exhaustive matching and safe extraction |
+| P3.08 | Option type | Test Some and None |
+| P3.09 | Result type | Test Ok and Err payload ownership |
+| P3.10 | Error propagation | Propagate errors with cleanup |
+| P3.11 | Resource declarations | Reject resource copying |
+| P3.12 | Scoped resource blocks | Acquire and release scoped resources |
+| P3.13 | Cleanup control flow | Test return break continue and error cleanup |
+| P3.14 | Panic behavior | Specify abort versus supported unwind behavior |
+| P3.15 | Destructor validation | Reject fallible destructor signatures |
+| P3.16 | Resource test fixtures | Verify mock resource cleanup order |
+
+**Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected.
+
+## Phase 4 — Shared memory and generics
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P4.01 | Generic type parameters | Parse generic declarations |
+| P4.02 | Generic type inference | Infer or reject ambiguous type arguments |
+| P4.03 | Monomorphization | Generate correct specializations |
+| P4.04 | Trait declarations | Define trait signatures |
+| P4.05 | Trait implementations | Resolve implementations and reject conflicts |
+| P4.06 | Generic constraints | Reject unsatisfied bounds |
+| P4.07 | Shared object representation | Define strong weak control block layout |
+| P4.08 | Retain/release operations | Balance retain and release on all paths |
+| P4.09 | Weak references | Reject upgrade after last strong release |
+| P4.10 | Shared immutability | Reject unsynchronized shared mutation |
+| P4.11 | Atomic RC implementation | Stress atomic retain release and upgrade |
+| P4.12 | RC overflow protection | Test overflow policy without wraparound |
+| P4.13 | Closure implementation | Validate capture moves and escapes |
+| P4.14 | Generic list | Test generic list ownership and bounds |
+| P4.15 | Hash map and set | Test hashing equality and destruction |
+| P4.16 | Iteration protocols | Validate iteration and mutation restrictions |
+| P4.17 | Cycle diagnostics | Document leaks and warn on detectable cycles |
+| P4.18 | Memory stress testing | Stress RC and weak races using host runtime tests |
+
+**Exit gate:** Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented.
+
+## Phase 5 — Practical applications
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P5.01 | C primitive types | Verify C scalar sizes |
+| P5.02 | External declarations | Parse extern signatures |
+| P5.03 | Unsafe blocks | Reject unsafe calls outside unsafe blocks |
+| P5.04 | Raw pointers | Validate pointer operations and null contracts |
+| P5.05 | C-compatible structures | Compare C fixture field offsets |
+| P5.06 | Foreign function calls | Call C fixtures with correct ABI |
+| P5.07 | Foreign callbacks | Test callback lifetime and thread contracts |
+| P5.08 | Foreign resource wrappers | Match foreign allocator and release functions |
+| P5.09 | Module system | Resolve imports visibility and cycles |
+| P5.10 | Standard library loading | Load standard modules deterministically |
+| P5.11 | Filesystem | Test file errors and cleanup |
+| P5.12 | Paths | Test path handling |
+| P5.13 | Environment and arguments | Read args and environment safely |
+| P5.14 | Process execution | Capture output and exit status |
+| P5.15 | JSON support | Round-trip JSON and reject malformed input |
+| P5.16 | Time utilities | Test durations and timestamps |
+| P5.17 | Package manifest | Validate manifest schema |
+| P5.18 | Local dependencies | Build local dependency graph |
+| P5.19 | Git dependencies | Pin Git revisions |
+| P5.20 | Lockfile | Verify lockfile reproducibility |
+| P5.21 | SQLite integration | Run SQLite create query close fixture |
+| P5.22 | First dogfood application | Read config execute build and propagate status |
+
+**Exit gate:** SQLite fixture and usable local remote-build CLI subset; reproducible dependencies.
+
+## Phase 6 — Concurrency and networking
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P6.01 | Thread-safety type rules | Reject nontransferable captures |
+| P6.02 | Cross-thread ownership | Invalidate moved values across threads |
+| P6.03 | Runtime threads | Join threads and handle failures |
+| P6.04 | Atomics | Test atomic ordering contracts |
+| P6.05 | Mutexes | Prevent unguarded mutation |
+| P6.06 | Channels | Test channel close and ownership transfer |
+| P6.07 | Async type semantics | Define task and future ownership |
+| P6.08 | Async lowering | Lower suspension and resumption |
+| P6.09 | Async executor | Schedule tasks and report failures |
+| P6.10 | Async suspension safety | Reject prohibited borrows across await |
+| P6.11 | Task spawning | Validate owned captures |
+| P6.12 | Structured task scopes | Join children before scope exit |
+| P6.13 | Parallel blocks | Test branch results and failure policy |
+| P6.14 | Cancellation | Test cooperative cancellation |
+| P6.15 | Cancellation cleanup | Drop suspended resources exactly once |
+| P6.16 | Timers and deadlines | Test deadlines and timer cancellation |
+| P6.17 | Async I/O | Exercise readiness and shutdown |
+| P6.18 | TCP networking | Test TCP connect accept and close |
+| P6.19 | UDP networking | Test UDP send receive |
+| P6.20 | TLS integration | Validate certificates using audited library |
+| P6.21 | HTTP client | Test HTTP errors and timeouts |
+| P6.22 | HTTP server | Serve concurrent requests |
+| P6.23 | Concurrency stress tests | Stress cancellation and race invariants |
+| P6.24 | Dogfood HTTP service | Run load fixture and verify shutdown |
+
+**Exit gate:** HTTP service, structured task joining, cancellation cleanup and race tests.
+
+## Phase 7 — Tooling and optimization
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P7.01 | Concrete syntax preservation | Preserve comments and trivia |
+| P7.02 | Formatter | Verify formatter idempotence |
+| P7.03 | Semantic database | Expose resolved semantic facts |
+| P7.04 | Incremental analysis | Invalidate dependent queries after edits |
+| P7.05 | Public query schema | Validate versioned JSON schema |
+| P7.06 | Symbol inspection | Return symbol IDs and spans |
+| P7.07 | Type inspection | Return inferred and declared types |
+| P7.08 | Ownership inspection | Report moves borrows and drops |
+| P7.09 | Dependency inspection | Return module and package edges |
+| P7.10 | Call graph inspection | Distinguish static and unresolved calls |
+| P7.11 | Structured fix suggestions | Validate suggested source edits |
+| P7.12 | Language server | Implement LSP lifecycle |
+| P7.13 | IDE navigation | Test hover references and definitions |
+| P7.14 | Completion | Test completion in incomplete source |
+| P7.15 | VS Code extension | Run editor smoke tests |
+| P7.16 | Documentation generator | Generate API documentation |
+| P7.17 | Benchmark runner | Measure repeatable workloads |
+| P7.18 | Coverage support | Verify coverage mapping |
+| P7.19 | Memory profiler | Report allocation and retention counts |
+| P7.20 | Constant folding | Preserve overflow and error semantics |
+| P7.21 | Dead-code elimination | Preserve side effects and drops |
+| P7.22 | Escape analysis | Prove nonescaping allocation candidates |
+| P7.23 | RC elimination | Preserve RC and weak semantics |
+| P7.24 | Allocation reuse | Reuse only uniquely owned compatible allocations |
+| P7.25 | Incremental compilation | Invalidate cache on changed inputs |
+| P7.26 | Performance regression suite | Compare reproducible baseline and optimized runs |
+
+**Exit gate:** Formatter idempotence, LSP integration, versioned JSON queries and measured optimizations.
+
+## Phase 8 — Production hardening
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P8.01 | Arena allocator | Release arena storage safely |
+| P8.02 | Generational handles | Reject stale and wrong-arena handles |
+| P8.03 | Graph collections | Test graph traversal and deletion |
+| P8.04 | Target abstraction | Separate target layouts and ABI |
+| P8.05 | Linux ARM64 | Run ARM64 conformance |
+| P8.06 | Windows x86-64 | Run Windows conformance |
+| P8.07 | macOS ARM64 | Run macOS conformance |
+| P8.08 | Cross-compilation | Validate target linker and sysroot |
+| P8.09 | Runtime portability | Test platform runtime services |
+| P8.10 | Debug information | Map native debug info to source |
+| P8.11 | Stack traces | Report source locations on failures |
+| P8.12 | Lexer and parser fuzzing | Fuzz malformed source |
+| P8.13 | Semantic analyzer fuzzing | Fuzz types and ownership |
+| P8.14 | MIR fuzzing | Fuzz invalid MIR |
+| P8.15 | Differential fuzzing | Compare interpreter and native executions |
+| P8.16 | Runtime sanitizer testing | Run supported sanitizers and document gaps |
+| P8.17 | Dependency security | Verify dependency integrity |
+| P8.18 | Reproducible builds | Compare clean build artifacts |
+| P8.19 | Long-running stress tests | Measure memory under sustained load |
+| P8.20 | Real industrial workload | Run bounded edge connector workload |
+| P8.21 | Performance characterization | Publish methodology and results |
+| P8.22 | Release distribution | Verify installation and uninstall |
+
+**Exit gate:** Target conformance, fuzzing, long-running workload and documented benchmarks.
+
+## Phase 9 — Stable release
+
+| ID | Work package | Acceptance target |
+|---|---|---|
+| P9.01 | Specification completeness | Resolve normative specification gaps |
+| P9.02 | Grammar stabilization | Freeze versioned grammar |
+| P9.03 | Memory safety audit | Obtain independent memory soundness review |
+| P9.04 | Concurrency safety audit | Obtain independent concurrency review |
+| P9.05 | Unsafe runtime audit | Audit unsafe invariants and FFI |
+| P9.06 | Standard library freeze | Freeze public library APIs |
+| P9.07 | Compatibility policy | Publish source compatibility policy |
+| P9.08 | Package compatibility | Define dependency version rules |
+| P9.09 | Compiler query compatibility | Freeze query schema compatibility |
+| P9.10 | Migration tooling | Test migration fixtures |
+| P9.11 | Release candidate | Build feature-frozen candidate |
+| P9.12 | Regression validation | Run full target regression matrix |
+| P9.13 | Learning documentation | Publish tutorials with executable examples |
+| P9.14 | Security response policy | Publish vulnerability reporting process |
+| P9.15 | Final dogfood validation | Run representative production-like application |
+| P9.16 | Stable release | Approve release only after all gates pass |
+
+**Exit gate:** Independent safety review, compatibility policy, release matrix and signed-off release.
+
+## Dogfood and constraints
+First dogfood: small local remote-build CLI subset, not a full rewrite. Later: HTTP service, semantic API integration, bounded industrial edge workload. No mandatory tracing GC or cycle collector. Atomic RC initially; restricted borrows; no asynchronous destructors initially. Generic monomorphization and Linux-first are proposed implementation choices. Resolve Option/Result representation before P3 (generic built-ins or concrete specialization); full user generics arrive P4. Preserve source trivia early for later formatter. Runtime race tests precede language concurrency. Git dependencies must be pinned before use. Independent safety review is a release blocker, not a claim of proven soundness.
+
+## Task execution
+Before implementation, Lead must refine allowed files, exact fixtures, task-specific commands and unresolved semantics. JSON task files are starter work orders, not evidence of implementation. CI commands apply once workspace exists; early design tasks require document review instead.
