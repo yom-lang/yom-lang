@@ -162,10 +162,10 @@ Proposals awaiting Lead/owner confirmation (details in `PLAN.md` C2-C5):
 - **Unicode identifiers** are not implemented (language spec keeps identifiers
   ASCII initially); Unicode handling in Phase 0 covers UTF-8 loading and
   scalar-based columns.
-- **CI workflow has not run on GitHub**: this checkout is not a git repository,
-  so no commits were created and the workflow was not executed by GitHub
-  Actions. Its steps are the same commands verified through rbuild, plus a
-  release build.
+- **CI workflow has not run on GitHub**: a local git repository was initialized
+  and Phase 0 committed as `adc080b`, but no remote is configured, so the
+  workflow was not executed by GitHub Actions. Its steps are the same commands
+  verified through rbuild, plus a release build.
 - **Toolchain version**: builder uses stable 1.100.1 while the latest stable is
   1.101.0; CI tracks `stable`. No `rust-toolchain.toml` or MSRV is declared.
 - **Snapshot updates on the builder** require downloading the changed snapshot
@@ -191,8 +191,9 @@ Proposals awaiting Lead/owner confirmation (details in `PLAN.md` C2-C5):
 3. **Spec cleanups**: `LANGUAGE.md` sentence about required return annotations
    should be clarified to "return annotation optional, omitted means void"
    (matches `GRAMMAR.md`); license approval (Apache-2.0).
-4. **Repository/CI activation**: initialize a git repository, commit Phase 0,
-   push to the hosting remote and observe the first green GitHub Actions run.
+4. **Repository/CI activation**: push commit `adc080b` (or its successor after
+   review edits) to the hosting remote and observe the first green GitHub
+   Actions run.
 5. **Phase 1 work is intentionally unstarted**: lexer/tokens (INDENT/DEDENT,
    escapes, span preservation), parser/AST, type checker, MIR, Cranelift,
    runtime and real CLI commands await acceptance of Phase 0.
