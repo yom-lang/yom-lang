@@ -1,0 +1,1 @@
+error[E0002]: unknown command `frobnicate`; run `yom --help` for usage

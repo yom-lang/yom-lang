@@ -1,0 +1,3 @@
+# Stdlib
+
+Modules: std.io (print, streams), std.fs (File resource, read/write), std.string (UTF-8), std.collections (List, Map), std.option, std.result, std.time, std.path, std.env, std.process, std.json, std.net, std.sync, std.task, std.http. Fallible IO returns Result with typed errors. Collections own elements, checked indexing, explicit clone; iterators borrow only within scope. Map iteration order unspecified. File read returns owned bytes or validated string via explicit decode. Network APIs async after concurrency phase; TLS via audited external library, never custom crypto. Standard library implemented in Yom where feasible with narrow Rust runtime primitives. API signatures and error enums require separate conformance fixtures before each module ships.

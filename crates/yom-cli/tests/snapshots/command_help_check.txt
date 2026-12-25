@@ -1,0 +1,9 @@
+check: Type-check the current project
+
+Usage: yom check [OPTIONS]
+
+Options:
+      --json  Emit machine-readable diagnostics as JSON on stdout
+  -h, --help  Print help
+
+Status: not implemented yet. Invoking this command returns error E0001.

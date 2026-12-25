@@ -1,0 +1,3 @@
+# Decisions
+
+ADR-001: ODARC (recommended baseline). Confirmed user requirements: resource management, safe structured concurrency, built-in testing, C interop, public compiler intelligence. Proposed implementation choices: Rust, Cranelift, Linux x86-64 first, JSON manifest, atomic RC initially, abort-only panic initially, explicit move at consuming call sites, restricted borrow escape, Apache-2.0 pending approval. Open design gates: full extended grammar, trait syntax/coherence details, async executor, parallel multi-statement branch syntax, precise FFI type inventory, package registry protocol, formal safety model and proof strategy. These are not permission to improvise; resolve before respective phase. No implementation or benchmarks performed.

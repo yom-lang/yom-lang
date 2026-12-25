@@ -1,0 +1,12 @@
+error[E2001]: use after move
+  --> src/main.yom:3:9
+  |
+3 |     let name = val
+  |         ^^^^
+  = value moved here (src/main.yom:2:9)
+  = note without location
+  = help: clone the value
+
+warning[W0001]: unused variable `x`
+
+note[N0001]: compilation stopped after errors

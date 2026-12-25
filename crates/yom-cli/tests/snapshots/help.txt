@@ -1,0 +1,18 @@
+yom 0.1.0
+Statically typed, native-compiled programming language
+
+Usage: yom <COMMAND> [OPTIONS]
+
+Commands:
+  check    Type-check the current project (not implemented yet)
+  build    Build the current project (not implemented yet)
+  run      Build and run the current project (not implemented yet)
+  test     Build and run the project's tests (not implemented yet)
+  new      Create a new project (not implemented yet)
+  fmt      Format source files (not implemented yet)
+  inspect  Inspect compiler data (not implemented yet)
+  help     Print this help or help for a command
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version

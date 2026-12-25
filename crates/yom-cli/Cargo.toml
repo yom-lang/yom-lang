@@ -1,0 +1,24 @@
+[package]
+name = "yom-cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "yom"
+path = "src/main.rs"
+
+[lib]
+name = "yom_cli"
+path = "src/lib.rs"
+
+[dependencies]
+yom-diagnostics.workspace = true
+yom-source.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+yom-test-support.workspace = true
+
+[lints]
+workspace = true

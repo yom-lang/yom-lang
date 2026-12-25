@@ -1,0 +1,3 @@
+* text=auto eol=lf
+crates/yom-source/tests/fixtures/crlf.yom -text
+crates/yom-source/tests/fixtures/invalid_utf8.yom -text

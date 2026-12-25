@@ -1,0 +1,82 @@
+# Agents
+
+## Builds and tests: rbuild only, never local
+
+All compilation and testing for this project runs on the remote builder via
+rbuild (`.rbuild.json` in this repo, Rust image `rbuild-rust:1`). **Never build
+or test locally.** This applies to every agent working in this checkout, with
+no exceptions:
+
+- Do not run `cargo build`, `cargo check`, `cargo test`, `cargo clippy`, or
+  `rustc` on this machine. Do not run `cargo fmt` locally either; use the
+  remote check so formatting is validated with the builder toolchain.
+- Do not fall back to local builds when rbuild or the builder is unavailable.
+  Run the diagnostics below, report the blocker, and stop.
+
+Use these instead:
+
+```powershell
+rbuild --profile check   # cargo fmt --check + clippy -D warnings + build --workspace + test --workspace
+rbuild --profile fmt     # cargo fmt --all -- --check
+rbuild --profile clippy  # cargo clippy --workspace --all-targets -- -D warnings
+rbuild --profile test    # cargo test --workspace --locked
+rbuild                   # default: cargo check --workspace --all-targets --locked
+rbuild cargo <args...>   # any other cargo command, e.g. cargo test -p yom-source
+rbuild --background <command...>   # detached remote job
+rbuild --jobs            # recent remote jobs
+rbuild --attach <id>     # follow a job's logs (also: --logs <id>)
+rbuild --dry-run         # inspect what would sync/run, no connection
+rbuild --print-config    # resolved config (add --profile <name> for profiles)
+```
+
+Notes:
+
+- The builder runs stable Rust in the persistent container `rbuild-yom` with
+  two persistent volumes: `rbuild-cargo-home` (`/cargo`, registry cache) and
+  `rbuild-yom-target` (`/workspace/target`, build cache). Source sync excludes
+  `target/`, `.git/`, `dist/`, `build/`, `*.log`, and `.env*` (see
+  `.rbuild.json` for the full list, including rbuild's built-in secret
+  exclusions).
+- Build outputs stay in the remote `target/` volume; no binary is published
+  into this checkout. Smoke-check the CLI remotely, for example:
+  `rbuild cargo run --locked -p yom-cli -- --help`.
+- `Cargo.lock` is committed and the default/profile commands pass `--locked`.
+  After changing dependencies in `Cargo.toml`, regenerate the lockfile with
+  `rbuild cargo generate-lockfile`, retrieve it with
+  `rbuild --download Cargo.lock`, inspect the diff, and only then run the
+  locked gate.
+- Snapshot tests compare checked-in files under `crates/*/tests/snapshots/`.
+  To refresh snapshots on the builder, run
+  `rbuild env UPDATE_SNAPSHOTS=1 cargo test --workspace`, download the changed
+  snapshot files with `rbuild --download <path>`, and review the diff.
+- On the very first sync of a brand-new project the client may print
+  `--copy-dest arg does not exist: /home/builder/src/Yom` before the remote
+  workspace has been created; the job still runs. It is not a build failure.
+- If the persistent container was recreated and lacks the formatting or lint
+  components, install them once on the builder:
+  `rbuild rustup component add rustfmt clippy`.
+- Container commands run as root on the bind-mounted workspace. A command that
+  rewrites workspace files (for example `rbuild cargo fmt --all` or
+  `rbuild env UPDATE_SNAPSHOTS=1 ...`) leaves root-owned files on the builder,
+  so a later sync can fail with
+  `rsync: [generator] chgrp ... failed: Operation not permitted`. After such a
+  command, fix ownership with
+  `rbuild --no-sync chown -R 1002:1002 /workspace` (or delete the affected
+  remote files) before the next normal rbuild run.
+- WSL must stay running for local commands; remote jobs survive SSH drops and
+  can be reattached with `rbuild --attach <id>`.
+
+## If rbuild cannot reach the builder
+
+1. `rbuild --diagnostics` — confirms which SSH routes respond.
+2. Clear wedged SSH multiplex sockets in WSL, then retry diagnostics:
+   `wsl -e bash -lc 'rm -f ~/.ssh/rb24-*'`
+3. The `contabo-builder` route goes over Tailscale (`100.79.244.104`); if
+   it times out while `builder@193.203.15.94` works, the direct route is
+   used automatically — do not edit global rbuild settings
+   (`%LOCALAPPDATA%\rbuild\...\settings.json`) to chase it without asking.
+4. If all routes fail (exit 40), stop and report the blocker. Do not build
+   locally as a workaround.
+
+
+Lead owns spec and phase gates; Explorer investigates libraries and design alternatives; Builder implements bounded tasks; Reviewer independently checks correctness and safety. Each task includes spec references, inputs/outputs, allowed files, acceptance tests and dependencies. Never silently change semantics; submit ADR proposal. No unsafe Rust without documented invariant and review. No unverified benchmark claims. Run cargo fmt/check/test/clippy and conformance suite; use existing remote build workflow if available. Commit small changes; report commands, failures and remaining risks. Reviewer blocks unsafe or incomplete work; Lead resolves conflicting changes. Maintain deterministic fixtures and avoid speculative features.

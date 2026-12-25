@@ -1,0 +1,12 @@
+fn add(a: int, b: int) -> int:
+    return a + b
+
+fn main():
+    let name = "Yom"
+    var count = 0
+    while count < 3:
+        print(name)
+        count += 1
+
+test "addition":
+    assert add(2, 3) == 5

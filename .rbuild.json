@@ -1,0 +1,47 @@
+{
+  "project": "Yom",
+  "image": "rbuild-rust:1",
+  "persistent": true,
+  "defaultCommand": ["cargo", "check", "--workspace", "--all-targets", "--locked"],
+  "exclude": [
+    "target/",
+    ".git/",
+    "dist/",
+    "build/",
+    "*.log",
+    ".env",
+    ".env.*"
+  ],
+  "volumes": [
+    { "volume": "rbuild-cargo-home", "path": "/cargo" },
+    { "volume": "rbuild-{project_lc}-target", "path": "/workspace/target" }
+  ],
+  "env": {
+    "CARGO_HOME": "/cargo",
+    "CARGO_TERM_COLOR": "never"
+  },
+  "workdir": "/workspace",
+  "cpus": 4,
+  "memory": "6g",
+  "pidsLimit": 512,
+  "profiles": {
+    "fmt": {
+      "defaultCommand": ["cargo", "fmt", "--all", "--", "--check"]
+    },
+    "clippy": {
+      "defaultCommand": [
+        "cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"
+      ]
+    },
+    "test": {
+      "defaultCommand": ["cargo", "test", "--workspace", "--locked"]
+    },
+    "check": {
+      "defaultCommand": [
+        "bash",
+        "-c",
+        "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo build --workspace --locked && cargo test --workspace --locked"
+      ]
+    }
+  }
+}

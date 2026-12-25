@@ -1,0 +1,5 @@
+error[E2001]: use after move
+  --> src/main.yom:3:9
+  |
+3 |     let name = val
+  |         ^^^^
