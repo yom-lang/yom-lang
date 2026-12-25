@@ -71,6 +71,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) expression_nesting: usize,
     pub(crate) expression_nodes: usize,
     pub(crate) expression_limit_reported: bool,
+    pub(crate) suppress_cascades: bool,
     pub(crate) block_nesting: usize,
 }
 
@@ -88,6 +89,7 @@ impl<'a> Parser<'a> {
             expression_nesting: 0,
             expression_nodes: 0,
             expression_limit_reported: false,
+            suppress_cascades: false,
             block_nesting: 0,
         }
     }
@@ -102,6 +104,25 @@ impl<'a> Parser<'a> {
         );
     }
 
+    pub(crate) fn report_expression_node_limit(&mut self, span: SourceSpan) {
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::NESTING_TOO_DEEP,
+                format!(
+                    "expression node count exceeds the Phase 1 limit of {MAX_EXPRESSION_NODES} nodes"
+                ),
+            )
+            .with_span(span),
+        );
+    }
+
+    pub(crate) fn skip_to_line_end_keep_newline(&mut self) {
+        while !self.at_eof() && !self.check(&TokenKind::Newline) && !self.check(&TokenKind::Dedent)
+        {
+            self.bump();
+        }
+    }
+
     pub(crate) fn error_expression(&self, span: SourceSpan) -> Expr {
         Expr::new(ExprKind::Name(Ident::new("<error>", span)), span)
     }
@@ -110,7 +131,7 @@ impl<'a> Parser<'a> {
         if self.expression_nodes >= MAX_EXPRESSION_NODES {
             if !self.expression_limit_reported {
                 self.expression_limit_reported = true;
-                self.report_nesting_limit(span, "expression");
+                self.report_expression_node_limit(span);
             }
             return self.error_expression(span);
         }
@@ -224,6 +245,9 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn unexpected(&mut self, expected: &str) {
+        if self.suppress_cascades {
+            return;
+        }
         let found = self.current().kind.describe();
         let span = self.current().span;
         self.diagnostic(
@@ -282,6 +306,7 @@ impl<'a> Parser<'a> {
         let mut tests = Vec::new();
 
         while !self.at_eof() {
+            self.suppress_cascades = false;
             let before = self.pos;
             let kind = self.current().kind.clone();
             match kind {
@@ -687,6 +712,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_contract_clause(&mut self, kind: ContractKind) -> ContractClause {
+        self.suppress_cascades = false;
         let start = self.bump().span;
         let expr =
             if self.check(&TokenKind::Newline) || self.check(&TokenKind::Dedent) || self.at_eof() {
@@ -707,6 +733,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_statement(&mut self) -> Stmt {
+        self.suppress_cascades = false;
         let kind = self.current().kind.clone();
         match kind {
             TokenKind::Keyword(Keyword::Let) | TokenKind::Keyword(Keyword::Var) => {

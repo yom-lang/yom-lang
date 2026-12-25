@@ -2,12 +2,14 @@
 
 Date: 2026-12-25
 Branch: `phase-1` (based on `main` at `771a95b` with the P0.12 contract update)
-Status: **implementation complete; changes requested by the first independent
-review (`docs/phase-1/REVIEW-INDEPENDENT.md`, F1-F5) are addressed and awaiting
-independent re-review and Phase 1 gate approval.** P1.01-P1.30 are delivered
-and remain in `review` in the planning ledger; they are not self-approved to
-`completed`. `planning/progress.json` therefore reports `completed: 12` of 219
-(the Phase 0 tasks including P0.12) with `phase_gates.P1: "pending"`.
+Status: **implementation complete; findings F1-F5 from the first independent
+review (`docs/phase-1/REVIEW-INDEPENDENT.md`) are resolved and the independent
+re-review (`docs/phase-1/REVIEW-RECHECK.md`) returned PASS; residual
+non-blocking follow-ups R1-R4 were addressed; awaiting Phase 1 gate approval.**
+P1.01-P1.30 are delivered and remain in `review` in the planning ledger; they
+are not self-approved to `completed`. `planning/progress.json` therefore
+reports `completed: 12` of 219 (the Phase 0 tasks including P0.12) with
+`phase_gates.P1: "pending"`.
 
 This report is the review/validation artifact for P1.24 and P1.30 and records
 the actual test/CI evidence. No proof or benchmark claims are made.
@@ -85,24 +87,33 @@ Workspace crates added in Phase 1 (per `docs/ARCHITECTURE.md` and ADR-004 D1):
 
 ## 4. Validation evidence (all commands via `rbuild`)
 
-Final workspace gate after addressing the independent review findings:
+Final workspace gate after addressing the independent review findings and
+recheck follow-ups R1-R4:
 
 | Command | Result |
 |---|---|
-| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** - job `20261225T215629Z-005813e53aea`; 323 tests passed (0 failed, 0 ignored) |
-| `rbuild cargo test --workspace --locked --release` | **passed** - job `20261225T215709Z-7d0192ed230b`; 323 tests passed (0 failed, 0 ignored) |
-| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** - job `20261225T215758Z-326865ba277e` |
+| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** - job `20261225T222508Z-67096ed59b1e`; 323 tests passed (0 failed, 0 ignored) |
+| `rbuild cargo test --workspace --locked --release` | **passed** - job `20261225T222533Z-33635634a715`; 323 tests passed (0 failed, 0 ignored) |
+| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** - job `20261225T222557Z-26e5820d414c` |
 
-The earlier implementation gate before review fixes was `rbuild --profile check`
-job `20261225T203621Z-d294934d99c5` and release job
-`20261225T203659Z-d8bbf59f7cb8` (315 tests each); those results are superseded
-by the runs above. Independent review's own pre-fix reproductions are recorded
-in `docs/phase-1/REVIEW-INDEPENDENT.md` (debug job
-`20261225T212037Z-fe9d2204b149`, release job
-`20261225T205743Z-0a81c012b397`, docs job `20261225T212100Z-f7231040a9d7`).
+The F1-F5 fix gate before the R1-R4 follow-ups was `rbuild --profile check` job
+`20261225T215629Z-005813e53aea` and release job
+`20261225T215709Z-7d0192ed230b` (323 tests each); those results are superseded
+by the runs above. Independent re-review reply jobs on HEAD `9918572` are
+recorded in `docs/phase-1/REVIEW-RECHECK.md` (debug
+`20261225T220355Z-83be16e94862`, release `20261225T220928Z-466a30f05064`, docs
+`20261225T220503Z-ede6c37bc04d`, CI run `51854211787`). The earlier
+implementation gate before review fixes was `rbuild --profile check` job
+`20261225T203621Z-d294934d99c5` and release job
+`20261225T203659Z-d8bbf59f7cb8` (315 tests each).
 
-Targeted runs after the review fixes (all passed):
+Targeted runs after the review fixes and R1-R4 follow-ups (all passed):
 
+- `rbuild cargo test -p yom-parser --test recovery --locked -- --nocapture`
+  (job `20261225T222446Z-1e08e0398d5c`): recovery suite 10/10 including
+  depth-128 limit with exactly one `E1108` (no `E1101` cascade), depths up to
+  20000, unary/binary/block limits, distinct expression-node-count message, and
+  a later malformed statement still reporting its own `E1104`.
 - `rbuild cargo test -p yom-driver -p yom-cli --locked` (job
   `20261225T215409Z-0db8f8e7f0ec`): 15 driver integration tests, 8 differential
   tests, 11 contract runtime tests, 2 linker unit tests, 8 CLI unit + 31 CLI
@@ -167,15 +178,17 @@ line/column and stdout before failure.
   `inspect --contracts`, static verification/proof status and proof-based check
   elimination belong to P2-P9. Contract failure is abort-only with no cleanup
   guarantee; passing tests are not proof.
-- Re-review of P1.01-P1.30 after the F1-F5 fixes and explicit owner approval of
-  the Phase 1 gate remain required before any Phase 1 task is marked
-  `completed`.
+- Independent re-review of P1.01-P1.30 returned PASS
+  (`docs/phase-1/REVIEW-RECHECK.md`); explicit owner/Lead approval of the
+  Phase 1 gate remains required before any Phase 1 task is marked `completed`.
 
 ## 6. Review status
 
-All P1.01-P1.30 tasks are in `review` in `planning/phase-01/` with evidence.
-The Phase 1 gate remains `pending` until independent re-review passes and the
-owner/Lead approves the gate.
+All P1.01-P1.30 tasks remain in `review` in `planning/phase-01/` with
+evidence. The independent re-review after F1-F5 returned **PASS** with
+non-blocking follow-ups R1-R4, all addressed in section 8. The Phase 1 gate
+remains `pending` until the owner/Lead explicitly approves it; no Phase 2 work
+has been started.
 
 ## 7. Independent review findings and resolutions
 
@@ -187,12 +200,33 @@ or gate has been self-approved.
 | Finding | Resolution | Verification |
 |---|---|---|
 | **F1 (Blocking)** Missing `main` reported as internal `E9002` exit 3 instead of `E0103` exit 1 | `yom-driver` `build_file` checks the verified module for `main` before calling codegen/linker and returns spanless user diagnostic `E0103` ("missing entry point: function `main` was not found") with `internal: false`, no artifact; `check_file` still accepts modules without `main`; `run` inherits `E0103` exit 1 | Driver test `build_without_main_reports_missing_entry_point_as_user_error`; CLI tests `build_and_run_report_missing_main_as_e0103_user_error` (human + JSON for `build`/`run`, excluding `E9002`/internal wording, no artifact) in job `20261225T215409Z-0db8f8e7f0ec`; full debug/release gates 323 tests |
-| **F2 (High)** Native `%g` and interpreter Rust `Display` disagreed on float printing | Defined canonical float print format in `docs/ADR-004.md` D3: C `printf("%g")` precision 6, six significant digits, trailing fractional zeros removed, fixed notation for decimal exponents -4..=5, signed two-digit exponent otherwise, `f32` exactly promoted to `f64`; interpreter `format_float_g` implements this, C shim comment documents it, `yom-runtime` `format_f32`/`format_f64` aligned and tested | MIR test `float_printing_uses_canonical_g_format`; differential test `interpreter_and_native_agree_on_canonical_float_printing` covers `1000000.0`, `1.23456789`, `f32` `1.23456789`, `0.0001`, `0.00001`, `123456.0`, `1234567.0`, negatives, `999999.9`, `9.999999`, `9.999994`, `1.0/3.0`, `2.0/3.0` (job `20261225T215344Z-46396c2e6f0f`); runtime helper tests in job `20261225T215629Z-005813e53aea` |
+| **F2 (High)** Native `%g` and interpreter Rust `Display` disagreed on float printing | Defined canonical float print format in `docs/ADR-004.md` D3: C `printf("%g")` precision 6, six significant digits, trailing fractional zeros removed, fixed notation for decimal exponents -4..=5, signed two-digit exponent otherwise, `f32` exactly promoted to `f64`; interpreter `format_float_g` implements this and the C shim comment documents it; unused duplicate Rust float helpers were removed from `yom-runtime` during recheck follow-up R3 | MIR test `float_printing_uses_canonical_g_format`; differential test `interpreter_and_native_agree_on_canonical_float_printing` covers `1000000.0`, `1.23456789`, `f32` `1.23456789`, `0.0001`, `0.00001`, `123456.0`, `1234567.0`, negatives, `999999.9`, `9.999999`, `9.999994`, `1.0/3.0`, `2.0/3.0` (job `20261225T215344Z-46396c2e6f0f`); final debug/release gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
 | **F3 (Medium)** `yom_parser::parse` hangs on a non-empty token slice without trailing `Eof` | `parse` now appends a synthetic trailing `Eof` at the last token's span end whenever the final token is not `Eof` (empty slice still gets EOF at offset 0); doc comment updated | Parser recovery test `non_eof_terminated_token_slices_terminate` with `Newline`, `Fn` keyword and identifier slices; parser suite green in `20261225T215629Z-005813e53aea` |
-| **F4 (Medium)** Deeply nested expressions abort via stack overflow instead of a diagnostic | Added stable parser diagnostic `E1108` (`NESTING_TOO_DEEP`) and explicit 128-level bounds for expression recursion, block nesting and expression node count, guarding grouping, unary recursion, postfix chains, binary chains and nested blocks; parser truncates safely at the limit so AST depth passed to later recursive passes is bounded | Parser recovery tests cover allowed depths 64/100/127 and rejected depths 128/300/1000/5000, unary/binary/block nesting (`E1108`); driver `deeply_nested_source_reports_nesting_limit_without_crashing`; CLI `check_reports_nesting_limit_as_e1108_without_crashing` checks depth 100 succeeds and depth 2000 returns `E1108` exit 1 without stack overflow; debug and release gates 323 tests |
+| **F4 (Medium)** Deeply nested expressions abort via stack overflow instead of a diagnostic | Added stable parser diagnostic `E1108` (`NESTING_TOO_DEEP`) and explicit 128-level bounds for expression recursion, block nesting and expression node count, guarding grouping, unary recursion, postfix chains, binary chains and nested blocks; parser truncates safely at the limit so AST depth passed to later recursive passes is bounded; recheck follow-up R1 makes diagnostics linear and R2 gives the node limit its own message | Parser recovery tests cover allowed depths 64/100/127 and rejected depths 128/300/1000/5000/20000 with exactly one `E1108`, plus unary/binary/block nesting; driver `deeply_nested_source_reports_nesting_limit_without_crashing`; CLI `check_reports_nesting_limit_as_e1108_without_crashing` checks depth 100 succeeds and depth 20000 returns one `E1108` exit 1 without stack overflow; debug and release gates 323 tests |
 | **F5 (Minor)** Documentation inaccuracies/dead code | Removed unused `yom-codegen::type_name`; updated `docs/phase-1/PLAN.md` (P1.25-P1.30 status, P1.20 runtime names/fatal format/C `abort`, P1.21 embedded archive/missing-main, P1.04 bounded nesting, P1.24 float tests), `docs/phase-1/REVIEW.md` token snapshot count and float limitation text, `docs/ARCHITECTURE.md` driver runtime/version wording, `docs/phase-0/PLAN.md` schema fields, and documented `yom-runtime/build.rs` `cc`/`ar` behavior (PATH tools, `-Wall -Wextra`, no `-Werror` or `CC`/`AR` override) in `docs/ADR-004.md` D5 and `docs/phase-1/PLAN.md` | Documentation diff reviewed; clippy/doc gates passed in jobs `20261225T215629Z-005813e53aea` and `20261225T215758Z-326865ba277e` |
 
 The independent review's own pre-fix evidence remains in
 `docs/phase-1/REVIEW-INDEPENDENT.md` for traceability. No proof or benchmark
-claims are made from passing tests; independent re-review and owner approval
-of the Phase 1 gate remain outstanding.
+claims are made from passing tests; owner/Lead approval of the Phase 1 gate
+remains outstanding.
+
+## 8. Independent re-review PASS and residual follow-ups
+
+`docs/phase-1/REVIEW-RECHECK.md` records the independent re-review of commit
+`9918572`: **PASS**, all F1-F5 findings resolved and independently reproduced
+(PASS gates on that commit: debug job `20261225T220355Z-83be16e94862`, release
+job `20261225T220928Z-466a30f05064`, docs job `20261225T220503Z-ede6c37bc04d`,
+CI run `51854211787`). The recheck noted four non-blocking follow-ups; all are
+addressed:
+
+| Follow-up | Resolution | Verification |
+|---|---|---|
+| **R1** Deep-nesting diagnostics cascade (`E1108` plus one `E1101` per unwound level; very deep input rendered thousands of diagnostics slowly) | On expression depth-limit recovery the parser now sets `suppress_cascades`, skips the rest of the offending line while retaining the newline, and emits a single `E1108`; cascade suppression is cleared at the next declaration/statement/contract/expression boundary, so later constructs still report their own diagnostics | Parser test asserts exactly one `E1108` for depths 128/300/1000/5000/20000 and for unary/binary/block limits, and that a later malformed statement still reports `E1104`; CLI test uses depth 20000 and asserts one `E1108`, no `E1101`, no stack overflow; recovery suite job `20261225T222446Z-1e08e0398d5c` finished in 0.24s; debug/release gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
+| **R2** Expression-node limit message/ADR wording said only "nesting" | `make_expr` now reports `E1108` with "expression node count exceeds the Phase 1 limit of 128 nodes"; depth limits report "expression nesting ..." / "block nesting ..."; `docs/ADR-004.md` `E1108` row now says "Expression or block nesting, or expression node count, exceeds the Phase 1 parser limit (128)" | Parser test verifies distinct messages for expression nesting, expression node count (flat binary chain) and block nesting; job `20261225T222446Z-1e08e0398d5c` and final gates |
+| **R3** Duplicated `format_float_g` in `yom-mir` and `yom-runtime` | Removed the unused `format_f32`/`format_f64` Rust helpers and duplicate `format_float_g` from `yom-runtime`; canonical float formatting is implemented once in the MIR interpreter and independently by the C shim, with native/interpreter differential tests keeping them aligned; runtime docs updated accordingly | `crates/yom-runtime/src/lib.rs` no longer contains a duplicate formatter; final debug/release gates 323 tests include canonical float MIR/differential tests; docs job `20261225T222557Z-26e5820d414c` |
+| **R4** Stale test counts and README review wording | Updated `planning/phase-01/P1.07.json` to 10 recovery tests and `P1.22.json` to 31 CLI integration tests; `README.md` now records independent review + re-review PASS with only Phase 1 gate approval pending; added R1-R4 evidence to affected task files | Planning validator 0 issues/0 warnings/0 mismatches; README updated; final gates `20261225T222508Z-67096ed59b1e` / `20261225T222533Z-33635634a715` |
+
+Final state after these follow-ups: all 323 tests pass in debug and release,
+rustdoc passes with `-D warnings`, `planning/progress.json` remains
+`completed: 12` of 219 with `phase_gates.P1: "pending"`, and P1.01-P1.30 remain
+in `review` awaiting explicit owner/Lead gate approval.

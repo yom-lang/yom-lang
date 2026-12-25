@@ -71,8 +71,9 @@
   ],
   "evidence": [
     "crates/yom-parser recovery loops/synchronization in parser.rs",
-    "crates/yom-parser/tests/recovery.rs (8 tests: malformed signatures, junk, deep nesting, deterministic diagnostics)",
+    "crates/yom-parser/tests/recovery.rs (10 tests: malformed signatures, junk, non-EOF slices, deep nesting limits, deterministic diagnostics)",
     "full gate job 20261225T203621Z-d294934d99c5",
-    "Independent review F3/F4 fixes: parse() appends synthetic trailing EOF for non-EOF-terminated token slices; bounded nesting returns E1108 without stack overflow; parser recovery tests non_eof_terminated_token_slices_terminate and nesting_beyond_the_limit_reports_e1108_without_hanging (depth limit 128); jobs 20261225T214812Z-6398f1cc66ae and 20261225T215629Z-005813e53aea"
+    "Independent review F3/F4 fixes: parse() appends synthetic trailing EOF for non-EOF-terminated token slices; bounded nesting returns E1108 without stack overflow; parser recovery tests non_eof_terminated_token_slices_terminate and nesting_beyond_the_limit_reports_e1108_without_hanging (depth limit 128); jobs 20261225T214812Z-6398f1cc66ae and 20261225T215629Z-005813e53aea",
+    "Recheck follow-up R1/R2/R4: depth-limit recovery skips to line end while retaining newline and suppresses E1101 cascades (single E1108 for depths 128..20000, unary/binary/block); distinct expression-node-count message; recovery suite 10/10 job 20261225T222446Z-1e08e0398d5c; final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each)"
   ]
 }

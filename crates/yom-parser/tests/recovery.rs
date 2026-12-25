@@ -157,7 +157,7 @@ fn deeply_nested_expressions_terminate() {
 
 #[test]
 fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
-    for depth in [128usize, 300, 1000, 5000] {
+    for depth in [128usize, 300, 1000, 5000, 20000] {
         let source = format!(
             "fn main():\n    let x = {}1{}\n",
             "(".repeat(depth),
@@ -169,31 +169,34 @@ fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
             "depth {depth}: {:?}",
             lexed.diagnostics
         );
-        assert!(
-            parsed
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP),
-            "depth {depth} should report E1108"
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "depth {depth} should report one linear E1108 without cascade: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "depth {depth}"
         );
         assert!(
-            parsed
-                .diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.code.as_str().starts_with("E11")),
-            "depth {depth}: {:?}",
-            parsed.diagnostics
+            parsed.diagnostics[0].message.contains("expression nesting"),
+            "depth {depth}: {}",
+            parsed.diagnostics[0].message
         );
     }
 
-    for (label, source) in [
+    for (label, source, expected_message) in [
         (
             "unary",
             format!("fn main():\n    let x = {}true\n", "not ".repeat(300)),
+            "expression nesting",
         ),
         (
             "binary",
             format!("fn main():\n    let x = {}1\n", "1 + ".repeat(300)),
+            "expression node count",
         ),
         (
             "block",
@@ -203,17 +206,47 @@ fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
                     .map(|level| format!("{}if true:\n", "    ".repeat(level + 1)))
                     .collect::<String>()
             ),
+            "block nesting",
         ),
     ] {
         let (_, parsed) = parse_source(&source);
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{label} nesting should report one E1108: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "{label}"
+        );
         assert!(
-            parsed
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP),
-            "{label} nesting should report E1108"
+            parsed.diagnostics[0].message.contains(expected_message),
+            "{label}: {}",
+            parsed.diagnostics[0].message
         );
     }
+
+    let after_limit = format!(
+        "fn main():\n    let x = {}1{}\n    let y =\n",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let (_, parsed) = parse_source(&after_limit);
+    let codes: Vec<String> = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            DiagnosticCode::NESTING_TOO_DEEP.as_str().to_owned(),
+            DiagnosticCode::EXPECTED_EXPRESSION.as_str().to_owned(),
+        ],
+        "diagnostics after nesting recovery should not be suppressed"
+    );
 }
 
 #[test]

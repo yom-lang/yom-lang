@@ -12,6 +12,7 @@ impl Parser<'_> {
         if outermost {
             self.expression_nodes = 0;
             self.expression_limit_reported = false;
+            self.suppress_cascades = false;
         }
         if self.expression_nesting >= MAX_NESTING_DEPTH {
             let span = self.current().span;
@@ -19,6 +20,8 @@ impl Parser<'_> {
                 self.expression_limit_reported = true;
                 self.report_nesting_limit(span, "expression");
             }
+            self.suppress_cascades = true;
+            self.skip_to_line_end_keep_newline();
             let empty = self.make_span(span.start(), span.start());
             return self.error_expression(empty);
         }
@@ -162,6 +165,8 @@ impl Parser<'_> {
                     self.expression_limit_reported = true;
                     self.report_nesting_limit(span, "expression");
                 }
+                self.suppress_cascades = true;
+                self.skip_to_line_end_keep_newline();
                 let empty = self.make_span(span.start(), span.start());
                 self.error_expression(empty)
             } else {

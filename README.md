@@ -8,12 +8,15 @@ syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
 **Status: Phase 0 approved (all 12 tasks including P0.12 contract semantics);
-Phase 1 implementation complete and awaiting independent review / gate
-approval.** `planning/progress.json` reports `completed: 12` of 219 with
-`phase_gates.P0: "approved"` and `phase_gates.P1: "pending"`. P1.01-P1.30 are
-in `review` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
-implementation and validation report. Independent review evidence for P0.12 is
-in `docs/phase-0/CONTRACTS_REVIEW.md`; Phase 0 review evidence is in
+Phase 1 implementation complete, independent review and re-review passed
+(PASS), awaiting Phase 1 gate approval.** `planning/progress.json` reports
+`completed: 12` of 219 with `phase_gates.P0: "approved"` and
+`phase_gates.P1: "pending"`. P1.01-P1.30 remain in `review` in
+`planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the implementation and
+validation report and `docs/phase-1/REVIEW-INDEPENDENT.md` /
+`docs/phase-1/REVIEW-RECHECK.md` for the independent review and re-review.
+Independent review evidence for P0.12 is in
+`docs/phase-0/CONTRACTS_REVIEW.md`; Phase 0 review evidence is in
 `docs/phase-0/REVIEW.md` and `docs/phase-0/REVIEW-INDEPENDENT.md`.
 
 The Phase 1 native pipeline is implemented: indentation-aware lexer, parser and

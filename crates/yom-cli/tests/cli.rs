@@ -350,8 +350,8 @@ fn check_reports_nesting_limit_as_e1108_without_crashing() {
         "deep.yom",
         &format!(
             "fn main():\n    let x = {}1{}\n",
-            "(".repeat(2000),
-            ")".repeat(2000)
+            "(".repeat(20000),
+            ")".repeat(20000)
         ),
     );
     let path = deep.to_str().expect("utf8 path");
@@ -360,6 +360,8 @@ fn check_reports_nesting_limit_as_e1108_without_crashing() {
     assert_eq!(stdout(&human), "");
     let rendered = stderr(&human);
     assert!(rendered.contains("error[E1108]"), "{rendered}");
+    assert_eq!(rendered.matches("error[E1108]").count(), 1, "{rendered}");
+    assert!(!rendered.contains("error[E1101]"), "{rendered}");
     assert!(!rendered.contains("stack overflow"), "{rendered}");
     assert!(!rendered.contains("E9002"), "{rendered}");
 

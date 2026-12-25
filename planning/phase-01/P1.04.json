@@ -79,6 +79,7 @@
     "crates/yom-parser/src/expr.rs Pratt precedence/associativity, grouping-aware chained comparison rejection E1103, assignment expression E1105, E1104 missing operands",
     "crates/yom-parser/tests/expressions.rs (9 tests incl. precedence snapshot expressions.snap and grouped comparisons)",
     "parser suite job 20261225T201548Z-1769323ce3eb; full gate 20261225T203621Z-d294934d99c5",
-    "Independent review F4 fix: parser expression/block/node nesting limit 128 with stable E1108; tests cover allowed depth 127 and rejected 128/300/1000/5000, plus unary/binary/block nesting; full gate job 20261225T215629Z-005813e53aea and release 20261225T215709Z-7d0192ed230b (323 tests each)"
+    "Independent review F4 fix: parser expression/block/node nesting limit 128 with stable E1108; tests cover allowed depth 127 and rejected 128/300/1000/5000, plus unary/binary/block nesting; full gate job 20261225T215629Z-005813e53aea and release 20261225T215709Z-7d0192ed230b (323 tests each)",
+    "Recheck follow-up R1/R2: linear single-diagnostic E1108 recovery for grouping/unary/binary/block limits including depth 20000; node-count limit reports distinct 'expression node count ... 128 nodes' message; ADR-004 E1108 wording covers nesting and node count; jobs 20261225T222446Z-1e08e0398d5c and 20261225T222508Z-67096ed59b1e"
   ]
 }

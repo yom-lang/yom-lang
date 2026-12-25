@@ -12,9 +12,11 @@
 //! function-name string pointer for contract diagnostics. Fatal helpers flush
 //! stdout/stderr and call `abort()`.
 //!
-//! The pure-Rust helpers below are reference formatting/message builders used
-//! by host tests and diagnostics; the C shim mirrors their messages and the
-//! canonical `%g` float format implemented in the interpreter.
+//! The pure-Rust helpers below are reference integer/boolean formatting and
+//! message builders used by host tests and diagnostics; the C shim mirrors
+//! their messages. Canonical `%g` float formatting lives in the C shim and is
+//! implemented independently by the MIR interpreter; the native/interpreter
+//! differential tests keep the two in sync.
 
 use std::fmt::Write as _;
 
@@ -83,96 +85,6 @@ pub fn format_uint(value: u64) -> String {
     value.to_string()
 }
 
-/// Formats an `f32` print argument using the canonical `%g` format.
-pub fn format_f32(value: f32) -> String {
-    format_float_g(value as f64)
-}
-
-/// Formats an `f64`/`float` print argument using the canonical `%g` format.
-pub fn format_f64(value: f64) -> String {
-    format_float_g(value)
-}
-
-fn format_float_g(value: f64) -> String {
-    if value.is_nan() {
-        return if value.is_sign_negative() {
-            "-nan".to_owned()
-        } else {
-            "nan".to_owned()
-        };
-    }
-    if value.is_infinite() {
-        return if value.is_sign_negative() {
-            "-inf".to_owned()
-        } else {
-            "inf".to_owned()
-        };
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0".to_owned()
-        } else {
-            "0".to_owned()
-        };
-    }
-
-    const PRECISION: usize = 6;
-    let negative = value.is_sign_negative();
-    let magnitude = value.abs();
-    let scientific = format!("{:.*e}", PRECISION - 1, magnitude);
-    let (mantissa, exponent_text) = scientific
-        .split_once('e')
-        .expect("scientific formatting includes an exponent");
-    let exponent: i32 = exponent_text
-        .parse()
-        .expect("scientific exponent is an integer");
-    let digits: String = mantissa
-        .chars()
-        .filter(|character| *character != '.')
-        .collect();
-    debug_assert_eq!(digits.len(), PRECISION);
-
-    let rendered = if (-4..PRECISION as i32).contains(&exponent) {
-        let point = exponent + 1;
-        if point <= 0 {
-            let mut fraction = "0".repeat((-point) as usize);
-            fraction.push_str(&digits);
-            let fraction = fraction.trim_end_matches('0');
-            if fraction.is_empty() {
-                "0".to_owned()
-            } else {
-                format!("0.{fraction}")
-            }
-        } else if point as usize >= digits.len() {
-            digits
-        } else {
-            let (integer, fraction) = digits.split_at(point as usize);
-            let fraction = fraction.trim_end_matches('0');
-            if fraction.is_empty() {
-                integer.to_owned()
-            } else {
-                format!("{integer}.{fraction}")
-            }
-        }
-    } else {
-        let fraction = digits[1..].trim_end_matches('0');
-        let mantissa = if fraction.is_empty() {
-            digits[..1].to_owned()
-        } else {
-            format!("{}.{}", &digits[..1], fraction)
-        };
-        let sign = if exponent < 0 { '-' } else { '+' };
-        let absolute = exponent.unsigned_abs();
-        format!("{mantissa}e{sign}{absolute:02}")
-    };
-
-    if negative {
-        format!("-{rendered}")
-    } else {
-        rendered
-    }
-}
-
 /// Builds the fatal-error line for a numeric trap.
 pub fn trap_message(kind: i64, line: i64, column: i64) -> String {
     match TrapCategory::from_code(kind) {
@@ -219,7 +131,7 @@ pub fn contract_message(kind: i64, function: &str, line: i64, column: i64) -> St
 mod tests {
     use super::{
         RUNTIME_ABI_VERSION, RUNTIME_ARCHIVE, TrapCategory, contract_message, format_bool,
-        format_f32, format_f64, format_int, format_uint, runtime_archive, trap_message,
+        format_int, format_uint, runtime_archive, trap_message,
     };
 
     #[test]
@@ -228,21 +140,6 @@ mod tests {
         assert_eq!(format_bool(1), "true");
         assert_eq!(format_int(-42), "-42");
         assert_eq!(format_uint(u64::MAX), "18446744073709551615");
-        assert_eq!(format_f32(1.5), "1.5");
-        assert_eq!(format_f64(1.5), "1.5");
-        assert_eq!(format_f64(3.75), "3.75");
-        assert_eq!(format_f64(1_000_000.0), "1e+06");
-        assert_eq!(format_f64(1.234_567_89), "1.23457");
-        assert_eq!(format_f32(1.234_567_9), "1.23457");
-        assert_eq!(format_f64(0.000_1), "0.0001");
-        assert_eq!(format_f64(0.000_01), "1e-05");
-        assert_eq!(format_f64(-0.000_012_345_678), "-1.23457e-05");
-        assert_eq!(format_f64(123_456.0), "123456");
-        assert_eq!(format_f64(1_234_567.0), "1.23457e+06");
-        assert_eq!(format_f64(-0.0), "-0");
-        assert_eq!(format_f64(f64::INFINITY), "inf");
-        assert_eq!(format_f64(f64::NEG_INFINITY), "-inf");
-        assert_eq!(format_f64(f64::NAN), "nan");
     }
 
     #[test]

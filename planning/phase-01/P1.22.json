@@ -76,8 +76,9 @@
   ],
   "evidence": [
     "crates/yom-cli/src/lib.rs check/build/run/test, --json, -o, --filter, --, exit codes 0/1/2/3, JSON stdout/human stderr, help/snapshots",
-    "crates/yom-cli/tests/cli.rs (29 tests) + 8 unit tests; new/fmt/inspect remain E0001 exit 2",
+    "crates/yom-cli/tests/cli.rs (31 tests) + 8 unit tests; new/fmt/inspect remain E0001 exit 2",
     "job 20261225T203328Z-6b859353d7b8, final 20261225T203621Z-d294934d99c5",
-    "Independent review F1/F4 fixes: CLI tests build_and_run_report_missing_main_as_e0103_user_error (E0103 exit 1 human/JSON build/run, no E9002/artifact) and check_reports_nesting_limit_as_e1108_without_crashing (depth 100 ok, depth 2000 E1108 exit 1); yom-cli 31 integration tests green in job 20261225T215409Z-0db8f8e7f0ec and final gate 20261225T215629Z-005813e53aea"
+    "Independent review F1/F4 fixes: CLI tests build_and_run_report_missing_main_as_e0103_user_error (E0103 exit 1 human/JSON build/run, no E9002/artifact) and check_reports_nesting_limit_as_e1108_without_crashing (depth 100 ok, depth 2000 E1108 exit 1); yom-cli 31 integration tests green in job 20261225T215409Z-0db8f8e7f0ec and final gate 20261225T215629Z-005813e53aea",
+    "Recheck follow-up R1/R4: CLI deep-nesting test uses depth 20000 and asserts one E1108, no E1101 cascade, no stack overflow; cli.rs test count corrected to 31; final debug/release gates 20261225T222508Z-67096ed59b1e / 20261225T222533Z-33635634a715 (323 tests each)"
   ]
 }
