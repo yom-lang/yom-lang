@@ -4,7 +4,7 @@
   "title": "Specification completeness",
   "status": "pending",
   "dependencies": [
-    "P8.22"
+    "P8.24"
   ],
   "required_phase_gate": "P8",
   "specifications": [

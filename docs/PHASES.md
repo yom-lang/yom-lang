@@ -287,14 +287,14 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P9.08 | Package compatibility | Define dependency version rules |
 | P9.09 | Compiler query compatibility | Freeze query schema compatibility |
 | P9.10 | Migration tooling | Test migration fixtures |
-| P9.11 | Release candidate | Build feature-frozen candidate |
-| P9.12 | Regression validation | Run full target regression matrix |
-| P9.13 | Learning documentation | Publish tutorials with executable examples |
-| P9.14 | Security response policy | Publish vulnerability reporting process |
-| P9.15 | Final dogfood validation | Run representative production-like application |
-| P9.16 | Stable release | Approve release only after all gates pass |
-| P9.17 | Contract semantics stabilization | Freeze normative grammar, enforcement and compatibility policy |
-| P9.18 | Contract soundness review | Independent review of runtime checks, proof assumptions and ownership interaction |
+| P9.11 | Contract semantics stabilization | Freeze normative grammar, enforcement and compatibility policy |
+| P9.12 | Contract soundness review | Independent review of runtime checks, proof assumptions and ownership interaction |
+| P9.13 | Release candidate | Build feature-frozen candidate |
+| P9.14 | Regression validation | Run full target regression matrix |
+| P9.15 | Learning documentation | Publish tutorials with executable examples |
+| P9.16 | Security response policy | Publish vulnerability reporting process |
+| P9.17 | Final dogfood validation | Run representative production-like application |
+| P9.18 | Stable release | Approve release only after all gates pass |
 
 **Exit gate:** Independent safety review, compatibility policy, release matrix and signed-off release. Contract gate: Independent review of runtime checks, proof assumptions and ownership interaction.
 

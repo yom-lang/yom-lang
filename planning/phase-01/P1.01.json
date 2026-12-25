@@ -4,7 +4,7 @@
   "title": "Token definitions",
   "status": "review",
   "dependencies": [
-    "P0.11"
+    "P0.12"
   ],
   "required_phase_gate": "P0",
   "specifications": [

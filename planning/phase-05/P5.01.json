@@ -4,7 +4,7 @@
   "title": "C primitive types",
   "status": "pending",
   "dependencies": [
-    "P4.18"
+    "P4.20"
   ],
   "required_phase_gate": "P4",
   "specifications": [

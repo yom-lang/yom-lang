@@ -1,37 +1,35 @@
 {
   "id": "P9.12",
   "phase": 9,
-  "title": "Regression validation",
+  "title": "Contract soundness review",
   "status": "pending",
   "dependencies": [
     "P9.11"
   ],
   "required_phase_gate": "P8",
   "specifications": [
-    "docs/LANGUAGE.md",
+    "docs/CONTRACTS.md",
+    "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
-    "docs/CONCURRENCY.md",
-    "docs/TESTING.md",
-    "docs/TOOLCHAIN.md"
+    "docs/PHASES.md"
   ],
   "scope": [
-    "Regression validation",
-    "Run full target regression matrix"
+    "Contract soundness review",
+    "Independent review of runtime checks, proof assumptions and ownership interaction"
   ],
   "out_of_scope": [
-    "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Unapproved semantic changes",
+    "Features assigned to later phases"
   ],
   "deliverables": [
-    "Implementation or reviewed design artifact",
-    "Applicable positive and negative fixtures",
-    "Review and validation report",
-    "Updated affected documentation"
+    "Reviewed specification or implementation",
+    "Positive and negative contract fixtures",
+    "Validation and review report"
   ],
   "acceptance_criteria": [
-    "Run full target regression matrix",
-    "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "Independent review of runtime checks, proof assumptions and ownership interaction",
+    "Applicable conformance and regression tests pass",
+    "Independent review accepted"
   ],
   "validation_commands": [
     "cargo fmt --all -- --check",

@@ -4,7 +4,7 @@
   "title": "Arena allocator",
   "status": "pending",
   "dependencies": [
-    "P7.26"
+    "P7.30"
   ],
   "required_phase_gate": "P7",
   "specifications": [

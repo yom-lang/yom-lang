@@ -63,8 +63,8 @@ Frozen Phase 1 contract profile decisions:
   P6.25-P6.26 async timing/borrows and concurrent invariant snapshots/guards;
   P7.27-P7.30 inspect/verify/test contracts, proof/enforcement status and
   valid-input generation; P8.23-P8.24 fuzzing/proof-backend equivalence,
-  bounded solver with runtime fallback; P9.17-P9.18 stabilization and
-  independent soundness review.
+  bounded solver with runtime fallback; P9.11-P9.12 stabilization and
+  independent soundness review (P9.11-P9.12 precede release candidate P9.13).
 
 ## 2. Deliverables
 

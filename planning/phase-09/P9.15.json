@@ -1,7 +1,7 @@
 {
   "id": "P9.15",
   "phase": 9,
-  "title": "Final dogfood validation",
+  "title": "Learning documentation",
   "status": "pending",
   "dependencies": [
     "P9.14"
@@ -15,8 +15,8 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Final dogfood validation",
-    "Run representative production-like application"
+    "Learning documentation",
+    "Publish tutorials with executable examples"
   ],
   "out_of_scope": [
     "Unrelated work packages",
@@ -29,7 +29,7 @@
     "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Run representative production-like application",
+    "Publish tutorials with executable examples",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],

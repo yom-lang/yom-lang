@@ -230,7 +230,7 @@ above.
 | P6 (P6.25-P6.26) | Async preconditions at first execution, postconditions on successful completion, cancellation not a normal return; no contract-introduced borrows across `await`; concurrent invariant checks require an exclusive guard or immutable snapshot, rejecting unguarded shared mutable reads and escaping borrows |
 | P7 (P7.27-P7.30) | `inspect --contracts`, `verify`, `test --contracts`, proof/enforcement status, valid input generation and negative fixtures; proof-based redundant-check elimination requires evidence and independently reviewed soundness assumptions; tests are never proofs |
 | P8 (P8.23-P8.24) | Predicate/proof/backend fuzzing and differential equivalence; optional bounded solver integration with unknown/timeout retaining runtime checks and no solver required for ordinary builds; reject false proof claims |
-| P9 (P9.17-P9.18) | Contract semantics stabilization and independent soundness review of runtime checks, proof assumptions and ownership interaction |
+| P9 (P9.11-P9.12) | Contract semantics stabilization and independent soundness review of runtime checks, proof assumptions and ownership interaction |
 
 ## Conformance
 

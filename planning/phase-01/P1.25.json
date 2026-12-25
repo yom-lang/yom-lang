@@ -4,7 +4,7 @@
   "title": "Contract keywords and grammar",
   "status": "review",
   "dependencies": [
-    "P1.07"
+    "P1.24"
   ],
   "required_phase_gate": "P0",
   "specifications": [

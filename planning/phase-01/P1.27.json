@@ -4,8 +4,7 @@
   "title": "Contract expression type checking",
   "status": "review",
   "dependencies": [
-    "P1.26",
-    "P1.11"
+    "P1.26"
   ],
   "required_phase_gate": "P0",
   "specifications": [

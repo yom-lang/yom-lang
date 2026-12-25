@@ -1,7 +1,7 @@
 {
   "id": "P9.16",
   "phase": 9,
-  "title": "Stable release",
+  "title": "Security response policy",
   "status": "pending",
   "dependencies": [
     "P9.15"
@@ -15,8 +15,8 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Stable release",
-    "Approve release only after all gates pass"
+    "Security response policy",
+    "Publish vulnerability reporting process"
   ],
   "out_of_scope": [
     "Unrelated work packages",
@@ -29,7 +29,7 @@
     "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Approve release only after all gates pass",
+    "Publish vulnerability reporting process",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],

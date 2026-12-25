@@ -4,7 +4,6 @@
   "title": "Public contract inspection API",
   "status": "pending",
   "dependencies": [
-    "P7.05",
     "P7.26"
   ],
   "required_phase_gate": "P6",

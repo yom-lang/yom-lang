@@ -1,35 +1,37 @@
 {
   "id": "P9.18",
   "phase": 9,
-  "title": "Contract soundness review",
+  "title": "Stable release",
   "status": "pending",
   "dependencies": [
     "P9.17"
   ],
   "required_phase_gate": "P8",
   "specifications": [
-    "docs/CONTRACTS.md",
-    "docs/ADR-002.md",
+    "docs/LANGUAGE.md",
     "docs/MEMORY_MODEL.md",
-    "docs/PHASES.md"
+    "docs/CONCURRENCY.md",
+    "docs/TESTING.md",
+    "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Contract soundness review",
-    "Independent review of runtime checks, proof assumptions and ownership interaction"
+    "Stable release",
+    "Approve release only after all gates pass"
   ],
   "out_of_scope": [
-    "Unapproved semantic changes",
-    "Features assigned to later phases"
+    "Unrelated work packages",
+    "Unapproved semantic changes"
   ],
   "deliverables": [
-    "Reviewed specification or implementation",
-    "Positive and negative contract fixtures",
-    "Validation and review report"
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Independent review of runtime checks, proof assumptions and ownership interaction",
-    "Applicable conformance and regression tests pass",
-    "Independent review accepted"
+    "Approve release only after all gates pass",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
   ],
   "validation_commands": [
     "cargo fmt --all -- --check",

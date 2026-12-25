@@ -4,7 +4,7 @@
   "title": "Target data layout",
   "status": "pending",
   "dependencies": [
-    "P1.24"
+    "P1.30"
   ],
   "required_phase_gate": "P1",
   "specifications": [

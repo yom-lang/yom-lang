@@ -1,7 +1,7 @@
 {
   "id": "P9.14",
   "phase": 9,
-  "title": "Security response policy",
+  "title": "Regression validation",
   "status": "pending",
   "dependencies": [
     "P9.13"
@@ -15,8 +15,8 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Security response policy",
-    "Publish vulnerability reporting process"
+    "Regression validation",
+    "Run full target regression matrix"
   ],
   "out_of_scope": [
     "Unrelated work packages",
@@ -29,7 +29,7 @@
     "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Publish vulnerability reporting process",
+    "Run full target regression matrix",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],

@@ -1,7 +1,7 @@
 {
   "id": "P9.13",
   "phase": 9,
-  "title": "Learning documentation",
+  "title": "Release candidate",
   "status": "pending",
   "dependencies": [
     "P9.12"
@@ -15,8 +15,8 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Learning documentation",
-    "Publish tutorials with executable examples"
+    "Release candidate",
+    "Build feature-frozen candidate"
   ],
   "out_of_scope": [
     "Unrelated work packages",
@@ -29,7 +29,7 @@
     "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Publish tutorials with executable examples",
+    "Build feature-frozen candidate",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],

@@ -4,7 +4,7 @@
   "title": "Concrete syntax preservation",
   "status": "pending",
   "dependencies": [
-    "P6.24"
+    "P6.26"
   ],
   "required_phase_gate": "P6",
   "specifications": [

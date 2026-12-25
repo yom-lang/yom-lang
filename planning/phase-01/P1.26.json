@@ -4,8 +4,7 @@
   "title": "Contract AST and HIR representation",
   "status": "review",
   "dependencies": [
-    "P1.25",
-    "P1.12"
+    "P1.25"
   ],
   "required_phase_gate": "P0",
   "specifications": [

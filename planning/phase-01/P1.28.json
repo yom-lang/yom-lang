@@ -4,8 +4,7 @@
   "title": "Runtime precondition checking",
   "status": "review",
   "dependencies": [
-    "P1.27",
-    "P1.24"
+    "P1.27"
   ],
   "required_phase_gate": "P0",
   "specifications": [
