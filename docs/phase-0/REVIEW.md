@@ -68,6 +68,7 @@ All commands ran remotely through `rbuild` on the persistent builder container
 | `rbuild --profile test` | passed (job `20261225T155749Z-fccaefbde570`) |
 | `rbuild --profile clippy` | passed (job `20261225T160230Z-3a1d708d61a7`) |
 | `rbuild --profile fmt` | passed (job `20261225T155955Z-ad64a0286fff`) |
+| GitHub Actions `CI` (push to private `Niceiyke/yom-lang`) | passed — run `51812368822`: `check` job 21s, `release-build` job 19s |
 
 Test inventory from `cargo test --workspace` (64 passed, 0 failed, 0 ignored):
 
@@ -121,10 +122,13 @@ Implemented decisions:
    proc-macro dependencies because `serde_core` references them behind an
    impossible `cfg(any())`; they are not compiled for normal targets (confirmed
    by the build output). No crate uses a build script.
-7. **CI**: `.github/workflows/ci.yml` has a `check` job (fmt, clippy `-D
-   warnings`, debug build, tests) and a `release-build` job, both on
-   `ubuntu-latest` with stable Rust. `.gitattributes` keeps source/snapshots LF
-   and marks the CRLF and invalid-UTF-8 fixtures as binary (`-text`).
+7. **Repository and CI**: the workspace is private at
+   <https://github.com/Niceiyke/yom-lang> with `origin` configured. The CI
+   workflow has a `check` job (fmt, clippy `-D warnings`, debug build, tests)
+   and a `release-build` job, both on `ubuntu-latest` with stable Rust and
+   `actions/checkout@v7`; the initial push passed (run `51812368822`).
+   `.gitattributes` keeps source/snapshots LF and marks the CRLF and
+   invalid-UTF-8 fixtures as binary (`-text`).
 
 Proposals awaiting Lead/owner confirmation (details in `PLAN.md` C2-C5):
 
@@ -162,10 +166,6 @@ Proposals awaiting Lead/owner confirmation (details in `PLAN.md` C2-C5):
 - **Unicode identifiers** are not implemented (language spec keeps identifiers
   ASCII initially); Unicode handling in Phase 0 covers UTF-8 loading and
   scalar-based columns.
-- **CI workflow has not run on GitHub**: a local git repository was initialized
-  and Phase 0 committed as `adc080b`, but no remote is configured, so the
-  workflow was not executed by GitHub Actions. Its steps are the same commands
-  verified through rbuild, plus a release build.
 - **Toolchain version**: builder uses stable 1.100.1 while the latest stable is
   1.101.0; CI tracks `stable`. No `rust-toolchain.toml` or MSRV is declared.
 - **Snapshot updates on the builder** require downloading the changed snapshot
@@ -191,9 +191,6 @@ Proposals awaiting Lead/owner confirmation (details in `PLAN.md` C2-C5):
 3. **Spec cleanups**: `LANGUAGE.md` sentence about required return annotations
    should be clarified to "return annotation optional, omitted means void"
    (matches `GRAMMAR.md`); license approval (Apache-2.0).
-4. **Repository/CI activation**: push commit `adc080b` (or its successor after
-   review edits) to the hosting remote and observe the first green GitHub
-   Actions run.
-5. **Phase 1 work is intentionally unstarted**: lexer/tokens (INDENT/DEDENT,
+4. **Phase 1 work is intentionally unstarted**: lexer/tokens (INDENT/DEDENT,
    escapes, span preservation), parser/AST, type checker, MIR, Cranelift,
    runtime and real CLI commands await acceptance of Phase 0.

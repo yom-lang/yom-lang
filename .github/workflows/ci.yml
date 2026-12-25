@@ -15,7 +15,7 @@ jobs:
     name: fmt, clippy, build and test (Linux x86-64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install stable Rust with rustfmt and clippy
         run: |
@@ -41,7 +41,7 @@ jobs:
     name: release build (Linux x86-64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install stable Rust
         run: |
