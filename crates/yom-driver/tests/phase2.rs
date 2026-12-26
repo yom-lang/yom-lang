@@ -727,6 +727,50 @@ fn invalid_phase2_constructs_report_user_codes() {
 }
 
 #[test]
+fn protected_mutation_paths_report_e2018_and_checked_methods_execute() {
+    let prelude = concat!(
+        "struct Inner:\n",
+        "    value: int\n",
+        "    fn set(mut self, v: int):\n",
+        "        self.value = v\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    values: [int; 2]\n",
+        "    bytes: buffer\n",
+        "    invariant self.inner.value >= 0\n",
+        "    fn checked(mut self):\n",
+        "        self.inner.value += 1\n",
+        "        self.values[0] = 5\n",
+        "        buffer_push(self.bytes, 9)\n",
+        "struct Plain:\n",
+        "    inner: Inner\n",
+        "    values: [int; 2]\n",
+        "fn main():\n",
+        "    let bytes = buffer_new()\n",
+        "    var outer = Outer { inner: Inner { value: 1 }, values: [1, 2], bytes: bytes }\n",
+        "    var plain = Plain { inner: Inner { value: 1 }, values: [1, 2] }\n",
+    );
+    let rejected = [
+        ("protected-nested", "    outer.inner.value = -1\n"),
+        ("protected-compound", "    outer.inner.value -= 2\n"),
+        ("protected-receiver", "    outer.inner.set(-1)\n"),
+        ("protected-index", "    outer.values[0] = -1\n"),
+        ("protected-buffer", "    buffer_push(outer.bytes, 9)\n"),
+    ];
+    for (label, statement) in rejected {
+        let source = format!("{prelude}{statement}");
+        assert_user_code(&source, label, "E2018");
+    }
+    assert_stdout(
+        "protected-checked",
+        &format!(
+            "{prelude}    outer.checked()\n    plain.inner.value = -1\n    print(outer.inner.value)\n    print(outer.values[0])\n    print(buffer_len(outer.bytes))\n    print(plain.inner.value)\n"
+        ),
+        "2\n5\n1\n-1\n",
+    );
+}
+
+#[test]
 fn string_move_drop_and_counter_exactness() {
     assert_stdout(
         "string-counts",

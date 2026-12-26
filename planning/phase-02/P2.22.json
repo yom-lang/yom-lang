@@ -1,5 +1,8 @@
 {
-  "id": "P2.22", "phase": 2, "title": "Protected mutation paths", "status": "pending",
+  "id": "P2.22", "phase": 2, "title": "Protected mutation paths", "status": "completed",
+  "final_review": "ACCEPT. Independent review verified targeted and full logs. CLI probe 20261226T092149Z-c747b29ae991 confirmed E2018 on external paths, method invariant failure on invalid update and successful valid update. Optional: span/message tests, share self recognition, add nested checked boundary cases. Borrowed buffer roots belong to P2.23.",
+  "recheck": "After simplifying traversal: targeted 54 passed 20261226T092026Z-4a46b0a3d287, full check 430 passed 20261226T092040Z-bfb18ccdd63f.",
+  "evidence": ["54 targeted tests passed 20261226T091809Z-78ca75c82d06; check 20261226T091826Z-b6c74cb9bde7 failed unused projection field and collapsible if. Reuse inferred expression types instead of reconstructing paths."],
   "dependencies": ["P2.21"], "required_phase_gate": "P1",
   "specifications": ["docs/CONTRACTS.md", "docs/ADR-004.md"],
   "scope": ["Check nested field, index and mutating call paths through protected fields."],

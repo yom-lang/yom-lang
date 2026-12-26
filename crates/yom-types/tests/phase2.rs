@@ -240,6 +240,95 @@ fn structure_invariants_validate_bool_purity_and_mutation_boundaries() {
 }
 
 #[test]
+fn protected_mutation_paths_reject_traversals_but_allow_checked_and_unprotected_paths() {
+    let prelude = concat!(
+        "struct Inner:\n",
+        "    value: int\n",
+        "    fn set(mut self, v: int):\n",
+        "        self.value = v\n",
+        "    fn get(self) -> int:\n",
+        "        return self.value\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    values: [int; 2]\n",
+        "    bytes: buffer\n",
+        "    invariant self.inner.value >= 0\n",
+        "    fn checked(mut self):\n",
+        "        self.inner.value += 1\n",
+        "        self.values[0] = 5\n",
+        "        buffer_push(self.bytes, 9)\n",
+        "    fn via_inner(mut self):\n",
+        "        self.inner.set(4)\n",
+        "struct Plain:\n",
+        "    inner: Inner\n",
+        "    values: [int; 2]\n",
+        "fn main():\n",
+        "    let bytes = buffer_new()\n",
+        "    var outer = Outer { inner: Inner { value: 1 }, values: [1, 2], bytes: bytes }\n",
+        "    var plain = Plain { inner: Inner { value: 1 }, values: [1, 2] }\n",
+    );
+    let rejected = [
+        (
+            "direct field assignment",
+            "    outer.inner = Inner { value: -1 }\n",
+        ),
+        ("nested assignment", "    outer.inner.value = -1\n"),
+        ("nested compound assignment", "    outer.inner.value -= 2\n"),
+        ("indexed projection", "    outer.values[0] = -1\n"),
+        ("mutating receiver", "    outer.inner.set(-1)\n"),
+        ("buffer push", "    buffer_push(outer.bytes, 9)\n"),
+    ];
+    for (label, statement) in rejected {
+        let source = format!("{prelude}{statement}");
+        let (codes, _) = check(&source);
+        assert_eq!(codes, vec!["E2018".to_owned()], "{label}");
+    }
+    let allowed = [
+        ("checked mut self method", "    outer.checked()\n"),
+        (
+            "checked receiver through protected field",
+            "    outer.via_inner()\n",
+        ),
+        (
+            "unprotected nested assignment",
+            "    plain.inner.value = -1\n",
+        ),
+        ("unprotected mutating receiver", "    plain.inner.set(-1)\n"),
+        (
+            "unprotected indexed assignment",
+            "    plain.values[0] = -1\n",
+        ),
+        ("protected read", "    print(outer.inner.value)\n"),
+        ("protected indexed read", "    print(outer.values[0])\n"),
+        (
+            "read-only method through protected field",
+            "    print(outer.inner.get())\n",
+        ),
+    ];
+    for (label, statement) in allowed {
+        let source = format!("{prelude}{statement}");
+        let (codes, _) = check(&source);
+        assert!(codes.is_empty(), "{label}: {codes:?}");
+    }
+    // A same-typed unrelated object inside a method is not `self`.
+    let (codes, _) = check(concat!(
+        "struct Account:\n",
+        "    balance: int\n",
+        "    invariant self.balance >= 0\n",
+        "    fn touch(mut self):\n",
+        "        var other = Account { balance: 1 }\n",
+        "        other.balance = -1\n",
+        "fn main():\n",
+        "    return\n",
+    ));
+    assert_eq!(
+        codes,
+        vec!["E2018".to_owned()],
+        "same-typed unrelated object"
+    );
+}
+
+#[test]
 fn effective_purity_rejects_impure_defaults_in_structure_and_loop_invariants() {
     let prelude = concat!(
         "fn effect() -> bool:\n",

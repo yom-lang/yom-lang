@@ -1073,20 +1073,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             );
                             return Type::Error;
                         };
-                        let has_invariants = self
-                            .info
-                            .struct_by_symbol(symbol)
-                            .is_some_and(|info| info.has_invariants);
-                        if has_invariants && self.current_self_struct != Some(symbol) {
-                            self.error(
-                                DiagnosticCode::INVARIANT_MUTATION,
-                                format!(
-                                    "field `{}` belongs to an invariant-bearing struct and cannot be mutated outside its methods",
-                                    field.name
-                                ),
-                                target.span,
-                            );
-                        } else if !self.is_mutable_lvalue(object) {
+                        let protected = self.report_protected_mutation(target);
+                        if !protected && !self.is_mutable_lvalue(object) {
                             self.error(
                                 DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                                 format!(
@@ -1123,7 +1111,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 match object_ty {
                     Type::Array { element, .. } => {
-                        if !self.is_mutable_lvalue(object) {
+                        let protected = self.report_protected_mutation(target);
+                        if !protected && !self.is_mutable_lvalue(object) {
                             self.error(
                                 DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                                 "cannot assign to an element of an immutable array",
@@ -1153,6 +1142,69 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 Type::Error
             }
         }
+    }
+
+    /// Reports `E2018` when a mutation path traverses a protected field.
+    ///
+    /// A field step is protected when its object type is an
+    /// invariant-bearing struct. The one authorization is a step whose
+    /// object is exactly `self` in a method of that struct: the method's
+    /// entry/exit invariant checks then bound the mutation. A same-typed
+    /// unrelated value does not gain access merely from `current_self`.
+    /// Only projections of `path` itself are walked; reads nested inside
+    /// index expressions or call arguments on the path are not mutations
+    /// of the path and are ignored. Returns whether a diagnostic was
+    /// reported, so callers can skip the ordinary immutability check for
+    /// the same path instead of cascading a second diagnostic.
+    fn report_protected_mutation(&mut self, path: &Expr) -> bool {
+        let Some((field, span)) = self.protected_mutation_violation(path) else {
+            return false;
+        };
+        self.error(
+            DiagnosticCode::INVARIANT_MUTATION,
+            format!(
+                "field `{field}` belongs to an invariant-bearing struct and cannot be mutated outside its methods"
+            ),
+            span,
+        );
+        true
+    }
+
+    /// Finds the first protected step from the root outward. Recursing
+    /// into the object prefix before checking this step preserves that
+    /// order without collecting steps. Object types come from
+    /// `expr_type`, recorded by the `infer_expr` call each caller already
+    /// made on this path, so no inference is repeated here.
+    fn protected_mutation_violation(&self, path: &Expr) -> Option<(String, SourceSpan)> {
+        match &path.kind {
+            ExprKind::Member { object, field } => {
+                if let Some(violation) = self.protected_mutation_violation(object) {
+                    return Some(violation);
+                }
+                let Type::Struct(symbol) = self.info.expr_type(object.span)? else {
+                    return None;
+                };
+                let info = self.info.struct_by_symbol(symbol)?;
+                if info.has_invariants
+                    && !(self.is_self_receiver(object) && self.current_self_struct == Some(symbol))
+                {
+                    return Some((field.name.clone(), path.span));
+                }
+                None
+            }
+            ExprKind::Index { object, .. } => self.protected_mutation_violation(object),
+            _ => None,
+        }
+    }
+
+    fn is_self_receiver(&self, expr: &Expr) -> bool {
+        let ExprKind::Name(ident) = &expr.kind else {
+            return false;
+        };
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|symbol| symbol.name == "self" && symbol.kind == SymbolKind::Parameter)
     }
 
     fn is_mutable_lvalue(&self, expr: &Expr) -> bool {
@@ -1958,17 +2010,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             }
                             return Type::Error;
                         };
-                        if method.receiver == Some(yom_ast::ReceiverMode::Mut)
-                            && !self.is_mutable_lvalue(object)
-                        {
-                            self.error(
-                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
-                                format!(
-                                    "cannot call mutating method `{}` on an immutable receiver",
-                                    field.name
-                                ),
-                                span,
-                            );
+                        if method.receiver == Some(yom_ast::ReceiverMode::Mut) {
+                            let protected = self.report_protected_mutation(object);
+                            if !protected && !self.is_mutable_lvalue(object) {
+                                self.error(
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                    format!(
+                                        "cannot call mutating method `{}` on an immutable receiver",
+                                        field.name
+                                    ),
+                                    span,
+                                );
+                            }
                         }
                         if args.len() != method.params.len() {
                             self.error(
@@ -2158,14 +2211,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             "buffer_push" => {
                 check_arity(self, 2);
+                let mut buffer_ty = Type::Error;
                 if let Some(arg) = args.first() {
-                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                    buffer_ty = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
                 }
                 if let Some(arg) = args.get(1) {
                     let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::U8)));
                 }
                 for arg in args.iter().skip(2) {
                     let _ = self.infer_expr(arg, None);
+                }
+                if args.len() == 2
+                    && buffer_ty == Type::Primitive(Primitive::Buffer)
+                    && let Some(arg) = args.first()
+                {
+                    let _ = self.report_protected_mutation(arg);
                 }
                 Type::void()
             }
