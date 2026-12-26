@@ -138,6 +138,12 @@ an example and correct a representative mistake without reading compiler code.
 
 ## 6. Validate and release
 
+**Python-like readability is required for Core v0.1.** Apply the
+[Core readability criteria](CORE.md#python-like-readability) to all seven
+programs. Record the comparison, predicted and observed change, remaining
+friction and independent verdict for each. Passing execution tests alone
+does not satisfy this requirement.
+
 **Release requires both Linux x86-64 and native Windows x86-64.** Run the
 same seven programs and negative fixtures on each OS in debug and release.
 Compare interpreter and native output, exit behavior, diagnostic codes and

@@ -17,6 +17,28 @@ See [current work](../planning/CURRENT.md) for status and the
 | Performance | Compile to native code. Measure real applications before adding optimizations. |
 | Agent friendliness | Make intent visible in signatures. Give people and tools the same diagnostic codes and source locations. |
 
+## Python-like readability
+
+**Core v0.1 must pass a readability review before release.** Use the
+[seven Core applications](../examples/core/README.md) as the benchmark.
+Compare each with a straightforward Python solution to the same problem,
+using the same inputs and error cases. Compare what a reader has to
+understand, not punctuation or line counts.
+
+For each program, an independent reviewer must be able to:
+
+1. Trace the main calculation and explain a failure case from the source
+   and this guide, without consulting compiler internals.
+2. Identify what changes and who owns each value from local code and
+   function signatures. Keep types, contracts and ownership checks visible.
+3. Make a small change, such as adjusting a grade threshold, and predict
+   its effect. Check the prediction against the program's output.
+
+Record any extra nesting, repeated bookkeeping or unfamiliar rules that
+Python avoids. Explain what safety or correctness benefit each buys, or
+simplify it. **Unexplained complexity or missing review evidence blocks
+release.** Shorter code does not justify weaker checks.
+
 ## Start with one function
 
 ```yom

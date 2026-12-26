@@ -30,6 +30,12 @@ it; do not silently skip dependencies or change semantics.
 
 ## Independent review
 
+For user-facing Core changes, include a before/after example and assess
+the [Core readability criteria](CORE.md#python-like-readability). Identify
+any new rule a beginner must learn and why a simpler spelling or existing
+feature would not suffice. The full seven-program comparison is required
+at release, not for every patch.
+
 Review the whole change before returning a verdict. Do not stop at the first
 defect. Map the acceptance criteria to the implementation, callers, tests and
 validation evidence. Check positive, negative and boundary cases together,
