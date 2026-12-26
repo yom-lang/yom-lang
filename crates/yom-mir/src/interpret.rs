@@ -204,18 +204,18 @@ enum HeapObject {
 }
 
 impl Value {
-    fn from_const(value: &ConstValue) -> Self {
+    fn from_const(value: &ConstValue) -> Result<Self, RunError> {
         match value {
-            ConstValue::Bool(value) => Self::Bool(*value),
-            ConstValue::Int(value) => Self::Int(*value),
-            ConstValue::Uint(value) => Self::Uint(*value),
-            ConstValue::Float32(value) => Self::F32(*value),
-            ConstValue::Float64(value) => Self::F64(*value),
-            ConstValue::String(_) => {
-                // String literals are lowered to MakeString; this fallback
-                // should never be reached in verified MIR.
-                Self::Uninit
-            }
+            ConstValue::Bool(value) => Ok(Self::Bool(*value)),
+            ConstValue::Int(value) => Ok(Self::Int(*value)),
+            ConstValue::Uint(value) => Ok(Self::Uint(*value)),
+            ConstValue::Float32(value) => Ok(Self::F32(*value)),
+            ConstValue::Float64(value) => Ok(Self::F64(*value)),
+            ConstValue::String(_) => Err(RunError::Internal(
+                "raw string constant in executable MIR; string literals must be lowered \
+                 to owned MakeString handles"
+                    .to_owned(),
+            )),
         }
     }
 
@@ -613,7 +613,7 @@ impl<'a> Runner<'a> {
 
     fn read_operand(&self, locals: &[Option<Value>], operand: &Operand) -> Result<Value, RunError> {
         match operand {
-            Operand::Const(value) => Ok(Value::from_const(value)),
+            Operand::Const(value) => Value::from_const(value),
             Operand::Local(local) => locals
                 .get(local.index())
                 .and_then(|slot| slot.clone())
@@ -653,7 +653,7 @@ impl<'a> Runner<'a> {
         let span = instruction.span;
         match &instruction.kind {
             InstructionKind::Const { dest, value } => {
-                Self::write_local(locals, *dest, Value::from_const(value))?;
+                Self::write_local(locals, *dest, Value::from_const(value)?)?;
             }
             InstructionKind::Copy { dest, source } => {
                 let value = self.read_operand(locals, source)?;
@@ -1353,5 +1353,29 @@ impl<'a> Runner<'a> {
             }
         };
         Ok(Value::Bool(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RunError, Value};
+    use yom_types::ConstValue;
+
+    #[test]
+    fn raw_string_constants_are_an_internal_error_not_uninit() {
+        // Defensive only: the verifier rejects raw string constants, so
+        // verified MIR never reaches this path (P2.26/R3). The interpreter
+        // must still fail loudly instead of inventing an uninitialized
+        // value for a static string handle.
+        match Value::from_const(&ConstValue::String("hi".to_owned())) {
+            Err(RunError::Internal(message)) => {
+                assert!(message.contains("raw string constant"), "{message}");
+            }
+            _ => panic!("expected internal error for raw string constant"),
+        }
+        assert!(matches!(
+            Value::from_const(&ConstValue::Int(3)),
+            Ok(Value::Int(3))
+        ));
     }
 }

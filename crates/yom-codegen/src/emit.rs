@@ -354,7 +354,15 @@ impl<'a> CodegenContext<'a> {
             }
             InstructionKind::Move { dest, source } => {
                 let value = load_local_raw(builder, *source, slots)?;
-                store_local(builder, *dest, slots, value)
+                store_local(builder, *dest, slots, value)?;
+                // Defensive: verified MIR never reads a moved-from local
+                // again, but clearing its slot keeps any stale handle out
+                // of the stack slot (P2.26/R2). No semantic change.
+                if dest != source {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    store_local(builder, *source, slots, zero)?;
+                }
+                Ok(())
             }
             InstructionKind::MakeString { dest, value } => {
                 let data_id = self.strings.get(value).copied().ok_or_else(|| {
@@ -707,13 +715,11 @@ impl<'a> CodegenContext<'a> {
             (ConstValue::Float64(value), Primitive::F64 | Primitive::Float) => {
                 Ok(builder.ins().f64const(*value))
             }
-            (ConstValue::String(value), Primitive::String) => {
-                let data_id = self.strings.get(value).copied().ok_or_else(|| {
-                    CodegenError::Unsupported("string literal data was not interned".to_owned())
-                })?;
-                let global = self.module.declare_data_in_func(data_id, builder.func);
-                Ok(builder.ins().symbol_value(types::I64, global))
-            }
+            (ConstValue::String(_), Primitive::String) => Err(CodegenError::Unsupported(
+                "raw string constant in verified MIR; string literals must be lowered to \
+                 owned MakeString handles"
+                    .to_owned(),
+            )),
             _ => Err(CodegenError::Unsupported(format!(
                 "{} constant cannot be materialized as `{expected}`",
                 value.kind_name()

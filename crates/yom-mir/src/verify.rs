@@ -7,7 +7,7 @@ use yom_hir::CallTarget;
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
-    ArrayElement, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type,
+    ArrayElement, ConstValue, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type,
     array_slot_layout, slot_layout, struct_slot_layout,
 };
 
@@ -472,7 +472,7 @@ impl Verifier {
                 function.params.contains(&id)
             })
             .collect();
-        let states = compute_initialization_states(function, &param_init);
+        let states = compute_flow_states(function, &self.structs, &param_init);
         let guarded_drops = guarded_drop_blocks(function);
 
         for (block_index, block) in function.blocks.iter().enumerate() {
@@ -481,11 +481,8 @@ impl Verifier {
             for instruction in &block.instructions {
                 let initialized = init_state.as_deref();
                 self.verify_instruction(function, instruction, initialized, guard);
-                if let Some(state) = init_state.as_mut()
-                    && let Some(dest) = instruction_dest(&instruction.kind)
-                    && let Some(slot) = state.get_mut(dest.index())
-                {
-                    *slot = true;
+                if let Some(state) = init_state.as_mut() {
+                    apply_flow_transition(function, &self.structs, state, &instruction.kind);
                 }
             }
             self.verify_terminator(function, &block.terminator, init_state.as_deref());
@@ -507,12 +504,50 @@ impl Verifier {
         }
     }
 
+    /// Rejects a raw `ConstValue::String` operand. String literals are
+    /// owned heap handles; executable MIR must obtain them through
+    /// `MakeString`, never through a static raw constant (P2.26/R3).
+    fn reject_raw_string_operand(&mut self, operand: &Operand, span: SourceSpan, context: &str) {
+        if matches!(operand, Operand::Const(ConstValue::String(_))) {
+            self.error(
+                span,
+                format!(
+                    "raw string constant in {context}; string literals must be lowered to owned MakeString handles"
+                ),
+            );
+        }
+    }
+
+    fn check_use_state(
+        &mut self,
+        local: LocalId,
+        state: Option<&[LocalFlow]>,
+        span: SourceSpan,
+        context: &str,
+    ) {
+        if let Some(flow) = state.and_then(|state| state.get(local.index()))
+            && !flow.live
+        {
+            if flow.consumed {
+                self.error(
+                    span,
+                    format!("use of moved-from local {local} in {context}"),
+                );
+            } else {
+                self.error(
+                    span,
+                    format!("use of uninitialized local {local} in {context}"),
+                );
+            }
+        }
+    }
+
     fn check_operand(
         &mut self,
         function: &MirFunction,
         operand: &Operand,
         expected: Type,
-        initialized: Option<&[bool]>,
+        initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
         context: &str,
     ) {
@@ -531,17 +566,10 @@ impl Verifier {
                         ),
                     );
                 }
-                if let Some(state) = initialized
-                    && let Some(is_initialized) = state.get(local.index())
-                    && !*is_initialized
-                {
-                    self.error(
-                        span,
-                        format!("use of uninitialized local {local} in {context}"),
-                    );
-                }
+                self.check_use_state(*local, initialized, span, context);
             }
             Operand::Const(value) => {
+                self.reject_raw_string_operand(operand, span, context);
                 if !value.matches_type(expected) {
                     self.error(
                         span,
@@ -559,23 +587,20 @@ impl Verifier {
         &mut self,
         function: &MirFunction,
         operand: &Operand,
-        initialized: Option<&[bool]>,
+        initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
         context: &str,
     ) {
-        if let Operand::Local(local) = operand {
-            if function.locals.get(local.index()).is_none() {
-                self.error(span, format!("undefined local {local} in {context}"));
-                return;
+        match operand {
+            Operand::Local(local) => {
+                if function.locals.get(local.index()).is_none() {
+                    self.error(span, format!("undefined local {local} in {context}"));
+                    return;
+                }
+                self.check_use_state(*local, initialized, span, context);
             }
-            if let Some(state) = initialized
-                && let Some(is_initialized) = state.get(local.index())
-                && !*is_initialized
-            {
-                self.error(
-                    span,
-                    format!("use of uninitialized local {local} in {context}"),
-                );
+            Operand::Const(_) => {
+                self.reject_raw_string_operand(operand, span, context);
             }
         }
     }
@@ -584,7 +609,7 @@ impl Verifier {
         &mut self,
         function: &MirFunction,
         operand: &Operand,
-        initialized: Option<&[bool]>,
+        initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
     ) {
         match operand {
@@ -600,17 +625,46 @@ impl Verifier {
                         format!("print argument local {local} has non-printable type `{ty}`"),
                     );
                 }
-                if let Some(state) = initialized
-                    && let Some(is_initialized) = state.get(local.index())
-                    && !*is_initialized
-                {
-                    self.error(
-                        span,
-                        format!("use of uninitialized local {local} in print argument"),
-                    );
-                }
+                self.check_use_state(*local, initialized, span, "print argument");
             }
-            Operand::Const(_) => {}
+            Operand::Const(_) => {
+                self.reject_raw_string_operand(operand, span, "print argument");
+            }
+        }
+    }
+
+    /// Rejects storing a borrowed handle into an aggregate slot: a
+    /// non-Copy handle store transfers ownership (see
+    /// `store_consumes_type`), so a parameter or borrowed local would
+    /// escape its borrow. Copy/scalar stores duplicate the value and
+    /// stay permitted, matching valid lowering through a Copy temp.
+    fn check_store_transfer(
+        &mut self,
+        function: &MirFunction,
+        value: &Operand,
+        stored_ty: Type,
+        span: SourceSpan,
+        context: &str,
+    ) {
+        if !store_consumes_type(stored_ty) {
+            return;
+        }
+        let Operand::Local(local) = value else {
+            return;
+        };
+        let Some(entry) = function.locals.get(local.index()) else {
+            return;
+        };
+        if entry.is_param {
+            self.error(
+                span,
+                format!("cannot move borrowed parameter local {local} into {context}"),
+            );
+        } else if entry.is_borrowed {
+            self.error(
+                span,
+                format!("cannot move borrowed local {local} into {context}"),
+            );
         }
     }
 
@@ -618,8 +672,8 @@ impl Verifier {
         &mut self,
         function: &MirFunction,
         instruction: &Instruction,
-        initialized: Option<&[bool]>,
-        guarded_drop: Option<LocalId>,
+        initialized: Option<&[LocalFlow]>,
+        guarded_drop: Option<GuardedDrop>,
     ) {
         let span = instruction.span;
         match &instruction.kind {
@@ -627,6 +681,14 @@ impl Verifier {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
                     return;
                 };
+                if matches!(value, ConstValue::String(_)) {
+                    self.error(
+                        span,
+                        format!(
+                            "raw string constant in const destination for {dest}; string literals must be lowered to owned MakeString handles"
+                        ),
+                    );
+                }
                 if !value.matches_type(dest_ty) {
                     self.error(
                         span,
@@ -656,6 +718,16 @@ impl Verifier {
                         format!("move type mismatch: `{dest_ty}` from `{source_ty}`"),
                     );
                 }
+                if let Some(entry) = function.locals.get(source.index()) {
+                    if entry.is_param {
+                        self.error(
+                            span,
+                            format!("cannot move out of borrowed parameter local {source}"),
+                        );
+                    } else if entry.is_borrowed {
+                        self.error(span, format!("cannot move out of borrowed local {source}"));
+                    }
+                }
                 self.check_operand(
                     function,
                     &Operand::Local(*source),
@@ -677,12 +749,38 @@ impl Verifier {
             }
             InstructionKind::Drop { local } => {
                 let _ = self.local_type(function, *local, span);
-                if guarded_drop != Some(*local)
-                    && let Some(state) = initialized
-                    && let Some(is_initialized) = state.get(local.index())
-                    && !*is_initialized
+                if let Some(entry) = function.locals.get(local.index()) {
+                    if entry.is_param {
+                        self.error(
+                            span,
+                            format!("cannot drop borrowed parameter local {local}"),
+                        );
+                    } else if entry.is_borrowed {
+                        self.error(span, format!("cannot drop borrowed local {local}"));
+                    }
+                }
+                // The guarded-drop exemption is narrow: this exact Drop
+                // must be the single drop on a structurally proven
+                // `$flag_N` branch edge (see `guarded_drop_blocks`), and
+                // flow must prove the flag can only be true while this
+                // local is live. A forged, stale or alternate-predecessor
+                // guard never satisfies both, so the normal consumed /
+                // uninitialized check below decides.
+                let guarded_exempt = guarded_drop.is_some_and(|guard| {
+                    guard.local == *local
+                        && initialized
+                            .and_then(|state| state.get(guard.flag.index()))
+                            .is_some_and(|flag_flow| flag_flow.flag_implies_live)
+                });
+                if !guarded_exempt
+                    && let Some(flow) = initialized.and_then(|state| state.get(local.index()))
+                    && !flow.live
                 {
-                    self.error(span, format!("use of uninitialized local {local} in drop"));
+                    if flow.consumed {
+                        self.error(span, format!("drop of moved-from local {local}"));
+                    } else {
+                        self.error(span, format!("use of uninitialized local {local} in drop"));
+                    }
                 }
             }
             InstructionKind::StructAlloc {
@@ -716,6 +814,7 @@ impl Verifier {
                     .and_then(|s| s.fields.get(*field_index))
                     .map(|f| f.ty)
                 else {
+                    self.reject_raw_string_operand(object, span, "field load object");
                     self.error(span, "field load has unknown struct/field");
                     return;
                 };
@@ -769,6 +868,7 @@ impl Verifier {
                     span,
                     "field store value",
                 );
+                self.check_store_transfer(function, value, field_ty, span, "field store");
             }
             InstructionKind::ArrayAlloc {
                 dest,
@@ -807,6 +907,7 @@ impl Verifier {
                 let (element, actual_len) = match object_ty {
                     Some(Type::Array { element, length }) => (element, length),
                     _ => {
+                        self.reject_raw_string_operand(object, span, "index load object");
                         self.error(span, "index load object is not an array handle");
                         return;
                     }
@@ -869,6 +970,7 @@ impl Verifier {
                     span,
                     "index store value",
                 );
+                self.check_store_transfer(function, value, element.to_type(), span, "index store");
             }
             InstructionKind::Clone { dest, source } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -1248,7 +1350,7 @@ impl Verifier {
         &mut self,
         function: &MirFunction,
         terminator: &Terminator,
-        initialized: Option<&[bool]>,
+        initialized: Option<&[LocalFlow]>,
     ) {
         let span = terminator.span;
         let block_count = function.blocks.len();
@@ -1341,6 +1443,35 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
     }
 }
 
+/// Successors for flow computation, pruning a branch on a
+/// compiler-generated drop flag (`$flag_N`) whose value is statically
+/// known at the end of the block (mirroring the ownership pass). All
+/// other branches keep both successors.
+fn flow_successors(
+    function: &MirFunction,
+    state: &[LocalFlow],
+    terminator: &Terminator,
+) -> Vec<usize> {
+    if let TerminatorKind::Branch {
+        condition: Operand::Local(flag),
+        then_block,
+        else_block,
+    } = &terminator.kind
+        && function
+            .locals
+            .get(flag.index())
+            .is_some_and(|entry| entry.name.starts_with("$flag_"))
+        && let Some(known) = state.get(flag.index()).and_then(|slot| slot.bool_value)
+    {
+        return vec![if known {
+            then_block.index()
+        } else {
+            else_block.index()
+        }];
+    }
+    terminator_successors(terminator)
+}
+
 fn terminator_successors(terminator: &Terminator) -> Vec<usize> {
     match &terminator.kind {
         TerminatorKind::Goto { target } => vec![target.index()],
@@ -1353,49 +1484,414 @@ fn terminator_successors(terminator: &Terminator) -> Vec<usize> {
     }
 }
 
-fn guarded_drop_blocks(function: &MirFunction) -> HashMap<usize, LocalId> {
-    let mut guarded = HashMap::new();
-    for block in &function.blocks {
-        if let TerminatorKind::Branch {
-            condition: Operand::Local(flag),
-            then_block,
-            ..
-        } = &block.terminator.kind
-            && let Some(entry) = function.locals.get(flag.index())
-            && let Some(index_text) = entry.name.strip_prefix("$flag_")
-            && let Ok(index) = index_text.parse::<usize>()
-            && index < function.locals.len()
-        {
-            // Only mark the branch block when it directly guards a `Drop` of
-            // the flagged local.
-            let target_block = function.blocks.get(then_block.index());
-            let drops_local = target_block.is_some_and(|target| {
-                target.instructions.first().is_some_and(|instruction| {
-                    matches!(
-                        &instruction.kind,
-                        InstructionKind::Drop { local }
-                            if local.index() == index
-                    )
-                })
-            });
-            if drops_local {
-                guarded.insert(then_block.index(), LocalId::from_index(index));
+/// A structurally proven compiler-generated guarded drop: the target
+/// block of a `$flag_N` branch containing exactly
+/// `Drop %N; Const %flag_N = false` and ending in `Goto`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GuardedDrop {
+    local: LocalId,
+    flag: LocalId,
+}
+
+/// Computes the set of blocks eligible for the guarded-drop exemption in
+/// [`Verifier::verify_instruction`]. Eligibility is structural only; the
+/// flow check there additionally requires provenance
+/// (`LocalFlow::flag_implies_live`). A block qualifies only when:
+///
+/// - its instructions are exactly `Drop %N` followed by clearing the
+///   flag (`Const %flag_N = false`) — so repeated drops inside one
+///   block, or drops in a block without the flag clear, never qualify;
+/// - it ends in a `Goto`, mirroring `emit_conditional_drop`;
+/// - `%flag_N` is the bool local named for local `%N`, and `%N` is an
+///   owned (non-parameter, non-borrowed) local;
+/// - it has exactly one predecessor, a branch on `%flag_N` whose
+///   then-edge is this block — alternate predecessors entered by `Goto`
+///   or another branch cannot inherit the exemption.
+///
+/// A second guarded drop of the same local qualifies only as its own
+/// edge when flow provenance is re-established (for example after
+/// reinitialization sets the flag again while the local is live);
+/// repeating the drop without that provenance is rejected.
+fn guarded_drop_blocks(function: &MirFunction) -> HashMap<usize, GuardedDrop> {
+    let mut predecessors: Vec<Vec<usize>> = vec![Vec::new(); function.blocks.len()];
+    for (index, block) in function.blocks.iter().enumerate() {
+        for successor in terminator_successors(&block.terminator) {
+            if successor < function.blocks.len() && !predecessors[successor].contains(&index) {
+                predecessors[successor].push(index);
             }
         }
+    }
+
+    let mut guarded = HashMap::new();
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        if block.instructions.len() != 2 {
+            continue;
+        }
+        let InstructionKind::Drop { local } = &block.instructions[0].kind else {
+            continue;
+        };
+        let InstructionKind::Const {
+            dest: flag,
+            value: ConstValue::Bool(false),
+        } = &block.instructions[1].kind
+        else {
+            continue;
+        };
+        if !matches!(block.terminator.kind, TerminatorKind::Goto { .. }) {
+            continue;
+        }
+        if flag_target(function, *flag) != Some(*local) {
+            continue;
+        }
+        let Some(entry) = function.locals.get(local.index()) else {
+            continue;
+        };
+        if entry.is_param || entry.is_borrowed {
+            continue;
+        }
+        let [predecessor] = predecessors[block_index].as_slice() else {
+            continue;
+        };
+        let TerminatorKind::Branch {
+            condition: Operand::Local(pred_flag),
+            then_block,
+            else_block,
+        } = &function.blocks[*predecessor].terminator.kind
+        else {
+            continue;
+        };
+        if pred_flag != flag
+            || then_block.index() != block_index
+            || else_block.index() == block_index
+        {
+            continue;
+        }
+        guarded.insert(
+            block_index,
+            GuardedDrop {
+                local: *local,
+                flag: *flag,
+            },
+        );
     }
     guarded
 }
 
-fn compute_initialization_states(
+/// Per-local definite-state on a CFG path (P2.26/R2).
+///
+/// `live` is the definite-initialization bit: the local is initialized
+/// and not consumed on every path reaching the point. `consumed` records
+/// that a `Move` source or `Drop` consumed the local on some path, which
+/// keeps use-after-move/drop diagnostics distinct from uninitialized
+/// reads after joins. Joins take `live` by conjunction and `consumed` by
+/// disjunction, so a local consumed on one branch is rejected afterwards
+/// even though it remains live on the other branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LocalFlow {
+    live: bool,
+    consumed: bool,
+    /// Statically known `bool` value for compiler-generated drop flags
+    /// (`$flag_N` locals), tracked like the ownership pass so guarded
+    /// drop branches whose outcome is known can be pruned. This matters
+    /// for valid lowering: a return-value temporary is flag-retired and
+    /// its conditional drop is emitted before the `Return`, relying on
+    /// the known-false flag to skip the drop at runtime. Unknown flag
+    /// values keep both successors, staying conservative.
+    bool_value: Option<bool>,
+    /// For a drop-flag local `$flag_N`, provenance: this slot being
+    /// `true` implies local `N` is live on this path. It is established
+    /// only by writing the flag `false` (vacuous), writing it `true`
+    /// while `N` is live, or copying it from the flag for the same `N`;
+    /// consuming `N` (Move/Drop/store) or writing the flag from any
+    /// unknown source clears it, and joins take conjunction. The
+    /// guarded-drop exemption requires it, so a forged `$flag_N = true`
+    /// on an uninitialized or consumed local never qualifies.
+    flag_implies_live: bool,
+}
+
+/// Returns the local a drop flag tracks: `%N` for a bool local named
+/// `$flag_N` (`N` is another local's index).
+fn flag_target(function: &MirFunction, flag: LocalId) -> Option<LocalId> {
+    let entry = function.locals.get(flag.index())?;
+    if entry.ty != Type::bool() {
+        return None;
+    }
+    let target = entry.name.strip_prefix("$flag_")?.parse::<usize>().ok()?;
+    if target == flag.index() || target >= function.locals.len() {
+        return None;
+    }
+    Some(LocalId::from_index(target))
+}
+
+fn needs_drop_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
+}
+
+/// Whether storing a value of `ty` transfers ownership of its slot.
+/// A MIR store writes the operand's handle slot into the aggregate, so
+/// every handle type that needs dropping (string, buffer, struct,
+/// array) is consumed by the store — including copyable aggregates,
+/// whose lowering first materializes a distinct `Copy` temp for the
+/// store to consume while the original source stays live. Scalar
+/// (Copy) stores duplicate the value and consume nothing.
+fn store_consumes_type(ty: Type) -> bool {
+    needs_drop_type(ty)
+}
+
+/// The local consumed by `kind`, if any: a `Move` source, a `Drop`
+/// local, or a `FieldStore`/`IndexStore` value local whose stored type
+/// is a handle type. Scalar stores consume nothing.
+fn consumed_local(
     function: &MirFunction,
+    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    kind: &InstructionKind,
+) -> Option<LocalId> {
+    match kind {
+        InstructionKind::Move { source, .. } => Some(*source),
+        InstructionKind::Drop { local } => Some(*local),
+        InstructionKind::FieldStore {
+            struct_symbol,
+            field_index,
+            value,
+            ..
+        } => {
+            let Operand::Local(local) = value else {
+                return None;
+            };
+            let field_ty = structs
+                .get(struct_symbol)
+                .and_then(|structure| structure.fields.get(*field_index))
+                .map(|field| field.ty)?;
+            store_consumes_type(field_ty).then_some(*local)
+        }
+        InstructionKind::IndexStore { object, value, .. } => {
+            let Operand::Local(local) = value else {
+                return None;
+            };
+            let element_ty = match function.locals.get(object.index()).map(|entry| entry.ty) {
+                Some(Type::Array { element, .. }) => element.to_type(),
+                _ => return None,
+            };
+            store_consumes_type(element_ty).then_some(*local)
+        }
+        _ => None,
+    }
+}
+
+/// Provenance for a flag written with a known value (`known`) or copied
+/// from another flag for the same target (`inherited`), evaluated on
+/// the pre-instruction state.
+fn flag_write_implication(
+    function: &MirFunction,
+    state: &[LocalFlow],
+    dest: LocalId,
+    known: Option<bool>,
+    inherited: bool,
+) -> bool {
+    let Some(target) = flag_target(function, dest) else {
+        return false;
+    };
+    match known {
+        Some(false) => true,
+        Some(true) => state.get(target.index()).is_some_and(|slot| slot.live),
+        None => inherited,
+    }
+}
+
+/// Whether `source` carries the provenance of the flag `dest` tracks.
+fn flag_inherited(
+    function: &MirFunction,
+    state: &[LocalFlow],
+    dest: LocalId,
+    source: LocalId,
+) -> bool {
+    let Some(target) = flag_target(function, dest) else {
+        return false;
+    };
+    flag_target(function, source) == Some(target)
+        && state
+            .get(source.index())
+            .is_some_and(|slot| slot.flag_implies_live)
+}
+
+/// Clears the flag provenance of every `$flag_<consumed>` local after
+/// `consumed` is consumed (except a flag just written by the same
+/// instruction, whose provenance was computed from the pre-state).
+fn invalidate_flag_implications(
+    function: &MirFunction,
+    state: &mut [LocalFlow],
+    consumed: LocalId,
+    except: Option<LocalId>,
+) {
+    for index in 0..function.locals.len() {
+        let flag = LocalId::from_index(index);
+        if Some(flag) == except {
+            continue;
+        }
+        if flag_target(function, flag) == Some(consumed)
+            && let Some(slot) = state.get_mut(index)
+        {
+            slot.flag_implies_live = false;
+        }
+    }
+}
+
+/// Applies one instruction's flow effect (P2.26/R2).
+///
+/// A `Move` consumes its source and initializes its destination; a
+/// `Drop` consumes its local; a `FieldStore`/`IndexStore` of a handle
+/// type consumes its value local (valid lowering then retires
+/// the source through its drop flag); every other destination
+/// instruction (re)initializes its destination, clearing any consumed
+/// mark so valid reinitialization after a move verifies. Flag writes
+/// maintain `flag_implies_live` provenance; consuming a local clears
+/// the provenance of its drop flag.
+fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -> Option<bool> {
+    let dest_is_bool = function
+        .locals
+        .get(dest.index())
+        .is_some_and(|entry| entry.ty == Type::bool());
+    if dest_is_bool { value } else { None }
+}
+
+fn apply_flow_transition(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    state: &mut [LocalFlow],
+    kind: &InstructionKind,
+) {
+    let consumed = consumed_local(function, structs, kind);
+    let written = instruction_dest(kind);
+    match kind {
+        InstructionKind::Move { dest, source } => {
+            let moved_bool = state.get(source.index()).and_then(|slot| slot.bool_value);
+            let implication = flag_write_implication(
+                function,
+                state,
+                *dest,
+                moved_bool,
+                flag_inherited(function, state, *dest, *source),
+            );
+            if let Some(slot) = state.get_mut(source.index()) {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                };
+            }
+            if let Some(slot) = state.get_mut(dest.index()) {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: flow_bool_value(function, *dest, moved_bool),
+                    flag_implies_live: implication,
+                };
+            }
+        }
+        InstructionKind::Drop { local } => {
+            if let Some(slot) = state.get_mut(local.index()) {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                };
+            }
+        }
+        InstructionKind::FieldStore { .. } | InstructionKind::IndexStore { .. } => {
+            if let Some(local) = consumed
+                && let Some(slot) = state.get_mut(local.index())
+            {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                };
+            }
+        }
+        InstructionKind::Const { dest, value } => {
+            let known = match value {
+                ConstValue::Bool(value) => Some(*value),
+                _ => None,
+            };
+            let implication = flag_write_implication(function, state, *dest, known, false);
+            if let Some(slot) = state.get_mut(dest.index()) {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: flow_bool_value(function, *dest, known),
+                    flag_implies_live: implication,
+                };
+            }
+        }
+        InstructionKind::Copy { dest, source } => {
+            let known = match source {
+                Operand::Const(ConstValue::Bool(value)) => Some(*value),
+                Operand::Local(source) => {
+                    state.get(source.index()).and_then(|slot| slot.bool_value)
+                }
+                _ => None,
+            };
+            let inherited = match source {
+                Operand::Local(source) => flag_inherited(function, state, *dest, *source),
+                Operand::Const(_) => false,
+            };
+            let implication = flag_write_implication(function, state, *dest, known, inherited);
+            if let Some(slot) = state.get_mut(dest.index()) {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: flow_bool_value(function, *dest, known),
+                    flag_implies_live: implication,
+                };
+            }
+        }
+        _ => {
+            if let Some(dest) = instruction_dest(kind)
+                && let Some(slot) = state.get_mut(dest.index())
+            {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: None,
+                    flag_implies_live: false,
+                };
+            }
+        }
+    }
+    if let Some(consumed) = consumed {
+        invalidate_flag_implications(function, state, consumed, written);
+    }
+}
+
+fn compute_flow_states(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
     param_init: &[bool],
-) -> Vec<Option<Vec<bool>>> {
+) -> Vec<Option<Vec<LocalFlow>>> {
     let block_count = function.blocks.len();
-    let mut states: Vec<Option<Vec<bool>>> = vec![None; block_count];
+    let mut states: Vec<Option<Vec<LocalFlow>>> = vec![None; block_count];
     if block_count == 0 {
         return states;
     }
-    states[0] = Some(param_init.to_vec());
+    states[0] = Some(
+        param_init
+            .iter()
+            .map(|live| LocalFlow {
+                live: *live,
+                consumed: false,
+                bool_value: None,
+                flag_implies_live: false,
+            })
+            .collect(),
+    );
     let mut queue = VecDeque::new();
     queue.push_back(0usize);
     let mut queued = vec![false; block_count];
@@ -1408,13 +1904,13 @@ fn compute_initialization_states(
         };
         let mut out_state = in_state;
         for instruction in &function.blocks[block_index].instructions {
-            if let Some(dest) = instruction_dest(&instruction.kind)
-                && let Some(slot) = out_state.get_mut(dest.index())
-            {
-                *slot = true;
-            }
+            apply_flow_transition(function, structs, &mut out_state, &instruction.kind);
         }
-        for successor in terminator_successors(&function.blocks[block_index].terminator) {
+        for successor in flow_successors(
+            function,
+            &out_state,
+            &function.blocks[block_index].terminator,
+        ) {
             if successor >= block_count || successor == 0 {
                 continue;
             }
@@ -1426,8 +1922,17 @@ fn compute_initialization_states(
                 Some(existing) => {
                     let mut changed = false;
                     for (slot, incoming) in existing.iter_mut().zip(out_state.iter()) {
-                        if *slot && !*incoming {
-                            *slot = false;
+                        let joined = LocalFlow {
+                            live: slot.live && incoming.live,
+                            consumed: slot.consumed || incoming.consumed,
+                            bool_value: match (slot.bool_value, incoming.bool_value) {
+                                (Some(left), Some(right)) if left == right => Some(left),
+                                _ => None,
+                            },
+                            flag_implies_live: slot.flag_implies_live && incoming.flag_implies_live,
+                        };
+                        if *slot != joined {
+                            *slot = joined;
                             changed = true;
                         }
                     }

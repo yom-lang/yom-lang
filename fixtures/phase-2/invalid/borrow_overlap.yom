@@ -1,0 +1,13 @@
+struct Inner:
+    n: int
+
+struct Outer:
+    inner: Inner
+
+    fn replace(mut self) -> int:
+        self.inner = Inner { n: 99 }
+        return 7
+
+fn main():
+    var o = Outer { inner: Inner { n: 1 } }
+    o.inner.n = o.replace()

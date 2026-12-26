@@ -1174,3 +1174,235 @@ fn clone_of_void_and_duplicate_mismatch_diagnostics_are_fixed() {
         checked.diagnostics
     );
 }
+
+#[test]
+fn overlapping_borrowed_projections_are_e2021_and_safe_controls_check_clean() {
+    let prelude = concat!(
+        "struct Inner:\n",
+        "    n: int\n",
+        "    s: string\n",
+        "    fn replace(mut self) -> int:\n",
+        "        self.n = 99\n",
+        "        return 7\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    s: string\n",
+        "    bytes: buffer\n",
+        "    fn replace(mut self) -> int:\n",
+        "        self.inner = Inner { n: 99, s: \"new\" }\n",
+        "        return 7\n",
+        "    fn replace_s(mut self) -> string:\n",
+        "        self.s = \"new\"\n",
+        "        return \"new\"\n",
+        "    fn replace_byte(mut self) -> u8:\n",
+        "        return 66\n",
+        "fn combine(inner: Inner, extra: int) -> int:\n",
+        "    return inner.n + extra\n",
+        "fn make() -> Outer:\n",
+        "    let bytes = buffer_new()\n",
+        "    return Outer { inner: Inner { n: 1, s: \"old\" }, s: \"old\", bytes: bytes }\n",
+    );
+    // The R1 canonical case: exactly one E2021, at the mutating call,
+    // with the still-live target projection as a related location.
+    let canonical =
+        format!("{prelude}fn main():\n    var o = make()\n    o.inner.n = o.replace()\n");
+    let (codes, checked) = check(&canonical);
+    assert_eq!(codes, vec!["E2021".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("still in use"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("E2021 span");
+    assert_eq!(&canonical[span.start()..span.end()], "o.replace()");
+    let related_span = diagnostic.related[0].span.expect("related held span");
+    assert_eq!(
+        &canonical[related_span.start()..related_span.end()],
+        "o.inner"
+    );
+
+    for statement in [
+        "    print(combine(o.inner, o.replace()))\n",
+        "    print(o.s == o.replace_s())\n",
+        "    buffer_push(o.bytes, o.replace_byte())\n",
+    ] {
+        let (codes, _) = check(&format!(
+            "{prelude}fn main():\n    var o = make()\n{statement}"
+        ));
+        assert!(
+            codes.contains(&"E2021".to_owned()),
+            "{statement:?} -> {codes:?}"
+        );
+    }
+
+    // Safe controls: scalar target reads, compound assignment, read-read
+    // arguments, clones, disjoint roots, a mutating receiver with no
+    // overlapping hold, and buffer push with a scalar read.
+    for statement in [
+        "    o.inner.n = o.inner.n + 1\n",
+        "    o.inner.n += o.inner.n\n",
+        "    print(combine(o.inner, o.inner.n))\n",
+        "    print(combine(clone(o.inner), o.replace()))\n",
+        "    print(o.inner.replace())\n",
+        "    print(o.inner.n + o.replace())\n",
+    ] {
+        expect_clean(&format!(
+            "{prelude}fn main():\n    var o = make()\n{statement}"
+        ));
+    }
+    expect_clean(&format!(
+        "{prelude}fn main():\n    var o = make()\n    var p = make()\n    print(combine(p.inner, o.replace()))\n    buffer_push(o.bytes, 65)\n    print(buffer_len(o.bytes))\n"
+    ));
+
+    // The same whole-root rule applies with `self` as the root inside a
+    // method body.
+    let (codes, _) = check(concat!(
+        "struct Inner:\n",
+        "    n: int\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    fn replace(mut self) -> int:\n",
+        "        self.inner = Inner { n: 99 }\n",
+        "        return 7\n",
+        "    fn combine_mine(mut self) -> int:\n",
+        "        return combine(self.inner, self.replace())\n",
+        "fn combine(inner: Inner, extra: int) -> int:\n",
+        "    return inner.n + extra\n",
+        "fn main():\n",
+        "    var o = Outer { inner: Inner { n: 1 } }\n",
+        "    print(o.combine_mine())\n",
+    ));
+    assert_eq!(codes, vec!["E2021".to_owned()]);
+}
+
+#[test]
+fn mutating_call_boundary_against_projection_arguments_is_e2021() {
+    // The mutating call itself is the mutation point: arguments are
+    // evaluated into borrowed temporaries before the callee replaces
+    // part of the receiver root. Root and projection receivers, over
+    // struct, array, string and buffer fields, are all rejected with
+    // exactly one E2021 at the call, related to the projection argument.
+    let prelude = concat!(
+        "struct Inner:\n",
+        "    n: int\n",
+        "    s: string\n",
+        "    fn bump(mut self, amount: int) -> int:\n",
+        "        self.n += amount\n",
+        "        return self.n\n",
+        "    fn checked(mut self) -> int:\n",
+        "        self.n += 1\n",
+        "        return self.n\n",
+        "    fn set_s_len(mut self, s: string) -> int:\n",
+        "        self.s = \"new\"\n",
+        "        return string_len(s)\n",
+        "    fn replace_with(mut self, other: Inner) -> int:\n",
+        "        self.n = other.n\n",
+        "        self.s = clone(other.s)\n",
+        "        return 7\n",
+        "    fn read_inner(self, other: Inner) -> int:\n",
+        "        return self.n + other.n\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    s: string\n",
+        "    xs: [Inner; 2]\n",
+        "    bytes: buffer\n",
+        "    fn replace_with(mut self, other: Inner) -> int:\n",
+        "        self.inner = clone(other)\n",
+        "        return 7\n",
+        "    fn replace_xs(mut self, xs: [Inner; 2]) -> int:\n",
+        "        self.xs = clone(xs)\n",
+        "        return 7\n",
+        "    fn replace_bytes(mut self, b: buffer) -> int:\n",
+        "        self.bytes = clone(b)\n",
+        "        return 7\n",
+        "    fn set_s(mut self, s: string) -> int:\n",
+        "        self.s = \"new\"\n",
+        "        return string_len(s)\n",
+        "fn make() -> Outer:\n",
+        "    let bytes = buffer_new()\n",
+        "    return Outer { inner: Inner { n: 1, s: \"old\" }, s: \"old\", xs: [Inner { n: 3, s: \"old\" }, Inner { n: 4, s: \"old\" }], bytes: bytes }\n",
+    );
+    let canonical =
+        format!("{prelude}fn main():\n    var o = make()\n    print(o.replace_with(o.inner))\n");
+    let (codes, checked) = check(&canonical);
+    assert_eq!(codes, vec!["E2021".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    let span = diagnostic.span.expect("E2021 span");
+    assert_eq!(
+        &canonical[span.start()..span.end()],
+        "o.replace_with(o.inner)"
+    );
+    let related_span = diagnostic.related[0].span.expect("related held span");
+    assert_eq!(
+        &canonical[related_span.start()..related_span.end()],
+        "o.inner"
+    );
+
+    let projection = format!(
+        "{prelude}fn main():\n    var o = make()\n    print(o.inner.set_s_len(o.inner.s))\n"
+    );
+    let (codes, checked) = check(&projection);
+    assert_eq!(codes, vec!["E2021".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    let span = diagnostic.span.expect("E2021 span");
+    assert_eq!(
+        &projection[span.start()..span.end()],
+        "o.inner.set_s_len(o.inner.s)"
+    );
+    let related_span = diagnostic.related[0].span.expect("related held span");
+    assert_eq!(
+        &projection[related_span.start()..related_span.end()],
+        "o.inner.s"
+    );
+
+    for statement in [
+        "    print(o.replace_xs(o.xs))\n",
+        "    print(o.replace_bytes(o.bytes))\n",
+        "    print(o.set_s(o.s))\n",
+        "    print(o.inner.replace_with(o.inner))\n",
+        "    print(o.xs[0].set_s_len(o.xs[0].s))\n",
+    ] {
+        let (codes, _) = check(&format!(
+            "{prelude}fn main():\n    var o = make()\n{statement}"
+        ));
+        assert_eq!(codes, vec!["E2021".to_owned()], "{statement:?}");
+    }
+
+    // Safe controls: scalar projection arguments complete at load,
+    // clones are fresh owned values, read-only receivers never mutate,
+    // disjoint roots do not match, and a receiver-only mutating call
+    // has no overlapping hold.
+    for statement in [
+        "    print(o.inner.bump(o.inner.n))\n",
+        "    print(o.replace_with(clone(o.inner)))\n",
+        "    print(o.set_s(clone(o.s)))\n",
+        "    print(o.inner.read_inner(o.inner))\n",
+        "    print(o.inner.checked())\n",
+    ] {
+        expect_clean(&format!(
+            "{prelude}fn main():\n    var o = make()\n{statement}"
+        ));
+    }
+    expect_clean(&format!(
+        "{prelude}fn main():\n    var o = make()\n    var p = make()\n    print(o.replace_with(p.inner))\n"
+    ));
+
+    // The boundary rule applies with `self` as the root inside a method.
+    let (codes, _) = check(concat!(
+        "struct Inner:\n",
+        "    n: int\n",
+        "    s: string\n",
+        "struct Outer:\n",
+        "    inner: Inner\n",
+        "    fn replace_with(mut self, other: Inner) -> int:\n",
+        "        self.inner = clone(other)\n",
+        "        return 7\n",
+        "    fn mine(mut self) -> int:\n",
+        "        return self.replace_with(self.inner)\n",
+        "fn main():\n",
+        "    var o = Outer { inner: Inner { n: 1, s: \"old\" } }\n",
+        "    print(o.mine())\n",
+    ));
+    assert_eq!(codes, vec!["E2021".to_owned()]);
+}

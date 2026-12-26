@@ -881,6 +881,218 @@ fn read_only_buffer_parameters_report_e2004_but_reads_and_owned_buffers_execute(
     );
 }
 
+/// Shared prelude for the P2.26/R1 whole-root borrow-overlap cases:
+/// mutating methods replace nested storage, so any borrowed projection
+/// of the same root that is still live across the call would dangle.
+const BORROW_PRELUDE: &str = concat!(
+    "struct Inner:\n",
+    "    n: int\n",
+    "    m: int\n",
+    "    s: string\n",
+    "    tag: u8\n",
+    "    fn replace(mut self) -> int:\n",
+    "        self.n = 99\n",
+    "        self.s = \"new\"\n",
+    "        return 7\n",
+    "    fn read_with(self, extra: int) -> int:\n",
+    "        return self.n + extra\n",
+    "    fn bump(mut self, amount: int) -> int:\n",
+    "        self.n += amount\n",
+    "        return self.n\n",
+    "    fn checked(mut self) -> int:\n",
+    "        self.n += 1\n",
+    "        return self.n\n",
+    "    fn set_s_len(mut self, s: string) -> int:\n",
+    "        self.s = \"new\"\n",
+    "        return string_len(s)\n",
+    "    fn replace_with(mut self, other: Inner) -> int:\n",
+    "        self.n = other.n\n",
+    "        self.s = clone(other.s)\n",
+    "        return 7\n",
+    "    fn read_inner(self, other: Inner) -> int:\n",
+    "        return self.n + other.n\n",
+    "struct Outer:\n",
+    "    inner: Inner\n",
+    "    s: string\n",
+    "    xs: [Inner; 2]\n",
+    "    bytes: buffer\n",
+    "    fn replace(mut self) -> int:\n",
+    "        self.inner = Inner { n: 99, m: 2, s: \"new\", tag: 66 }\n",
+    "        return 7\n",
+    "    fn replace_s(mut self) -> string:\n",
+    "        self.s = \"new\"\n",
+    "        return \"new\"\n",
+    "    fn replace_byte(mut self) -> u8:\n",
+    "        self.inner.tag = 66\n",
+    "        return 66\n",
+    "    fn replace_with(mut self, other: Inner) -> int:\n",
+    "        self.inner = clone(other)\n",
+    "        return 7\n",
+    "    fn replace_xs(mut self, xs: [Inner; 2]) -> int:\n",
+    "        self.xs = clone(xs)\n",
+    "        return 7\n",
+    "    fn replace_bytes(mut self, b: buffer) -> int:\n",
+    "        self.bytes = clone(b)\n",
+    "        return 7\n",
+    "    fn set_s(mut self, s: string) -> int:\n",
+    "        self.s = \"new\"\n",
+    "        return string_len(s)\n",
+    "fn make_inner(n: int) -> Inner:\n",
+    "    return Inner { n: n, m: 10, s: \"old\", tag: 65 }\n",
+    "fn make_outer() -> Outer:\n",
+    "    let bytes = buffer_new()\n",
+    "    return Outer { inner: make_inner(1), s: \"old\", xs: [make_inner(3), make_inner(4)], bytes: bytes }\n",
+    "fn combine(inner: Inner, extra: int) -> int:\n",
+    "    return inner.n + extra\n",
+    "fn slen_plus(s: string, extra: int) -> int:\n",
+    "    return string_len(s) + extra\n",
+);
+
+#[test]
+fn overlapping_borrowed_projections_report_e2021_before_execution() {
+    let rejected = [
+        // Assignment target object vs RHS (the R1 canonical example).
+        ("borrow-assign-rhs", "    o.inner.n = o.replace()\n"),
+        // Earlier call argument vs later argument.
+        (
+            "borrow-call-args",
+            "    print(combine(o.inner, o.replace()))\n",
+        ),
+        // Read-only method receiver vs argument.
+        (
+            "borrow-receiver-read",
+            "    print(o.inner.read_with(o.replace()))\n",
+        ),
+        // Mutating method receiver vs argument.
+        (
+            "borrow-receiver-mut",
+            "    print(o.inner.bump(o.replace()))\n",
+        ),
+        // Index object vs index expression.
+        ("borrow-index-object", "    print(o.xs[o.replace()].n)\n"),
+        // Binary operands over a string field.
+        (
+            "borrow-binary-string-eq",
+            "    print(o.s == o.replace_s())\n",
+        ),
+        (
+            "borrow-binary-string-concat",
+            "    print(o.s + o.replace_s())\n",
+        ),
+        // Buffer field vs a later mutating argument.
+        (
+            "borrow-buffer-push",
+            "    buffer_push(o.bytes, o.replace_byte())\n",
+        ),
+        (
+            "borrow-buffer-get",
+            "    print(buffer_get(o.bytes, o.replace()))\n",
+        ),
+        // String field and array element as earlier arguments.
+        (
+            "borrow-string-field-arg",
+            "    print(slen_plus(o.s, o.replace()))\n",
+        ),
+        (
+            "borrow-array-element-arg",
+            "    print(combine(o.xs[0], o.replace()))\n",
+        ),
+        // Assignment through an array element, and a mutating index in
+        // the target path itself.
+        ("borrow-assign-element", "    o.xs[0].n = o.replace()\n"),
+        ("borrow-assign-index-expr", "    o.xs[o.replace()].n = 5\n"),
+        // Mutating call boundary vs projection arguments: the call
+        // itself replaces part of the root after the argument was
+        // evaluated into a borrowed temporary.
+        (
+            "borrow-boundary-struct-arg",
+            "    print(o.replace_with(o.inner))\n",
+        ),
+        (
+            "borrow-boundary-array-arg",
+            "    print(o.replace_xs(o.xs))\n",
+        ),
+        (
+            "borrow-boundary-buffer-arg",
+            "    print(o.replace_bytes(o.bytes))\n",
+        ),
+        ("borrow-boundary-string-arg", "    print(o.set_s(o.s))\n"),
+        (
+            "borrow-boundary-projection-receiver",
+            "    print(o.inner.set_s_len(o.inner.s))\n",
+        ),
+        (
+            "borrow-boundary-projection-struct-arg",
+            "    print(o.inner.replace_with(o.inner))\n",
+        ),
+        (
+            "borrow-boundary-array-element-receiver",
+            "    print(o.xs[0].set_s_len(o.xs[0].s))\n",
+        ),
+    ];
+    for (label, statement) in rejected {
+        let source = format!(
+            "{BORROW_PRELUDE}fn main():\n    var o = make_outer()\n    var p = make_outer()\n{statement}"
+        );
+        let (codes, internal) = codes_from_check(&source, label);
+        assert_eq!(codes, vec!["E2021".to_owned()], "{label}");
+        assert!(!internal, "{label}");
+    }
+
+    // The rejection happens before MIR lowering/execution: building the
+    // canonical case produces no artifact.
+    let source = format!(
+        "{BORROW_PRELUDE}fn main():\n    var o = make_outer()\n    o.inner.n = o.replace()\n"
+    );
+    let temp = TempDir::new("borrow-no-artifact");
+    let path = temp.write("program.yom", &source);
+    let executable = temp.join("program-bin");
+    let outcome = build_file(&path, &executable);
+    assert!(outcome.has_errors(), "overlapping borrow must not build");
+    assert!(outcome.artifact.is_none(), "no artifact on rejection");
+    assert!(!executable.exists(), "no executable on rejection");
+}
+
+#[test]
+fn borrow_overlap_safe_controls_run_identically_on_both_backends() {
+    // Target path with scalar RHS reads, compound assignment, and a
+    // sequential read completed before a later mutation statement.
+    assert_stdout(
+        "borrow-safe-target",
+        &format!(
+            "{BORROW_PRELUDE}fn main():\n    var o = make_outer()\n    o.inner.n = o.inner.n + 1\n    print(o.inner.n)\n    o.inner.n += o.inner.m\n    print(o.inner.n)\n    let before = o.inner.n\n    print(o.replace())\n    print(before)\n    print(o.inner.n)\n"
+        ),
+        "2\n12\n7\n12\n99\n",
+    );
+    // Read-read same root, disjoint roots, an inline clone, and
+    // self-mutating receivers with no overlapping hold.
+    assert_stdout(
+        "borrow-safe-args",
+        &format!(
+            "{BORROW_PRELUDE}fn main():\n    var o = make_outer()\n    var p = make_outer()\n    print(combine(o.inner, o.inner.n))\n    print(combine(p.inner, o.replace()))\n    print(combine(clone(o.inner), o.replace()))\n    print(o.inner.checked())\n    print(o.inner.bump(o.inner.m))\n    print(o.inner.read_inner(o.inner))\n    print(o.replace_with(clone(o.inner)))\n    print(o.set_s(clone(o.s)))\n    print(p.inner.n)\n"
+        ),
+        "2\n8\n106\n100\n102\n204\n7\n3\n1\n",
+    );
+    // A completed scalar binary operand, a mutation sequenced before a
+    // read, and a cloned string operand all stay valid.
+    assert_stdout(
+        "borrow-safe-binary",
+        &format!(
+            "{BORROW_PRELUDE}fn main():\n    var o = make_outer()\n    print(o.inner.n + o.replace())\n    print(o.inner.n)\n    print(o.replace() + o.inner.n)\n    print(clone(o.s) + o.replace_s())\n    print(o.s)\n"
+        ),
+        "8\n99\n106\noldnew\nnew\n",
+    );
+    // Buffer push with a scalar read of the same root, plus valid
+    // MakeString literal execution on both backends.
+    assert_stdout(
+        "borrow-safe-buffer",
+        &format!(
+            "{BORROW_PRELUDE}fn greet() -> string:\n    return \"hi\"\nfn main():\n    var o = make_outer()\n    buffer_push(o.bytes, o.inner.tag)\n    print(buffer_len(o.bytes))\n    print(buffer_get(o.bytes, 0))\n    print(\"literal\")\n    print(greet())\n    print(o.s + \"!\")\n"
+        ),
+        "1\n65\nliteral\nhi\nold!\n",
+    );
+}
+
 #[test]
 fn string_move_drop_and_counter_exactness() {
     assert_stdout(
@@ -1798,6 +2010,7 @@ fn phase2_invalid_fixtures_report_expected_user_codes() {
         ("invalid/invalid_old_owned.yom", "E2019"),
         ("invalid/invalid_old_call.yom", "E2019"),
         ("invalid/invalid_invariant.yom", "E2020"),
+        ("invalid/borrow_overlap.yom", "E2021"),
     ];
     for (relative, code) in expected {
         let codes = fixture_codes(relative);

@@ -6,7 +6,7 @@ use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
     Ident, Module, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
-use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 
@@ -298,6 +298,10 @@ struct TypeChecker<'a, 'm> {
     /// predicate purity inspection, are then skipped fail-closed: the
     /// module is already rejected with `E2017` and never reaches lowering.
     default_expansion_rejected: bool,
+    /// `(mutation span, root)` pairs already reported as `E2021`, so the
+    /// same conflict reached through overlapping walks (later-sibling and
+    /// call-boundary checks) is diagnosed once, not cascaded.
+    reported_borrow_conflicts: HashSet<(SourceSpan, SymbolId)>,
 }
 
 impl<'a, 'm> TypeChecker<'a, 'm> {
@@ -315,6 +319,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             current_self_struct: None,
             in_ensures: false,
             default_expansion_rejected: false,
+            reported_borrow_conflicts: HashSet::new(),
         }
     }
 
@@ -495,6 +500,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     .unwrap_or(Type::Error);
                 self.begin_context(Type::void(), None);
                 let _ = self.infer_expr(default, Some(field_ty));
+                self.check_borrow_overlaps_expr(default);
             }
             for invariant in &structure.invariants {
                 self.begin_context(Type::void(), Some(struct_symbol));
@@ -515,6 +521,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         for test in &module.tests {
             self.begin_context(Type::void(), None);
             self.check_block(&test.body);
+            self.check_borrow_overlaps_block(&test.body);
         }
     }
 
@@ -545,6 +552,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.check_contract_clause(clause);
         }
         self.check_block(&function.body);
+        self.check_borrow_overlaps_block(&function.body);
         if has_signature
             && !return_type.is_error()
             && !return_type.is_void()
@@ -2217,6 +2225,379 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             _ => None,
         }
+    }
+
+    /// INV-BORROW-2 whole-root overlap check (P2.26/R1).
+    ///
+    /// Lowering evaluates subexpressions left to right and only uses an
+    /// earlier subexpression's operand after the later siblings have run.
+    /// A field/element projection of handle type (struct, array, string or
+    /// buffer) lowers to a borrowed temporary holding that part's handle,
+    /// so it stays live across the remaining siblings of its enclosing
+    /// assignment target, call (receiver or earlier argument), index or
+    /// binary expression. If a later sibling mutates the projection's
+    /// root binding (a `mut self` method call or `buffer_push`), the
+    /// mutation may drop or replace the storage the temporary aliases, so
+    /// the pair is rejected with `E2021` at the mutating access, with the
+    /// still-live projection as a related location. The entire root
+    /// binding is the alias unit (ADR-005 INV-BORROW-2); no per-field
+    /// disjointness is attempted.
+    ///
+    /// Completed reads are not holds: scalar projections copy their value
+    /// into a temporary at load time, `clone(...)` and call results are
+    /// fresh owned values, a plain name operand is the root's own slot
+    /// (a mutating call on the root does not free the root payload), and
+    /// reads in earlier statements complete before later statements run.
+    /// The mutating operation itself is never in conflict with its own
+    /// receiver or first `buffer_push` argument: only pairs with a
+    /// strictly later sibling are reported, once per distinct conflict.
+    /// This pass runs after inference for the enclosing body, so recorded
+    /// expression types classify handle projections without repeating
+    /// inference; expressions without a recorded type (already diagnosed
+    /// elsewhere) never become holds.
+    ///
+    /// The mutating call boundary itself is also a mutation point: its
+    /// arguments are evaluated into borrowed temporaries before the call
+    /// runs, so a `mut self` method (or `buffer_push`) whose root matches
+    /// another argument operand's projection root invalidates that
+    /// operand when the callee replaces part of the root — for example
+    /// `o.replace_with(o.inner)` and `o.inner.set_s_len(o.inner.s)`.
+    /// Those pairs are reported at the call, related to the projection
+    /// argument; the receiver/target operand itself is excluded.
+    fn check_borrow_overlaps_block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.check_borrow_overlaps_statement(statement);
+        }
+    }
+
+    fn check_borrow_overlaps_statement(&mut self, statement: &Stmt) {
+        match &statement.kind {
+            StmtKind::Let { value, .. } => {
+                if let Some(value) = value {
+                    self.check_borrow_overlaps_expr(value);
+                }
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.check_borrow_overlaps_expr(target);
+                // The target object chain is evaluated before the RHS and
+                // its handle is used by the final store, so it stays live
+                // across RHS evaluation. Index expressions inside the
+                // target are covered by the expression walk above.
+                let held = match &target.kind {
+                    ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                        Some(object.as_ref())
+                    }
+                    _ => None,
+                };
+                if let Some(object) = held {
+                    self.report_mutation_of_held(object, &[value]);
+                }
+                self.check_borrow_overlaps_expr(value);
+            }
+            StmtKind::Expr(expr) => self.check_borrow_overlaps_expr(expr),
+            StmtKind::Return { value } => {
+                if let Some(value) = value {
+                    self.check_borrow_overlaps_expr(value);
+                }
+            }
+            StmtKind::Assert { condition } => self.check_borrow_overlaps_expr(condition),
+            StmtKind::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(then_block);
+                if let Some(else_block) = else_block {
+                    self.check_borrow_overlaps_block(else_block);
+                }
+            }
+            StmtKind::While {
+                condition, body, ..
+            } => {
+                self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+
+    fn check_borrow_overlaps_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Binary { left, right, .. } => {
+                self.report_mutation_of_held(left, &[right.as_ref()]);
+                self.check_borrow_overlaps_expr(left);
+                self.check_borrow_overlaps_expr(right);
+            }
+            ExprKind::Call { callee, args } => {
+                // Evaluation order: a method receiver is evaluated before
+                // the arguments, and every argument operand is used by the
+                // call after all arguments have been evaluated. A plain
+                // name callee evaluates nothing.
+                let mut sequence: Vec<&Expr> = Vec::with_capacity(args.len() + 1);
+                if let ExprKind::Member { object, .. } = &callee.kind {
+                    sequence.push(object);
+                }
+                sequence.extend(args.iter());
+                for (index, earlier) in sequence.iter().enumerate() {
+                    self.report_mutation_of_held(earlier, &sequence[index + 1..]);
+                }
+                self.report_call_boundary_conflicts(expr, callee, args);
+                self.check_borrow_overlaps_expr(callee);
+                for arg in args {
+                    self.check_borrow_overlaps_expr(arg);
+                }
+            }
+            ExprKind::Member { object, .. } => self.check_borrow_overlaps_expr(object),
+            ExprKind::Index { object, index } => {
+                self.report_mutation_of_held(object, &[index.as_ref()]);
+                self.check_borrow_overlaps_expr(object);
+                self.check_borrow_overlaps_expr(index);
+            }
+            ExprKind::Unary { operand, .. } => self.check_borrow_overlaps_expr(operand),
+            ExprKind::StructLit { fields, .. } => {
+                // Each field value is stored (or deep-copied, for Copy
+                // fields) before the next field evaluates, so no field
+                // value stays live across a later field.
+                for field in fields {
+                    self.check_borrow_overlaps_expr(&field.value);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.check_borrow_overlaps_expr(element);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.check_borrow_overlaps_expr(value),
+            ExprKind::Old(inner) => self.check_borrow_overlaps_expr(inner),
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+        }
+    }
+
+    /// Reports `E2021` for each mutation of `held`'s root inside any of
+    /// the strictly later sibling expressions.
+    fn report_mutation_of_held(&mut self, held: &Expr, later: &[&Expr]) {
+        let Some(root) = self.held_projection_root(held) else {
+            return;
+        };
+        for sibling in later {
+            let mut mutations = Vec::new();
+            self.collect_root_mutations(sibling, &mut mutations);
+            for (mutation_root, mutation_span) in mutations {
+                if mutation_root == root {
+                    self.report_borrow_conflict(root, mutation_span, held.span);
+                }
+            }
+        }
+    }
+
+    /// Reports `E2021` when a mutating call's own boundary invalidates a
+    /// projection argument of the same root. Arguments are evaluated
+    /// before the callee runs, so a `mut self` receiver root (or the
+    /// `buffer_push` target root) compared against every other direct
+    /// handle-projection operand catches `o.replace_with(o.inner)` and
+    /// `o.inner.set_s_len(o.inner.s)`, which have no later sibling. The
+    /// receiver/target operand itself is excluded; scalar projections,
+    /// `clone(...)` results and disjoint roots never match.
+    fn report_call_boundary_conflicts(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) {
+        let (boundary_root, first_other) = match &callee.kind {
+            ExprKind::Member { object, field }
+                if self.is_mut_method_receiver(object, &field.name) =>
+            {
+                match self.place_root(object) {
+                    Some(root) => (root, 0),
+                    None => return,
+                }
+            }
+            ExprKind::Name(ident) if self.is_buffer_push_callee(ident) => {
+                let Some(first) = args.first() else {
+                    return;
+                };
+                match self.place_root(first) {
+                    Some(root) => (root, 1),
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        for arg in &args[first_other..] {
+            if self.held_projection_root(arg) == Some(boundary_root) {
+                self.report_borrow_conflict(boundary_root, call.span, arg.span);
+            }
+        }
+    }
+
+    /// Emits one `E2021` for `(mutation span, root)`, related to the
+    /// still-live projection. Repeated detections of the same conflict
+    /// at the same mutation span are deduplicated; distinct mutation
+    /// locations keep their own diagnostics.
+    fn report_borrow_conflict(
+        &mut self,
+        root: SymbolId,
+        mutation_span: SourceSpan,
+        held_span: SourceSpan,
+    ) {
+        if !self.reported_borrow_conflicts.insert((mutation_span, root)) {
+            return;
+        }
+        let root_name = self
+            .resolution
+            .symbols()
+            .get(root)
+            .map(|symbol| symbol.name.clone())
+            .unwrap_or_else(|| format!("{root}"));
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::CONFLICTING_BORROW,
+                format!(
+                    "cannot mutate `{root_name}` while a borrowed part of it is \
+                     still in use; finish using the borrowed value before the \
+                     mutation, or evaluate the mutating call first and store its \
+                     result in a variable"
+                ),
+            )
+            .with_span(mutation_span)
+            .with_related(RelatedDiagnostic::new(
+                "borrowed value is still in use here",
+                Some(held_span),
+            )),
+        );
+    }
+
+    /// Returns the root binding symbol when `expr` is a field/element
+    /// projection of handle type rooted at a name. Scalar projections are
+    /// completed copies at load time and plain names address the root's
+    /// own slot, so neither is a live borrowed hold.
+    fn held_projection_root(&self, expr: &Expr) -> Option<SymbolId> {
+        if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
+            return None;
+        }
+        let ty = self.info.expr_type(expr.span)?;
+        let is_handle = matches!(
+            ty,
+            Type::Struct(_)
+                | Type::Array { .. }
+                | Type::Primitive(Primitive::String | Primitive::Buffer)
+        );
+        if !is_handle {
+            return None;
+        }
+        self.place_root(expr)
+    }
+
+    /// Returns the root binding symbol of a place expression, following
+    /// member/index object links only (index expressions are evaluated
+    /// separately and are not part of the outer place).
+    fn place_root(&self, expr: &Expr) -> Option<SymbolId> {
+        match &expr.kind {
+            ExprKind::Name(ident) => self.resolution.symbol_at(ident.span),
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.place_root(object)
+            }
+            _ => None,
+        }
+    }
+
+    fn place_type(&self, expr: &Expr) -> Option<Type> {
+        if let Some(ty) = self.info.expr_type(expr.span) {
+            return Some(ty);
+        }
+        if let ExprKind::Name(ident) = &expr.kind
+            && let Some(symbol) = self.resolution.symbol_at(ident.span)
+        {
+            return self
+                .local_types
+                .get(&symbol)
+                .copied()
+                .or_else(|| self.info.symbol_type(symbol));
+        }
+        None
+    }
+
+    /// Collects `(root, span)` for every operation inside `expr` that can
+    /// mutate a root binding during evaluation: `mut self` method calls
+    /// and `buffer_push` on its first argument. Plain function calls only
+    /// borrow their arguments read-only, and read-only methods cannot
+    /// mutate their receiver, so neither counts here.
+    fn collect_root_mutations(&self, expr: &Expr, mutations: &mut Vec<(SymbolId, SourceSpan)>) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                match &callee.kind {
+                    ExprKind::Member { object, field } => {
+                        if self.is_mut_method_receiver(object, &field.name)
+                            && let Some(root) = self.place_root(object)
+                        {
+                            mutations.push((root, expr.span));
+                        }
+                    }
+                    ExprKind::Name(ident) => {
+                        if self.is_buffer_push_callee(ident)
+                            && let Some(first) = args.first()
+                            && let Some(root) = self.place_root(first)
+                        {
+                            mutations.push((root, expr.span));
+                        }
+                    }
+                    _ => {}
+                }
+                self.collect_root_mutations(callee, mutations);
+                for arg in args {
+                    self.collect_root_mutations(arg, mutations);
+                }
+            }
+            ExprKind::Member { object, .. } => self.collect_root_mutations(object, mutations),
+            ExprKind::Index { object, index } => {
+                self.collect_root_mutations(object, mutations);
+                self.collect_root_mutations(index, mutations);
+            }
+            ExprKind::Unary { operand, .. } => self.collect_root_mutations(operand, mutations),
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_root_mutations(left, mutations);
+                self.collect_root_mutations(right, mutations);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.collect_root_mutations(&field.value, mutations);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_root_mutations(element, mutations);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_root_mutations(value, mutations);
+            }
+            ExprKind::Old(inner) => self.collect_root_mutations(inner, mutations),
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+        }
+    }
+
+    fn is_mut_method_receiver(&self, object: &Expr, field: &str) -> bool {
+        let Some(Type::Struct(symbol)) = self.place_type(object) else {
+            return false;
+        };
+        self.info
+            .struct_by_symbol(symbol)
+            .and_then(|info| info.methods.get(field))
+            .is_some_and(|method| method.receiver == Some(yom_ast::ReceiverMode::Mut))
+    }
+
+    fn is_buffer_push_callee(&self, ident: &Ident) -> bool {
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|symbol| {
+                symbol.kind == SymbolKind::Builtin && symbol.name == "buffer_push"
+            })
     }
 
     fn infer_expr(&mut self, expr: &Expr, expected: Option<Type>) -> Type {

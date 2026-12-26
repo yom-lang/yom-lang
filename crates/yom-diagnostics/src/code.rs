@@ -112,6 +112,9 @@ impl DiagnosticCode {
     pub const INVALID_OLD_CAPTURE: Self = Self::new("E2019");
     /// Invalid structure or loop invariant placement, type, or purity.
     pub const INVALID_INVARIANT: Self = Self::new("E2020");
+    /// Overlapping mutable and read access to the same root binding
+    /// (INV-BORROW-2 whole-root borrow conflict).
+    pub const CONFLICTING_BORROW: Self = Self::new("E2021");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -174,7 +177,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 39] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 40] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -213,6 +216,7 @@ mod tests {
         DiagnosticCode::INVARIANT_MUTATION,
         DiagnosticCode::INVALID_OLD_CAPTURE,
         DiagnosticCode::INVALID_INVARIANT,
+        DiagnosticCode::CONFLICTING_BORROW,
         DiagnosticCode::INVALID_MIR,
     ];
 
