@@ -39,20 +39,18 @@ fn main():
     var index = 0
     var total_units = 0
     var total_value_cents = 0
-    while index < 4:
+    while index < len(items):
         print(items[index].name)
         print(items[index].quantity)
         print(items[index].price_cents)
         total_units += items[index].quantity
         total_value_cents += items[index].value_cents()
         index += 1
-    print("Total units:")
-    print(total_units)
-    print("Total value (cents):")
-    print(total_value_cents)
+    print("Total units: " + to_string(total_units))
+    print("Total value (cents): " + to_string(total_value_cents))
     print("Low stock (5 or fewer):")
     var check = 0
-    while check < 4:
+    while check < len(items):
         if items[check].quantity <= 5:
             print(items[check].name)
             print(items[check].quantity)

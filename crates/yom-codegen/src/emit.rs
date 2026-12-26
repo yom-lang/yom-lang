@@ -1276,6 +1276,52 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::ArrayLen => {
+                // The array argument was already evaluated exactly
+                // once by the preceding MIR instructions (including
+                // any bounds-checked projections); only its static
+                // element count is needed here.
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "len requires an argument".to_owned(),
+                    ));
+                };
+                let arg_ty = operand_type(function, arg)?;
+                let Type::Array { length, .. } = arg_ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`len` argument has invalid type `{arg_ty}`"
+                    )));
+                };
+                if let Some(dest) = dest {
+                    let value = builder.ins().iconst(types::I64, length as i64);
+                    store_local(builder, dest, slots, value)?;
+                }
+                Ok(())
+            }
+            CallTarget::IntToString => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "to_string requires an argument".to_owned(),
+                    ));
+                };
+                let value = self.emit_operand(builder, arg, Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let to_string_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.int_to_string, builder.func);
+                let call = builder
+                    .ins()
+                    .call(to_string_fn, &[value, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_int_to_string returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
             CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                 let func_id = match target {
                     CallTarget::AllocCount => self.runtime.alloc_count,

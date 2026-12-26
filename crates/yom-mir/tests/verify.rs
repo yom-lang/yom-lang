@@ -2677,3 +2677,197 @@ fn verifier_allows_duplicate_read_arguments() {
     );
     assert!(verify_module(&module_of(vec![main, callee])).is_ok());
 }
+
+fn array_ty(length: usize) -> Type {
+    Type::Array {
+        element: ArrayElement::Primitive(Primitive::Int),
+        length,
+    }
+}
+
+fn everyday_call_main(
+    params: Vec<LocalId>,
+    locals: Vec<MirLocal>,
+    instructions: Vec<Instruction>,
+) -> MirModule {
+    module_of(vec![main_function(
+        params,
+        locals,
+        vec![block(instructions, ret_none())],
+    )])
+}
+
+#[test]
+fn verifier_accepts_well_formed_len_and_to_string_calls() {
+    let len_module = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(array_ty(3), ParamMode::Read),
+            local(Type::int(), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::ArrayLen,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    assert!(
+        verify_module(&len_module).is_ok(),
+        "{:?}",
+        verify_module(&len_module)
+    );
+
+    let to_string_module = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![
+            instruction(InstructionKind::Call {
+                dest: Some(lid(1)),
+                target: CallTarget::IntToString,
+                args: vec![Operand::Local(lid(0))],
+            }),
+            instruction(InstructionKind::Drop { local: lid(1) }),
+        ],
+    );
+    assert!(
+        verify_module(&to_string_module).is_ok(),
+        "{:?}",
+        verify_module(&to_string_module)
+    );
+}
+
+#[test]
+fn verifier_rejects_malformed_len_calls() {
+    // Argument is not an array.
+    let int_arg = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::int(), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::ArrayLen,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&int_arg, "`len` argument is not a fixed-size array");
+    // Constant argument cannot be an array handle.
+    let const_arg = everyday_call_main(
+        vec![],
+        vec![local(Type::int(), false)],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(0)),
+            target: CallTarget::ArrayLen,
+            args: vec![Operand::Const(ConstValue::Int(3))],
+        })],
+    );
+    expect_invalid(&const_arg, "`len` argument is not a fixed-size array");
+    // Arity.
+    for args in [
+        Vec::new(),
+        vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
+    ] {
+        let arity = everyday_call_main(
+            vec![lid(0)],
+            vec![
+                param_local(array_ty(2), ParamMode::Read),
+                local(Type::int(), false),
+            ],
+            vec![instruction(InstructionKind::Call {
+                dest: Some(lid(1)),
+                target: CallTarget::ArrayLen,
+                args,
+            })],
+        );
+        expect_invalid(&arity, "`len` expects 1 argument");
+    }
+    // Destination type.
+    let wrong_dest = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(array_ty(2), ParamMode::Read),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::ArrayLen,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&wrong_dest, "`len` destination must be int");
+    // Uninitialized array argument.
+    let uninit = everyday_call_main(
+        vec![],
+        vec![local(array_ty(2), false), local(Type::int(), false)],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::ArrayLen,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&uninit, "uninitialized local %0 in len array");
+}
+
+#[test]
+fn verifier_rejects_malformed_to_string_calls() {
+    // Argument type.
+    let bool_arg = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(Type::bool(), ParamMode::Read),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::IntToString,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&bool_arg, "to_string argument");
+    // Arity.
+    let arity = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::IntToString,
+            args: Vec::new(),
+        })],
+    );
+    expect_invalid(&arity, "`to_string` expects 1 argument");
+    // Destination type.
+    let wrong_dest = everyday_call_main(
+        vec![lid(0)],
+        vec![
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::int(), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::IntToString,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&wrong_dest, "`to_string` destination must be string");
+    // Uninitialized argument.
+    let uninit = everyday_call_main(
+        vec![],
+        vec![
+            local(Type::int(), false),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![instruction(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::IntToString,
+            args: vec![Operand::Local(lid(0))],
+        })],
+    );
+    expect_invalid(&uninit, "uninitialized local %0 in to_string argument");
+}

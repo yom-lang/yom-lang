@@ -301,3 +301,122 @@ fn resolution_records_all_name_uses_inside_expressions() {
         output.resolution.symbol_at(x_spans[1])
     );
 }
+
+#[test]
+fn len_and_to_string_fall_back_to_builtins_without_user_declarations() {
+    let source = concat!(
+        "fn main():\n",
+        "    let values = [1, 2, 3]\n",
+        "    print(len(values))\n",
+        "    print(len(values))\n",
+        "    print(to_string(len(values)))\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let len_spans = spans_of(source, "len");
+    assert_eq!(len_spans.len(), 3);
+    let ids: Vec<_> = len_spans
+        .iter()
+        .map(|span| output.resolution.symbol_at(*span).expect("len symbol"))
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]), "one fallback symbol");
+    let symbol = output.resolution.symbols().get(ids[0]).expect("len symbol");
+    assert_eq!(symbol.kind, SymbolKind::Builtin);
+    assert_eq!(symbol.name, "len");
+    assert!(symbol.span.is_none());
+    let to_string_span = spans_of(source, "to_string")[0];
+    let to_string_symbol = output
+        .resolution
+        .symbol_at(to_string_span)
+        .expect("to_string symbol");
+    assert_ne!(to_string_symbol, ids[0]);
+    let to_string = output
+        .resolution
+        .symbols()
+        .get(to_string_symbol)
+        .expect("to_string symbol");
+    assert_eq!(to_string.kind, SymbolKind::Builtin);
+    assert_eq!(to_string.name, "to_string");
+}
+
+#[test]
+fn user_len_and_to_string_declarations_win_before_and_after_use() {
+    // Forward declarations: uses in main precede the declarations.
+    let source = concat!(
+        "fn main():\n",
+        "    print(len([1, 2]))\n",
+        "    print(to_string(1))\n",
+        "fn len(values: [int; 2]) -> int:\n",
+        "    return 2\n",
+        "fn to_string(n: int) -> string:\n",
+        "    return \"u\"\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    for name in ["len", "to_string"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 2, "{name}");
+        let use_symbol = output.resolution.symbol_at(spans[0]).expect("use");
+        let decl_symbol = output.resolution.symbol_at(spans[1]).expect("declaration");
+        assert_eq!(use_symbol, decl_symbol, "{name}");
+        let symbol = output.resolution.symbols().get(use_symbol).expect("symbol");
+        assert_eq!(symbol.kind, SymbolKind::Function, "{name}");
+        assert_eq!(symbol.span, Some(spans[1]), "{name}");
+    }
+
+    // Earlier declarations win the same way.
+    let source = concat!(
+        "fn len(n: int) -> int:\n",
+        "    return n\n",
+        "fn main():\n",
+        "    print(len(1))\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "len");
+    assert_eq!(spans.len(), 2);
+    let symbol_id = output.resolution.symbol_at(spans[1]).expect("use");
+    assert_eq!(
+        output.resolution.symbols().get(symbol_id).map(|s| s.kind),
+        Some(SymbolKind::Function)
+    );
+}
+
+#[test]
+fn locals_and_parameters_named_len_or_to_string_shadow_the_fallback() {
+    let source = concat!(
+        "fn show(len: int, to_string: int):\n",
+        "    print(len)\n",
+        "    print(to_string)\n",
+        "fn main():\n",
+        "    let values = [1, 2, 3]\n",
+        "    print(len(values))\n",
+        "    if true:\n",
+        "        let len = 5\n",
+        "        print(len)\n",
+        "    print(len(values))\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "len");
+    // param decl, param use, builtin call, local decl, local use, builtin call
+    assert_eq!(spans.len(), 6, "{spans:?}");
+    let kinds: Vec<SymbolKind> = spans
+        .iter()
+        .map(|span| {
+            let id = output.resolution.symbol_at(*span).expect("len symbol");
+            output.resolution.symbols().get(id).expect("symbol").kind
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            SymbolKind::Parameter,
+            SymbolKind::Parameter,
+            SymbolKind::Builtin,
+            SymbolKind::Local,
+            SymbolKind::Local,
+            SymbolKind::Builtin,
+        ]
+    );
+}

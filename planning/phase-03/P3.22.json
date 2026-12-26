@@ -2,10 +2,26 @@
   "id": "P3.22",
   "phase": 3,
   "title": "Everyday simplicity",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT, no blocking findings. Reviewer inspected all seven examples and confirmed the output transform, ownership, resolution, contracts and depth checks. Independent focused rbuild 20261226T221438Z-53840ff2c2c0 and sanitizer 20261226T221531Z-e646223ab2cc passed.",
+  "residuals": "Follow-up candidates: manually constructed destinationless IntToString MIR verifies but discards an owned allocation (not emitted by source lowering); require destination and add regression. Some malformed chains lack exact span/no-artifact assertions; README nesting count and fallback rationale could be clearer. Test-only non-PIE sanitizer does not cover production PIE layout or generated instructions; exact loader mechanism unresolved.",
+  "lead_validation_2": "Lead reran affected gate rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh: passed 20261226T220801Z-e6c472612ce9 (C runtime only, not generated instructions). git diff --check passed. First five gates unchanged; all six now have passing evidence.",
+  "sanitizer_correction": "Only aggregate_sanitizers.sh changed this round. Reproduced intermittent ASan/loader SIGSEGV with PIE even without new operations; non-PIE test link passed 42/42 bounded trials. Exact underlying mechanism unresolved. Added 30s timeout with kill grace 5s; ASan, UBSan, leaks and output checks retained. Builder sanitizer passed 20261226T220617Z-9fa6aa1c2774, 20261226T220635Z-1a756a9fccde, 20261226T220641Z-3a3239a260d2; everyday 14/14 20261226T220704Z-c5775b2dd1d2, fmt 20261226T220721Z-2f1868f8d29e.",
+  "lead_validation_1": "First five rbuild validation_commands passed: Core 7 20261226T211930Z-7d774b51f617, focused 416 20261226T211944Z-8ab9e8582e89, check 578 20261226T212028Z-3f98554299e1, release 578 20261226T212124Z-2124f651d148, rustdoc 20261226T212231Z-a5b44154312f. Sanitizer 20261226T212247Z-a78e2649788f timed out; program running 7m16s at 98% CPU, cancellation requested. Diagnose and fix before review, preserve instrumentation and assertions.",
+  "fixture_resolution": "Lead corrected invalid nested-array fixture, preserving Phase 2 E2006. Builder verified distinct 3/2 lengths through struct fields: everyday 14 passed 20261226T211816Z-c8ec73c57a1c, fmt 20261226T211841Z-f9bb3b74ca9e.",
   "dependencies": ["P3.01"],
   "required_phase_gate": "P2",
-  "specifications": ["docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/CONTRACTS.md", "docs/STDLIB.md", "planning/milestone-2/LIBRARY-01.md"],
+  "specifications": ["docs/ADR-011.md", "docs/ADR-005.md", "docs/ADR-007.md", "docs/ADR-009.md", "docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/CONTRACTS.md", "docs/STDLIB.md", "docs/CORE.md", "planning/milestone-2/LIBRARY-01.md"],
+  "allowed_files": [
+    "crates/yom-{ast,parser,resolve,types,hir,mir,ownership,codegen,runtime}/src/**/*.rs",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-{parser,resolve,types,hir,mir,ownership,codegen,runtime,driver}/tests/**/*.rs",
+    "crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "fixtures/phase-3/everyday/**", "examples/core/*.yom", "examples/core/README.md",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,CONTRACTS,STDLIB,RUNTIME}.md"
+  ],
+  "inputs": ["P3.01 sources plus ADR-011 calls and conditional chains; seven examples and golden stdout at a0cbc2a."],
+  "outputs": ["Checked and verified interpreter/native behavior, source diagnostics, updated examples, README comparisons and golden tests."],
   "scope": ["Fixed-array len, decimal to_string(int), and else if chains", "Revisit the seven Core examples and simplify applicable uses."],
   "out_of_scope": ["General formatting, interpolation, dynamic collections and unapproved semantic changes"],
   "deliverables": ["Reviewed syntax and API decisions", "Implementation, documentation, updated examples and conformance tests"],
@@ -15,8 +31,13 @@
     "else if evaluates conditions in order and executes only the first matching branch. Existing nested else blocks remain valid.",
     "Compare all seven examples before and after for readability and interpreter/native parity. Record intentional output changes."
   ],
-  "fixtures": ["Sorting and grades: replace repeated loop counts; grade thresholds and fallthrough", "Bank balance and cart totals: decimal labels", "Invalid argument types and malformed conditional chains"],
-  "unresolved_semantics": ["Before dispatch, propose ADR for syntax and builtin/library placement, name compatibility, contract eligibility and parser limits. Refine exact files and test outputs."],
-  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "fixtures": [
+    "fixtures/phase-3/everyday/valid.yom: len of three ints, to_string of 0, -42, -9223372036854775807 - 1, 9223372036854775807, middle else if branch; stdout lines 3, 0, -42, -9223372036854775808, 9223372036854775807, middle; exit 0.",
+    "Preserve Phase 2 E2006 for direct nested arrays (original positive fixture was invalid). Test [Holder; 3] with values: [int; 2]: len(holders) -> 3, len(holders[0].values) -> 2, array of strings still usable, side-effecting array producer prints marker once, projected index out of bounds traps, uninitialized/moved inputs rejected. Exercise owned concatenation, return, transfer, repeated conversion with zero net live allocations; malformed MIR rejected for new operations.",
+    "Test user functions named len/to_string before and after use, local shadow, unchanged old builtins; wrong types len(1), len(string), len(buffer), to_string(true), arity and mut/move misuse, contracts and malformed chains with exact diagnostics/spans and no artifact. Test branch scopes, order and skipped traps, no else, legacy nesting, mixed depths 128/129 and long chain E1108.",
+    "Core stdout at a0cbc2a unchanged except combine each colon-terminated label immediately followed by a standalone integer into one line with a single intervening space, e.g. Total (cents): 1131. Keep booleans, unlabeled rows and errors. Use len for array-derived bounds/counts, else if for ladders. Preserve sorting result 5 17 23 42 88, index 2, grades A B C D F and average 73. Test grade boundaries 90/89,80/79,70/69,60/59."
+  ],
+  "unresolved_semantics": ["ADR-011 resolves placement, compatibility, contracts and nesting for this package. Stop and report conflicts; no additional semantics, dependencies, loops or unrelated refactors."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild cargo test --locked -p yom-parser -p yom-resolve -p yom-types -p yom-mir -p yom-runtime -p yom-driver", "rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"],
   "review_required": true
 }

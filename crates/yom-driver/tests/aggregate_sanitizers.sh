@@ -48,11 +48,19 @@ if [ -z "$output" ] || [ -z "$object" ]; then
 fi
 : "${YOM_RUNTIME_C:?YOM_RUNTIME_C must point at crates/yom-runtime/src/runtime.c}"
 
+# -no-pie is load-bearing, not cosmetic: PIE sanitized programs
+# intermittently (~1 in 4 runs) SIGSEGV inside ld.so's GNU-hash lazy
+# symbol resolution (fault at ld.so offset 0x8e17, called from libasan
+# interceptor code on first PLT resolution), after which ASan's
+# altstack deadly-signal handler loops printing DEADLYSIGNAL. The
+# same program linked -no-pie passed 42/42 bounded runs. Sanitizer
+# instrumentation and options are unchanged.
 exec "${REAL_CC:-cc}" \
     -fsanitize=address,undefined \
     -fno-sanitize-recover=all \
     -fno-omit-frame-pointer \
     -g -O1 \
+    -no-pie \
     -o "$output" "$object" "$YOM_RUNTIME_C"
 WRAPPER
 chmod +x "$wrapper"
@@ -100,6 +108,12 @@ fn main():
         var label = "old"
         replace_label(mut label)
         print(label)
+        print(to_string(0))
+        print(to_string(-42))
+        print(to_string(-9223372036854775807 - 1))
+        print(to_string(9223372036854775807))
+        print("n=" + to_string(7))
+        print(len(ws))
     print(live_allocations() - base)
 YOM
 
@@ -118,11 +132,20 @@ cat > "$workdir/expected" <<'EXPECTED'
 42
 sanitized
 0
+-42
+-9223372036854775808
+9223372036854775807
+n=7
+2
+0
 EXPECTED
 
+# Bounded and fail-closed: a program that hangs (as observed once at
+# 98% CPU) is killed after 30s (SIGKILL 5s after SIGTERM) and this
+# script exits nonzero instead of spinning indefinitely.
 if ! ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" \
     UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
-    "$binary" > "$workdir/stdout" 2> "$workdir/stderr"; then
+    timeout -k 5s 30s "$binary" > "$workdir/stdout" 2> "$workdir/stderr"; then
     echo "sanitized program failed" >&2
     cat "$workdir/stderr" >&2
     exit 1

@@ -297,6 +297,10 @@ pub enum CallTarget {
     BufferLen,
     /// `string_len(string)`.
     StringLen,
+    /// `len(array)` fixed-array element count (fallback builtin).
+    ArrayLen,
+    /// `to_string(int)` owned decimal string (fallback builtin).
+    IntToString,
     /// `alloc_count()` instrumentation builtin.
     AllocCount,
     /// `free_count()` instrumentation builtin.

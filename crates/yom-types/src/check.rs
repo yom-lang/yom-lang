@@ -3078,7 +3078,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(&symbol)
                         .map(|signature| signature.params.len()),
                     SymbolKind::Builtin => Some(match info.name.as_str() {
-                        "print" | "clone" | "buffer_len" | "string_len" => 1,
+                        "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string" => 1,
                         "buffer_push" | "buffer_get" => 2,
                         _ => 0,
                     }),
@@ -4230,7 +4230,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // arguments within the builtin's arity are mode-checked, so an
         // extra modified argument reports the arity `E2010` alone.
         let expected_arity = match name {
-            "print" | "clone" | "buffer_len" | "string_len" => 1,
+            "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string" => 1,
             "buffer_push" | "buffer_get" => 2,
             _ => 0,
         };
@@ -4363,6 +4363,37 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let _ = self.infer_expr(arg, None);
                 }
                 Type::int()
+            }
+            "len" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    // The argument is an ordinary read evaluated once;
+                    // only its fixed array type matters here, and the
+                    // element count comes from that type (ADR-011).
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !matches!(arg_ty, Type::Array { .. }) {
+                        let arg_display = self.display_type(arg_ty);
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            format!("`len` expects a fixed-size array, found `{arg_display}`"),
+                            arg.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "to_string" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::String)
             }
             "alloc_count" | "free_count" | "live_allocations" => {
                 check_arity(self, 0);

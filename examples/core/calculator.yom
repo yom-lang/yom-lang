@@ -43,18 +43,14 @@ fn main():
     else:
         print(divide(a, zero))
     let operation = 9
-    print("Operation code:")
-    print(operation)
+    print("Operation code: " + to_string(operation))
     if operation == 1:
         print(add(a, b))
+    else if operation == 2:
+        print(subtract(a, b))
+    else if operation == 3:
+        print(multiply(a, b))
+    else if operation == 4:
+        print(divide(a, b))
     else:
-        if operation == 2:
-            print(subtract(a, b))
-        else:
-            if operation == 3:
-                print(multiply(a, b))
-            else:
-                if operation == 4:
-                    print(divide(a, b))
-                else:
-                    print("Error: unknown operation")
+        print("Error: unknown operation")

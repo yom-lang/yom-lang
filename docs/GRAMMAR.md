@@ -66,6 +66,25 @@ unsupported forms such as `f(move x.y)` or `f(mut x + 1)` are diagnosed
 instead of being read as different expressions. Method receivers are
 unchanged (`self` reads, `mut self` mutates); there is no `take self`.
 
+## Phase 3 syntax additions (P3.22 everyday simplicity)
+
+```ebnf
+statement = "if" expr ":" block [ "else" ":" block
+                                  | "else" "if" expr ":" block { "else" "if" expr ":" block } [ "else" ":" block ] ] ;
+```
+
+`else if condition:` is exactly the existing nested `if` inside the
+implicit `else:` block, written without extra indentation: it parses to
+the same statement tree as the expanded form, each arm has its own
+scope, conditions evaluate once in order until one succeeds, and an
+optional final `else:` handles no match. There is no `elif` keyword and
+legacy nested `else:` blocks remain valid. Each implicit `else if`
+block counts toward the shared 128-level block bound exactly like the
+expanded form, including mixed nesting with `while` blocks, so a chain
+that would exceed the bound reports `E1108` once and recovers at EOF
+instead of recursing without bound. `len` and `to_string` are ordinary
+call syntax, not keywords (see LANGUAGE).
+
 `struct`, `mut`, and `self` are keywords in Phase 2. Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements
 (late loop invariants report `E2020`). `old(expr)` is valid only in `ensures`

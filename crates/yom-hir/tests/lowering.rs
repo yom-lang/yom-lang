@@ -344,3 +344,77 @@ fn all_if_else_and_loop_statements_are_lowered_with_spans() {
     };
     assert!(matches!(&inner.statements[0].kind, HirStmtKind::Break));
 }
+
+#[test]
+fn len_and_to_string_lower_by_resolved_builtin_identity() {
+    let lowered = lower(concat!(
+        "fn main():\n",
+        "    let values: [int; 3] = [1, 2, 3]\n",
+        "    let n: int = len(values)\n",
+        "    let s: string = to_string(n)\n",
+    ));
+    let main = &lowered.hir.functions[0];
+    let call_of = |index: usize| {
+        let HirStmtKind::Let { value, ty, .. } = &main.body.statements[index].kind else {
+            panic!("expected let at {index}");
+        };
+        let value = value.as_ref().expect("initializer");
+        (value.clone(), *ty)
+    };
+    let (len_expr, len_ty) = call_of(1);
+    assert_eq!(len_ty, Type::int());
+    assert_eq!(len_expr.ty, Type::int());
+    let HirExprKind::Call { target, args } = &len_expr.kind else {
+        panic!("expected len call");
+    };
+    assert_eq!(*target, CallTarget::ArrayLen);
+    assert_eq!(args.len(), 1);
+    assert_eq!(
+        args[0].ty,
+        Type::Array {
+            element: yom_types::ArrayElement::Primitive(Primitive::Int),
+            length: 3,
+        }
+    );
+    let (to_string_expr, to_string_ty) = call_of(2);
+    assert_eq!(to_string_ty, Type::primitive(Primitive::String));
+    assert_eq!(to_string_expr.ty, Type::primitive(Primitive::String));
+    let HirExprKind::Call { target, args } = &to_string_expr.kind else {
+        panic!("expected to_string call");
+    };
+    assert_eq!(*target, CallTarget::IntToString);
+    assert_eq!(args.len(), 1);
+    assert_eq!(args[0].ty, Type::int());
+
+    // A user function named len is a direct function call, not the builtin.
+    let lowered = lower(concat!(
+        "fn len(n: int) -> int:\n",
+        "    return n + 1\n",
+        "fn main():\n",
+        "    let n: int = len(1)\n",
+    ));
+    let main = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "main")
+        .expect("main");
+    let HirStmtKind::Let { value, .. } = &main.body.statements[0].kind else {
+        panic!("expected let");
+    };
+    let value = value.as_ref().expect("initializer");
+    let HirExprKind::Call { target, .. } = &value.kind else {
+        panic!("expected user len call");
+    };
+    let CallTarget::Function(symbol) = *target else {
+        panic!("expected function target, got {target:?}");
+    };
+    assert_eq!(
+        lowered
+            .resolution
+            .symbols()
+            .get(symbol)
+            .map(|s| (s.kind, s.name.as_str())),
+        Some((yom_resolve::SymbolKind::Function, "len"))
+    );
+}

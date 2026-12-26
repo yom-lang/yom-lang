@@ -28,10 +28,13 @@ rbuild cargo test --locked -p yom-driver --test core_applications
 
 ## Limitations and workarounds in all seven programs
 
-- `print` takes exactly one value and there is no string interpolation
-  or integer-to-string conversion, so each label and its value are
-  printed on separate lines. String concatenation (`+`) works only
-  between strings.
+- `print` takes exactly one value and there is no string
+  interpolation, so a label and an integer value are printed on one
+  line only by converting the integer explicitly:
+  `print("Total (cents): " + to_string(total))`. String concatenation
+  (`+`) works only between strings. Boolean results are still
+  printed on the line after their label, because `to_string` accepts
+  only `int`.
 - There is no recoverable error type yet (no `Result`), so handled
   application errors use `if` guards, boolean return values and printed
   error messages. These paths exit 0. In contrast, violating a
@@ -42,17 +45,58 @@ rbuild cargo test --locked -p yom-driver --test core_applications
   cents and basis points, and amounts are chosen to divide exactly
   where a clean result is wanted. Where they do not (calculator
   `20 / 6`, shopping-cart tax), the dropped remainder is called out.
-- Arrays are fixed-size (`[T; N]`) and there is no array length
-  operation, so the element count is repeated as a literal in loop
-  bounds (for example `while index < 5`). Iteration is an indexed
-  `while` loop; there is no for-each over a collection in these
-  examples.
+- Arrays are fixed-size (`[T; N]`). Loop bounds and counts derived
+  from an array use `len(values)`, which returns the array's fixed
+  outer element count without consuming it; the count still appears
+  once in the type (`[int; 5]`). Iteration is an indexed `while`
+  loop; there is no for-each over a collection in these examples.
 - Numbers print as raw integers: `12500` cents is printed as `12500`,
   with no decimal point, currency symbol or thousands separators.
 - Inputs are literals in `main`. There is no text-to-number parsing
   because there is no input to parse yet, which is exactly the gap a
   minimum standard library should close next (see
   `planning/milestone-2/APPLICATIONS-01.md` follow-ups).
+
+## Every-day simplicity changes (P3.22), before and after
+
+Output change, applied exactly: relative to the earlier versions, each
+colon-terminated label immediately followed by a standalone integer is
+now on the same line with a single intervening space (for example
+`Total (cents): 1131`). Booleans, unlabeled rows and error lines are
+unchanged, as are all computed values. The representative source change
+is:
+
+```yom
+# before
+print("Total (cents):")
+print(total_cents)
+# after
+print("Total (cents): " + to_string(total_cents))
+```
+
+One new rule a beginner must learn: `len` and `to_string` are ordinary
+call syntax, not keywords. They are compiler-provided fallbacks, so a
+user function, parameter or local with the same name wins and keeps its
+existing meaning; unless a program declares its own, `len(a)` returns
+the fixed element count of array `a` and `to_string(n)` returns the
+decimal spelling of integer `n` as an ordinary owned string. `else if`
+adds no new rule: it is the existing nested `if` inside `else:`, spelled
+without the extra indentation, with each arm in its own scope.
+
+| Program | Before | After | Readability assessment |
+|---|---|---|---|
+| `calculator` | Operation code and value on two lines; four nested `else: if …` levels for codes 1–4 | `Operation code: 9` on one line; one flat `else if` ladder | The dispatch reads top-to-bottom; the unknown-code case is the final `else`. Guarded division by zero is unchanged. |
+| `bank_account` | Every balance label and amount on separate lines | Integer balances combined with their `(cents):` labels; `withdrew` booleans still on the next line | Each balance line states which balance it is; a reader need not pair adjacent lines by position. |
+| `student_grades` | Grade ladder nested four deep; loop bound and average repeated the literal `5` | Flat `else if` grade ladder; `len(students)` bounds the loop and divides the average; totals combined with labels | Changing the fixed class size now means changing the array type and literal once; grade thresholds stay on the left edge where they can be adjusted and predicted (90/80/70/60). |
+| `inventory_tracker` | Loop bounds repeated the literal `4`; unit/value totals on separate lines | Both loops bounded by `len(items)`; totals combined; low-stock and inventory rows unchanged | Adding an item updates the type and literal once instead of hunting loop bounds; item rows were already unlabeled and stay so. |
+| `shopping_cart` | Loop bound repeated `3`; subtotal, discounts, tax and total each split across two lines | `len(cart)` bounds the loop; money labels combined with amounts | The money summary now reads as labelled amounts in order, which is how the calculation is explained. |
+| `sorting_searching` | Array size `5`/`4` repeated in both loops and in `find`; `Original:`/`Sorted:`/`Found at index:` labels split from the first/index value | All bounds use `len(values)` (`len(values) - 1` for neighbours); `Original: 42`, `Sorted: 5` and `Found at index: 2` combine the label with the first value, remaining rows stay one per line | The sorted result `5 17 23 42 88` and found index `2` are preserved. Combining a loop's first row with its label is the one place the exact output rule needs the first element printed separately before the loop. |
+| `loan_repayment` | Principal, rate, term and every payment figure split across two lines | Each `… (cents):`/`… (months):` label combined with its integer | The summary reads as a labelled table; the guarded invalid-term path is unchanged apart from its label line. |
+
+No example needed a clone, a manual free or a weaker check for these
+changes: `len` only reads its array, the `to_string` result is an
+ordinary owned string dropped automatically, and `else if` arms keep
+the scopes and checks of the nested form.
 
 ## 1. calculator.yom
 
@@ -78,8 +122,7 @@ Expected output:
 2
 20 / 0
 Error: division by zero
-Operation code:
-9
+Operation code: 9
 Error: unknown operation
 ```
 
@@ -108,18 +151,14 @@ Expected output:
 
 ```text
 Amina
-Starting balance (cents):
-12500
-Balance after deposit (cents):
-15000
+Starting balance (cents): 12500
+Balance after deposit (cents): 15000
 Withdrew 4000 cents:
 true
-Balance after withdrawal (cents):
-11000
+Balance after withdrawal (cents): 11000
 Withdrew 20000 cents:
 false
-Balance after failed withdrawal (cents):
-11000
+Balance after failed withdrawal (cents): 11000
 ```
 
 Failure cases:
@@ -162,16 +201,11 @@ D
 Eli
 55
 F
-Total score:
-365
-Average score:
-73
-Highest score:
-91
-Lowest score:
-55
-Invalid score:
-105
+Total score: 365
+Average score: 73
+Highest score: 91
+Lowest score: 55
+Invalid score: 105
 Error: score out of range
 ```
 
@@ -184,8 +218,9 @@ Failure cases:
 - Limitations shown: the average is integer division (`365 / 5 = 73`
   is exact here; other totals would truncate). Highest and lowest are
   seeded from `students[0]`, so an empty class list would trap on
-  indexing; the fixed array of 5 cannot be empty, and its size is
-  repeated as the literal `5` in the loop bound and the division.
+  indexing; the fixed array of 5 cannot be empty. The loop bound and
+  the average now both use `len(students)`; the size `5` remains in
+  the array type and literal.
 
 ## 4. inventory_tracker.yom
 
@@ -219,10 +254,8 @@ Backpack
 Mug
 0
 899
-Total units:
-70
-Total value (cents):
-59740
+Total units: 70
+Total value (cents): 59740
 Low stock (5 or fewer):
 Mug
 0
@@ -236,10 +269,10 @@ Failure cases:
 - Aborts if unguarded: `restock(0)` or `try_sell(0)` breaks
   `requires amount > 0`; an item constructed with a negative quantity
   or price breaks the struct invariant.
-- Limitation shown: stock is a fixed array of 4 records whose size is
-  repeated in the loop bounds. Adding a product means editing the
-  literal and both bounds; there is no growable collection or map
-  keyed by name yet. Because the records carry invariants, stock only
+- Limitation shown: stock is a fixed array of 4 records; both loops
+  now bound by `len(items)`, but adding a product still means editing
+  the type and literal; there is no growable collection or map keyed
+  by name yet. Because the records carry invariants, stock only
   changes through the `restock`/`try_sell` methods.
 
 ## 5. shopping_cart.yom
@@ -268,17 +301,12 @@ Eggs
 1
 549
 549
-Subtotal (cents):
-1248
-Requested discount (cents):
-5000
+Subtotal (cents): 1248
+Requested discount (cents): 5000
 Error: discount exceeds subtotal
-Discount (cents):
-200
-Tax (cents):
-83
-Total (cents):
-1131
+Discount (cents): 200
+Tax (cents): 83
+Total (cents): 1131
 ```
 
 Failure cases:
@@ -308,21 +336,18 @@ rbuild cargo run --locked -p yom-cli -- run examples/core/sorting_searching.yom
 Expected output:
 
 ```text
-Original:
-42
+Original: 42
 17
 88
 5
 23
-Sorted:
-5
+Sorted: 5
 17
 23
 42
 88
 Search 23:
-Found at index:
-2
+Found at index: 2
 Search 99:
 Not found
 ```
@@ -334,11 +359,13 @@ Failure cases:
   index -1, not by an `Option` value.
 - Aborts if unguarded: indexing outside `0..5` traps on the bounds
   check. The sort only ever compares `values[neighbour]` with
-  `values[neighbour + 1]` for `neighbour < 4`, so it stays in bounds.
+  `values[neighbour + 1]` for `neighbour < len(values) - 1`, so it
+  stays in bounds.
 - Limitations shown: the search is linear even though the array is
-  sorted, and the array size 5 is written in the type, both loop
-  bounds and `find`'s parameter type. Sorting mutates the array in
-  place in `main`; `find` takes the array by value to read it.
+  sorted, and the array size 5 is still written in the type, the
+  literal and `find`'s parameter type, although every loop bound now
+  uses `len(values)`. Sorting mutates the array in place in `main`;
+  `find` takes the array by value to read it.
 
 ## 7. loan_repayment.yom
 
@@ -354,22 +381,14 @@ rbuild cargo run --locked -p yom-cli -- run examples/core/loan_repayment.yom
 Expected output:
 
 ```text
-Principal (cents):
-1200000
-Annual rate (basis points):
-850
-Term (months):
-12
-Monthly interest (cents):
-8500
-Total interest (cents):
-102000
-Total repayment (cents):
-1302000
-Monthly payment (cents):
-108500
-Invalid term (months):
-0
+Principal (cents): 1200000
+Annual rate (basis points): 850
+Term (months): 12
+Monthly interest (cents): 8500
+Total interest (cents): 102000
+Total repayment (cents): 1302000
+Monthly payment (cents): 108500
+Invalid term (months): 0
 Error: term must be positive
 ```
 

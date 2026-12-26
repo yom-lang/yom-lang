@@ -17,6 +17,14 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
   NUL-terminated heap allocations owned uniquely by one runtime handle.
+- `yom_int_to_string(value, line, column)` for the `to_string(int)`
+  fallback builtin (P3.22): formats the signed 64-bit value as minimal
+  ASCII decimal into a stack buffer using unsigned magnitude arithmetic
+  (so `-9223372036854775808` converts without overflow), then returns an
+  ordinary owned string through `yom_string_new`, so allocation counting,
+  failure traps and drop conventions are exactly those of other strings.
+  `len` needs no runtime helper: native code materializes the count from
+  the operand's static array type.
 - Dynamic byte buffers (`yom_buffer_new`, `yom_buffer_push`, `yom_buffer_get`,
   `yom_buffer_len`, `yom_buffer_clone`, `yom_buffer_drop`, `yom_buffer_reserve`)
   with geometric capacity growth, checked capacity arithmetic, bounds-checked

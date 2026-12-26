@@ -225,6 +225,34 @@ int64_t yom_string_len(const char *string) {
     return string == NULL ? 0 : (int64_t)strlen(string);
 }
 
+/*
+ * Decimal `to_string(int)` conversion (P3.22). Formats into a stack
+ * buffer with unsigned magnitude arithmetic (so INT64_MIN formats
+ * correctly without overflow) and returns an ordinary owned string
+ * through the existing allocation path. ASCII digits only, no
+ * grouping, padding or plus sign; `0` for zero.
+ */
+char *yom_int_to_string(int64_t value, int64_t line, int64_t column) {
+    char buffer[32];
+    char digits[20];
+    uint64_t magnitude =
+        value < 0 ? (uint64_t)(-(value + 1)) + 1 : (uint64_t)value;
+    int digit_count = 0;
+    do {
+        digits[digit_count++] = (char)('0' + (magnitude % 10));
+        magnitude /= 10;
+    } while (magnitude > 0);
+    int length = digit_count + (value < 0 ? 1 : 0);
+    int pos = 0;
+    if (value < 0) {
+        buffer[pos++] = '-';
+    }
+    while (digit_count > 0) {
+        buffer[pos++] = digits[--digit_count];
+    }
+    return yom_string_new(buffer, (uint64_t)length, line, column);
+}
+
 /* Phase 2 dynamic byte buffers. */
 typedef struct {
     uint8_t *data;

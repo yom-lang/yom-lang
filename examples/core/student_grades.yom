@@ -12,17 +12,14 @@ fn grade_for(score: int) -> string:
     requires score <= 100
     if score >= 90:
         return "A"
+    else if score >= 80:
+        return "B"
+    else if score >= 70:
+        return "C"
+    else if score >= 60:
+        return "D"
     else:
-        if score >= 80:
-            return "B"
-        else:
-            if score >= 70:
-                return "C"
-            else:
-                if score >= 60:
-                    return "D"
-                else:
-                    return "F"
+        return "F"
 
 fn main():
     let students: [Student; 5] = [Student { name: "Amina", score: 91 }, Student { name: "Ben", score: 82 }, Student { name: "Chidi", score: 73 }, Student { name: "Dana", score: 64 }, Student { name: "Eli", score: 55 }]
@@ -30,7 +27,7 @@ fn main():
     var total = 0
     var highest = students[0].score
     var lowest = students[0].score
-    while index < 5:
+    while index < len(students):
         let student_score = students[index].score
         print(students[index].name)
         print(student_score)
@@ -41,18 +38,13 @@ fn main():
         if student_score < lowest:
             lowest = student_score
         index += 1
-    let average = total / 5
-    print("Total score:")
-    print(total)
-    print("Average score:")
-    print(average)
-    print("Highest score:")
-    print(highest)
-    print("Lowest score:")
-    print(lowest)
+    let average = total / len(students)
+    print("Total score: " + to_string(total))
+    print("Average score: " + to_string(average))
+    print("Highest score: " + to_string(highest))
+    print("Lowest score: " + to_string(lowest))
     let invalid_score = 105
-    print("Invalid score:")
-    print(invalid_score)
+    print("Invalid score: " + to_string(invalid_score))
     if invalid_score >= 0 and invalid_score <= 100:
         print(grade_for(invalid_score))
     else:

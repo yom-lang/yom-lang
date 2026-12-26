@@ -1576,6 +1576,68 @@ impl Verifier {
                         self.error(span, "`string_len` destination must be int");
                     }
                 }
+                CallTarget::ArrayLen => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`len` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        let arg_ty = match arg {
+                            Operand::Local(local) => {
+                                function.locals.get(local.index()).map(|entry| entry.ty)
+                            }
+                            Operand::Const(_) => None,
+                        };
+                        match arg_ty {
+                            Some(Type::Array { element, length }) => {
+                                self.check_operand(
+                                    function,
+                                    arg,
+                                    Type::Array { element, length },
+                                    initialized,
+                                    span,
+                                    "len array",
+                                );
+                            }
+                            _ => {
+                                self.reject_raw_string_operand(arg, span, "len array");
+                                self.error(span, "`len` argument is not a fixed-size array");
+                            }
+                        }
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "`len` destination must be int");
+                    }
+                }
+                CallTarget::IntToString => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`to_string` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "to_string argument",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::primitive(Primitive::String)
+                    {
+                        self.error(span, "`to_string` destination must be string");
+                    }
+                }
                 CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                     if !args.is_empty() {
                         self.error(span, "memory counter builtin takes no arguments");

@@ -1266,10 +1266,34 @@ impl<'a> Parser<'a> {
         let then_block = self.parse_block();
         let mut end = then_block.span;
         let else_block = if self.eat_keyword(Keyword::Else).is_some() {
-            self.expect_kind(&TokenKind::Colon, "`:` after `else`");
-            let block = self.parse_block();
-            end = block.span;
-            Some(block)
+            if self.check_keyword(Keyword::If) {
+                // `else if condition:` is the nested `if` inside the
+                // implicit `else:` block, written without the extra
+                // indentation (ADR-011). Count that implicit block
+                // exactly like the expanded form toward the shared
+                // 128-level block bound, recover once at the limit,
+                // and keep all spans on the original tokens.
+                if self.block_nesting >= MAX_NESTING_DEPTH {
+                    let block = self.recover_from_block_nesting_limit();
+                    end = block.span;
+                    Some(block)
+                } else {
+                    self.block_nesting += 1;
+                    let nested = self.parse_if();
+                    self.block_nesting -= 1;
+                    end = nested.span;
+                    let span = nested.span;
+                    Some(Block {
+                        statements: vec![nested],
+                        span,
+                    })
+                }
+            } else {
+                self.expect_kind(&TokenKind::Colon, "`:` after `else`");
+                let block = self.parse_block();
+                end = block.span;
+                Some(block)
+            }
         } else {
             None
         };

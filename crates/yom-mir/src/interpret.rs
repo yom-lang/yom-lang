@@ -1154,6 +1154,29 @@ impl<'a> Runner<'a> {
                             Self::write_local(locals, *dest, Value::Int(len))?;
                         }
                     }
+                    CallTarget::ArrayLen => {
+                        let Some(Value::Array { id, .. }) = values.first() else {
+                            return Err(RunError::Internal("len needs an array".to_owned()));
+                        };
+                        let len = match self.heap.get(id) {
+                            Some(HeapObject::Array { values }) => values.len() as i64,
+                            _ => {
+                                return Err(RunError::Internal("invalid array handle".to_owned()));
+                            }
+                        };
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(len))?;
+                        }
+                    }
+                    CallTarget::IntToString => {
+                        let Some(Value::Int(value)) = values.first() else {
+                            return Err(RunError::Internal("to_string needs an int".to_owned()));
+                        };
+                        let id = self.allocate(HeapObject::String(value.to_string()));
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::String(id))?;
+                        }
+                    }
                     CallTarget::AllocCount => {
                         if let Some(dest) = dest {
                             Self::write_local(locals, *dest, Value::Int(self.allocations as i64))?;

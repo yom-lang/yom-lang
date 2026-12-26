@@ -96,3 +96,52 @@ methods may change the
 receiver's contents (including through fields and array elements) but
 may never replace `self` itself, so forwarding it as `f(mut self)` is
 rejected (`E2004`) — call a mutating method on it instead.
+
+## Everyday operations (P3.22)
+
+Two ordinary calls make everyday code read directly, without new
+keywords, formatting machinery or weaker checks (ADR-011):
+
+```yom
+fn main():
+    let values: [int; 3] = [10, 20, 30]
+    print(len(values))
+    print("Total (cents): " + to_string(-42))
+    let score = 75
+    if score >= 90:
+        print("A")
+    else if score >= 70:
+        print("middle")
+    else:
+        print("low")
+```
+
+This prints `3`, `Total (cents): -42`, then `middle`.
+
+- `len(a) -> int` reads one initialized fixed array (ordinary read
+  mode, evaluated exactly once — effects, bounds checks on projections
+  such as an out-of-bounds projected index, ownership reads and temporary cleanup are all
+  preserved) and returns its outer element count. It neither consumes
+  nor clones the array, so the array stays usable afterwards; applied
+  to a projected field array such as `len(holder.values)` it returns
+  that field array's count. `string_len` and `buffer_len` are unchanged
+  and separate.
+- `to_string(n) -> string` reads one `int` and returns an owned decimal
+  string: minimal ASCII digits, no grouping, padding or plus sign, `0`
+  for zero and a leading minus for negatives including
+  `-9223372036854775808`. The result follows ordinary ownership
+  (concatenation, return, `take` transfer, automatic drop).
+- `else if cond:` is the nested `if` inside `else:` spelled without the
+  extra indentation. Conditions evaluate once in order until one
+  succeeds; each arm has its own scope; legacy nested `else:` blocks
+  remain valid. See GRAMMAR for the shared nesting bound.
+
+Neither name is a keyword. Both are *fallbacks behind user
+declarations*: a module function (declared before or after the use), a
+struct, a parameter or a local named `len`/`to_string` keeps its
+existing meaning and wins over the builtin, and a local of the same
+name is not a callable builtin. Dispatch is by resolved identity, not
+spelling. Both follow the existing builtin arity (`E2010`), type
+(`E2005`) and plain-read argument-mode (`E2010`) diagnostics, and
+neither is admitted to contract predicates or to field defaults
+selected by a predicate (`E2013`/`E2020`, as for every call).

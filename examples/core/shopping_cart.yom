@@ -25,7 +25,7 @@ fn main():
     print("Shopping cart:")
     var index = 0
     var subtotal_cents = 0
-    while index < 3:
+    while index < len(cart):
         print(cart[index].name)
         print(cart[index].quantity)
         print(cart[index].price_cents)
@@ -33,12 +33,10 @@ fn main():
         print(line_total)
         subtotal_cents += line_total
         index += 1
-    print("Subtotal (cents):")
-    print(subtotal_cents)
+    print("Subtotal (cents): " + to_string(subtotal_cents))
     var discount_cents = 0
     let requested_discount_cents = 5000
-    print("Requested discount (cents):")
-    print(requested_discount_cents)
+    print("Requested discount (cents): " + to_string(requested_discount_cents))
     if requested_discount_cents <= subtotal_cents:
         discount_cents = requested_discount_cents
     else:
@@ -48,12 +46,9 @@ fn main():
         discount_cents = promo_discount_cents
     else:
         print("Error: discount exceeds subtotal")
-    print("Discount (cents):")
-    print(discount_cents)
+    print("Discount (cents): " + to_string(discount_cents))
     let taxable_cents = subtotal_cents - discount_cents
     let tax = tax_cents(taxable_cents, 800)
-    print("Tax (cents):")
-    print(tax)
+    print("Tax (cents): " + to_string(tax))
     let total_cents = taxable_cents + tax
-    print("Total (cents):")
-    print(total_cents)
+    print("Total (cents): " + to_string(total_cents))

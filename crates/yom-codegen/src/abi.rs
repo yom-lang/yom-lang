@@ -47,6 +47,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) string_new: FuncId,
     pub(crate) string_concat: FuncId,
     pub(crate) string_len: FuncId,
+    pub(crate) int_to_string: FuncId,
     pub(crate) buffer_new: FuncId,
     pub(crate) buffer_push: FuncId,
     pub(crate) buffer_get: FuncId,
@@ -129,6 +130,12 @@ impl RuntimeSymbols {
                 Some(types::I64),
             )?,
             string_len: declare_import(module, "yom_string_len", &[types::I64], Some(types::I64))?,
+            int_to_string: declare_import(
+                module,
+                "yom_int_to_string",
+                &[types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
             buffer_new: declare_import(
                 module,
                 "yom_buffer_new",

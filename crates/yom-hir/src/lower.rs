@@ -700,6 +700,8 @@ impl Lowerer<'_> {
                 "buffer_get" => Ok(CallTarget::BufferGet),
                 "buffer_len" => Ok(CallTarget::BufferLen),
                 "string_len" => Ok(CallTarget::StringLen),
+                "len" => Ok(CallTarget::ArrayLen),
+                "to_string" => Ok(CallTarget::IntToString),
                 "alloc_count" => Ok(CallTarget::AllocCount),
                 "free_count" => Ok(CallTarget::FreeCount),
                 "live_allocations" => Ok(CallTarget::LiveAllocations),

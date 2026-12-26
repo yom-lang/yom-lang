@@ -48,6 +48,13 @@ struct Resolver {
     resolution: Resolution,
     scopes: ScopeStack,
     diagnostics: Vec<Diagnostic>,
+    /// Lazily created fallback builtin symbols for `len` and
+    /// `to_string` (ADR-011). Unlike the older reserved builtins these
+    /// names are not predeclared in the module scope: a use resolves
+    /// to the builtin only when no user declaration (module function,
+    /// struct, parameter or local) is visible, so existing programs
+    /// that named their own `len`/`to_string` keep their meaning.
+    fallback_builtins: HashMap<String, SymbolId>,
 }
 
 impl Resolver {
@@ -56,6 +63,7 @@ impl Resolver {
             resolution: Resolution::new(),
             scopes: ScopeStack::new(),
             diagnostics: Vec::new(),
+            fallback_builtins: HashMap::new(),
         }
     }
 
@@ -412,6 +420,29 @@ impl Resolver {
     fn resolve_name_use(&mut self, ident: &Ident) {
         match self.scopes.lookup(&ident.name) {
             Some(symbol) => self.resolution.record(ident.span, symbol),
+            // Fallback only: no visible user declaration owns this
+            // name, so it denotes the compiler-provided builtin
+            // (dispatched later by this resolved identity, never by
+            // spelling). Module functions and structs are predeclared
+            // before any body resolves, so forward user declarations
+            // win over the fallback just like earlier ones.
+            None if matches!(ident.name.as_str(), "len" | "to_string") => {
+                let symbol = match self.fallback_builtins.get(&ident.name) {
+                    Some(symbol) => *symbol,
+                    None => {
+                        let symbol = self.resolution.symbols_mut().insert(
+                            ident.name.clone(),
+                            SymbolKind::Builtin,
+                            false,
+                            None,
+                            1,
+                        );
+                        self.fallback_builtins.insert(ident.name.clone(), symbol);
+                        symbol
+                    }
+                };
+                self.resolution.record(ident.span, symbol);
+            }
             None => {
                 self.diagnostics.push(
                     Diagnostic::error(

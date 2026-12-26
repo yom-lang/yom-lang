@@ -156,6 +156,9 @@ mod tests {
         assert_eq!(format_bool(0), "false");
         assert_eq!(format_bool(1), "true");
         assert_eq!(format_int(-42), "-42");
+        assert_eq!(format_int(i64::MIN), "-9223372036854775808");
+        assert_eq!(format_int(i64::MAX), "9223372036854775807");
+        assert_eq!(format_int(0), "0");
         assert_eq!(format_uint(u64::MAX), "18446744073709551615");
     }
 
@@ -245,6 +248,7 @@ mod tests {
             b"yom_live_allocations".as_slice(),
             b"yom_check_leaks".as_slice(),
             b"yom_string_new".as_slice(),
+            b"yom_int_to_string".as_slice(),
             b"yom_string_concat".as_slice(),
             b"yom_buffer_new".as_slice(),
             b"yom_buffer_push".as_slice(),
