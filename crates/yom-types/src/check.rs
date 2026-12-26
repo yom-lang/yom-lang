@@ -1224,6 +1224,38 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    /// Returns the root binding name when `path` is rooted in a read-only
+    /// borrowed parameter: an ordinary parameter or a read-only `self`
+    /// receiver (INV-BORROW-1). Both resolve to a non-mutable `Parameter`
+    /// symbol, while `mut self` resolves to a mutable one and owned
+    /// locals resolve to `Local` symbols regardless of `let`/`var`,
+    /// because `buffer_push` mutates a buffer's contents rather than
+    /// rebinding it (so `let b = buffer_new()` may be pushed to).
+    /// Projections and indexed paths share their root's binding; reads
+    /// nested in index expressions are not part of the path. Any other
+    /// root (an owned local, a `clone(...)` or call result, an unresolved
+    /// name) returns `None`. Classification uses only the resolved
+    /// symbol, so no expression inference is repeated here.
+    fn read_only_borrowed_root_name(&self, path: &Expr) -> Option<String> {
+        match &path.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self
+                    .resolution
+                    .symbol_at(ident.span)
+                    .and_then(|symbol| self.resolution.symbols().get(symbol))?;
+                if symbol.kind == SymbolKind::Parameter && !symbol.mutable {
+                    Some(symbol.name.clone())
+                } else {
+                    None
+                }
+            }
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.read_only_borrowed_root_name(object)
+            }
+            _ => None,
+        }
+    }
+
     fn infer_expr(&mut self, expr: &Expr, expected: Option<Type>) -> Type {
         let actual = self.infer_expr_inner(expr, expected);
         let final_type = match expected {
@@ -2225,7 +2257,17 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     && buffer_ty == Type::Primitive(Primitive::Buffer)
                     && let Some(arg) = args.first()
                 {
-                    let _ = self.report_protected_mutation(arg);
+                    // Protected traversal keeps E2018 precedence (P2.22);
+                    // the read-only borrow check applies only when no
+                    // protected step was reported for this same path.
+                    let protected = self.report_protected_mutation(arg);
+                    if !protected && let Some(root) = self.read_only_borrowed_root_name(arg) {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            format!("cannot mutate a buffer through read-only binding `{root}`"),
+                            arg.span,
+                        );
+                    }
                 }
                 Type::void()
             }

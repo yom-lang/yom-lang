@@ -771,6 +771,117 @@ fn protected_mutation_paths_report_e2018_and_checked_methods_execute() {
 }
 
 #[test]
+fn read_only_buffer_parameters_report_e2004_but_reads_and_owned_buffers_execute() {
+    let rejected = [
+        (
+            "param-direct",
+            concat!(
+                "fn observe(b: buffer):\n",
+                "    buffer_push(b, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "param-projected",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn observe(holder: Holder):\n",
+                "    buffer_push(holder.bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "param-indexed",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn observe(holders: [Holder; 1]):\n",
+                "    buffer_push(holders[0].bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "readonly-self",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "    fn bad(self):\n",
+                "        buffer_push(self.bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+    ];
+    for (label, source) in rejected {
+        assert_user_code(source, label, "E2004");
+        let (codes, internal) = codes_from_check(source, label);
+        assert_eq!(codes, vec!["E2004".to_owned()], "{label}");
+        assert!(!internal, "{label}");
+    }
+    // A protected traversal keeps E2018 precedence over E2004 even when
+    // the root is also a read-only parameter.
+    let (codes, internal) = codes_from_check(
+        concat!(
+            "struct Guarded:\n",
+            "    bytes: buffer\n",
+            "    n: int\n",
+            "    invariant self.n >= 0\n",
+            "fn observe(guarded: Guarded):\n",
+            "    buffer_push(guarded.bytes, 9)\n",
+            "fn main():\n",
+            "    return\n",
+        ),
+        "param-protected-precedence",
+    );
+    assert_eq!(codes, vec!["E2018".to_owned()]);
+    assert!(!internal);
+    // A malformed call keeps only its original diagnostic.
+    let (codes, internal) = codes_from_check(
+        concat!(
+            "fn observe(b: buffer):\n",
+            "    buffer_push(b)\n",
+            "fn main():\n",
+            "    return\n",
+        ),
+        "param-arity",
+    );
+    assert_eq!(codes, vec!["E2010".to_owned()]);
+    assert!(!internal);
+
+    assert_stdout(
+        "readonly-buffer-allowed",
+        concat!(
+            "struct Holder:\n",
+            "    bytes: buffer\n",
+            "    fn append(mut self):\n",
+            "        buffer_push(self.bytes, 66)\n",
+            "fn len_of(b: buffer) -> int:\n",
+            "    return buffer_len(b)\n",
+            "fn grow(b: buffer):\n",
+            "    let c = clone(b)\n",
+            "    buffer_push(c, 67)\n",
+            "    print(buffer_len(c))\n",
+            "fn main():\n",
+            "    let b = buffer_new()\n",
+            "    buffer_push(b, 65)\n",
+            "    print(len_of(b))\n",
+            "    grow(b)\n",
+            "    print(buffer_len(b))\n",
+            "    print(buffer_get(b, 0))\n",
+            "    let bytes = buffer_new()\n",
+            "    var h = Holder { bytes: bytes }\n",
+            "    h.append()\n",
+            "    print(buffer_len(h.bytes))\n",
+        ),
+        "1\n2\n1\n65\n1\n",
+    );
+}
+
+#[test]
 fn string_move_drop_and_counter_exactness() {
     assert_stdout(
         "string-counts",

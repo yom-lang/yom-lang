@@ -329,6 +329,239 @@ fn protected_mutation_paths_reject_traversals_but_allow_checked_and_unprotected_
 }
 
 #[test]
+fn read_only_borrow_rejects_buffer_push_but_allows_reads_and_owned_buffers() {
+    let rejected = [
+        (
+            "direct parameter",
+            concat!(
+                "fn observe(b: buffer):\n",
+                "    buffer_push(b, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "projected parameter field",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn observe(holder: Holder):\n",
+                "    buffer_push(holder.bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "indexed parameter field",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn observe(holders: [Holder; 1]):\n",
+                "    buffer_push(holders[0].bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "indexed parameter buffer",
+            concat!(
+                "fn observe(buffers: [buffer; 1]):\n",
+                "    buffer_push(buffers[0], 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "read-only self field",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "    fn bad(self):\n",
+                "        buffer_push(self.bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "read-only self on invariant-bearing struct",
+            concat!(
+                "struct Guarded:\n",
+                "    bytes: buffer\n",
+                "    n: int\n",
+                "    invariant self.n >= 0\n",
+                "    fn bad(self):\n",
+                "        buffer_push(self.bytes, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+    ];
+    for (label, source) in rejected {
+        let (codes, _) = check(source);
+        assert_eq!(codes, vec!["E2004".to_owned()], "{label}");
+    }
+    // The diagnostic spans the whole first argument path.
+    let projected = concat!(
+        "struct Holder:\n",
+        "    bytes: buffer\n",
+        "fn observe(holder: Holder):\n",
+        "    buffer_push(holder.bytes, 9)\n",
+        "fn main():\n",
+        "    return\n",
+    );
+    let (_, checked) = check(projected);
+    let span = checked.diagnostics[0].span.expect("E2004 span");
+    assert_eq!(&projected[span.start()..span.end()], "holder.bytes");
+
+    // A protected traversal keeps E2018 precedence over E2004 for the
+    // same path, even when the root is also a read-only parameter.
+    let (codes, _) = check(concat!(
+        "struct Guarded:\n",
+        "    bytes: buffer\n",
+        "    n: int\n",
+        "    invariant self.n >= 0\n",
+        "fn observe(guarded: Guarded):\n",
+        "    buffer_push(guarded.bytes, 9)\n",
+        "fn main():\n",
+        "    return\n",
+    ));
+    assert_eq!(codes, vec!["E2018".to_owned()], "protected precedence");
+
+    let allowed = [
+        (
+            "reads through a read-only parameter",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn observe(b: buffer) -> int:\n",
+                "    return buffer_len(b)\n",
+                "fn first(b: buffer) -> u8:\n",
+                "    return buffer_get(b, 0)\n",
+                "fn observe_holder(holder: Holder) -> int:\n",
+                "    return buffer_len(holder.bytes)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "owned let buffer and its clone",
+            concat!(
+                "fn main():\n",
+                "    let b = buffer_new()\n",
+                "    buffer_push(b, 9)\n",
+                "    let c = clone(b)\n",
+                "    buffer_push(c, 10)\n",
+            ),
+        ),
+        (
+            "clone of a read-only parameter",
+            concat!(
+                "fn grow(b: buffer):\n",
+                "    let c = clone(b)\n",
+                "    buffer_push(c, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "direct clone result",
+            concat!(
+                "fn grow(b: buffer):\n",
+                "    buffer_push(clone(b), 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+        ),
+        (
+            "owned projected let field",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "fn main():\n",
+                "    let bytes = buffer_new()\n",
+                "    let h = Holder { bytes: bytes }\n",
+                "    buffer_push(h.bytes, 9)\n",
+            ),
+        ),
+        (
+            "fresh buffer_new result",
+            concat!("fn main():\n", "    buffer_push(buffer_new(), 9)\n",),
+        ),
+        (
+            "mut self field",
+            concat!(
+                "struct Holder:\n",
+                "    bytes: buffer\n",
+                "    fn append(mut self):\n",
+                "        buffer_push(self.bytes, 9)\n",
+                "fn main():\n",
+                "    let bytes = buffer_new()\n",
+                "    var h = Holder { bytes: bytes }\n",
+                "    h.append()\n",
+            ),
+        ),
+    ];
+    for (label, source) in allowed {
+        let (codes, _) = check(source);
+        assert!(codes.is_empty(), "{label}: {codes:?}");
+    }
+
+    // Malformed calls keep only their original diagnostics: no E2004 (or
+    // E2018) is added when the arity is wrong or the buffer argument does
+    // not have type `buffer`.
+    let malformed = [
+        (
+            "missing byte argument",
+            concat!(
+                "fn observe(b: buffer):\n",
+                "    buffer_push(b)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+            "E2010",
+        ),
+        (
+            "extra argument",
+            concat!(
+                "fn observe(b: buffer):\n",
+                "    buffer_push(b, 9, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+            "E2010",
+        ),
+        (
+            "non-buffer parameter",
+            concat!(
+                "fn observe(n: int):\n",
+                "    buffer_push(n, 9)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+            "E2005",
+        ),
+        (
+            "protected path with wrong arity",
+            concat!(
+                "struct Guarded:\n",
+                "    bytes: buffer\n",
+                "    n: int\n",
+                "    invariant self.n >= 0\n",
+                "fn observe(guarded: Guarded):\n",
+                "    buffer_push(guarded.bytes)\n",
+                "fn main():\n",
+                "    return\n",
+            ),
+            "E2010",
+        ),
+    ];
+    for (label, source, code) in malformed {
+        let (codes, _) = check(source);
+        assert_eq!(codes, vec![code.to_owned()], "{label}");
+    }
+}
+
+#[test]
 fn effective_purity_rejects_impure_defaults_in_structure_and_loop_invariants() {
     let prelude = concat!(
         "fn effect() -> bool:\n",

@@ -1,5 +1,7 @@
 {
-  "id": "P2.23", "phase": 2, "title": "Read-only buffer parameters", "status": "pending",
+  "id": "P2.23", "phase": 2, "title": "Read-only buffer parameters", "status": "completed",
+  "final_review": "ACCEPT; no blockers. Reviewer verified both validation logs. CLI probe 20261226T093135Z-2e030ef28096 rejected borrowed mutation with E2004 and printed lengths 2 then 1 for clone and original. Retain both diagnostics when a read-only target and wrong second argument independently violate permissions and typing (E2004 and E2005).",
+  "evidence": ["Formatting corrected and passed 20261226T092948Z-96a6550b52ab; targeted 56 passed 20261226T093023Z-ae81ce47f7fa; workspace check 432 passed 20261226T093035Z-066896f817a7."],
   "dependencies": ["P2.22"], "required_phase_gate": "P1",
   "specifications": ["docs/ADR-005.md", "docs/ADR-004.md"],
   "scope": ["Enforce ordinary borrowed parameter access for mutating buffer builtins, including projections."],
@@ -8,7 +10,7 @@
   "acceptance_criteria": ["Reject buffer_push on read-only b: buffer; allow reads and existing owned-buffer operations."],
   "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/phase2.rs", "docs/TYPE_SYSTEM.md"],
   "inputs": ["Resolved mutating builtin call and argument root symbol"],
-  "outputs": ["Read-only mutation diagnosed before lowering, preserving invariant diagnostics"],
+  "outputs": ["E2004 on mutation through a read-only parameter before lowering, preserving E2018 precedence for protected fields"],
   "fixtures": ["fn observe(b: buffer) calling buffer_push(b, 9); projected holder.bytes and read-only self.bytes; allow buffer_len(b), buffer_push on clone and owned let b = buffer_new()"],
   "unresolved_semantics": ["Preserve existing owned let buffer mutation tests; apply INV-BORROW-1 to borrowed roots. No new mut parameter syntax."],
   "validation_commands": ["rbuild cargo test --locked -p yom-types -p yom-driver --test phase2", "rbuild --profile check"], "review_required": true

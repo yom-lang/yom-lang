@@ -17,8 +17,8 @@ of the Phase 2 gate.
 | [P2.20](phase-02/P2.20.json) | Use consistent storage for nested aggregates | Completed |
 | [P2.21](phase-02/P2.21.json) | Reject hidden effects in contracts and invariants | Completed |
 | [P2.22](phase-02/P2.22.json) | Protect nested fields from unchecked mutation | Completed |
-| [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Next |
-| [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Pending P2.23 |
+| [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Completed |
+| [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Next |
 | [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Pending P2.24 |
 
 The [original Phase 2 work](../docs/phase-2/PLAN.md) also needs review
