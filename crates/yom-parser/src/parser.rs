@@ -74,6 +74,7 @@ pub(crate) struct Parser<'a> {
     pub(crate) expression_limit_reported: bool,
     pub(crate) suppress_cascades: bool,
     pub(crate) block_nesting: usize,
+    pub(crate) type_nesting: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -92,6 +93,7 @@ impl<'a> Parser<'a> {
             expression_limit_reported: false,
             suppress_cascades: false,
             block_nesting: 0,
+            type_nesting: 0,
         }
     }
 
@@ -685,8 +687,23 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_expr(&mut self) -> TypeExpr {
-        if let Some(open) = self.eat(&TokenKind::LBracket) {
+        if self.check(&TokenKind::LBracket) {
+            // Cascade suppression for an over-deep array type is scoped to
+            // this outermost type: unwinding the enclosing levels may need
+            // it, but later fields/statements must report their own errors.
+            let outermost = self.type_nesting == 0;
+            let saved_suppress_cascades = self.suppress_cascades;
+            if self.type_nesting >= MAX_NESTING_DEPTH {
+                let span = self.current().span;
+                self.report_nesting_limit(span, "array type");
+                self.suppress_cascades = true;
+                self.skip_array_type();
+                return TypeExpr::new(Ident::new("<error>", span));
+            }
+            let open = self.eat(&TokenKind::LBracket).expect("checked `[`");
+            self.type_nesting += 1;
             let element = self.parse_type_expr();
+            self.type_nesting -= 1;
             self.expect_kind(
                 &TokenKind::Semicolon,
                 "`;` between array element type and length",
@@ -696,10 +713,40 @@ impl<'a> Parser<'a> {
             let end = close.map(|token| token.span).unwrap_or(element.span);
             let span = self.join(open.span, end);
             let name = Ident::new("[]", span);
-            return TypeExpr::array(name, element, length, span);
+            let ty = TypeExpr::array(name, element, length, span);
+            if outermost {
+                self.suppress_cascades = saved_suppress_cascades;
+            }
+            return ty;
         }
         let ident = self.expect_identifier("a type name");
         TypeExpr::new(ident)
+    }
+
+    /// Skips one bracket-balanced array type starting at `[` without
+    /// recursing, so excess nesting recovers at the matching `]` and the
+    /// enclosing type levels (and the rest of the line) can still be parsed.
+    fn skip_array_type(&mut self) {
+        let mut depth = 0usize;
+        while !self.at_eof() {
+            match self.current().kind {
+                TokenKind::LBracket => {
+                    depth += 1;
+                    self.bump();
+                }
+                TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    self.bump();
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent => break,
+                _ => {
+                    self.bump();
+                }
+            }
+        }
     }
 
     fn expect_array_length(&mut self) -> usize {
@@ -762,19 +809,27 @@ impl<'a> Parser<'a> {
 
     fn parse_block(&mut self) -> Block {
         if self.block_nesting >= MAX_NESTING_DEPTH {
-            let span = self.current().span;
-            self.report_nesting_limit(span, "block");
-            self.pos = self.tokens.len().saturating_sub(1);
-            let empty = self.make_span(span.start(), span.start());
-            return Block {
-                statements: Vec::new(),
-                span: empty,
-            };
+            return self.recover_from_block_nesting_limit();
         }
         self.block_nesting += 1;
         let block = self.parse_block_inner();
         self.block_nesting -= 1;
         block
+    }
+
+    /// Shared bounded recovery for an over-deep block, whether from an
+    /// `if`/`else`, a `while` loop, or another counted block: report one
+    /// `E1108` and jump to EOF so enclosing parsers unwind without a
+    /// cascade of further block diagnostics.
+    fn recover_from_block_nesting_limit(&mut self) -> Block {
+        let span = self.current().span;
+        self.report_nesting_limit(span, "block");
+        self.pos = self.tokens.len().saturating_sub(1);
+        let empty = self.make_span(span.start(), span.start());
+        Block {
+            statements: Vec::new(),
+            span: empty,
+        }
     }
 
     fn parse_block_inner(&mut self) -> Block {
@@ -1203,6 +1258,17 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_loop_block(&mut self) -> (Vec<InvariantClause>, Block) {
+        if self.block_nesting >= MAX_NESTING_DEPTH {
+            let block = self.recover_from_block_nesting_limit();
+            return (Vec::new(), block);
+        }
+        self.block_nesting += 1;
+        let block = self.parse_loop_block_inner();
+        self.block_nesting -= 1;
+        block
+    }
+
+    fn parse_loop_block_inner(&mut self) -> (Vec<InvariantClause>, Block) {
         if self.eat(&TokenKind::Newline).is_none() {
             let span = self.current().span;
             self.diagnostic(

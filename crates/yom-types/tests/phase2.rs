@@ -44,6 +44,53 @@ fn expect_code(source: &str, code: DiagnosticCode) {
     );
 }
 
+/// `count` structs S0..S{count-1}, each defaulting `x` to the next
+/// struct's `x`; the last struct uses `last_default`.
+fn chain_source(count: usize, last_default: &str) -> String {
+    let mut source = String::new();
+    for index in 0..count {
+        source.push_str(&format!("struct S{index}:\n"));
+        if index + 1 < count {
+            source.push_str(&format!("    x: int = S{} {{}}.x\n", index + 1));
+        } else {
+            source.push_str(&format!("    x: int = {last_default}\n"));
+        }
+    }
+    source.push_str("fn main():\n    return\n");
+    source
+}
+
+/// Structs D0..D{up_to}, where each Di (i >= 1) defaults `v` to two
+/// selections of D{i-1}: the classic doubling diamond.
+fn diamond_structs(up_to: usize) -> String {
+    let mut source = String::from("struct D0:\n    v: int = 1\n");
+    for index in 1..=up_to {
+        source.push_str(&format!(
+            "struct D{index}:\n    v: int = D{} {{}}.v + D{} {{}}.v\n",
+            index - 1,
+            index - 1
+        ));
+    }
+    source
+}
+
+/// A diamond chain (D0..D10) plus a wide struct constructed once in
+/// `main`: 217 fields defaulting to `D5 {}.v`, followed by
+/// `simple_fields` fields defaulting to `1`. See the module-budget test
+/// for the arithmetic behind those counts.
+fn budget_source(simple_fields: usize) -> String {
+    let mut source = diamond_structs(10);
+    source.push_str("struct Big:\n");
+    for index in 0..217 {
+        source.push_str(&format!("    g{index}: int = D5 {{}}.v\n"));
+    }
+    for index in 0..simple_fields {
+        source.push_str(&format!("    f{index}: int = 1\n"));
+    }
+    source.push_str("fn main():\n    let d = D10 {}\n    let b = Big {}\n");
+    source
+}
+
 #[test]
 fn struct_and_array_layout_metadata_are_checked() {
     let checked = expect_clean(concat!(
@@ -601,9 +648,294 @@ fn effective_purity_rejects_impure_defaults_in_structure_and_loop_invariants() {
 }
 
 #[test]
+fn cyclic_selected_defaults_are_e2017() {
+    // Direct self-selection: `S.x` defaults to a fresh `S {}` member, and
+    // that literal omits `x`, selecting the same default again. The
+    // diagnostic points at the selecting literal inside the default.
+    let source = concat!(
+        "struct S:\n",
+        "    x: int = S {}.x\n",
+        "fn main():\n",
+        "    let s = S {}\n",
+    );
+    let (codes, checked) = check(source);
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("`S.x` -> `S.x`"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("cycle span");
+    assert_eq!(&source[span.start()..span.end()], "S {}");
+
+    // Indirect cycle, diagnosed even though the struct is never
+    // constructed: every declared default is checked.
+    let (codes, checked) = check(concat!(
+        "struct A:\n",
+        "    x: int = B {}.x\n",
+        "struct B:\n",
+        "    x: int = A {}.x\n",
+        "fn main():\n",
+        "    return\n",
+    ));
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    assert!(
+        checked.diagnostics[0]
+            .message
+            .contains("`A.x` -> `B.x` -> `A.x`"),
+        "{}",
+        checked.diagnostics[0].message
+    );
+
+    // A literal inside a call argument still selects the default being
+    // evaluated, so the cycle is through the argument, not the callee.
+    let (codes, _) = check(concat!(
+        "fn identity(v: int) -> int:\n",
+        "    return v\n",
+        "struct S:\n",
+        "    x: int = identity(S {}.x)\n",
+        "fn main():\n",
+        "    let s = S {}\n",
+    ));
+    assert_eq!(codes, vec!["E2017".to_owned()], "call-argument cycle");
+
+    // A literal inside an explicit field value likewise selects defaults:
+    // `A.x` builds `Wrap { s: S {} }`, selecting `S.x`, which selects
+    // `A.x` again.
+    let (codes, _) = check(concat!(
+        "struct Wrap:\n",
+        "    s: S\n",
+        "struct S:\n",
+        "    x: int = A {}.x\n",
+        "struct A:\n",
+        "    x: int = Wrap { s: S {} }.s.x\n",
+        "fn main():\n",
+        "    return\n",
+    ));
+    assert_eq!(codes, vec!["E2017".to_owned()], "explicit-value cycle");
+}
+
+#[test]
+fn explicit_shared_and_runtime_call_defaults_are_not_cycles() {
+    // Explicit termination: the inner literal supplies `x`, so evaluating
+    // the default never re-selects it.
+    expect_clean(concat!(
+        "struct S:\n",
+        "    x: int = S { x: 1 }.x\n",
+        "fn main():\n",
+        "    let s = S {}\n",
+    ));
+
+    // Distinct fields of the same struct: `a` selects the other field's
+    // terminating default, not itself.
+    expect_clean(concat!(
+        "struct Flag:\n",
+        "    a: int = Flag { a: 1 }.b\n",
+        "    b: int = 2\n",
+        "fn main():\n",
+        "    let f = Flag {}\n",
+    ));
+
+    // Shared acyclic selections: `Leaf.v` is selected through both `Mid`
+    // wrappers and twice in one expression, but every selection finishes
+    // before the next begins, so repetition is not a cycle.
+    expect_clean(concat!(
+        "struct Leaf:\n",
+        "    v: int = 1\n",
+        "struct Mid:\n",
+        "    leaf: Leaf = Leaf {}\n",
+        "struct Top:\n",
+        "    left: Mid = Mid {}\n",
+        "    right: Mid = Mid {}\n",
+        "    total: int = Leaf {}.v + Leaf {}.v\n",
+        "fn main():\n",
+        "    let top = Top {}\n",
+        "    print(top.total)\n",
+    ));
+
+    // Ordinary runtime calls are not followed into callee bodies: `make`
+    // constructs an `S`, but that is call recursion decided at runtime,
+    // not a compile-time default-expansion cycle.
+    expect_clean(concat!(
+        "struct S:\n",
+        "    x: int = make()\n",
+        "fn make() -> int:\n",
+        "    return S {}.x\n",
+        "fn main():\n",
+        "    return\n",
+    ));
+}
+
+#[test]
+fn deep_default_chains_are_bounded_without_recursion() {
+    // Acyclic 5000-field chain: the expanded path depth budget rejects
+    // it at the head field's selecting literal.
+    let source = chain_source(5000, "1");
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()], "acyclic chain");
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("depth"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("depth span");
+    assert_eq!(&source[span.start()..span.end()], "S1 {}");
+
+    // The same chain closing back to S0 is a cycle discovered
+    // iteratively; its displayed path is truncated to a few names.
+    let source = chain_source(5000, "S0 {}.x");
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()], "cyclic chain");
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("`S0.x` -> `S1.x`"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(diagnostic.message.contains("..."), "{}", diagnostic.message);
+    assert!(
+        diagnostic.message.contains("`S4999.x` -> `S0.x`"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("cycle span");
+    assert_eq!(&source[span.start()..span.end()], "S0 {}");
+
+    // A self-edge at the end of a long chain is likewise one bounded
+    // diagnostic at the last literal.
+    let source = chain_source(5000, "S4999 {}.x");
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()], "self-edge chain");
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("`S4999.x` -> `S4999.x`"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("self-edge span");
+    assert_eq!(&source[span.start()..span.end()], "S4999 {}");
+}
+
+#[test]
+fn dense_self_selecting_defaults_report_one_e2017() {
+    // Every field of a 256-field struct defaults through a literal that
+    // omits all fields. Lazy selection reports the first field's
+    // self-selection once, without materializing the dense graph.
+    let mut source = String::from("struct Dense:\n");
+    for index in 0..256 {
+        source.push_str(&format!("    f{index}: int = Dense {{}}.f0\n"));
+    }
+    source.push_str("fn main():\n    return\n");
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("`Dense.f0` -> `Dense.f0`"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("dense cycle span");
+    assert_eq!(&source[span.start()..span.end()], "Dense {}");
+}
+
+#[test]
+fn default_expansion_depth_boundary_is_128() {
+    // Each chain level contributes Member + StructLit (2 nodes); the leaf
+    // `-1` contributes 2. With 64 structs the head default's expanded
+    // path is exactly 128 nodes and checks cleanly.
+    expect_clean(&chain_source(64, "-1"));
+
+    // One extra unary node at the head makes the same path 129 nodes.
+    let source =
+        chain_source(64, "-1").replacen("    x: int = S1 {}.x\n", "    x: int = -S1 {}.x\n", 1);
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("depth"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("depth boundary span");
+    assert_eq!(&source[span.start()..span.end()], "S1 {}");
+}
+
+#[test]
+fn default_expansion_module_budget_boundary_is_100000() {
+    // Arithmetic under the occurrence-counting rule, using expanded
+    // default sizes S0..S5 = 1, 7, 19, 43, 91, 187 for the diamond
+    // chain: the D0..D10 defaults plus the `D10 {}` use in main total
+    // 18315 introduced nodes. Each `D5 {}.v` field of `Big` contributes
+    // 187 (its own default's selection) + 189 (its expanded size when
+    // `Big {}` selects it) = 376, so 217 such fields contribute 81592.
+    // Each `1` field contributes exactly 1 via `Big {}` in main.
+    // 18315 + 81592 + 93 = 100000 exactly; one more simple field is
+    // 100001 and is rejected at the `Big {}` literal.
+    expect_clean(&budget_source(93));
+
+    let source = budget_source(94);
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("size") && diagnostic.message.contains("100000"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("budget span");
+    assert_eq!(&source[span.start()..span.end()], "Big {}");
+}
+
+#[test]
+fn surrounding_expression_nodes_count_toward_expansion_depth() {
+    // The chain head's own expanded path is 99 nodes, within budget, but
+    // a use site wrapped in 30 unary nodes puts the expanded path of the
+    // whole surrounding expression over 128.
+    let main = format!("fn main():\n    let x = {}S0 {{}}.x\n", "- ".repeat(30));
+    let source = chain_source(50, "1").replace("fn main():\n    return\n", &main);
+    let (codes, checked) = check(&source);
+    assert_eq!(codes, vec!["E2017".to_owned()]);
+    let diagnostic = &checked.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("depth"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("surrounding depth span");
+    assert_eq!(&source[span.start()..span.end()], "S0 {}");
+}
+
+#[test]
+fn within_budget_deep_chain_still_reports_purity() {
+    // A 40-level chain whose leaf default calls a function is within
+    // both budgets, so predicate purity inspection still runs (and
+    // reports the hidden call exactly once) instead of being skipped.
+    let with_check = chain_source(40, "effect()").replacen(
+        "fn main():\n    return\n",
+        concat!(
+            "fn check() -> bool:\n",
+            "    requires S0 {}.x == 0\n",
+            "    return true\n",
+            "fn main():\n",
+            "    return\n",
+        ),
+        1,
+    );
+    let source = format!("fn effect() -> int:\n    print(42)\n    return 0\n{with_check}");
+    let (codes, _) = check(&source);
+    assert_eq!(
+        codes,
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+}
+
+#[test]
 fn cyclic_defaults_in_predicates_terminate_with_layout_errors() {
     // Default expansion is bounded along a path: A -> B -> A stops instead
-    // of recursing forever, leaving the by-value layout cycle to E2017.
+    // of recursing forever, and reports E2017 (the by-value layout cycle
+    // and the cyclic selected defaults share the struct-error code).
     expect_code(
         concat!(
             "struct A:\n",

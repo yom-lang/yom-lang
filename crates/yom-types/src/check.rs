@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
-    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident,
-    Module, Stmt, StmtKind, TypeExpr, UnaryOp,
+    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
+    Ident, Module, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -212,6 +212,65 @@ pub fn check_module(module: &Module, resolution: &Resolution) -> TypeCheckResult
     }
 }
 
+/// One declared struct field, identified by its struct symbol and field index.
+type DefaultField = (SymbolId, usize);
+
+/// ADR-007 expansion budgets: expression nodes along one expanded path, and
+/// introduced expression nodes across the whole module.
+const MAX_DEFAULT_EXPANSION_PATH: usize = 128;
+const MAX_DEFAULT_EXPANSION_NODES: usize = 100_000;
+
+/// Per-field expanded `(size, path)` costs, each capped just above its budget
+/// so arithmetic saturates instead of growing with the expanded tree.
+type DefaultCosts = HashMap<DefaultField, (usize, usize)>;
+
+/// Field names and default presence by struct symbol, in declaration order.
+/// Built once per validation so lazy selection scans names without touching
+/// checker state while an explicit traversal stack is live.
+type DefaultFieldTables = HashMap<SymbolId, Vec<(String, bool)>>;
+
+fn cap_expansion_size(value: usize) -> usize {
+    value.min(MAX_DEFAULT_EXPANSION_NODES + 1)
+}
+
+fn cap_expansion_path(value: usize) -> usize {
+    value.min(MAX_DEFAULT_EXPANSION_PATH + 1)
+}
+
+fn add_expansion_size(left: usize, right: usize) -> usize {
+    cap_expansion_size(left.saturating_add(right))
+}
+
+/// One struct-literal occurrence in a default expression, flattened without
+/// expanding its omitted fields. Explicit names are the field names written
+/// in the literal (input-sized); omitted fields are scanned lazily later.
+#[derive(Clone)]
+struct SelectEvent {
+    symbol: SymbolId,
+    span: SourceSpan,
+    explicit: Vec<String>,
+}
+
+/// Resumable scan of one literal's omitted fields during an iterative
+/// default-graph traversal. Only the next field index is retained; the
+/// omitted list itself is never materialized.
+struct OmittedScan {
+    symbol: SymbolId,
+    span: SourceSpan,
+    next_field: usize,
+    explicit: HashSet<String>,
+}
+
+/// One explicit-stack frame for iterative default-graph traversal. Events
+/// are flattened occurrences, so resuming a frame never rescans its
+/// expression and never clones an adjacency list.
+struct DefaultFrame {
+    node: DefaultField,
+    events: Vec<SelectEvent>,
+    event_index: usize,
+    omitted: Option<OmittedScan>,
+}
+
 #[derive(Clone, Debug)]
 struct FunctionSig {
     params: Vec<Type>,
@@ -234,6 +293,11 @@ struct TypeChecker<'a, 'm> {
     loop_depth: usize,
     current_self_struct: Option<SymbolId>,
     in_ensures: bool,
+    /// Set when default-expansion validation fails (cycle or ADR-007
+    /// budget). Recursive consumers that follow selected defaults, such as
+    /// predicate purity inspection, are then skipped fail-closed: the
+    /// module is already rejected with `E2017` and never reaches lowering.
+    default_expansion_rejected: bool,
 }
 
 impl<'a, 'm> TypeChecker<'a, 'm> {
@@ -250,6 +314,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             loop_depth: 0,
             current_self_struct: None,
             in_ensures: false,
+            default_expansion_rejected: false,
         }
     }
 
@@ -406,6 +471,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.declare_method_signature(struct_symbol, method);
             }
         }
+
+        self.validate_default_expansion(module);
 
         for structure in &module.structs {
             let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
@@ -724,7 +791,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             DiagnosticCode::CONTRACT_NOT_BOOL
         };
         let mut call_spans = Vec::new();
-        self.collect_contract_calls(expr, &mut call_spans, &mut HashSet::new());
+        // Fail closed: when default-expansion validation has already
+        // rejected the module with `E2017`, do not re-enter the recursive
+        // purity traversal through selected defaults. The predicate's own
+        // expression is still inferred below for its `bool` check.
+        if !self.default_expansion_rejected {
+            self.collect_contract_calls(expr, &mut call_spans, &mut HashSet::new());
+        }
         if !call_spans.is_empty() {
             for span in call_spans {
                 self.error(
@@ -744,6 +817,43 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 expr.span,
             );
         }
+    }
+
+    /// Returns the declared defaults selected by a struct literal: fields
+    /// omitted from `fields` that declare a default, in declaration order,
+    /// as `(struct symbol, field index, default expression)`. An explicitly
+    /// supplied field selects its given value instead, so its default is
+    /// never part of the result. This one selection rule is shared by
+    /// contract-purity inspection (P2.21) and default-cycle checking
+    /// (P2.24); unknown structs select nothing here and are reported by
+    /// ordinary struct-literal checking.
+    fn selected_defaults(
+        &self,
+        type_name: &Ident,
+        fields: &[FieldInit],
+    ) -> Vec<(SymbolId, usize, &'m Expr)> {
+        let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+            return Vec::new();
+        };
+        let Some(info) = self.info.struct_by_symbol(symbol) else {
+            return Vec::new();
+        };
+        let Some(defaults) = self.field_defaults.get(&symbol) else {
+            return Vec::new();
+        };
+        let mut selected = Vec::new();
+        for (index, field_info) in info.fields.iter().enumerate() {
+            if fields
+                .iter()
+                .any(|field| field.name.name == field_info.name)
+            {
+                continue;
+            }
+            if let Some(Some(default)) = defaults.get(index).copied() {
+                selected.push((symbol, index, default));
+            }
+        }
+        selected
     }
 
     /// Collects call spans that evaluating `expr` as a predicate would
@@ -795,27 +905,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 for field in fields {
                     self.collect_contract_calls(&field.value, spans, visited);
                 }
-                let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() else {
-                    return;
-                };
-                let Some(info) = self.info.struct_by_symbol(symbol) else {
-                    return;
-                };
-                let Some(defaults) = self.field_defaults.get(&symbol) else {
-                    return;
-                };
-                for (index, field_info) in info.fields.iter().enumerate() {
-                    // Explicit fields select their given value in lowering;
-                    // only omitted fields evaluate their defaults.
-                    if fields
-                        .iter()
-                        .any(|field| field.name.name == field_info.name)
-                    {
-                        continue;
-                    }
-                    let Some(Some(default)) = defaults.get(index).copied() else {
-                        continue;
-                    };
+                // Only omitted fields evaluate their defaults; explicit
+                // fields select their given value in lowering (see
+                // `selected_defaults`).
+                for (symbol, index, default) in self.selected_defaults(type_name, fields) {
                     if !visited.insert((symbol, index)) {
                         continue;
                     }
@@ -836,6 +929,876 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // generic purity `E2013`/`E2020`.
             }
         }
+    }
+
+    /// Validates field-default expansion before any recursive consumer
+    /// (predicate purity here, HIR lowering in the driver), reporting the
+    /// first failure as `E2017` (P2.24/ADR-007).
+    ///
+    /// Every declared field default is a node, identified by field rather
+    /// than by struct, so re-entering the same struct through a different
+    /// field is acyclic when that field's default terminates. An edge from
+    /// a default to each default it *selects* while being evaluated: a
+    /// struct literal omitting that field, wherever the literal appears in
+    /// the default expression — inside an explicit field value, a call
+    /// argument, an array element, or any other evaluated subexpression.
+    /// Explicitly supplied fields select their value and create no edge,
+    /// so `S { x: 1 }.x` terminates a would-be self-selection. Ordinary
+    /// calls create no edge into the callee body: call recursion is a
+    /// runtime property, not default expansion, while literals in the
+    /// call's arguments (and receiver) are still followed. `old(...)`
+    /// subtrees are skipped for the same reason as in purity checking:
+    /// they are validated as captures (`E2019`), not evaluated defaults.
+    ///
+    /// A cycle exists exactly when expansion reaches a field already on
+    /// the active selection path; selecting the same acyclic default
+    /// repeatedly (a shared/diamond expansion) finishes that field first
+    /// and is not a cycle. For acyclic input the ADR-007 budgets also
+    /// bound one expanded path (128 expression nodes, surrounding
+    /// expression included) and the module's total introduced nodes
+    /// (100,000, counted per occurrence), computed iteratively from
+    /// memoized costs without building expanded trees. Reporting here,
+    /// during type checking, and failing closed (see
+    /// `default_expansion_rejected`), keeps cyclic or over-budget
+    /// programs from reaching recursive purity inspection or HIR
+    /// lowering, which substitute defaults into struct literals; the
+    /// driver stops on type diagnostics before lowering in any case.
+    fn validate_default_expansion(&mut self, module: &'m Module) {
+        let (nodes, defaults, tables) = self.default_graph_inputs(module);
+        if let Some((cycle, span)) = self.find_default_cycle(&nodes, &defaults, &tables) {
+            self.default_expansion_rejected = true;
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "cyclic field default expansion: {cycle}; a default cannot select \
+                     itself, directly or indirectly — supply the field explicitly in \
+                     the struct literal or make the default terminate"
+                ),
+                span,
+            );
+            return;
+        }
+        let costs = self.compute_default_costs(&nodes, &defaults, &tables);
+        for node in &nodes {
+            if let Some(&(_, path)) = costs.get(node)
+                && path > MAX_DEFAULT_EXPANSION_PATH
+                && let Some(default) = defaults.get(node)
+            {
+                let span = self.deep_literal_span(default, &costs);
+                let field = self.default_field_display(*node);
+                self.default_expansion_rejected = true;
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "field default expansion depth for `{field}` exceeds the limit of \
+                         {MAX_DEFAULT_EXPANSION_PATH} expression nodes; supply an explicit \
+                         field value or use a simpler initializer"
+                    ),
+                    span,
+                );
+                return;
+            }
+        }
+        for root in self.expression_roots(module) {
+            let (_, path) = self.expanded_cost(root, &costs, true);
+            if path > MAX_DEFAULT_EXPANSION_PATH {
+                let span = self.deep_literal_span(root, &costs);
+                self.default_expansion_rejected = true;
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "expanded expression depth exceeds the limit of \
+                         {MAX_DEFAULT_EXPANSION_PATH} expression nodes; supply an explicit \
+                         field value or use a simpler initializer"
+                    ),
+                    span,
+                );
+                return;
+            }
+        }
+        if let Some(span) = self.first_over_budget_literal(module, &costs) {
+            self.default_expansion_rejected = true;
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "field default expansion size exceeds the module budget of \
+                     {MAX_DEFAULT_EXPANSION_NODES} introduced expression nodes; supply \
+                     explicit field values or use simpler initializers"
+                ),
+                span,
+            );
+        }
+    }
+
+    fn default_graph_inputs(
+        &self,
+        module: &'m Module,
+    ) -> (
+        Vec<DefaultField>,
+        HashMap<DefaultField, &'m Expr>,
+        DefaultFieldTables,
+    ) {
+        let mut nodes = Vec::new();
+        let mut defaults = HashMap::new();
+        let mut tables: DefaultFieldTables = HashMap::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            tables.insert(
+                symbol,
+                structure
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.name.clone(), field.default.is_some()))
+                    .collect(),
+            );
+            for (index, field) in structure.fields.iter().enumerate() {
+                let Some(default) = &field.default else {
+                    continue;
+                };
+                let node = (symbol, index);
+                nodes.push(node);
+                defaults.insert(node, default);
+            }
+        }
+        (nodes, defaults, tables)
+    }
+
+    /// Iteratively finds the first active selected-default cycle in
+    /// declaration order, if any. `active` and `finished` are hash sets, so
+    /// membership is O(1); the explicit frame stack is the only path state
+    /// searched, and only once when a cycle is reported. Targets are
+    /// produced lazily by `next_default_target`, and the search stops at
+    /// the first back edge, so dense graphs neither materialize their
+    /// adjacency nor flood diagnostics.
+    fn find_default_cycle(
+        &self,
+        nodes: &[DefaultField],
+        defaults: &HashMap<DefaultField, &'m Expr>,
+        tables: &DefaultFieldTables,
+    ) -> Option<(String, SourceSpan)> {
+        let mut active: HashSet<DefaultField> = HashSet::new();
+        let mut finished: HashSet<DefaultField> = HashSet::new();
+        for root in nodes {
+            if finished.contains(root) {
+                continue;
+            }
+            let mut stack = vec![self.default_frame(*root, defaults)];
+            active.insert(*root);
+            while !stack.is_empty() {
+                let target_span = {
+                    let Some(frame) = stack.last_mut() else {
+                        break;
+                    };
+                    Self::next_default_target(frame, tables)
+                };
+                let Some((target, span)) = target_span else {
+                    let frame = stack.pop().expect("stack checked non-empty");
+                    active.remove(&frame.node);
+                    finished.insert(frame.node);
+                    continue;
+                };
+                if active.contains(&target) {
+                    let position = stack
+                        .iter()
+                        .position(|frame| frame.node == target)
+                        .expect("active field is on the stack");
+                    let cycle = self.cycle_path_display(&stack, position, target);
+                    return Some((cycle, span));
+                }
+                if finished.contains(&target) {
+                    continue;
+                }
+                active.insert(target);
+                stack.push(self.default_frame(target, defaults));
+            }
+        }
+        None
+    }
+
+    /// Formats a cycle segment with at most eight displayed field names:
+    /// the whole segment when it is short, otherwise its first four and
+    /// last two fields around an ellipsis, plus the closing field.
+    fn cycle_path_display(
+        &self,
+        stack: &[DefaultFrame],
+        start: usize,
+        target: DefaultField,
+    ) -> String {
+        let mut names: Vec<String> = Vec::new();
+        if stack.len() - start <= 7 {
+            for frame in &stack[start..] {
+                names.push(self.default_field_display(frame.node));
+            }
+        } else {
+            for frame in &stack[start..start + 4] {
+                names.push(self.default_field_display(frame.node));
+            }
+            names.push("...".to_owned());
+            for frame in &stack[stack.len() - 2..] {
+                names.push(self.default_field_display(frame.node));
+            }
+        }
+        names.push(self.default_field_display(target));
+        names
+            .iter()
+            .map(|name| {
+                if name == "..." {
+                    name.clone()
+                } else {
+                    format!("`{name}`")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ")
+    }
+
+    /// Flattens the struct-literal occurrences in `expr` whose omitted
+    /// fields may select defaults, in evaluation traversal order, without
+    /// expanding any default. Following evaluated subexpressions only: a
+    /// call contributes its callee expression and arguments, never the
+    /// callee body, and `old(...)` subtrees are skipped as in purity
+    /// checking. The traversal is iterative; `expr` is one source
+    /// expression, already parser-bounded.
+    fn selected_default_events(&self, expr: &Expr) -> Vec<SelectEvent> {
+        let mut events = Vec::new();
+        let mut stack = vec![expr];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                ExprKind::StructLit { type_name, fields } => {
+                    if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() {
+                        events.push(SelectEvent {
+                            symbol,
+                            span: expr.span,
+                            explicit: fields.iter().map(|field| field.name.name.clone()).collect(),
+                        });
+                    }
+                    for field in fields.iter().rev() {
+                        stack.push(&field.value);
+                    }
+                }
+                ExprKind::Unary { operand, .. } => stack.push(operand),
+                ExprKind::Binary { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                    stack.push(callee);
+                }
+                ExprKind::Member { object, .. } => stack.push(object),
+                ExprKind::Index { object, index } => {
+                    stack.push(index);
+                    stack.push(object);
+                }
+                ExprKind::ArrayLit(elements) => {
+                    for element in elements.iter().rev() {
+                        stack.push(element);
+                    }
+                }
+                ExprKind::ArrayRepeat { value, .. } => stack.push(value),
+                ExprKind::IntLit(_)
+                | ExprKind::FloatLit(_)
+                | ExprKind::BoolLit(_)
+                | ExprKind::StringLit(_)
+                | ExprKind::Name(_)
+                | ExprKind::Old(_) => {}
+            }
+        }
+        events
+    }
+
+    fn default_frame(
+        &self,
+        node: DefaultField,
+        defaults: &HashMap<DefaultField, &'m Expr>,
+    ) -> DefaultFrame {
+        let events = defaults
+            .get(&node)
+            .map(|expr| self.selected_default_events(expr))
+            .unwrap_or_default();
+        DefaultFrame {
+            node,
+            events,
+            event_index: 0,
+            omitted: None,
+        }
+    }
+
+    /// Returns the next selected default of `frame`, scanning omitted
+    /// fields of one literal at a time and resuming exactly where the
+    /// previous call stopped. A dense literal (a wide struct built with
+    /// `{}`) therefore costs O(1) state plus the fields actually scanned
+    /// to reach the returned target, never a materialized edge list.
+    fn next_default_target(
+        frame: &mut DefaultFrame,
+        tables: &DefaultFieldTables,
+    ) -> Option<(DefaultField, SourceSpan)> {
+        loop {
+            if frame.omitted.is_some() {
+                let mut found = None;
+                if let Some(scan) = &mut frame.omitted
+                    && let Some(fields) = tables.get(&scan.symbol)
+                {
+                    while scan.next_field < fields.len() {
+                        let index = scan.next_field;
+                        scan.next_field += 1;
+                        let (name, has_default) = &fields[index];
+                        if !has_default || scan.explicit.contains(name.as_str()) {
+                            continue;
+                        }
+                        found = Some(((scan.symbol, index), scan.span));
+                        break;
+                    }
+                }
+                if let Some(target) = found {
+                    return Some(target);
+                }
+                frame.omitted = None;
+                continue;
+            }
+            if frame.event_index >= frame.events.len() {
+                return None;
+            }
+            let event = frame.events[frame.event_index].clone();
+            frame.event_index += 1;
+            frame.omitted = Some(OmittedScan {
+                symbol: event.symbol,
+                span: event.span,
+                next_field: 0,
+                explicit: event.explicit.into_iter().collect(),
+            });
+        }
+    }
+
+    /// Computes capped expanded `(size, path)` costs for every declared
+    /// default by iterative postorder traversal of the (already proven
+    /// acyclic) selection graph. Repeated selections reuse the memoized
+    /// cost of their target, so a doubling diamond costs one entry per
+    /// field instead of an exponentially expanded tree. Costs saturate
+    /// just above the budgets, so counting stops growing at overflow.
+    fn compute_default_costs(
+        &self,
+        nodes: &[DefaultField],
+        defaults: &HashMap<DefaultField, &'m Expr>,
+        tables: &DefaultFieldTables,
+    ) -> DefaultCosts {
+        let mut costs: DefaultCosts = HashMap::new();
+        let mut visiting: HashSet<DefaultField> = HashSet::new();
+        for root in nodes {
+            if costs.contains_key(root) {
+                continue;
+            }
+            let mut stack = vec![self.default_frame(*root, defaults)];
+            visiting.insert(*root);
+            while !stack.is_empty() {
+                let target = {
+                    let Some(frame) = stack.last_mut() else {
+                        break;
+                    };
+                    Self::next_default_target(frame, tables)
+                };
+                let Some((target, _span)) = target else {
+                    let frame = stack.pop().expect("stack checked non-empty");
+                    visiting.remove(&frame.node);
+                    let cost = defaults
+                        .get(&frame.node)
+                        .map(|expr| self.expanded_cost(expr, &costs, true))
+                        .unwrap_or((0, 0));
+                    costs.insert(frame.node, cost);
+                    continue;
+                };
+                if costs.contains_key(&target) || visiting.contains(&target) {
+                    continue;
+                }
+                visiting.insert(target);
+                stack.push(self.default_frame(target, defaults));
+            }
+        }
+        costs
+    }
+
+    /// Capped expanded `(size, path)` of one source expression: `size`
+    /// counts every expression node introduced by substituting selected
+    /// defaults (each occurrence separately, via memoized target costs),
+    /// and `path` is the longest root-to-leaf node count in the expanded
+    /// tree. Recursion follows only this source expression (parser-bounded
+    /// depth); selected defaults are accounted through `costs`, never
+    /// re-entered. With `expand_selected` false (inside `old(...)`), a
+    /// struct literal contributes only its explicit values.
+    fn expanded_cost(
+        &self,
+        expr: &Expr,
+        costs: &DefaultCosts,
+        expand_selected: bool,
+    ) -> (usize, usize) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => (1, 1),
+            ExprKind::Unary { operand, .. } => {
+                let (size, path) = self.expanded_cost(operand, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Binary { left, right, .. } => {
+                let (left_size, left_path) = self.expanded_cost(left, costs, expand_selected);
+                let (right_size, right_path) = self.expanded_cost(right, costs, expand_selected);
+                (
+                    add_expansion_size(add_expansion_size(1, left_size), right_size),
+                    cap_expansion_path(left_path.max(right_path).saturating_add(1)),
+                )
+            }
+            ExprKind::Call { callee, args } => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for child in std::iter::once(callee.as_ref()).chain(args.iter()) {
+                    let (child_size, child_path) =
+                        self.expanded_cost(child, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                (size, path)
+            }
+            ExprKind::Member { object, .. } => {
+                let (size, path) = self.expanded_cost(object, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Index { object, index } => {
+                let (object_size, object_path) = self.expanded_cost(object, costs, expand_selected);
+                let (index_size, index_path) = self.expanded_cost(index, costs, expand_selected);
+                (
+                    add_expansion_size(add_expansion_size(1, object_size), index_size),
+                    cap_expansion_path(object_path.max(index_path).saturating_add(1)),
+                )
+            }
+            ExprKind::StructLit { type_name, fields } => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for field in fields {
+                    let (child_size, child_path) =
+                        self.expanded_cost(&field.value, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                if expand_selected {
+                    for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
+                        let (child_size, child_path) =
+                            costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
+                        size = add_expansion_size(size, child_size);
+                        path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                    }
+                }
+                (size, path)
+            }
+            ExprKind::ArrayLit(elements) => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for element in elements {
+                    let (child_size, child_path) =
+                        self.expanded_cost(element, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                (size, path)
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                let (size, path) = self.expanded_cost(value, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Old(inner) => {
+                let (size, path) = self.expanded_cost(inner, costs, false);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+        }
+    }
+
+    /// Finds the first struct literal (in traversal order) whose selected
+    /// default pushes the expanded path from `root` over the depth budget,
+    /// for diagnosing an over-deep expansion at a relevant literal. Falls
+    /// back to `root`'s span when no single literal accounts for it. The
+    /// prefix counts expression nodes on the source path from `root`.
+    fn deep_literal_span(&self, root: &Expr, costs: &DefaultCosts) -> SourceSpan {
+        let mut stack: Vec<(&Expr, usize)> = vec![(root, 0)];
+        while let Some((expr, prefix)) = stack.pop() {
+            let here = prefix.saturating_add(1);
+            match &expr.kind {
+                ExprKind::StructLit { type_name, fields } => {
+                    for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
+                        let (_, child_path) =
+                            costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
+                        if here.saturating_add(child_path) > MAX_DEFAULT_EXPANSION_PATH {
+                            return expr.span;
+                        }
+                    }
+                    for field in fields.iter().rev() {
+                        stack.push((&field.value, here));
+                    }
+                }
+                ExprKind::Unary { operand, .. } => stack.push((operand, here)),
+                ExprKind::Binary { left, right, .. } => {
+                    stack.push((right, here));
+                    stack.push((left, here));
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push((arg, here));
+                    }
+                    stack.push((callee, here));
+                }
+                ExprKind::Member { object, .. } => stack.push((object, here)),
+                ExprKind::Index { object, index } => {
+                    stack.push((index, here));
+                    stack.push((object, here));
+                }
+                ExprKind::ArrayLit(elements) => {
+                    for element in elements.iter().rev() {
+                        stack.push((element, here));
+                    }
+                }
+                ExprKind::ArrayRepeat { value, .. } => stack.push((value, here)),
+                ExprKind::IntLit(_)
+                | ExprKind::FloatLit(_)
+                | ExprKind::BoolLit(_)
+                | ExprKind::StringLit(_)
+                | ExprKind::Name(_)
+                | ExprKind::Old(_) => {}
+            }
+        }
+        root.span
+    }
+
+    /// Collects every maximal non-default expression in the module —
+    /// invariants, contract clauses, and statement expressions in methods,
+    /// functions, and tests — as a root whose expanded path is depth
+    /// checked including its surrounding source nodes. Declared defaults
+    /// are checked as roots separately, in declaration order. Traversal
+    /// follows only source blocks and expressions, both parser-bounded.
+    fn expression_roots(&self, module: &'m Module) -> Vec<&'m Expr> {
+        let mut roots = Vec::new();
+        for structure in &module.structs {
+            for invariant in &structure.invariants {
+                roots.push(&invariant.expr);
+            }
+            for method in &structure.methods {
+                for clause in &method.contracts {
+                    roots.push(&clause.expr);
+                }
+                self.collect_block_roots(&method.body, &mut roots);
+            }
+        }
+        for function in &module.functions {
+            for clause in &function.contracts {
+                roots.push(&clause.expr);
+            }
+            self.collect_block_roots(&function.body, &mut roots);
+        }
+        for test in &module.tests {
+            self.collect_block_roots(&test.body, &mut roots);
+        }
+        roots
+    }
+
+    fn collect_block_roots(&self, block: &'m Block, roots: &mut Vec<&'m Expr>) {
+        for statement in &block.statements {
+            match &statement.kind {
+                StmtKind::Let {
+                    value: Some(value), ..
+                } => roots.push(value),
+                StmtKind::Assign { target, value, .. } => {
+                    roots.push(target);
+                    roots.push(value);
+                }
+                StmtKind::Expr(expr) => roots.push(expr),
+                StmtKind::Return {
+                    value: Some(value), ..
+                } => roots.push(value),
+                StmtKind::Assert { condition } => roots.push(condition),
+                StmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    roots.push(condition);
+                    self.collect_block_roots(then_block, roots);
+                    if let Some(else_block) = else_block {
+                        self.collect_block_roots(else_block, roots);
+                    }
+                }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body,
+                } => {
+                    roots.push(condition);
+                    for invariant in invariants {
+                        roots.push(&invariant.expr);
+                    }
+                    self.collect_block_roots(body, roots);
+                }
+                StmtKind::Let { .. }
+                | StmtKind::Return { .. }
+                | StmtKind::Break
+                | StmtKind::Continue => {}
+            }
+        }
+    }
+
+    /// Sums, over every selected-default occurrence in the module, the
+    /// capped expanded size of the selected default, counting each
+    /// occurrence separately — including occurrences inside declared
+    /// defaults and predicates, and at every actual use site. Unrelated
+    /// source expressions contribute nothing. Counting stops at the first
+    /// literal whose occurrence pushes the total over the module budget,
+    /// and that literal's span is returned. Occurrences are visited in
+    /// deterministic module order over source expressions only; selected
+    /// defaults are accounted through memoized costs, never re-entered.
+    fn first_over_budget_literal(
+        &self,
+        module: &'m Module,
+        costs: &DefaultCosts,
+    ) -> Option<SourceSpan> {
+        let mut total = 0usize;
+        for structure in &module.structs {
+            for field in &structure.fields {
+                if let Some(default) = &field.default
+                    && let Some(span) = self.count_expansion_in_expr(default, costs, &mut total)
+                {
+                    return Some(span);
+                }
+            }
+            for invariant in &structure.invariants {
+                if let Some(span) = self.count_expansion_in_expr(&invariant.expr, costs, &mut total)
+                {
+                    return Some(span);
+                }
+            }
+            for method in &structure.methods {
+                if let Some(span) = self.count_expansion_in_function(method, costs, &mut total) {
+                    return Some(span);
+                }
+            }
+        }
+        for function in &module.functions {
+            if let Some(span) = self.count_expansion_in_function(function, costs, &mut total) {
+                return Some(span);
+            }
+        }
+        for test in &module.tests {
+            if let Some(span) = self.count_expansion_in_block(&test.body, costs, &mut total) {
+                return Some(span);
+            }
+        }
+        None
+    }
+
+    fn count_expansion_in_function(
+        &self,
+        function: &'m Function,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        for clause in &function.contracts {
+            if let Some(span) = self.count_expansion_in_expr(&clause.expr, costs, total) {
+                return Some(span);
+            }
+        }
+        self.count_expansion_in_block(&function.body, costs, total)
+    }
+
+    fn count_expansion_in_block(
+        &self,
+        block: &'m Block,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        for statement in &block.statements {
+            match &statement.kind {
+                StmtKind::Let {
+                    value: Some(value), ..
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Assign { target, value, .. } => {
+                    if let Some(span) = self.count_expansion_in_expr(target, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Expr(expr) => {
+                    if let Some(span) = self.count_expansion_in_expr(expr, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Return {
+                    value: Some(value), ..
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Assert { condition } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_block(then_block, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(else_block) = else_block
+                        && let Some(span) = self.count_expansion_in_block(else_block, costs, total)
+                    {
+                        return Some(span);
+                    }
+                }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body,
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                    for invariant in invariants {
+                        if let Some(span) =
+                            self.count_expansion_in_expr(&invariant.expr, costs, total)
+                        {
+                            return Some(span);
+                        }
+                    }
+                    if let Some(span) = self.count_expansion_in_block(body, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Let { .. }
+                | StmtKind::Return { .. }
+                | StmtKind::Break
+                | StmtKind::Continue => {}
+            }
+        }
+        None
+    }
+
+    fn count_expansion_in_expr(
+        &self,
+        expr: &Expr,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        match &expr.kind {
+            ExprKind::StructLit { type_name, fields } => {
+                // Charge this literal's own selections first, in field
+                // declaration order, stopping as soon as the budget breaks.
+                if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied()
+                    && let Some(info) = self.info.struct_by_symbol(symbol)
+                    && let Some(defaults) = self.field_defaults.get(&symbol)
+                {
+                    for (index, field_info) in info.fields.iter().enumerate() {
+                        if fields
+                            .iter()
+                            .any(|field| field.name.name == field_info.name)
+                        {
+                            continue;
+                        }
+                        if let Some(Some(_default)) = defaults.get(index).copied() {
+                            let size = costs.get(&(symbol, index)).map(|cost| cost.0).unwrap_or(0);
+                            *total = add_expansion_size(*total, size);
+                            if *total > MAX_DEFAULT_EXPANSION_NODES {
+                                return Some(expr.span);
+                            }
+                        }
+                    }
+                }
+                for field in fields {
+                    if let Some(span) = self.count_expansion_in_expr(&field.value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::Unary { operand, .. } => self.count_expansion_in_expr(operand, costs, total),
+            ExprKind::Binary { left, right, .. } => self
+                .count_expansion_in_expr(left, costs, total)
+                .or_else(|| self.count_expansion_in_expr(right, costs, total)),
+            ExprKind::Call { callee, args } => {
+                if let Some(span) = self.count_expansion_in_expr(callee, costs, total) {
+                    return Some(span);
+                }
+                for arg in args {
+                    if let Some(span) = self.count_expansion_in_expr(arg, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::Member { object, .. } => self.count_expansion_in_expr(object, costs, total),
+            ExprKind::Index { object, index } => self
+                .count_expansion_in_expr(object, costs, total)
+                .or_else(|| self.count_expansion_in_expr(index, costs, total)),
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    if let Some(span) = self.count_expansion_in_expr(element, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.count_expansion_in_expr(value, costs, total)
+            }
+            // `old(...)` contents are capture projections, not evaluated
+            // default-producing expressions (see purity checking).
+            ExprKind::Old(_)
+            | ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => None,
+        }
+    }
+
+    fn default_field_display(&self, field: DefaultField) -> String {
+        let (symbol, index) = field;
+        if let Some(info) = self.info.struct_by_symbol(symbol)
+            && let Some(field_info) = info.fields.get(index)
+        {
+            return format!("{}.{}", info.name, field_info.name);
+        }
+        let name = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .map(|symbol| symbol.name.as_str())
+            .unwrap_or("?");
+        format!("{name} field {index}")
     }
 
     fn check_block(&mut self, block: &Block) {

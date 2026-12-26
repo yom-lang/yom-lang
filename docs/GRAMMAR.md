@@ -55,6 +55,34 @@ by the Phase 2 compiler limits (`MAX_ARRAY_LENGTH`, `MAX_AGGREGATE_BYTES`) and
 oversized layouts report `E2008`/`E2017` instead of wrapping or panicking.
 Assignment remains a statement, not an expression.
 
+Parser nesting is bounded at 128 levels (P2.24). Nested `if`/`else` and
+`while` blocks share one block-depth counter — loop invariants are parsed as
+part of their `while` block and add no level of their own, a `test` body
+counts as one block level (as it always has), and a function body adds no
+level. Exceeding the block limit reports `E1108` and recovers by jumping to
+EOF, so enclosing parsers unwind with that single diagnostic. Nested
+array-type wrappers (`[T; N]`) are bounded by the same 128-level limit
+separately; exceeding it reports `E1108`, skips to the matching `]`, and
+parses the rest of the line normally. Both forms recover without unbounded
+recursion.
+
+Field-default expansion is bounded before predicate inspection or lowering
+(ADR-007). A field default that directly or indirectly selects itself
+through omitted struct-literal fields is a cyclic default expansion and
+reports `E2017` at the selecting literal, with a short cycle path: supplying
+the field explicitly (for example `S { x: 1 }.x` as the default of `S.x`)
+terminates the selection, repeatedly selecting an acyclic default is not a
+cycle, and ordinary calls are not followed into callee bodies — literals
+inside call arguments still select defaults. Acyclic expansion is also
+bounded: one expanded path may contain at most 128 expression nodes
+(counting the surrounding expression and nested default expressions), and
+all implicit substitutions together may introduce at most 100,000
+expression nodes per module, counting each occurrence — including those
+inside declared defaults and predicates, and unrelated source expressions
+not at all. Exceeding either bound reports `E2017` (as a depth or size
+failure, at a relevant literal) and fails closed without lowering, rather
+than truncating evaluation or skipping a contract check.
+
 P1 extension: function body begins with zero or more `requires expr NEWLINE` clauses followed by zero or more `ensures expr NEWLINE` clauses, then ordinary statements. Reserve requires, ensures, invariant and old; result is contextual. Later invariant and old grammar follows CONTRACTS.md and phase review.
 
 Formal P1 function-body extension (clauses are valid only in this prefix; `if`/`while`/`test` blocks are unchanged):

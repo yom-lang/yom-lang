@@ -61,6 +61,55 @@ fn diagnostic_codes(diagnostics: &[yom_diagnostics::Diagnostic]) -> Vec<String> 
         .collect()
 }
 
+fn nested_while_source(depth: usize) -> String {
+    let mut source = String::from("fn main():\n");
+    for level in 0..depth {
+        source.push_str(&" ".repeat((level + 1) * 4));
+        source.push_str("while true:\n");
+    }
+    source.push_str(&" ".repeat((depth + 1) * 4));
+    source.push_str("break\n");
+    source
+}
+
+fn diamond_source(up_to: usize) -> String {
+    let mut source = String::from("struct D0:\n    v: int = 1\n");
+    for index in 1..=up_to {
+        source.push_str(&format!(
+            "struct D{index}:\n    v: int = D{} {{}}.v + D{} {{}}.v\n",
+            index - 1,
+            index - 1
+        ));
+    }
+    source.push_str(&format!(
+        "fn main():\n    let top = D{up_to} {{}}\n    print(top.v)\n"
+    ));
+    source
+}
+
+fn deep_chain_predicate_source(count: usize) -> String {
+    let mut source = String::new();
+    for index in 0..count {
+        source.push_str(&format!("struct S{index}:\n"));
+        if index + 1 < count {
+            source.push_str(&format!("    x: int = S{} {{}}.x\n", index + 1));
+        } else {
+            source.push_str("    x: int = 0\n");
+        }
+    }
+    source.push_str("fn check() -> bool:\n    requires S0 {}.x == 0\n    return true\n");
+    source.push_str("fn main():\n    print(1)\n");
+    source
+}
+
+fn nested_array_type_source(depth: usize) -> String {
+    let mut ty = String::from("int");
+    for _ in 0..depth {
+        ty = format!("[{ty}; 1]");
+    }
+    format!("fn main():\n    var xs: {ty}\n")
+}
+
 fn assert_output_alias_rejected(outcome: &BuildOutcome) {
     assert!(outcome.has_errors());
     assert!(!outcome.internal);
@@ -168,6 +217,155 @@ fn deeply_nested_source_reports_nesting_limit_without_crashing() {
     );
     let message = &outcome.diagnostics[0].message;
     assert!(message.contains("nesting"), "{message}");
+}
+
+#[test]
+fn deeply_nested_loops_check_at_100_and_report_e1108_at_150() {
+    let temp = TempDir::new("deep-loops");
+
+    let source = write_source(&temp, "deep100.yom", &nested_while_source(100));
+    let outcome = check_file(&source);
+    assert!(
+        !outcome.has_errors(),
+        "100 nested while blocks should check cleanly: {:?}",
+        outcome.diagnostics
+    );
+    assert!(!outcome.internal);
+
+    let source = write_source(&temp, "deep150.yom", &nested_while_source(150));
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::NESTING_TOO_DEEP.as_str().to_owned()]
+    );
+    let message = &outcome.diagnostics[0].message;
+    assert!(message.contains("block nesting"), "{message}");
+}
+
+#[test]
+fn cyclic_field_default_reports_user_e2017_before_lowering() {
+    let temp = TempDir::new("cyclic-default");
+    let expected = concat!(
+        "struct S:\n",
+        "    x: int = S {}.x\n",
+        "fn main():\n",
+        "    let s = S {}\n",
+    );
+    let source = write_source(&temp, "cyclic.yom", expected);
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::STRUCT_ERROR.as_str().to_owned()]
+    );
+    let diagnostic = &outcome.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("cyclic field default"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("cycle span");
+    assert_eq!(&expected[span.start()..span.end()], "S {}");
+}
+
+#[test]
+fn diamond_defaults_are_bounded_by_the_module_budget() {
+    let temp = TempDir::new("diamond");
+
+    let source = write_source(&temp, "small.yom", &diamond_source(3));
+    let outcome = check_file(&source);
+    assert!(
+        !outcome.has_errors(),
+        "small diamond should check cleanly: {:?}",
+        outcome.diagnostics
+    );
+    assert!(!outcome.internal);
+
+    // Each level doubles the expanded default size; by level 30 the
+    // module budget is exceeded (while the expanded path is still
+    // within its own limit), so the driver reports `E2017` and stops
+    // before lowering.
+    let expected = diamond_source(30);
+    let source = write_source(&temp, "large.yom", &expected);
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::STRUCT_ERROR.as_str().to_owned()]
+    );
+    let diagnostic = &outcome.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("module budget"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("budget span");
+    assert_eq!(&expected[span.start()..span.end()], "D13 {}");
+}
+
+#[test]
+fn deep_chain_in_predicate_is_rejected_before_purity_recursion() {
+    let temp = TempDir::new("deep-predicate");
+    let expected = deep_chain_predicate_source(5000);
+    let source = write_source(&temp, "deep-predicate.yom", &expected);
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::STRUCT_ERROR.as_str().to_owned()]
+    );
+    let diagnostic = &outcome.diagnostics[0];
+    assert!(
+        diagnostic.message.contains("depth"),
+        "{}",
+        diagnostic.message
+    );
+    let span = diagnostic.span.expect("depth span");
+    assert_eq!(&expected[span.start()..span.end()], "S1 {}");
+}
+
+#[test]
+fn nested_array_types_at_the_driver_boundary() {
+    let temp = TempDir::new("deep-array-type");
+
+    // 128 wrappers pass the parser limit; the type checker then rejects
+    // nested array element types with its usual `E2006`.
+    let source = write_source(&temp, "deep128.yom", &nested_array_type_source(128));
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::UNKNOWN_TYPE.as_str().to_owned()]
+    );
+    assert!(
+        outcome.diagnostics[0]
+            .message
+            .contains("array element type"),
+        "{}",
+        outcome.diagnostics[0].message
+    );
+
+    let source = write_source(&temp, "deep129.yom", &nested_array_type_source(129));
+    let outcome = check_file(&source);
+    assert!(outcome.has_errors());
+    assert!(!outcome.internal);
+    assert_eq!(
+        diagnostic_codes(&outcome.diagnostics),
+        vec![DiagnosticCode::NESTING_TOO_DEEP.as_str().to_owned()]
+    );
+    assert!(
+        outcome.diagnostics[0]
+            .message
+            .contains("array type nesting"),
+        "{}",
+        outcome.diagnostics[0].message
+    );
 }
 
 #[test]

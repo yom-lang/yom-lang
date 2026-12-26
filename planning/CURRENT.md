@@ -18,8 +18,8 @@ of the Phase 2 gate.
 | [P2.21](phase-02/P2.21.json) | Reject hidden effects in contracts and invariants | Completed |
 | [P2.22](phase-02/P2.22.json) | Protect nested fields from unchecked mutation | Completed |
 | [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Completed |
-| [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Next |
-| [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Pending P2.24 |
+| [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Completed ([ADR-007](../docs/ADR-007.md)) |
+| [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Next |
 
 The [original Phase 2 work](../docs/phase-2/PLAN.md) also needs review
 closure. Finishing the correction queue alone does not approve the phase.
