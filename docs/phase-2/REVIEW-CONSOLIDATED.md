@@ -6,8 +6,8 @@ findings R1–R3 were corrected by [P2.26](../../planning/phase-02/P2.26.json),
 and a fresh independent re-review returned **ACCEPT** with no blocking
 findings. The Lead then accepted P2.03–P2.18 in dependency order.
 
-No Phase 2 gate approval is recorded here. Phase 3 remains on hold until the
-owner explicitly approves the Phase 2 gate.
+The owner explicitly approved the Phase 2 gate after this review. Phase 3
+implementation waits for the application-first Milestone 2 sequence.
 
 The first review dispatch failed (`Agent not found: "reviewer"`) without
 returning a verdict. A fresh independent review completed against the
@@ -128,4 +128,4 @@ store-transfer regression tests; update ADR-004 prose and share the
 `needs_drop` type helper. The C-runtime-only sanitizer limitation remains.
 These are not open Phase 2 correctness findings.
 
-**Phase 2 gate: awaiting explicit owner approval.**
+**Phase 2 gate: approved by the owner.**

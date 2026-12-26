@@ -1,6 +1,6 @@
 # Yom: start here
 
-**Current priority: Phase 2 gate approval.** Phase 2 tasks P2.01-P2.26 are completed after independent review. Phase 3 is on hold pending explicit owner approval of the Phase 2 gate.
+**Current priority: Milestone 2 — Core Applications 01.** The owner approved the Phase 2 gate. Phase 2 tasks P2.01-P2.26 are completed after independent review. Next write seven single-file Yom applications using existing features, then derive the minimum standard library and simplicity audit before Phase 3 implementation.
 
 After approval, keep the application-first sequence. The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
@@ -24,11 +24,12 @@ into Phase 3, before advanced memory work. Both are currently blocked.
 | [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Completed ([ADR-008](../docs/ADR-008.md)) |
 | [P2.26](phase-02/P2.26.json) | Close borrow overlap and verifier gaps | Completed |
 
-**Phase 2 gate: pending explicit owner approval.** The
+**Phase 2 gate: approved by the owner.** The
 [consolidated review](../docs/phase-2/REVIEW-CONSOLIDATED.md) initially
 requested changes R1-R3; [P2.26](phase-02/P2.26.json) resolved them and a
 fresh independent re-review returned **ACCEPT**. P2.01-P2.18 were then accepted
-in dependency order. Completing the tasks does not approve the phase gate.
+in dependency order. Phase 3 begins only after the application-first
+Milestone 2 sequence.
 [ADR-006](../docs/ADR-006.md) remains a proposal, not an approved decision.
 
 ## Before starting work
