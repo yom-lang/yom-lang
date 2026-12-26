@@ -51,6 +51,11 @@ operations. Review whether P5.09–P5.10 (modules and library loading) need
 all preceding interoperability tasks. Any change to dependencies requires
 separate owner approval.
 
+Use GitHub repositories to distribute Yom libraries. Start with local
+dependencies (P5.18), then pinned Git dependencies (P5.19) and reproducible
+locks (P5.20). No Yom registry is required. See the
+[proposed workflow](ADR-010.md#library-distribution-via-github).
+
 Give ownership properties, builtin
 signatures and access rules, predicate checks and diagnostic codes one authority
 each. Reuse fixture and temporary-file helpers. Keep independent execution
