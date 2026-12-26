@@ -57,6 +57,24 @@ The program prints `70`. A precondition checks the arguments before the body
 runs. A postcondition checks the result before it reaches the caller. A failed
 contract stops execution; it does not represent a recoverable application error.
 
+## Two ways to loop
+
+Use `while` when a condition decides whether to repeat. Use `for` when
+visiting collection items or stepping through a range. These are the only
+two loop constructs in Core. `break` and `continue` control a loop; they
+are not additional loop forms.
+
+`while` works today. The following `for` examples show the intended
+reading style, not syntax the compiler accepts yet:
+
+```yom
+for score in scores:
+    print(score)
+
+for i in 0..5:
+    print(i)
+```
+
 ## The memory rules to learn
 
 1. **Own.** A uniquely owned value has one owner. Its storage location is the compiler's concern.

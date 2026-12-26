@@ -83,6 +83,14 @@ For each package, revisit all seven examples, simplify where useful and
 compare readability, length and backend behavior. Preserve unattended
 tests. Scheduling does not freeze signatures or approve semantic changes.
 
+**Loop direction:** Keep only [`while` and `for`](CORE.md#two-ways-to-loop).
+Prefer collection iteration when the index is only used to fetch an item,
+and ranges when the number itself matters. A Phase 3 work order for fixed
+arrays and integer ranges is proposed, not scheduled. Resolve range bounds,
+borrowing, mutation, cleanup and loop invariants in an ADR before implementation.
+[P4.16](../planning/phase-04/P4.16.json) covers general iteration protocols,
+not another loop construct.
+
 **Done when:** examples demonstrate normal and early-return cleanup, and
 negative tests reject conflicting access, escaping borrows and invalid moves.
 Recoverable errors remain distinct from contract failures.
