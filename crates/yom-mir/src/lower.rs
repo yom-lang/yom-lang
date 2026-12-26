@@ -6,7 +6,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
     AssignOp, BinaryOp as HirBinaryOp, CallTarget, ConstValue, ContractKind, HirBlock,
     HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirModule,
-    HirStmt, HirStmtKind, HirTest,
+    HirStmt, HirStmtKind, HirTest, ParamMode,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -125,8 +125,18 @@ fn lower_function(
                 format!("duplicate parameter symbol for `{}`", param.name),
             ));
         }
-        let local = lowerer.add_local(param.ty, &param.name, Some(param.span), false, true, false);
+        // `mut` parameters are mutable bindings in the callee (their
+        // symbol is mutable); read/take parameters are not.
+        let local = lowerer.add_local(
+            param.ty,
+            &param.name,
+            Some(param.span),
+            LocalFlags::param(param.mode, param.mode.is_exclusive()),
+        );
         lowerer.symbols.insert(param.symbol, local);
+        if param.mode == ParamMode::Take {
+            lowerer.take_params.push(local);
+        }
         if index == 0 && function.receiver.is_some() {
             receiver_local = Some(local);
         }
@@ -139,9 +149,7 @@ fn lower_function(
             function.return_type,
             "$result",
             Some(function.span),
-            false,
-            false,
-            false,
+            LocalFlags::local(false),
         );
         lowerer.result_local = Some(result_local);
         if let Some(result_symbol) = function.result_symbol
@@ -176,7 +184,7 @@ fn lower_function(
         collect_old_captures(&clause.expr, &mut old_captures);
     }
     for (old_span, inner) in old_captures {
-        let capture = lowerer.add_local(inner.ty, "$old", Some(old_span), false, false, false);
+        let capture = lowerer.add_local(inner.ty, "$old", Some(old_span), LocalFlags::local(false));
         let Some(operand) = lowerer.lower_expr(&inner)? else {
             return Err(lowerer.internal(old_span, "void old capture expression"));
         };
@@ -191,6 +199,12 @@ fn lower_function(
     }
 
     lowerer.lower_block(&function.body)?;
+    // Fallthrough drops of `take` parameters happen here when there is
+    // no shared exit block; with exit checks the exit block drops them
+    // after `ensures`/invariants (see `finish`).
+    if lowerer.exit_entry.is_none() {
+        lowerer.emit_take_drops(function.span);
+    }
     let (locals, blocks) = lowerer.finish()?;
     Ok(MirFunction {
         symbol: Some(function.symbol),
@@ -225,6 +239,30 @@ fn lower_test(
         span: test.span,
         function,
     })
+}
+
+/// Whether `ty` is a Copy scalar primitive (bool/numeric/float) whose
+/// value can be snapshotted by a plain copy at its evaluation point.
+fn is_scalar_copy_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(
+            Primitive::Bool
+                | Primitive::I8
+                | Primitive::I16
+                | Primitive::I32
+                | Primitive::I64
+                | Primitive::Int
+                | Primitive::U8
+                | Primitive::U16
+                | Primitive::U32
+                | Primitive::U64
+                | Primitive::Usize
+                | Primitive::F32
+                | Primitive::F64
+                | Primitive::Float
+        )
+    )
 }
 
 fn needs_drop_type(ty: Type) -> bool {
@@ -268,6 +306,9 @@ fn collect_old_captures(expr: &HirExpr, output: &mut Vec<(SourceSpan, HirExpr)>)
             }
         }
         HirExprKind::ArrayRepeat { value, .. } => collect_old_captures(value, output),
+        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+            collect_old_captures(inner, output)
+        }
     }
 }
 
@@ -294,6 +335,35 @@ struct LoopTargets {
     scope_depth: usize,
 }
 
+/// Kind flags for a freshly allocated MIR local.
+#[derive(Clone, Copy)]
+struct LocalFlags {
+    mutable: bool,
+    is_param: bool,
+    is_borrowed: bool,
+    param_mode: ParamMode,
+}
+
+impl LocalFlags {
+    fn local(mutable: bool) -> Self {
+        Self {
+            mutable,
+            is_param: false,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        }
+    }
+
+    fn param(mode: ParamMode, mutable: bool) -> Self {
+        Self {
+            mutable,
+            is_param: true,
+            is_borrowed: false,
+            param_mode: mode,
+        }
+    }
+}
+
 struct FunctionLowerer<'a> {
     module: &'a HirModule,
     locals: Vec<MirLocal>,
@@ -306,7 +376,10 @@ struct FunctionLowerer<'a> {
     exit_entry: Option<BlockId>,
     result_local: Option<LocalId>,
     drop_flags: HashMap<LocalId, LocalId>,
-    flag_inits: Vec<LocalId>,
+    flag_inits: Vec<(LocalId, bool)>,
+    /// `take` parameter locals owned by this function; dropped exactly
+    /// once on every normal exit (after postconditions when present).
+    take_params: Vec<LocalId>,
     scopes: Vec<Vec<LocalId>>,
     pending_temps: Vec<LocalId>,
     owner_struct: Option<SymbolId>,
@@ -335,6 +408,7 @@ impl<'a> FunctionLowerer<'a> {
             result_local: None,
             drop_flags: HashMap::new(),
             flag_inits: Vec::new(),
+            take_params: Vec::new(),
             scopes: Vec::new(),
             pending_temps: Vec::new(),
             owner_struct,
@@ -358,20 +432,28 @@ impl<'a> FunctionLowerer<'a> {
         ty: Type,
         name: &str,
         span: Option<SourceSpan>,
-        mutable: bool,
-        is_param: bool,
-        is_borrowed: bool,
+        flags: LocalFlags,
     ) -> LocalId {
         let id = LocalId::from_index(self.locals.len());
         self.locals.push(MirLocal {
             ty,
             name: name.to_owned(),
             span,
-            mutable,
-            is_param,
-            is_borrowed,
+            mutable: flags.mutable,
+            is_param: flags.is_param,
+            is_borrowed: flags.is_borrowed,
+            param_mode: flags.param_mode,
         });
-        if !is_param && !is_borrowed && needs_drop_type(ty) {
+        // Owned locals and `take` parameters get a drop flag initialised
+        // to `false`/`true` respectively at entry; `mut` parameters also
+        // get one initialised to `true` meaning "the slot currently
+        // holds a value that a reassignment through the exclusive
+        // borrow may drop exactly once" (the caller-owned value copied
+        // in, then each replacement). Read parameters and borrowed
+        // views never own a drop.
+        let owns_flag = !flags.is_borrowed
+            && (!flags.is_param || matches!(flags.param_mode, ParamMode::Mut | ParamMode::Take));
+        if owns_flag && needs_drop_type(ty) {
             let flag = LocalId::from_index(self.locals.len());
             self.locals.push(MirLocal {
                 ty: Type::bool(),
@@ -380,15 +462,18 @@ impl<'a> FunctionLowerer<'a> {
                 mutable: true,
                 is_param: false,
                 is_borrowed: false,
+                param_mode: ParamMode::Read,
             });
             self.drop_flags.insert(id, flag);
-            self.flag_inits.push(flag);
+            let initially_live =
+                flags.is_param && matches!(flags.param_mode, ParamMode::Mut | ParamMode::Take);
+            self.flag_inits.push((flag, initially_live));
         }
         id
     }
 
     fn temp_local(&mut self, ty: Type, span: SourceSpan, label: &str) -> LocalId {
-        let id = self.add_local(ty, label, Some(span), false, false, false);
+        let id = self.add_local(ty, label, Some(span), LocalFlags::local(false));
         if needs_drop_type(ty) {
             self.pending_temps.push(id);
         }
@@ -396,7 +481,17 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn borrowed_temp(&mut self, ty: Type, span: SourceSpan, label: &str) -> LocalId {
-        self.add_local(ty, label, Some(span), false, false, true)
+        self.add_local(
+            ty,
+            label,
+            Some(span),
+            LocalFlags {
+                mutable: false,
+                is_param: false,
+                is_borrowed: true,
+                param_mode: ParamMode::Read,
+            },
+        )
     }
 
     fn lookup_symbol(
@@ -541,6 +636,17 @@ impl<'a> FunctionLowerer<'a> {
         for local in locals.iter().rev() {
             self.emit_conditional_drop(*local, span);
         }
+    }
+
+    /// Drops every live `take` parameter exactly once (drop-flag
+    /// guarded, so a parameter already moved into a return value or a
+    /// forwarded `move` call is skipped). No-op on a terminated block.
+    fn emit_take_drops(&mut self, span: SourceSpan) {
+        if self.current_terminated() || self.take_params.is_empty() {
+            return;
+        }
+        let take_params = self.take_params.clone();
+        self.emit_drop_list(&take_params, span);
     }
 
     fn emit_drop_temps(&mut self, span: SourceSpan) {
@@ -712,6 +818,11 @@ impl<'a> FunctionLowerer<'a> {
             {
                 self.emit_struct_invariants(struct_symbol, receiver, self.blocks[0].span)?;
             }
+            // `take` parameters are owned by the callee: drop any that
+            // were not moved out, after postconditions/invariants have
+            // had their look at the final state.
+            let exit_span = self.blocks[0].span;
+            self.emit_take_drops(exit_span);
             let return_value = if return_void {
                 None
             } else {
@@ -731,15 +842,17 @@ impl<'a> FunctionLowerer<'a> {
             );
         }
 
-        // Initialize all drop flags to false at function entry before any
-        // branch can read them.
+        // Initialize all drop flags at function entry before any branch
+        // can read them: `false` for owned locals, `true` for the
+        // `mut`/`take` parameter flags whose slots arrive holding a
+        // live value (see `add_local`).
         let flag_init_instructions: Vec<Instruction> = self
             .flag_inits
             .iter()
-            .map(|flag| Instruction {
+            .map(|(flag, initially_live)| Instruction {
                 kind: InstructionKind::Const {
                     dest: *flag,
-                    value: ConstValue::Bool(false),
+                    value: ConstValue::Bool(*initially_live),
                 },
                 span: self.blocks[0].span,
             })
@@ -806,7 +919,8 @@ impl<'a> FunctionLowerer<'a> {
                 if ty.is_error() || ty.is_void() {
                     return Err(self.internal(statement.span, format!("invalid local type `{ty}`")));
                 }
-                let local = self.add_local(*ty, name, Some(statement.span), *mutable, false, false);
+                let local =
+                    self.add_local(*ty, name, Some(statement.span), LocalFlags::local(*mutable));
                 self.symbols.insert(*symbol, local);
                 if let Some(scope) = self.scopes.last_mut()
                     && needs_drop_type(*ty)
@@ -1050,6 +1164,22 @@ impl<'a> FunctionLowerer<'a> {
             HirLValue::Local(symbol) => {
                 let local = self.lookup_symbol(*symbol, span)?;
                 if op != AssignOp::Assign {
+                    // Snapshot the old scalar value before evaluating
+                    // the RHS, which may mutate this binding through a
+                    // nested `mut` call (review B2).
+                    let lhs = if is_scalar_copy_type(target_ty) {
+                        let old = self.temp_local(target_ty, span, "assign_old");
+                        self.emit(
+                            InstructionKind::Copy {
+                                dest: old,
+                                source: Operand::Local(local),
+                            },
+                            span,
+                        );
+                        Operand::Local(old)
+                    } else {
+                        Operand::Local(local)
+                    };
                     let Some(rhs) = self.lower_expr(value)? else {
                         return Err(self.internal(span, "void expression in assignment"));
                     };
@@ -1064,7 +1194,7 @@ impl<'a> FunctionLowerer<'a> {
                             dest: temp,
                             op: binary_op,
                             operand_ty: target_ty,
-                            lhs: Operand::Local(local),
+                            lhs,
                             rhs,
                         },
                         span,
@@ -1209,9 +1339,7 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(Operand::Local(object_local)) = self.lower_expr(object)? else {
                     return Err(self.internal(span, "array assignment object is not a handle"));
                 };
-                let Some(index_operand) = self.lower_expr(index)? else {
-                    return Err(self.internal(span, "void array index"));
-                };
+                let index_operand = self.lower_operand_snapshot(index)?;
                 let length = match object.ty {
                     Type::Array { length, .. } => length,
                     _ => {
@@ -1365,6 +1493,9 @@ impl<'a> FunctionLowerer<'a> {
         }
         self.emit_drop_temps(span);
         self.emit_drop_scopes_down_to(0, span);
+        // No shared exit block: owned `take` parameters drop here,
+        // exactly once and only if not already moved into the result.
+        self.emit_take_drops(span);
         self.terminate(
             TerminatorKind::Return {
                 value: return_operand,
@@ -1484,6 +1615,9 @@ impl<'a> FunctionLowerer<'a> {
                 })?;
                 Ok(Some(Operand::Local(capture)))
             }
+            // Explicit argument wrappers are consumed by `lower_call`;
+            // anywhere else they simply evaluate their operand.
+            HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => self.lower_expr(inner),
             HirExprKind::Local(symbol) => {
                 let local = self.lookup_symbol(*symbol, expr.span)?;
                 Ok(Some(Operand::Local(local)))
@@ -1515,12 +1649,8 @@ impl<'a> FunctionLowerer<'a> {
                     let Some(op) = convert_binary(*other) else {
                         return Err(self.internal(expr.span, "unsupported binary operator in HIR"));
                     };
-                    let Some(lhs) = self.lower_expr(left)? else {
-                        return Err(self.internal(expr.span, "void binary operand"));
-                    };
-                    let Some(rhs) = self.lower_expr(right)? else {
-                        return Err(self.internal(expr.span, "void binary operand"));
-                    };
+                    let lhs = self.lower_operand_snapshot(left)?;
+                    let rhs = self.lower_operand_snapshot(right)?;
                     let dest = self.temp_local(expr.ty, expr.span, "binary");
                     self.emit(
                         InstructionKind::Binary {
@@ -1566,9 +1696,7 @@ impl<'a> FunctionLowerer<'a> {
                 let Some(object_operand) = self.lower_expr(object)? else {
                     return Err(self.internal(expr.span, "void array object in index"));
                 };
-                let Some(index_operand) = self.lower_expr(index)? else {
-                    return Err(self.internal(expr.span, "void array index"));
-                };
+                let index_operand = self.lower_operand_snapshot(index)?;
                 let length = match object.ty {
                     Type::Array { length, .. } => length,
                     _ => {
@@ -1719,6 +1847,140 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    /// Lowers `expr` and, when it is a plain scalar (Copy primitive)
+    /// name read, snapshots the value into a fresh temporary at this
+    /// evaluation point (review B2 / ADR-009 left-to-right rule).
+    /// Operand positions that evaluate further siblings before
+    /// consuming this operand (call arguments, binary operands, index
+    /// operands) use this so `pair(n, bump(mut n))` captures the
+    /// earlier `n` before the nested call mutates it. Handle-typed
+    /// names are never snapshotted (that would copy/alias ownership);
+    /// the checker rejects those against later root effects instead.
+    fn lower_operand_snapshot(&mut self, expr: &HirExpr) -> Result<Operand, Box<Diagnostic>> {
+        let Some(operand) = self.lower_expr(expr)? else {
+            return Err(self.internal(expr.span, "void operand in HIR"));
+        };
+        Ok(self.snapshot_scalar_local(expr, operand))
+    }
+
+    fn snapshot_scalar_local(&mut self, expr: &HirExpr, operand: Operand) -> Operand {
+        if matches!(&expr.kind, HirExprKind::Local(_)) && is_scalar_copy_type(expr.ty) {
+            let dest = self.temp_local(expr.ty, expr.span, "snapshot");
+            self.emit(
+                InstructionKind::Copy {
+                    dest,
+                    source: operand,
+                },
+                expr.span,
+            );
+            Operand::Local(dest)
+        } else {
+            operand
+        }
+    }
+
+    /// Lowers a call to a user function/method with P3.01 argument
+    /// modes: a `take` argument is moved exactly once into a fresh
+    /// temporary (invalidating the caller's binding, Copy included)
+    /// whose ownership the call consumes; a `mut` argument passes the
+    /// caller's own local slot so the callee's copy-in/copy-out
+    /// mutation is caller-visible; a read argument is an ordinary
+    /// operand. Method receivers arrive as the first argument with the
+    /// receiver's read/`mut` mode and no explicit wrapper.
+    fn lower_function_call(
+        &mut self,
+        target: CallTarget,
+        args: &[HirExpr],
+        result_ty: Type,
+        span: SourceSpan,
+    ) -> Result<Option<Operand>, Box<Diagnostic>> {
+        let symbol = match target {
+            CallTarget::Function(symbol) => symbol,
+            _ => unreachable!("lower_function_call requires a function target"),
+        };
+        let callee_modes: Vec<ParamMode> = self
+            .module
+            .functions
+            .iter()
+            .find(|function| function.symbol == symbol)
+            .map(|function| function.params.iter().map(|param| param.mode).collect())
+            .ok_or_else(|| self.internal(span, format!("call to unknown function {symbol}")))?;
+        let mut operands = Vec::with_capacity(args.len());
+        let mut take_temps: Vec<LocalId> = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let mode = callee_modes.get(index).copied().ok_or_else(|| {
+                self.internal(arg.span, "call argument index out of range for callee")
+            })?;
+            let operand_expr = unwrap_hir_argument(arg);
+            let Some(operand) = self.lower_expr(operand_expr)? else {
+                return Err(self.internal(arg.span, "void call argument in HIR"));
+            };
+            match mode {
+                ParamMode::Take => {
+                    let Operand::Local(source) = operand else {
+                        return Err(self.internal(
+                            arg.span,
+                            "`move` argument did not lower to a local binding",
+                        ));
+                    };
+                    let temp = self.temp_local(arg.ty, arg.span, "take_arg");
+                    self.emit_move(temp, source, arg.span);
+                    take_temps.push(temp);
+                    operands.push(Operand::Local(temp));
+                }
+                ParamMode::Mut | ParamMode::MutReceiver => {
+                    if !matches!(operand, Operand::Local(_)) {
+                        return Err(self.internal(
+                            arg.span,
+                            "`mut` argument did not lower to a local binding",
+                        ));
+                    }
+                    operands.push(operand);
+                }
+                ParamMode::Read => {
+                    if matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)) {
+                        return Err(self.internal(
+                            arg.span,
+                            "explicit argument mode on a read parameter in HIR",
+                        ));
+                    }
+                    operands.push(self.snapshot_scalar_local(operand_expr, operand));
+                }
+            }
+        }
+        let result = if result_ty.is_void() {
+            self.emit(
+                InstructionKind::Call {
+                    dest: None,
+                    target,
+                    args: operands,
+                },
+                span,
+            );
+            None
+        } else {
+            let dest = self.temp_local(result_ty, span, "call");
+            self.emit(
+                InstructionKind::Call {
+                    dest: Some(dest),
+                    target,
+                    args: operands,
+                },
+                span,
+            );
+            if needs_drop_type(result_ty) {
+                self.set_flag(dest, true, span);
+            }
+            Some(Operand::Local(dest))
+        };
+        // The callee now owns each take temporary: retire its drop
+        // flag so the caller's pending-temp cleanup skips it.
+        for temp in take_temps {
+            self.consume_local(temp, span);
+        }
+        Ok(result)
+    }
+
     fn lower_call(
         &mut self,
         target: CallTarget,
@@ -1726,12 +1988,19 @@ impl<'a> FunctionLowerer<'a> {
         result_ty: Type,
         span: SourceSpan,
     ) -> Result<Option<Operand>, Box<Diagnostic>> {
+        if matches!(target, CallTarget::Function(_)) {
+            return self.lower_function_call(target, args, result_ty, span);
+        }
+        for arg in args {
+            if matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)) {
+                return Err(
+                    self.internal(arg.span, "explicit argument mode on a builtin call in HIR")
+                );
+            }
+        }
         let mut operands = Vec::with_capacity(args.len());
         for arg in args {
-            let Some(operand) = self.lower_expr(arg)? else {
-                return Err(self.internal(arg.span, "void call argument in HIR"));
-            };
-            operands.push(operand);
+            operands.push(self.lower_operand_snapshot(arg)?);
         }
         match target {
             CallTarget::Print => {
@@ -1894,6 +2163,15 @@ impl<'a> FunctionLowerer<'a> {
 
         self.set_current(join_block);
         Ok(Operand::Local(dest))
+    }
+}
+
+/// The operand under an explicit `mut`/`move` HIR argument wrapper, or
+/// the expression itself for a plain argument.
+fn unwrap_hir_argument(expr: &HirExpr) -> &HirExpr {
+    match &expr.kind {
+        HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => inner,
+        _ => expr,
     }
 }
 

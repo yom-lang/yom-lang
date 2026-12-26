@@ -7,8 +7,8 @@ use yom_diagnostics::DiagnosticCode;
 use yom_hir::UnaryOp;
 use yom_mir::{
     BasicBlock, BinaryOp, BlockId, CallTarget, ConstValue, Instruction, InstructionKind, LocalId,
-    MirField, MirFunction, MirLocal, MirModule, MirStruct, Operand, Terminator, TerminatorKind,
-    TrapKind, verify_module,
+    MirField, MirFunction, MirLocal, MirModule, MirStruct, Operand, ParamMode, Terminator,
+    TerminatorKind, TrapKind, verify_module,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -34,6 +34,7 @@ fn local(ty: Type, is_param: bool) -> MirLocal {
         mutable: !is_param,
         is_param,
         is_borrowed: false,
+        param_mode: ParamMode::Read,
     }
 }
 
@@ -45,6 +46,19 @@ fn local_flags(ty: Type, name: &str, is_param: bool, is_borrowed: bool) -> MirLo
         mutable: !is_param && !is_borrowed,
         is_param,
         is_borrowed,
+        param_mode: ParamMode::Read,
+    }
+}
+
+fn param_local(ty: Type, mode: ParamMode) -> MirLocal {
+    MirLocal {
+        ty,
+        name: "param".to_owned(),
+        span: Some(sp()),
+        mutable: mode.is_exclusive(),
+        is_param: true,
+        is_borrowed: false,
+        param_mode: mode,
     }
 }
 
@@ -57,6 +71,21 @@ fn make_string(dest: usize) -> Instruction {
         dest: lid(dest),
         value: "hi".to_owned(),
     })
+}
+
+fn main_function(
+    params: Vec<LocalId>,
+    locals: Vec<MirLocal>,
+    blocks: Vec<BasicBlock>,
+) -> MirFunction {
+    function(
+        "main",
+        Some(SymbolId::from_index(0)),
+        params,
+        locals,
+        blocks,
+        Type::void(),
+    )
 }
 
 fn void_fn_with(params: Vec<LocalId>, locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirModule {
@@ -2195,4 +2224,456 @@ fn raw_string_constants_are_rejected_in_executable_positions() {
         )],
     );
     assert!(verify_module(&valid).is_ok(), "{:?}", verify_module(&valid));
+}
+
+#[test]
+fn lowered_parameter_modes_are_recorded_and_verify() {
+    let module = lower_source(concat!(
+        "fn increment(mut n: int):\n",
+        "    n += 1\n",
+        "fn consume(take s: string):\n",
+        "    print(s)\n",
+        "fn read_it(s: string):\n",
+        "    print(s)\n",
+        "fn main():\n",
+        "    var n = 1\n",
+        "    increment(mut n)\n",
+        "    let s = \"x\"\n",
+        "    read_it(s)\n",
+        "    consume(move s)\n",
+    ));
+    let by_name = |name: &str| {
+        module
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .expect("function present")
+    };
+    let modes = |name: &str| {
+        let function = by_name(name);
+        function
+            .params
+            .iter()
+            .map(|param| function.locals[param.index()].param_mode)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(modes("increment"), vec![ParamMode::Mut]);
+    assert_eq!(modes("consume"), vec![ParamMode::Take]);
+    assert_eq!(modes("read_it"), vec![ParamMode::Read]);
+    // The take call in main is fed by an explicit Move of the caller's
+    // binding into a fresh temporary.
+    let main = by_name("main");
+    let has_take_move = main.blocks.iter().any(|block| {
+        block.instructions.iter().any(|instruction| {
+            matches!(&instruction.kind, InstructionKind::Move { .. })
+                && block.instructions.iter().any(|other| {
+                    matches!(
+                        &other.kind,
+                        InstructionKind::Call {
+                            target: CallTarget::Function(symbol),
+                            ..
+                        } if *symbol == by_name("consume").symbol.unwrap()
+                    )
+                })
+        })
+    });
+    assert!(has_take_move, "take argument must lower through a Move");
+    assert!(verify_module(&module).is_ok());
+}
+
+fn move_param_module(mode: ParamMode) -> MirModule {
+    void_fn_with(
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), mode),
+            local(Type::primitive(Primitive::String), false),
+        ],
+        vec![block(
+            vec![instruction(InstructionKind::Move {
+                dest: lid(1),
+                source: lid(0),
+            })],
+            ret_none(),
+        )],
+    )
+}
+
+#[test]
+fn verifier_allows_moving_take_parameters_only() {
+    assert!(verify_module(&move_param_module(ParamMode::Take)).is_ok());
+    expect_invalid(
+        &move_param_module(ParamMode::Read),
+        "cannot move out of borrowed parameter",
+    );
+    expect_invalid(
+        &move_param_module(ParamMode::Mut),
+        "cannot move out of borrowed parameter",
+    );
+}
+
+#[test]
+fn verifier_rejects_dropping_read_parameters_but_allows_take() {
+    let drop_module = |mode: ParamMode| {
+        void_fn_with(
+            vec![lid(0)],
+            vec![param_local(Type::primitive(Primitive::String), mode)],
+            vec![block(
+                vec![instruction(InstructionKind::Drop { local: lid(0) })],
+                ret_none(),
+            )],
+        )
+    };
+    assert!(verify_module(&drop_module(ParamMode::Take)).is_ok());
+    expect_invalid(
+        &drop_module(ParamMode::Read),
+        "cannot drop borrowed parameter",
+    );
+}
+
+#[test]
+fn verifier_rejects_inconsistent_mode_metadata() {
+    // Non-parameter local carrying a parameter mode.
+    let mut stray = local(Type::int(), false);
+    stray.param_mode = ParamMode::Mut;
+    expect_invalid(
+        &void_fn_with(vec![], vec![stray], vec![block(vec![], ret_none())]),
+        "inconsistent mode metadata",
+    );
+    // Parameter local also marked borrowed.
+    let mut borrowed_param = param_local(Type::int(), ParamMode::Read);
+    borrowed_param.is_borrowed = true;
+    expect_invalid(
+        &void_fn_with(
+            vec![lid(0)],
+            vec![borrowed_param],
+            vec![block(vec![], ret_none())],
+        ),
+        "inconsistent mode metadata",
+    );
+}
+
+#[test]
+fn verifier_rejects_nonlocal_take_argument() {
+    let callee = simple_function(
+        "take_it",
+        1,
+        vec![param_local(Type::int(), ParamMode::Take)],
+        Type::void(),
+    );
+    let main = main_function(
+        vec![],
+        vec![],
+        vec![block(
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(1)),
+                args: vec![Operand::Const(ConstValue::Int(1))],
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&module_of(vec![main, callee]), "is not a local");
+}
+
+#[test]
+fn verifier_rejects_conflicting_duplicate_call_arguments() {
+    let callee = simple_function(
+        "both_mut",
+        1,
+        vec![
+            param_local(Type::int(), ParamMode::Mut),
+            param_local(Type::int(), ParamMode::Mut),
+        ],
+        Type::void(),
+    );
+    let main = main_function(
+        vec![],
+        vec![local(Type::int(), false)],
+        vec![block(
+            vec![
+                instruction(InstructionKind::Const {
+                    dest: lid(0),
+                    value: ConstValue::Int(1),
+                }),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
+                }),
+            ],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&module_of(vec![main, callee]), "conflicting arguments");
+}
+
+#[test]
+fn verifier_rejects_mut_argument_through_read_parameter() {
+    let callee = simple_function(
+        "mut_it",
+        1,
+        vec![param_local(Type::int(), ParamMode::Mut)],
+        Type::void(),
+    );
+    let main = main_function(
+        vec![lid(0)],
+        vec![param_local(Type::int(), ParamMode::Read)],
+        vec![block(
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(1)),
+                args: vec![Operand::Local(lid(0))],
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&module_of(vec![main, callee]), "read-only parameter");
+}
+
+#[test]
+fn verifier_rejects_call_destination_aliasing_a_mut_argument() {
+    let callee = simple_function(
+        "mut_it",
+        1,
+        vec![param_local(Type::int(), ParamMode::Mut)],
+        Type::int(),
+    );
+    let main = main_function(
+        vec![],
+        vec![local(Type::int(), false)],
+        vec![block(
+            vec![
+                instruction(InstructionKind::Const {
+                    dest: lid(0),
+                    value: ConstValue::Int(1),
+                }),
+                instruction(InstructionKind::Call {
+                    dest: Some(lid(0)),
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0))],
+                }),
+            ],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&module_of(vec![main, callee]), "aliases a mut argument");
+}
+
+#[test]
+fn verifier_enforces_mut_parameters_live_at_return() {
+    let string_ty = Type::primitive(Primitive::String);
+    // Drop without reinitialization: stale copy-back is rejected.
+    let dead = void_fn_with(
+        vec![lid(0)],
+        vec![param_local(string_ty, ParamMode::Mut)],
+        vec![block(
+            vec![instruction(InstructionKind::Drop { local: lid(0) })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&dead, "not live at return");
+
+    // Drop followed by reinitialization is a real replacement: accepted.
+    let replaced = void_fn_with(
+        vec![lid(0)],
+        vec![
+            param_local(string_ty, ParamMode::Mut),
+            local(string_ty, false),
+        ],
+        vec![block(
+            vec![
+                make_string(1),
+                instruction(InstructionKind::Drop { local: lid(0) }),
+                instruction(InstructionKind::Move {
+                    dest: lid(0),
+                    source: lid(1),
+                }),
+            ],
+            ret_none(),
+        )],
+    );
+    assert!(
+        verify_module(&replaced).is_ok(),
+        "{:?}",
+        verify_module(&replaced)
+    );
+
+    // Drop on only one branch: the join is not live at the return.
+    let branched = void_fn_with(
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(string_ty, ParamMode::Mut),
+            param_local(Type::bool(), ParamMode::Read),
+        ],
+        vec![
+            block(
+                vec![],
+                TerminatorKind::Branch {
+                    condition: Operand::Local(lid(1)),
+                    then_block: bid(1),
+                    else_block: bid(2),
+                },
+            ),
+            block(
+                vec![instruction(InstructionKind::Drop { local: lid(0) })],
+                goto(2),
+            ),
+            block(vec![], ret_none()),
+        ],
+    );
+    expect_invalid(&branched, "not live at return");
+}
+
+#[test]
+fn verifier_rejects_receiver_replacement_in_mir() {
+    let string_ty = Type::primitive(Primitive::String);
+    // Writing the receiver local (replacement) is rejected.
+    let replaced = void_fn_with(
+        vec![lid(0)],
+        vec![
+            param_local(string_ty, ParamMode::MutReceiver),
+            local(string_ty, false),
+        ],
+        vec![block(
+            vec![
+                make_string(1),
+                instruction(InstructionKind::Move {
+                    dest: lid(0),
+                    source: lid(1),
+                }),
+            ],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&replaced, "cannot replace receiver");
+    // Dropping the receiver is rejected too.
+    let dropped = void_fn_with(
+        vec![lid(0)],
+        vec![param_local(string_ty, ParamMode::MutReceiver)],
+        vec![block(
+            vec![instruction(InstructionKind::Drop { local: lid(0) })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&dropped, "cannot drop receiver");
+}
+
+#[test]
+fn verifier_rejects_inconsistent_mutable_metadata() {
+    // `mut` parameter whose local is not marked mutable.
+    let mut mismatched = param_local(Type::int(), ParamMode::Mut);
+    mismatched.mutable = false;
+    expect_invalid(
+        &void_fn_with(
+            vec![lid(0)],
+            vec![mismatched],
+            vec![block(vec![], ret_none())],
+        ),
+        "inconsistent mode metadata",
+    );
+    // Receiver mode outside position 0.
+    expect_invalid(
+        &void_fn_with(
+            vec![lid(0), lid(1)],
+            vec![
+                param_local(Type::int(), ParamMode::Read),
+                param_local(Type::int(), ParamMode::MutReceiver),
+            ],
+            vec![block(vec![], ret_none())],
+        ),
+        "inconsistent mode metadata",
+    );
+}
+
+#[test]
+fn verifier_rejects_borrowed_and_const_mut_arguments() {
+    let callee = simple_function(
+        "mut_it",
+        1,
+        vec![param_local(Type::int(), ParamMode::Mut)],
+        Type::void(),
+    );
+    // Borrowed temporary as an ordinary `mut` argument.
+    let borrowed_main = main_function(
+        vec![],
+        vec![local_flags(Type::int(), "borrowed", false, true)],
+        vec![block(
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(1)),
+                args: vec![Operand::Local(lid(0))],
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(
+        &module_of(vec![borrowed_main, callee.clone()]),
+        "cannot use borrowed local",
+    );
+    // Constant as a `mut` argument.
+    let const_main = main_function(
+        vec![],
+        vec![],
+        vec![block(
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(1)),
+                args: vec![Operand::Const(ConstValue::Int(1))],
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(
+        &module_of(vec![const_main, callee.clone()]),
+        "is not a local",
+    );
+    // `mut` through a `take` parameter of the caller.
+    let take_main = main_function(
+        vec![lid(0)],
+        vec![param_local(Type::int(), ParamMode::Take)],
+        vec![block(
+            vec![instruction(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(SymbolId::from_index(1)),
+                args: vec![Operand::Local(lid(0))],
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(
+        &module_of(vec![take_main, callee]),
+        "cannot mutably borrow read-only parameter",
+    );
+}
+
+#[test]
+fn verifier_allows_duplicate_read_arguments() {
+    let callee = simple_function(
+        "read_twice",
+        1,
+        vec![
+            param_local(Type::int(), ParamMode::Read),
+            param_local(Type::int(), ParamMode::Read),
+        ],
+        Type::void(),
+    );
+    let main = main_function(
+        vec![],
+        vec![local(Type::int(), false)],
+        vec![block(
+            vec![
+                instruction(InstructionKind::Const {
+                    dest: lid(0),
+                    value: ConstValue::Int(1),
+                }),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
+                }),
+            ],
+            ret_none(),
+        )],
+    );
+    assert!(verify_module(&module_of(vec![main, callee])).is_ok());
 }

@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-pub use yom_hir::{CallTarget, UnaryOp};
+pub use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{ArrayElement, ConstValue, Layout, Type};
@@ -67,6 +67,12 @@ pub struct MirLocal {
     pub is_param: bool,
     /// Whether this local is a borrowed view (never dropped by a temporary).
     pub is_borrowed: bool,
+    /// Ownership mode for parameters (P3.01): read parameters borrow
+    /// read-only, `mut` parameters are exclusive copy-in/copy-out
+    /// borrows, and `take` parameters own their value. Always `Read`
+    /// for non-parameter locals. The verifier rejects mode metadata
+    /// that contradicts `is_param`/`is_borrowed`.
+    pub param_mode: ParamMode,
 }
 
 /// The kinds of traps a MIR terminator can raise.

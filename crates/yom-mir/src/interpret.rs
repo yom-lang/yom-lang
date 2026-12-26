@@ -64,7 +64,9 @@ impl Interpreter {
             };
         };
         let mut runner = Runner::new(module, self.step_limit, self.recursion_limit);
-        let result = runner.exec_function(main, Vec::new());
+        let result = runner
+            .exec_function(main, Vec::new())
+            .map(|(value, _)| value);
         let mut outcome = match result {
             Ok(None) => ExecutionOutcome::Exited { code: 0 },
             Ok(Some(Value::Int(value))) => ExecutionOutcome::Exited { code: value as u8 },
@@ -99,7 +101,9 @@ impl Interpreter {
             };
         };
         let mut runner = Runner::new(module, self.step_limit, self.recursion_limit);
-        let result = runner.exec_function(&test.function, Vec::new());
+        let result = runner
+            .exec_function(&test.function, Vec::new())
+            .map(|(value, _)| value);
         let mut outcome = match result {
             Ok(None) => ExecutionOutcome::Exited { code: 0 },
             Ok(Some(other)) => {
@@ -523,11 +527,14 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    /// Executes a function, returning its result value together with
+    /// the final value of every parameter local (in `params` order) so
+    /// callers can copy `mut` parameters back on normal return.
     fn exec_function(
         &mut self,
         function: &MirFunction,
         args: Vec<Value>,
-    ) -> Result<Option<Value>, RunError> {
+    ) -> Result<(Option<Value>, Vec<Option<Value>>), RunError> {
         if args.len() != function.params.len() {
             return Err(RunError::Internal(format!(
                 "argument count mismatch calling `{}`",
@@ -548,7 +555,7 @@ impl<'a> Runner<'a> {
         &mut self,
         function: &MirFunction,
         args: Vec<Value>,
-    ) -> Result<Option<Value>, RunError> {
+    ) -> Result<(Option<Value>, Vec<Option<Value>>), RunError> {
         let mut locals: Vec<Option<Value>> = vec![None; function.locals.len()];
         for (param, arg) in function.params.iter().zip(args) {
             match locals.get_mut(param.index()) {
@@ -596,10 +603,16 @@ impl<'a> Runner<'a> {
                     };
                 }
                 crate::ir::TerminatorKind::Return { value } => {
-                    return match value {
-                        Some(operand) => Ok(Some(self.read_operand(&locals, operand)?)),
-                        None => Ok(None),
+                    let result = match value {
+                        Some(operand) => Some(self.read_operand(&locals, operand)?),
+                        None => None,
                     };
+                    let final_params: Vec<Option<Value>> = function
+                        .params
+                        .iter()
+                        .map(|param| locals.get(param.index()).cloned().flatten())
+                        .collect();
+                    return Ok((result, final_params));
                 }
                 crate::ir::TerminatorKind::Trap { kind } => {
                     return Err(RunError::Trap {
@@ -978,7 +991,7 @@ impl<'a> Runner<'a> {
                                 "call to unknown function symbol {symbol}"
                             )));
                         };
-                        let result = self.exec_function(callee, values)?;
+                        let (result, final_params) = self.exec_function(callee, values)?;
                         if let Some(dest) = dest {
                             let Some(value) = result else {
                                 return Err(RunError::Internal(format!(
@@ -987,6 +1000,33 @@ impl<'a> Runner<'a> {
                                 )));
                             };
                             Self::write_local(locals, *dest, value)?;
+                        }
+                        // Copy `mut` parameters back into the caller's
+                        // argument locals on normal return (the native
+                        // backend achieves the same copy-in/copy-out
+                        // through a slot pointer; see codegen docs).
+                        for (index, arg) in args.iter().enumerate() {
+                            let is_mut = callee.params.get(index).is_some_and(|param| {
+                                callee
+                                    .locals
+                                    .get(param.index())
+                                    .is_some_and(|local| local.param_mode.is_exclusive())
+                            });
+                            if !is_mut {
+                                continue;
+                            }
+                            let Operand::Local(local) = arg else {
+                                continue;
+                            };
+                            let final_value = final_params.get(index).cloned().flatten();
+                            match locals.get_mut(local.index()) {
+                                Some(slot) => *slot = final_value,
+                                None => {
+                                    return Err(RunError::Internal(format!(
+                                        "mut copy-back target {local} is out of range"
+                                    )));
+                                }
+                            }
                         }
                     }
                     CallTarget::Clone => {

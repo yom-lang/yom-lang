@@ -202,14 +202,54 @@ pub struct Function {
     pub span: SourceSpan,
 }
 
+/// Ownership mode of a function parameter (P3.01, ADR-005 INV-BORROW-1 /
+/// INV-MOVE-2): `x: T` reads, `mut x: T` exclusively borrows for mutation,
+/// `take x: T` owns the transferred value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ParamMode {
+    /// Ordinary read-only parameter (`x: T`), passed as `f(x)`.
+    #[default]
+    Read,
+    /// Exclusive mutable borrow (`mut x: T`), called as `f(mut x)`.
+    Mut,
+    /// Owning consuming parameter (`take x: T`), called as `f(move x)`.
+    Take,
+    /// Mutable method receiver (`mut self`), internal to HIR/MIR mode
+    /// metadata (P3.01 review B1/B4, ADR-009): distinct from an ordinary
+    /// `mut` parameter because the receiver binding may change contents
+    /// but may never be replaced, and may not be forwarded as an explicit
+    /// `mut` argument. Never produced by the parser for a declaration.
+    MutReceiver,
+}
+
+impl ParamMode {
+    /// Returns the source modifier spelling (`""` for an ordinary parameter).
+    pub const fn modifier(self) -> &'static str {
+        match self {
+            Self::Read => "",
+            Self::Mut | Self::MutReceiver => "mut ",
+            Self::Take => "take ",
+        }
+    }
+
+    /// Returns whether this mode receives a copy-in/copy-out exclusive
+    /// slot at call boundaries (ordinary `mut` and mutable receivers).
+    pub const fn is_exclusive(self) -> bool {
+        matches!(self, Self::Mut | Self::MutReceiver)
+    }
+}
+
 /// A function parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Param {
     /// Parameter name.
     pub name: Ident,
+    /// Ownership mode declared for the parameter.
+    pub mode: ParamMode,
     /// Parameter type annotation.
     pub ty: TypeExpr,
-    /// The span from the parameter name through the type annotation.
+    /// The span from the mode modifier (when present) or parameter name
+    /// through the type annotation.
     pub span: SourceSpan,
 }
 
@@ -398,6 +438,15 @@ pub enum ExprKind {
     },
     /// Old-value capture `old(expr)` (valid only in `ensures`).
     Old(Box<Expr>),
+    /// Explicit mutable argument `mut x` in a call argument list (P3.01).
+    /// Only valid directly as an argument to a `mut` parameter; P3.01
+    /// requires the operand to be a plain named binding.
+    MutArg(Box<Expr>),
+    /// Explicit owning argument `move x` in a call argument list (P3.01).
+    /// Only valid directly as an argument to a `take` parameter; P3.01
+    /// requires the operand to be a plain named binding and invalidates
+    /// that binding (including Copy bindings) exactly once.
+    MoveArg(Box<Expr>),
 }
 
 /// A named field initializer in a struct literal.
@@ -491,6 +540,7 @@ mod tests {
         let name = ident("add", 3, 6);
         let param = Param {
             name: ident("a", 7, 8),
+            mode: super::ParamMode::Read,
             ty: TypeExpr::new(ident("int", 10, 13)),
             span: span(7, 13),
         };

@@ -176,7 +176,16 @@ impl Resolver {
             let _ = self.scopes.declare("self", self_symbol);
         }
         for param in &function.params {
-            self.declare(&param.name, SymbolKind::Parameter, false, true);
+            // A `mut` parameter is a mutable binding inside the callee
+            // (like a `var` local / `mut self` receiver); read and `take`
+            // parameters keep the immutable parameter binding. Ownership
+            // of a `take` parameter is tracked by mode in later passes.
+            self.declare(
+                &param.name,
+                SymbolKind::Parameter,
+                param.mode == yom_ast::ParamMode::Mut,
+                true,
+            );
         }
         // Contract clauses see parameters plus the read-only `result`
         // pseudo-binding in ensures of non-void functions. Body locals are not
@@ -283,6 +292,9 @@ impl Resolver {
                 self.resolve_contract_expr(value, allow_result, result_symbol);
             }
             ExprKind::Old(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.resolve_contract_expr(inner, allow_result, result_symbol);
             }
         }
@@ -393,6 +405,7 @@ impl Resolver {
             }
             ExprKind::ArrayRepeat { value, .. } => self.resolve_expr(value),
             ExprKind::Old(inner) => self.resolve_expr(inner),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => self.resolve_expr(inner),
         }
     }
 

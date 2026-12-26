@@ -46,6 +46,26 @@ expression additions:
 assignment target = IDENT | postfix_member | postfix_index ;
 ```
 
+## Phase 3 syntax additions (P3.01 parameter ownership modes)
+
+```ebnf
+param = [ "mut" | "take" ] IDENT ":" type ;
+call_argument = [ "mut" | "move" ] expr ;   (* only directly inside a call argument list *)
+```
+
+`mut` is the existing keyword; `take` (in declarations) and `move` (in
+arguments) are contextual identifiers, preserved for compatibility: a
+parameter named `take` is written `take: T` (read) or `take take: T`
+(take), and a variable named `move` passed plainly (`f(move)`,
+`f(move, x)`, `f(move + 1)`) is still an ordinary read. A `mut`/`move`
+modifier is recognised only in those two positions; anywhere else it is
+an ordinary (misplaced) expression and is rejected. The checker (not
+the parser) requires the operand of an explicit mode to be a plain
+named binding and the written mode to match the parameter, so
+unsupported forms such as `f(move x.y)` or `f(mut x + 1)` are diagnosed
+instead of being read as different expressions. Method receivers are
+unchanged (`self` reads, `mut self` mutates); there is no `take self`.
+
 `struct`, `mut`, and `self` are keywords in Phase 2. Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements
 (late loop invariants report `E2020`). `old(expr)` is valid only in `ensures`

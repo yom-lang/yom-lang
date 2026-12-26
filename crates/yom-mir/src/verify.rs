@@ -12,8 +12,8 @@ use yom_types::{
 };
 
 use crate::ir::{
-    BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand, Terminator,
-    TerminatorKind, UnaryOp,
+    BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand, ParamMode,
+    Terminator, TerminatorKind, UnaryOp,
 };
 
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
@@ -57,6 +57,7 @@ pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>>
 struct FunctionSig {
     name: String,
     params: Vec<Type>,
+    param_modes: Vec<ParamMode>,
     return_type: Type,
 }
 
@@ -200,12 +201,14 @@ impl Verifier {
 
         let mut seen = HashSet::new();
         let mut param_types = Vec::with_capacity(function.params.len());
-        for param in &function.params {
+        let mut param_modes = Vec::with_capacity(function.params.len());
+        for (position, param) in function.params.iter().enumerate() {
             let index = param.index();
             if index >= function.locals.len() {
                 let span = function.span;
                 self.error(span, format!("parameter {param} is not a defined local"));
                 param_types.push(Type::Error);
+                param_modes.push(ParamMode::Read);
                 continue;
             }
             if !seen.insert(index) {
@@ -216,7 +219,40 @@ impl Verifier {
                 let span = function.locals[index].span.unwrap_or(function.span);
                 self.error(span, format!("parameter {param} is not marked `is_param`"));
             }
+            if function.locals[index].is_borrowed {
+                let span = function.locals[index].span.unwrap_or(function.span);
+                self.error(
+                    span,
+                    format!("parameter {param} has inconsistent mode metadata: `is_borrowed` set"),
+                );
+            }
+            // Shared mode-metadata rules (review B4): exclusive modes
+            // (`Mut`/`MutReceiver`) are mutable bindings, read/`take`
+            // parameters are not, and a mutable receiver may only be
+            // the first (receiver) parameter.
+            let local = &function.locals[index];
+            let expected_mutable = local.param_mode.is_exclusive();
+            if local.mutable != expected_mutable {
+                let span = local.span.unwrap_or(function.span);
+                self.error(
+                    span,
+                    format!(
+                        "parameter {param} has inconsistent mode metadata: mutable={} for mode {:?}",
+                        local.mutable, local.param_mode
+                    ),
+                );
+            }
+            if local.param_mode == ParamMode::MutReceiver && position != 0 {
+                let span = local.span.unwrap_or(function.span);
+                self.error(
+                    span,
+                    format!(
+                        "parameter {param} has inconsistent mode metadata: receiver mode outside position 0"
+                    ),
+                );
+            }
             param_types.push(function.locals[index].ty);
+            param_modes.push(function.locals[index].param_mode);
         }
         for (index, local) in function.locals.iter().enumerate() {
             if local.is_param && !seen.contains(&index) {
@@ -226,11 +262,22 @@ impl Verifier {
                     format!("local %{index} is marked `is_param` but is not listed in params"),
                 );
             }
+            if !local.is_param && local.param_mode != ParamMode::Read {
+                let span = local.span.unwrap_or(function.span);
+                self.error(
+                    span,
+                    format!(
+                        "local %{index} has inconsistent mode metadata: non-parameter with mode {:?}",
+                        local.param_mode
+                    ),
+                );
+            }
         }
 
         Some(FunctionSig {
             name: function.name.clone(),
             params: param_types,
+            param_modes,
             return_type: function.return_type,
         })
     }
@@ -472,7 +519,7 @@ impl Verifier {
                 function.params.contains(&id)
             })
             .collect();
-        let states = compute_flow_states(function, &self.structs, &param_init);
+        let states = compute_flow_states(function, &self.structs, &self.signatures, &param_init);
         let guarded_drops = guarded_drop_blocks(function);
 
         for (block_index, block) in function.blocks.iter().enumerate() {
@@ -482,7 +529,13 @@ impl Verifier {
                 let initialized = init_state.as_deref();
                 self.verify_instruction(function, instruction, initialized, guard);
                 if let Some(state) = init_state.as_mut() {
-                    apply_flow_transition(function, &self.structs, state, &instruction.kind);
+                    apply_flow_transition(
+                        function,
+                        &self.structs,
+                        &self.signatures,
+                        state,
+                        &instruction.kind,
+                    );
                 }
             }
             self.verify_terminator(function, &block.terminator, init_state.as_deref());
@@ -655,7 +708,7 @@ impl Verifier {
         let Some(entry) = function.locals.get(local.index()) else {
             return;
         };
-        if entry.is_param {
+        if entry.is_param && entry.param_mode != ParamMode::Take {
             self.error(
                 span,
                 format!("cannot move borrowed parameter local {local} into {context}"),
@@ -676,6 +729,20 @@ impl Verifier {
         guarded_drop: Option<GuardedDrop>,
     ) {
         let span = instruction.span;
+        // A mutable receiver binding may change contents but may
+        // never be replaced (ADR-009/B1): no instruction may write a
+        // `MutReceiver` parameter local as its destination.
+        if let Some(dest) = instruction_dest(&instruction.kind)
+            && function
+                .locals
+                .get(dest.index())
+                .is_some_and(|entry| entry.param_mode == ParamMode::MutReceiver)
+        {
+            self.error(
+                span,
+                format!("cannot replace receiver parameter local {dest}"),
+            );
+        }
         match &instruction.kind {
             InstructionKind::Const { dest, value } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -719,7 +786,7 @@ impl Verifier {
                     );
                 }
                 if let Some(entry) = function.locals.get(source.index()) {
-                    if entry.is_param {
+                    if entry.is_param && entry.param_mode != ParamMode::Take {
                         self.error(
                             span,
                             format!("cannot move out of borrowed parameter local {source}"),
@@ -750,7 +817,18 @@ impl Verifier {
             InstructionKind::Drop { local } => {
                 let _ = self.local_type(function, *local, span);
                 if let Some(entry) = function.locals.get(local.index()) {
-                    if entry.is_param {
+                    // Read/mutable-receiver parameters are never dropped
+                    // by the callee; an ordinary `mut` parameter may be
+                    // dropped only as the old value of a replacement
+                    // that reinitializes it before any use or return
+                    // (enforced by flow + the return-live check), and
+                    // `take` parameters are dropped on normal exit.
+                    if entry.param_mode == ParamMode::MutReceiver {
+                        self.error(
+                            span,
+                            format!("cannot drop receiver parameter local {local}"),
+                        );
+                    } else if entry.is_param && entry.param_mode == ParamMode::Read {
                         self.error(
                             span,
                             format!("cannot drop borrowed parameter local {local}"),
@@ -1154,6 +1232,173 @@ impl Verifier {
                             ),
                         }
                     }
+                    // A `mut` argument local may not also be the call
+                    // destination: copy-back and the result write would
+                    // race (valid lowering always uses a fresh temp).
+                    if let Some(dest) = dest {
+                        for (index, arg) in args.iter().enumerate() {
+                            if signature
+                                .param_modes
+                                .get(index)
+                                .copied()
+                                .is_some_and(|mode| mode.is_exclusive())
+                                && *arg == Operand::Local(*dest)
+                            {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "call to `{}`: destination {dest} aliases a mut argument",
+                                        signature.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    // Mode metadata consistency (P3.01): `mut`
+                    // arguments must be locals that are not read-only
+                    // parameters; `take` arguments must be owned locals
+                    // (never borrowed views or borrowed parameters);
+                    // and one local may not appear twice in a call
+                    // unless every appearance is a read.
+                    {
+                        let mut seen_locals: HashMap<LocalId, ParamMode> = HashMap::new();
+                        for (index, arg) in args.iter().enumerate() {
+                            let Some(mode) = signature.param_modes.get(index).copied() else {
+                                continue;
+                            };
+                            let Operand::Local(local) = arg else {
+                                if mode != ParamMode::Read {
+                                    self.error(
+                                        span,
+                                        format!(
+                                            "call to `{}`: {:?} argument {} is not a local",
+                                            signature.name, mode, index
+                                        ),
+                                    );
+                                }
+                                continue;
+                            };
+                            if let Some(entry) = function.locals.get(local.index()) {
+                                match mode {
+                                    ParamMode::Mut => {
+                                        // Ordinary exclusive arguments
+                                        // (review B4, shared with the
+                                        // ownership pass): the operand
+                                        // must be a mutable plain slot —
+                                        // never a receiver (ADR-009),
+                                        // read/`take` parameter, borrowed
+                                        // view, or immutable local.
+                                        if entry.is_param
+                                            && entry.param_mode == ParamMode::MutReceiver
+                                        {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot forward receiver local {local} as a mut argument",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_param
+                                            && entry.param_mode != ParamMode::Mut
+                                        {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot mutably borrow read-only parameter local {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_borrowed {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot use borrowed local {local} as a mut argument",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if !entry.mutable {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot mutably borrow immutable local {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    ParamMode::MutReceiver => {
+                                        // Receiver position (distinct
+                                        // from ordinary `mut`): projected
+                                        // receivers arrive as borrowed
+                                        // temps and are legitimate; plain
+                                        // mutable slots and exclusive
+                                        // parameters are too. Read/`take`
+                                        // parameters and immutable plain
+                                        // locals are not.
+                                        if entry.is_param && !entry.param_mode.is_exclusive() {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot call mutating method through read-only parameter local {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if !entry.is_param
+                                            && !entry.is_borrowed
+                                            && !entry.mutable
+                                        {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot call mutating method on immutable local {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    ParamMode::Take => {
+                                        if entry.is_borrowed {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot move borrowed local {local} into a take parameter",
+                                                    signature.name
+                                                ),
+                                            );
+                                        } else if entry.is_param
+                                            && entry.param_mode != ParamMode::Take
+                                        {
+                                            self.error(
+                                                span,
+                                                format!(
+                                                    "call to `{}`: cannot move out of borrowed parameter local {local}",
+                                                    signature.name
+                                                ),
+                                            );
+                                        }
+                                    }
+                                    ParamMode::Read => {}
+                                }
+                            }
+                            match seen_locals.get(local).copied() {
+                                Some(previous)
+                                    if previous != ParamMode::Read || mode != ParamMode::Read =>
+                                {
+                                    self.error(
+                                        span,
+                                        format!(
+                                            "call to `{}`: conflicting arguments for local {local} ({previous:?} and {mode:?} in one call)",
+                                            signature.name
+                                        ),
+                                    );
+                                }
+                                Some(_) => {}
+                                None => {
+                                    seen_locals.insert(*local, mode);
+                                }
+                            }
+                        }
+                    }
                     if signature.return_type.is_void() {
                         if dest.is_some() {
                             self.error(
@@ -1387,6 +1632,27 @@ impl Verifier {
                 }
             }
             TerminatorKind::Return { value } => {
+                // Every exclusive (`mut`/receiver) parameter must be
+                // live at every normal return: a drop/move without
+                // reinitialization would copy a stale handle back to
+                // the caller (review B3). Flow joins make this hold
+                // on guarded and branched paths alike.
+                if let Some(state) = initialized {
+                    for param in &function.params {
+                        let exclusive = function
+                            .locals
+                            .get(param.index())
+                            .is_some_and(|entry| entry.param_mode.is_exclusive());
+                        if exclusive && state.get(param.index()).is_some_and(|flow| !flow.live) {
+                            self.error(
+                                span,
+                                format!(
+                                    "exclusive parameter local {param} is not live at return; a replacement must reinitialize it"
+                                ),
+                            );
+                        }
+                    }
+                }
                 if function.return_type.is_void() {
                     if let Some(value) = value {
                         self.error(span, "void function returns a value");
@@ -1503,7 +1769,8 @@ struct GuardedDrop {
 ///   block, or drops in a block without the flag clear, never qualify;
 /// - it ends in a `Goto`, mirroring `emit_conditional_drop`;
 /// - `%flag_N` is the bool local named for local `%N`, and `%N` is an
-///   owned (non-parameter, non-borrowed) local;
+///   owned local or an ordinary `mut`/`take` parameter (never a read
+///   parameter, a mutable receiver, or a borrowed view);
 /// - it has exactly one predecessor, a branch on `%flag_N` whose
 ///   then-edge is this block — alternate predecessors entered by `Goto`
 ///   or another branch cannot inherit the exemption.
@@ -1546,7 +1813,14 @@ fn guarded_drop_blocks(function: &MirFunction) -> HashMap<usize, GuardedDrop> {
         let Some(entry) = function.locals.get(local.index()) else {
             continue;
         };
-        if entry.is_param || entry.is_borrowed {
+        // Owned locals and ordinary `mut`/`take` parameters (whose
+        // drop blocks are flag-guarded exactly like owned locals)
+        // qualify; read parameters, mutable receivers, and borrowed
+        // views never drop.
+        if entry.is_borrowed
+            || (entry.is_param
+                && matches!(entry.param_mode, ParamMode::Read | ParamMode::MutReceiver))
+        {
             continue;
         }
         let [predecessor] = predecessors[block_index].as_slice() else {
@@ -1762,6 +2036,7 @@ fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -
 fn apply_flow_transition(
     function: &MirFunction,
     structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
     state: &mut [LocalFlow],
     kind: &InstructionKind,
 ) {
@@ -1853,6 +2128,52 @@ fn apply_flow_transition(
                 };
             }
         }
+        InstructionKind::Call {
+            target: CallTarget::Function(symbol),
+            args,
+            ..
+        } => {
+            // A `take` argument transfers ownership to the callee:
+            // the caller's local is consumed here (valid lowering
+            // usually moves it into a temporary first, which this
+            // also covers). Read and `mut` arguments stay live.
+            if let Some(signature) = signatures.get(symbol) {
+                let taken: Vec<LocalId> = args
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, arg)| {
+                        if signature.param_modes.get(index).copied() == Some(ParamMode::Take)
+                            && let Operand::Local(local) = arg
+                        {
+                            Some(*local)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for local in taken {
+                    if let Some(slot) = state.get_mut(local.index()) {
+                        *slot = LocalFlow {
+                            live: false,
+                            consumed: true,
+                            bool_value: None,
+                            flag_implies_live: false,
+                        };
+                    }
+                    invalidate_flag_implications(function, state, local, written);
+                }
+            }
+            if let Some(dest) = instruction_dest(kind)
+                && let Some(slot) = state.get_mut(dest.index())
+            {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: None,
+                    flag_implies_live: false,
+                };
+            }
+        }
         _ => {
             if let Some(dest) = instruction_dest(kind)
                 && let Some(slot) = state.get_mut(dest.index())
@@ -1874,6 +2195,7 @@ fn apply_flow_transition(
 fn compute_flow_states(
     function: &MirFunction,
     structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
     param_init: &[bool],
 ) -> Vec<Option<Vec<LocalFlow>>> {
     let block_count = function.blocks.len();
@@ -1904,7 +2226,13 @@ fn compute_flow_states(
         };
         let mut out_state = in_state;
         for instruction in &function.blocks[block_index].instructions {
-            apply_flow_transition(function, structs, &mut out_state, &instruction.kind);
+            apply_flow_transition(
+                function,
+                structs,
+                signatures,
+                &mut out_state,
+                &instruction.kind,
+            );
         }
         for successor in flow_successors(
             function,

@@ -20,3 +20,79 @@ test "addition":
 `let` immutable, `var` mutable. Bare local assignment requires existing mutable binding. Shadowing in same scope forbidden. Functions require parameter and return annotations (omitted return means void). Blocks introduce scopes. `if/else`, `while`, `for x in iterable`, `break`, `continue`, `return`, `match` supported by phases. Match on closed enums must be exhaustive. Struct construction uses named fields; explicit initializers evaluate once, left to right as written, then only omitted fields' defaults evaluate once each in declaration order per construction, before the constructed value's invariants are checked (for example, `Example { d: mark(40), b: mark(20) }` prints `40`, `20`, then the omitted `a` and `c` defaults). No implicit null; Option and Result are tagged enums. `?` unwraps Ok or returns Err of compatible type; cleanup runs. `with` binds a uniquely owned resource and guarantees scope cleanup. `unsafe` marks operations requiring programmer proof, not disabling type checking. `parallel` is defined in CONCURRENCY. Public exports use `pub`. No implicit exceptions; panic aborts in initial releases. User-visible strings use UTF-8; indexing by byte is explicit, iteration yields Unicode scalar values. Interpolation, closures, generics and async are staged, not foundation features.
 
 Native requires, ensures, invariant and assert follow CONTRACTS.md; contract violations follow the abort-only initial panic policy.
+
+## Parameter ownership modes (P3.01)
+
+Every parameter declares how the call borrows or takes its value, and the
+call site spells the same mode explicitly for `mut` and `take`:
+
+```yom
+struct Account:
+    balance: int
+
+fn deposit(mut account: Account, amount: int):
+    account.balance += amount
+
+fn increment(mut n: int):
+    n += 1
+
+fn consume(take message: string):
+    print(message)
+
+fn main():
+    var account = Account { balance: 100 }
+    deposit(mut account, 50)
+    print(account.balance)
+    var n = 2
+    increment(mut n)
+    print(n)
+    let message = "Yom"
+    consume(move message)
+```
+
+This prints `150`, `3`, then `Yom`.
+
+- `x: T` (ordinary) reads for the call (`f(x)`); the caller keeps the value.
+  Copy scalars are passed by value.
+- `mut x: T` is an exclusive borrow for the call (`f(mut x)`). Inside the
+  callee the parameter is an assignable binding: fields, elements, buffer
+  contents and the binding itself (`n = 5`, `n += 1`) may change, and the
+  final value is visible to the caller on normal return. Replacing a
+  handle value drops the old value exactly once. A `mut` argument must
+  name a `var` binding or a `mut` parameter; anything else — including
+  forwarding a `mut self` receiver — is rejected (`E2004`).
+- `take x: T` owns the value (`f(move x)`). The caller's binding is
+  invalidated exactly once — including Copy bindings — and may be
+  reinitialised afterwards if it is a `var`. Inside the callee the value
+  is owned: it may be read, moved onward, stored or returned, and it is
+  dropped exactly once on every normal exit (after postconditions). Its
+  binding is immutable like a `let`; move it into a mutable local first
+  if it must be mutated (`var q = p` inside the callee).
+
+Modes are checked against the callee signature at every call, functions
+and methods alike, including forward calls and forwarding a parameter on
+under its own mode. A missing, extra or wrong modifier is `E2010`; P3.01
+supports only plain named bindings as explicit arguments, so partial
+moves/borrows and arbitrary `move`/`mut` expressions are rejected
+(`E2001`/`E2010`) rather than copied or aliased. Within one call, a
+live exclusive operand (explicit `mut`/`move`, or a mutating receiver)
+conflicts with any other access to the same root binding in that call —
+directly, wrapped in an expression such as `x + 0`, or as a nested
+read-only call argument such as `g(n)` — in either order (`E2021`);
+reads may repeat freely when no exclusive operand is live. General
+borrow lifetimes, partial moves and borrow escape analysis remain later
+Phase 3 work (P3.02–P3.05).
+
+Evaluation is left-to-right, and a completed scalar read keeps the value
+it read: in `pair(n, bump(mut n))` the first argument is `1` and the
+second is `2` (the read completes before the nested call runs). But an
+operand that is still needed later — a handle, an explicit `mut`
+argument, or a receiver — may not overlap a later nested call that
+mutates or moves the same binding, and a wrapped read may not overlap a
+direct exclusive operand in the same call (`pair(mut n, bump(mut n))`,
+`pair(s, replace(mut s))`, `pair(mut x, x + 0)` are `E2021`); use
+separate statements and store the nested result first. `mut self`
+methods may change the
+receiver's contents (including through fields and array elements) but
+may never replace `self` itself, so forwarding it as `f(mut self)` is
+rejected (`E2004`) — call a mutating method on it instead.

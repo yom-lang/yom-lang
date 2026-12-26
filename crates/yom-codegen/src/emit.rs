@@ -24,6 +24,14 @@ use crate::{
     main_signature, signature_for_function, trap_code, trap_location, trap_user_code,
 };
 
+/// Per-function emission state threaded through terminator emission.
+struct EmitTerminatorCtx<'a> {
+    slots: &'a [StackSlot],
+    mut_ptr_slots: &'a [Option<StackSlot>],
+    block_map: &'a [Block],
+    function_name_data: Option<DataId>,
+}
+
 /// An emission context holding the Cranelift object module and shared symbols.
 pub(crate) struct CodegenContext<'a> {
     module: ObjectModule,
@@ -294,14 +302,42 @@ impl<'a> CodegenContext<'a> {
                 builder.ins().stack_store(types::I64, zero, *slot, 0);
             }
 
-            for (param, value) in function.params.iter().zip(parameter_values) {
+            // `mut` parameters arrive as pointers to the caller's
+            // local slot: copy the pointed-to value in now, remember
+            // the pointer, and store back on every normal return (in
+            // `emit_terminator`). All MIR locals occupy uniform
+            // 8-byte slots, so the copy is a raw 8-byte load/store.
+            let mut mut_ptr_slots: Vec<Option<StackSlot>> = vec![None; function.params.len()];
+            for (param_index, (param, value)) in
+                function.params.iter().zip(parameter_values).enumerate()
+            {
                 let Some(slot) = slots.get(param.index()) else {
                     return Err(CodegenError::Unsupported(format!(
                         "function `{}` parameter {param} is out of range",
                         function.name
                     )));
                 };
-                builder.ins().stack_store(types::I64, value, *slot, 0);
+                let is_mut = function
+                    .locals
+                    .get(param.index())
+                    .is_some_and(|local| local.param_mode.is_exclusive());
+                if is_mut {
+                    let ptr_slot = builder.func.create_sized_stack_slot(
+                        cranelift_codegen::ir::StackSlotData::new(
+                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            8,
+                            3,
+                        ),
+                    );
+                    builder.ins().stack_store(types::I64, value, ptr_slot, 0);
+                    mut_ptr_slots[param_index] = Some(ptr_slot);
+                    let loaded = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), value, 0);
+                    builder.ins().stack_store(types::I64, loaded, *slot, 0);
+                } else {
+                    builder.ins().stack_store(types::I64, value, *slot, 0);
+                }
             }
 
             for (block_index, block) in function.blocks.iter().enumerate() {
@@ -315,9 +351,12 @@ impl<'a> CodegenContext<'a> {
                     &mut builder,
                     function,
                     &block.terminator,
-                    &slots,
-                    &block_map,
-                    function_name_data,
+                    EmitTerminatorCtx {
+                        slots: &slots,
+                        mut_ptr_slots: &mut_ptr_slots,
+                        block_map: &block_map,
+                        function_name_data,
+                    },
                 )?;
             }
             builder.seal_all_blocks();
@@ -613,10 +652,14 @@ impl<'a> CodegenContext<'a> {
         builder: &mut FunctionBuilder,
         function: &MirFunction,
         terminator: &Terminator,
-        slots: &[StackSlot],
-        block_map: &[Block],
-        function_name_data: Option<DataId>,
+        ctx: EmitTerminatorCtx<'_>,
     ) -> Result<(), CodegenError> {
+        let EmitTerminatorCtx {
+            slots,
+            mut_ptr_slots,
+            block_map,
+            function_name_data,
+        } = ctx;
         match &terminator.kind {
             TerminatorKind::Goto { target } => {
                 let block = block_at(block_map, *target)?;
@@ -638,12 +681,38 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             TerminatorKind::Return { value } => {
-                if let Some(value) = value {
-                    let value =
-                        self.emit_operand(builder, value, function.return_type, function, slots)?;
-                    builder.ins().return_(&[value]);
-                } else {
-                    builder.ins().return_(&[]);
+                let return_value = match value {
+                    Some(value) => Some(self.emit_operand(
+                        builder,
+                        value,
+                        function.return_type,
+                        function,
+                        slots,
+                    )?),
+                    None => None,
+                };
+                // Store `mut` parameters back through the caller's
+                // slot pointer on every normal return (traps abort
+                // without store-back, matching the interpreter).
+                for (index, param) in function.params.iter().enumerate() {
+                    let Some(ptr_slot) = mut_ptr_slots.get(index).copied().flatten() else {
+                        continue;
+                    };
+                    let ptr = builder
+                        .ins()
+                        .stack_load(types::I64, types::I64, ptr_slot, 0);
+                    let final_value = load_local_raw(builder, *param, slots)?;
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), final_value, ptr, 0);
+                }
+                match return_value {
+                    Some(value) => {
+                        builder.ins().return_(&[value]);
+                    }
+                    None => {
+                        builder.ins().return_(&[]);
+                    }
                 }
                 Ok(())
             }
@@ -1013,18 +1082,41 @@ impl<'a> CodegenContext<'a> {
                 let callee = &mir.functions[callee_index];
                 let mut values = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
-                    let expected = callee
+                    let param_local = callee
                         .params
                         .get(index)
                         .and_then(|param| callee.locals.get(param.index()))
-                        .map(|local| local.ty)
                         .ok_or_else(|| {
                             CodegenError::Unsupported(format!(
                                 "call to `{}` has an out-of-range argument index",
                                 callee.name
                             ))
                         })?;
-                    values.push(self.emit_operand(builder, arg, expected, function, slots)?);
+                    if param_local.param_mode.is_exclusive() {
+                        // Pass the address of the caller's argument
+                        // slot; the callee copies in/out through it.
+                        let Operand::Local(local) = arg else {
+                            return Err(CodegenError::Unsupported(format!(
+                                "mut argument to `{}` is not a local slot",
+                                callee.name
+                            )));
+                        };
+                        let Some(slot) = slots.get(local.index()) else {
+                            return Err(CodegenError::Unsupported(format!(
+                                "mut argument local {local} is out of range in `{}`",
+                                function.name
+                            )));
+                        };
+                        values.push(builder.ins().stack_addr(types::I64, *slot, 0));
+                    } else {
+                        values.push(self.emit_operand(
+                            builder,
+                            arg,
+                            param_local.ty,
+                            function,
+                            slots,
+                        )?);
+                    }
                 }
                 let callee_id = self.function_ids[callee_index];
                 let func_ref = self.module.declare_func_in_func(callee_id, builder.func);

@@ -135,6 +135,7 @@ fn interpreter_reports_live_allocation_leak_on_normal_exit() {
             mutable: false,
             is_param: false,
             is_borrowed: false,
+            param_mode: yom_mir::ParamMode::Read,
         }],
         blocks: vec![BasicBlock {
             instructions: vec![Instruction {
@@ -177,6 +178,7 @@ fn local(ty: Type, name: &str) -> MirLocal {
         mutable: false,
         is_param: false,
         is_borrowed: false,
+        param_mode: yom_mir::ParamMode::Read,
     }
 }
 

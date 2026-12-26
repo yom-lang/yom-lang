@@ -13,7 +13,8 @@ mod verify;
 pub use interpret::{ExecutionOutcome, ExecutionResult, Interpreter};
 pub use ir::{
     BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
-    MirLocal, MirModule, MirStruct, MirTest, Operand, Terminator, TerminatorKind, TrapKind,
+    MirLocal, MirModule, MirStruct, MirTest, Operand, ParamMode, Terminator, TerminatorKind,
+    TrapKind,
 };
 pub use lower::lower_module;
 pub use verify::{VerifiedMir, verify_module};

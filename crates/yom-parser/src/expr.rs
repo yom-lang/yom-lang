@@ -274,7 +274,7 @@ impl Parser<'_> {
                 self.unexpected("an argument expression or `)`");
                 break;
             }
-            args.push(self.parse_expr());
+            args.push(self.parse_call_argument());
             if self.eat(&TokenKind::Comma).is_some() {
                 if self.check(&TokenKind::RParen) {
                     let span = self.current().span;
@@ -290,6 +290,37 @@ impl Parser<'_> {
             break;
         }
         args
+    }
+
+    /// Parses one call argument, recognising the explicit ownership
+    /// modifiers of P3.01 only in this position: `mut x` for a `mut`
+    /// parameter and `move x` for a `take` parameter. `move` stays a
+    /// contextual identifier: it is a modifier only when followed by a
+    /// name/`self` operand, so a variable actually named `move` passed
+    /// plainly (`f(move)`, `f(move, x)`, `f(move + 1)`) still parses as an
+    /// ordinary read. The operand is parsed as a full expression so
+    /// unsupported forms (`mut x.y`, `move x + 1`) reach the checker,
+    /// which rejects anything but a plain named binding, instead of
+    /// silently reading as a different expression.
+    fn parse_call_argument(&mut self) -> Expr {
+        if self.check_keyword(Keyword::Mut) {
+            let start = self.bump().span;
+            let operand = self.parse_expr();
+            let span = self.make_span(start.start(), operand.span.end().max(start.end()));
+            return self.make_expr(ExprKind::MutArg(Box::new(operand)), span);
+        }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "move")
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Identifier(_) | TokenKind::Keyword(Keyword::SelfParam)
+            )
+        {
+            let start = self.bump().span;
+            let operand = self.parse_expr();
+            let span = self.make_span(start.start(), operand.span.end().max(start.end()));
+            return self.make_expr(ExprKind::MoveArg(Box::new(operand)), span);
+        }
+        self.parse_expr()
     }
 
     pub(crate) fn parse_lvalue_expr(&mut self) -> Expr {

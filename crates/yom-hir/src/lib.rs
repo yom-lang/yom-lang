@@ -10,7 +10,7 @@ use yom_source::SourceSpan;
 use yom_types::Type;
 pub use yom_types::{ConstValue, StructInfo};
 
-pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ReceiverMode, UnaryOp};
+pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, UnaryOp};
 
 mod lower;
 
@@ -139,6 +139,9 @@ pub struct HirParam {
     pub symbol: SymbolId,
     /// The parameter name.
     pub name: String,
+    /// Ownership mode (`x`, `mut x` or `take x`; receivers map
+    /// `self`/`mut self` to read/`mut`).
+    pub mode: ParamMode,
     /// The checked parameter type.
     pub ty: Type,
     /// The parameter's source span.
@@ -374,4 +377,10 @@ pub enum HirExprKind {
     },
     /// Old-value capture `old(expr)` (valid only in `ensures`).
     Old(Box<HirExpr>),
+    /// Explicit mutable call argument `mut x` (P3.01); only valid
+    /// directly against a `mut` parameter.
+    MutArg(Box<HirExpr>),
+    /// Explicit owning call argument `move x` (P3.01); only valid
+    /// directly against a `take` parameter.
+    MoveArg(Box<HirExpr>),
 }

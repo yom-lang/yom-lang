@@ -1,7 +1,8 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
 use yom_ast::{
-    Block, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind, StructDecl, Test, UnaryOp,
+    Block, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt, StmtKind,
+    StructDecl, Test, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -98,6 +99,9 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
             .find_map(|element| collect_result_symbol(element, resolution)),
         ExprKind::ArrayRepeat { value, .. } => collect_result_symbol(value, resolution),
         ExprKind::Old(inner) => collect_result_symbol(inner, resolution),
+        ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+            collect_result_symbol(inner, resolution)
+        }
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
@@ -240,6 +244,10 @@ impl Lowerer<'_> {
             params.push(HirParam {
                 symbol: receiver_symbol,
                 name: "self".to_owned(),
+                mode: match receiver.mode {
+                    ReceiverMode::Mut => ParamMode::MutReceiver,
+                    ReceiverMode::Value => ParamMode::Read,
+                },
                 ty: receiver_ty,
                 span: receiver.span,
             });
@@ -250,6 +258,7 @@ impl Lowerer<'_> {
             params.push(HirParam {
                 symbol: param_symbol,
                 name: param.name.name.clone(),
+                mode: param.mode,
                 ty,
                 span: param.span,
             });
@@ -606,6 +615,8 @@ impl Lowerer<'_> {
                 count: *count,
             },
             ExprKind::Old(inner) => HirExprKind::Old(Box::new(self.lower_expr(inner)?)),
+            ExprKind::MutArg(inner) => HirExprKind::MutArg(Box::new(self.lower_expr(inner)?)),
+            ExprKind::MoveArg(inner) => HirExprKind::MoveArg(Box::new(self.lower_expr(inner)?)),
         };
         Ok(HirExpr {
             kind,

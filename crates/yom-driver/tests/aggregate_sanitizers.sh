@@ -71,6 +71,10 @@ struct Wide:
     a: int
     b: int
     c: int
+fn bump_count(mut n: int):
+    n += 1
+fn replace_label(mut s: string):
+    s = "sanitized"
 fn main():
     let base = live_allocations()
     if true:
@@ -90,6 +94,12 @@ fn main():
         var ws: [Wide; 2] = [Wide { a: 1, b: 2, c: 3 }, Wide { a: 4, b: 5, c: 6 }]
         let ws_copy = ws
         print(ws_copy[1].b)
+        var counter = 41
+        bump_count(mut counter)
+        print(counter)
+        var label = "old"
+        replace_label(mut label)
+        print(label)
     print(live_allocations() - base)
 YOM
 
@@ -105,6 +115,8 @@ cat > "$workdir/expected" <<'EXPECTED'
 10
 2
 5
+42
+sanitized
 0
 EXPECTED
 

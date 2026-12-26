@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, Module, Stmt, StmtKind, TypeExpr, UnaryOp,
+    Ident, Module, ParamMode, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -45,6 +45,10 @@ pub struct MethodInfo {
     pub receiver: Option<yom_ast::ReceiverMode>,
     /// Parameter types excluding the receiver.
     pub params: Vec<Type>,
+    /// Parameter ownership modes excluding the receiver (P3.01).
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names excluding the receiver, parallel to `params`.
+    pub param_names: Vec<String>,
     /// Return type.
     pub return_type: Type,
 }
@@ -274,6 +278,10 @@ struct DefaultFrame {
 #[derive(Clone, Debug)]
 struct FunctionSig {
     params: Vec<Type>,
+    /// Ownership mode per parameter (receiver first for methods).
+    param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    param_names: Vec<String>,
     return_type: Type,
 }
 
@@ -289,6 +297,10 @@ struct TypeChecker<'a, 'm> {
     /// declaration order.
     field_defaults: HashMap<SymbolId, Vec<Option<&'m Expr>>>,
     local_types: HashMap<SymbolId, Type>,
+    /// Ownership mode of the current function's parameters/receiver by
+    /// symbol (P3.01). Used to tell an owned `take` parameter from a
+    /// borrowed read/`mut` one when a value is moved or mutated through.
+    current_param_modes: HashMap<SymbolId, ParamMode>,
     current_return: Type,
     loop_depth: usize,
     current_self_struct: Option<SymbolId>,
@@ -314,6 +326,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             struct_symbols: HashMap::new(),
             field_defaults: HashMap::new(),
             local_types: HashMap::new(),
+            current_param_modes: HashMap::new(),
             current_return: Type::void(),
             loop_depth: 0,
             current_self_struct: None,
@@ -528,6 +541,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
         self.current_return = return_type;
         self.local_types.clear();
+        self.current_param_modes.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
         self.in_ensures = false;
@@ -543,10 +557,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.begin_context(return_type, self_struct);
         if let Some(receiver) = function.receiver
             && let Some(self_symbol) = self.resolution.symbol_at(receiver.span)
-            && let Some(struct_symbol) = self_struct
         {
-            self.local_types
-                .insert(self_symbol, Type::Struct(struct_symbol));
+            self.current_param_modes.insert(
+                self_symbol,
+                match receiver.mode {
+                    yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+                    yom_ast::ReceiverMode::Value => ParamMode::Read,
+                },
+            );
+            if let Some(struct_symbol) = self_struct {
+                self.local_types
+                    .insert(self_symbol, Type::Struct(struct_symbol));
+            }
+        }
+        for param in &function.params {
+            if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                self.current_param_modes.insert(param_symbol, param.mode);
+            }
         }
         for clause in &function.contracts {
             self.check_contract_clause(clause);
@@ -572,9 +599,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return;
         };
         let mut params = Vec::with_capacity(function.params.len());
+        let mut param_modes = Vec::with_capacity(function.params.len());
+        let mut param_names = Vec::with_capacity(function.params.len());
         for param in &function.params {
             let ty = self.resolve_type(&param.ty, false);
             params.push(ty);
+            param_modes.push(param.mode);
+            param_names.push(param.name.name.clone());
             if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
                 self.info.record_symbol(param_symbol, ty);
             }
@@ -597,6 +628,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             symbol,
             FunctionSig {
                 params,
+                param_modes,
+                param_names,
                 return_type,
             },
         );
@@ -622,10 +655,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.info.record_symbol(receiver_symbol, struct_ty);
         }
         let mut method_params = Vec::with_capacity(method.params.len());
+        let mut method_modes = Vec::with_capacity(method.params.len());
         let mut all_params = vec![struct_ty];
+        let mut all_modes = vec![match receiver.mode {
+            yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+            yom_ast::ReceiverMode::Value => ParamMode::Read,
+        }];
+        let mut method_names = vec!["self".to_owned()];
+        let mut method_param_names = Vec::with_capacity(method.params.len());
         for param in &method.params {
             let ty = self.resolve_type(&param.ty, false);
             method_params.push(ty);
+            method_modes.push(param.mode);
+            all_modes.push(param.mode);
+            method_names.push(param.name.name.clone());
+            method_param_names.push(param.name.name.clone());
             all_params.push(ty);
             if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
                 self.info.record_symbol(param_symbol, ty);
@@ -640,6 +684,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             method_symbol,
             FunctionSig {
                 params: all_params,
+                param_modes: all_modes,
+                param_names: method_names,
                 return_type,
             },
         );
@@ -655,6 +701,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     symbol: method_symbol,
                     receiver: Some(receiver.mode),
                     params: method_params,
+                    param_modes: method_modes,
+                    param_names: method_param_names,
                     return_type,
                 },
             );
@@ -936,6 +984,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // old-capture checker and reported as `E2019` rather than
                 // generic purity `E2013`/`E2020`.
             }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.collect_contract_calls(inner, spans, visited);
+            }
         }
     }
 
@@ -1208,6 +1259,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                 }
                 ExprKind::ArrayRepeat { value, .. } => stack.push(value),
+                ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push(inner),
                 ExprKind::IntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)
@@ -1434,6 +1486,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     cap_expansion_path(path.saturating_add(1)),
                 )
             }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                let (size, path) = self.expanded_cost(inner, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
         }
     }
 
@@ -1481,6 +1540,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                 }
                 ExprKind::ArrayRepeat { value, .. } => stack.push((value, here)),
+                ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push((inner, here)),
                 ExprKind::IntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)
@@ -1782,6 +1842,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::ArrayRepeat { value, .. } => {
                 self.count_expansion_in_expr(value, costs, total)
             }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.count_expansion_in_expr(inner, costs, total)
+            }
             // `old(...)` contents are capture projections, not evaluated
             // default-producing expressions (see purity checking).
             ExprKind::Old(_)
@@ -1996,7 +2059,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let mut is_self = false;
                 if let Some(symbol_id) = symbol {
                     if let Some(info) = self.resolution.symbols().get(symbol_id) {
-                        mutable = info.mutable && info.kind == SymbolKind::Local;
+                        // Mutable bindings: `var` locals and `mut`
+                        // parameters (P3.01). The `mut self` receiver is
+                        // mutable as a symbol but is still rejected by the
+                        // dedicated `is_self` check below, exactly as
+                        // before.
+                        mutable = info.mutable
+                            && matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter);
                         is_self = info.name == "self" && info.kind == SymbolKind::Parameter;
                     }
                     target_ty = self
@@ -2197,11 +2266,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 
     /// Returns the root binding name when `path` is rooted in a read-only
     /// borrowed parameter: an ordinary parameter or a read-only `self`
-    /// receiver (INV-BORROW-1). Both resolve to a non-mutable `Parameter`
-    /// symbol, while `mut self` resolves to a mutable one and owned
-    /// locals resolve to `Local` symbols regardless of `let`/`var`,
-    /// because `buffer_push` mutates a buffer's contents rather than
-    /// rebinding it (so `let b = buffer_new()` may be pushed to).
+    /// receiver (INV-BORROW-1). Since P3.01 the classification is by
+    /// parameter mode, not by the symbol's `mutable` flag alone: a
+    /// `mut` parameter (like `mut self`) and an owned `take` parameter
+    /// may be pushed to, while a read parameter may not. Owned locals
+    /// resolve to `Local` symbols regardless of `let`/`var`, because
+    /// `buffer_push` mutates a buffer's contents rather than rebinding
+    /// it (so `let b = buffer_new()` may be pushed to).
     /// Projections and indexed paths share their root's binding; reads
     /// nested in index expressions are not part of the path. Any other
     /// root (an owned local, a `clone(...)` or call result, an unresolved
@@ -2210,11 +2281,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn read_only_borrowed_root_name(&self, path: &Expr) -> Option<String> {
         match &path.kind {
             ExprKind::Name(ident) => {
-                let symbol = self
-                    .resolution
-                    .symbol_at(ident.span)
-                    .and_then(|symbol| self.resolution.symbols().get(symbol))?;
-                if symbol.kind == SymbolKind::Parameter && !symbol.mutable {
+                let symbol_id = self.resolution.symbol_at(ident.span)?;
+                let symbol = self.resolution.symbols().get(symbol_id)?;
+                if symbol.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol_id) == ParamMode::Read
+                {
                     Some(symbol.name.clone())
                 } else {
                     None
@@ -2330,21 +2401,34 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_borrow_overlaps_expr(right);
             }
             ExprKind::Call { callee, args } => {
+                // Overlap checks are restricted to the declared arity
+                // (review R3.3): extra operands are already reported
+                // by the arity `E2010` and must not cascade `E2021`.
+                let arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                let declared = &args[..arity];
                 // Evaluation order: a method receiver is evaluated before
                 // the arguments, and every argument operand is used by the
                 // call after all arguments have been evaluated. A plain
                 // name callee evaluates nothing.
-                let mut sequence: Vec<&Expr> = Vec::with_capacity(args.len() + 1);
+                let mut sequence: Vec<&Expr> = Vec::with_capacity(declared.len() + 1);
                 if let ExprKind::Member { object, .. } = &callee.kind {
                     sequence.push(object);
                 }
-                sequence.extend(args.iter());
+                sequence.extend(declared.iter());
                 for (index, earlier) in sequence.iter().enumerate() {
                     self.report_mutation_of_held(earlier, &sequence[index + 1..]);
                 }
-                self.report_call_boundary_conflicts(expr, callee, args);
+                match &callee.kind {
+                    ExprKind::Name(ident) if self.is_buffer_push_callee(ident) => {
+                        self.report_call_boundary_conflicts(expr, callee, declared);
+                    }
+                    _ => self.report_direct_mode_conflicts(expr, callee, declared),
+                }
                 self.check_borrow_overlaps_expr(callee);
-                for arg in args {
+                for arg in declared {
                     self.check_borrow_overlaps_expr(arg);
                 }
             }
@@ -2370,6 +2454,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::ArrayRepeat { value, .. } => self.check_borrow_overlaps_expr(value),
             ExprKind::Old(inner) => self.check_borrow_overlaps_expr(inner),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_borrow_overlaps_expr(inner)
+            }
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::BoolLit(_)
@@ -2381,7 +2468,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// Reports `E2021` for each mutation of `held`'s root inside any of
     /// the strictly later sibling expressions.
     fn report_mutation_of_held(&mut self, held: &Expr, later: &[&Expr]) {
-        let Some(root) = self.held_projection_root(held) else {
+        let Some(root) = self.held_operand_root(held) else {
             return;
         };
         for sibling in later {
@@ -2431,6 +2518,337 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    /// Reports `E2021` for competing explicit modes on the same root
+    /// within one call (P3.01): the receiver (for methods) and every
+    /// argument are held simultaneously for the call, so any pair
+    /// sharing a root binding conflicts unless both accesses are
+    /// reads. This covers same-root mut/read, mut/mut and move/read
+    /// (and move/mut, move/move) in either order, for plain named
+    /// bindings and for handle projections held in borrowed
+    /// temporaries. Scalar projections are completed copies and fresh
+    /// values (`clone(...)`, call results) have no root of their own,
+    /// so neither conflicts as a direct entry, preserving the P2.26
+    /// controls — but reads performed *inside* any operand expression
+    /// (wrapped reads, nested read-call arguments) still count against
+    /// a live exclusive operand for the same root (review R2.1). A conflict against
+    /// the receiver is reported at the call span (the P2.26 boundary
+    /// convention, related to the conflicting operand); a conflict
+    /// between arguments is reported at the later operand, related to
+    /// the earlier one. Repeated reports for one `(span, root)` are
+    /// deduplicated by `report_borrow_conflict`.
+    fn report_direct_mode_conflicts(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) {
+        struct Entry {
+            span: SourceSpan,
+            mode: ParamMode,
+            root: SymbolId,
+            is_receiver: bool,
+            operand_index: usize,
+        }
+        let mut entries: Vec<Entry> = Vec::with_capacity(args.len() + 1);
+        // Every root read while evaluating each direct operand
+        // (receiver first), with the read occurrence span (review
+        // R2.1: wrapped reads such as `x + 0` or `g(n)` count).
+        let mut read_roots: Vec<(SymbolId, SourceSpan, usize)> = Vec::new();
+        let mut operand_base = 0usize;
+        match &callee.kind {
+            ExprKind::Member { object, field } => {
+                let Some(Type::Struct(symbol)) = self.place_type(object) else {
+                    return;
+                };
+                let Some(method) = self
+                    .info
+                    .struct_by_symbol(symbol)
+                    .and_then(|info| info.methods.get(&field.name))
+                else {
+                    return;
+                };
+                let mode = match method.receiver {
+                    Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
+                    _ => ParamMode::Read,
+                };
+                operand_base = 1;
+                self.collect_read_roots(object, 0, &mut read_roots);
+                if let Some(root) = self.direct_entry_root(object) {
+                    entries.push(Entry {
+                        span: object.span,
+                        mode,
+                        root,
+                        is_receiver: true,
+                        operand_index: 0,
+                    });
+                }
+            }
+            ExprKind::Name(ident) => {
+                // Direct mode conflicts are a user-function/method
+                // signature rule. Builtins are gated here so an invalid
+                // builtin call (e.g. `print(mut x, x)`, already `E2010`)
+                // does not cascade a spurious `E2021` (review B6).
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let callable = self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|info| info.kind == SymbolKind::Function);
+                if !callable {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        for (arg_index, arg) in args.iter().enumerate() {
+            let operand_index = operand_base + arg_index;
+            self.collect_read_roots(arg, operand_index, &mut read_roots);
+            if let Some(root) = self.direct_entry_root(arg) {
+                entries.push(Entry {
+                    span: arg.span,
+                    mode: argument_mode(arg),
+                    root,
+                    is_receiver: false,
+                    operand_index,
+                });
+            }
+        }
+        for (index, earlier) in entries.iter().enumerate() {
+            for later in &entries[index + 1..] {
+                if earlier.root != later.root {
+                    continue;
+                }
+                if earlier.mode == ParamMode::Read && later.mode == ParamMode::Read {
+                    continue;
+                }
+                if earlier.is_receiver {
+                    self.report_borrow_conflict(earlier.root, call.span, later.span);
+                } else {
+                    self.report_borrow_conflict(earlier.root, later.span, earlier.span);
+                }
+            }
+        }
+        // Wrapped reads against explicit modes (R2.1): a read of the
+        // root anywhere while evaluating another direct operand
+        // conflicts with a live exclusive operand for that root, in
+        // either order. The later access is primary (the call span
+        // for receiver conflicts, per P2.26), related to the earlier.
+        for entry in &entries {
+            if !(entry.mode.is_exclusive() || entry.mode == ParamMode::Take) {
+                continue;
+            }
+            for (root, span, operand_index) in &read_roots {
+                if *root != entry.root || *operand_index == entry.operand_index {
+                    continue;
+                }
+                // Reads inside the receiver operand itself are the
+                // receiver entry's own access, already reported by the
+                // entry-pair loop above; do not duplicate it here.
+                if !entry.is_receiver
+                    && *operand_index == 0
+                    && entries
+                        .iter()
+                        .any(|other| other.is_receiver && other.root == entry.root)
+                {
+                    continue;
+                }
+                if entry.is_receiver {
+                    self.report_borrow_conflict(entry.root, call.span, *span);
+                } else if entry.operand_index < *operand_index {
+                    self.report_borrow_conflict(entry.root, *span, entry.span);
+                } else {
+                    self.report_borrow_conflict(entry.root, entry.span, *span);
+                }
+            }
+        }
+    }
+
+    /// Collects `(root, occurrence span, operand index)` for every
+    /// read of a local/parameter binding performed while evaluating
+    /// `expr` (review R2.1). Plain names count (including inside
+    /// binary/index/nested-call expressions); handle-typed projections
+    /// count once at the projection; scalar projections are completed
+    /// loads and do not count (P2.26), nor do their object chains.
+    /// Nested explicit `mut`/`move` operands are not reads — they are
+    /// sequential nested effects handled by the held-operand rule, so
+    /// `pair(n, bump(mut n))` stays legal under the ADR-009 snapshot.
+    /// Fresh call results contribute the reads performed to compute
+    /// them, never a root of their own; `clone(...)` is exempt because
+    /// its deep copy completes into fresh storage (P2.26 control).
+    fn collect_read_roots(
+        &self,
+        expr: &Expr,
+        operand_index: usize,
+        out: &mut Vec<(SymbolId, SourceSpan, usize)>,
+    ) {
+        fn is_handle(ty: Type) -> bool {
+            matches!(
+                ty,
+                Type::Struct(_)
+                    | Type::Array { .. }
+                    | Type::Primitive(Primitive::String | Primitive::Buffer)
+            )
+        }
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                if let Some(symbol) = self.resolution.symbol_at(ident.span)
+                    && self.resolution.symbols().get(symbol).is_some_and(|info| {
+                        matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter)
+                    })
+                {
+                    out.push((symbol, ident.span, operand_index));
+                }
+            }
+            ExprKind::Member { object, .. } => {
+                // Base access counts only for handle projections;
+                // computed indices inside the object chain always
+                // count as reads (review R3.1), even when the whole
+                // projection is a completed scalar load.
+                if let Some(ty) = self.info.expr_type(expr.span)
+                    && is_handle(ty)
+                    && let Some(root) = self.place_root(expr)
+                {
+                    out.push((root, expr.span, operand_index));
+                }
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Index { object, index } => {
+                if let Some(ty) = self.info.expr_type(expr.span)
+                    && is_handle(ty)
+                    && let Some(root) = self.place_root(expr)
+                {
+                    out.push((root, expr.span, operand_index));
+                }
+                self.collect_read_roots(index, operand_index, out);
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Unary { operand, .. } => self.collect_read_roots(operand, operand_index, out),
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_read_roots(left, operand_index, out);
+                self.collect_read_roots(right, operand_index, out);
+            }
+            ExprKind::Call { callee, args } => {
+                // `clone(...)` completes a deep copy into fresh storage
+                // before any consumer runs, so reads inside it are
+                // completed snapshots, not live whole-root accesses
+                // (the P2.26 `o.replace_with(clone(o.inner))` control).
+                // Other nested calls' argument reads do count.
+                if let ExprKind::Name(ident) = &callee.kind
+                    && self
+                        .resolution
+                        .symbol_at(ident.span)
+                        .and_then(|symbol| self.resolution.symbols().get(symbol))
+                        .is_some_and(|info| {
+                            info.kind == SymbolKind::Builtin && info.name == "clone"
+                        })
+                {
+                    return;
+                }
+                match &callee.kind {
+                    ExprKind::Member { object, field } => {
+                        // A nested mutating receiver's base access is
+                        // the mutation itself (handled by the held rule
+                        // against earlier holds), not a read — but
+                        // indices computing that receiver place are
+                        // genuine reads and still count.
+                        if self.is_mut_method_receiver(object, &field.name) {
+                            self.collect_place_indices(object, operand_index, out);
+                        } else {
+                            self.collect_read_roots(object, operand_index, out);
+                        }
+                    }
+                    ExprKind::Name(_) => {}
+                    _ => self.collect_read_roots(callee, operand_index, out),
+                }
+                let nested_arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                for (arg_index, arg) in args.iter().enumerate() {
+                    if arg_index >= nested_arity {
+                        break;
+                    }
+                    match &arg.kind {
+                        ExprKind::MutArg(_) | ExprKind::MoveArg(_) => {}
+                        _ => {
+                            // `buffer_push`'s target base is a mutation
+                            // access (held rule), but indices computing
+                            // the target place are reads. Note the
+                            // statement-level `buffer_push(buffers[i],
+                            // bump_i(mut i))` control stays legal: the
+                            // target place (and its index snapshot)
+                            // completes before the nested call runs —
+                            // only reads *during a live exclusive
+                            // operand of an enclosing call* conflict.
+                            let is_push_target = arg_index == 0
+                                && matches!(&callee.kind, ExprKind::Name(ident) if self.is_buffer_push_callee(ident));
+                            if is_push_target {
+                                self.collect_place_indices(arg, operand_index, out);
+                            } else {
+                                self.collect_read_roots(arg, operand_index, out);
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.collect_read_roots(&field.value, operand_index, out);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_read_roots(element, operand_index, out);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_read_roots(value, operand_index, out)
+            }
+            ExprKind::Old(inner) => self.collect_read_roots(inner, operand_index, out),
+            ExprKind::MutArg(_) | ExprKind::MoveArg(_) => {}
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_) => {}
+        }
+    }
+
+    /// Collects reads performed *computing a place* (index
+    /// expressions along a projection chain) without counting the
+    /// base access itself (review R3.1). Used for scalar/completed
+    /// projections and for mutating-receiver places, where the base
+    /// is a mutation access handled by the held-operand rule but the
+    /// indices are genuine reads evaluated during the operand.
+    fn collect_place_indices(
+        &self,
+        expr: &Expr,
+        operand_index: usize,
+        out: &mut Vec<(SymbolId, SourceSpan, usize)>,
+    ) {
+        match &expr.kind {
+            ExprKind::Index { object, index } => {
+                self.collect_read_roots(index, operand_index, out);
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Member { object, .. } => {
+                self.collect_place_indices(object, operand_index, out)
+            }
+            ExprKind::Name(_) => {}
+            _ => self.collect_read_roots(expr, operand_index, out),
+        }
+    }
+
+    /// Root binding of one direct call operand for mode-conflict
+    /// purposes: a plain name is its own root; a member/index operand
+    /// counts only as a held handle projection (scalar projections
+    /// complete at load and are not holds). Any other expression is a
+    /// fresh value with no root.
+    fn direct_entry_root(&self, expr: &Expr) -> Option<SymbolId> {
+        let operand = unwrap_argument(expr);
+        match &operand.kind {
+            ExprKind::Name(ident) => self.resolution.symbol_at(ident.span),
+            ExprKind::Member { .. } | ExprKind::Index { .. } => self.held_projection_root(operand),
+            _ => None,
+        }
+    }
+
     /// Emits one `E2021` for `(mutation span, root)`, related to the
     /// still-live projection. Repeated detections of the same conflict
     /// at the same mutation span are deduplicated; distinct mutation
@@ -2454,10 +2872,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Diagnostic::error(
                 DiagnosticCode::CONFLICTING_BORROW,
                 format!(
-                    "cannot mutate `{root_name}` while a borrowed part of it is \
-                     still in use; finish using the borrowed value before the \
-                     mutation, or evaluate the mutating call first and store its \
-                     result in a variable"
+                    "conflicting access to `{root_name}` while a borrowed part of it is \
+                     still in use; use separate statements: finish using the \
+                     borrowed value before the mutation, or evaluate the \
+                     mutating call first and store its result in a variable"
                 ),
             )
             .with_span(mutation_span)
@@ -2468,10 +2886,46 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         );
     }
 
+    /// Returns the root binding symbol when `expr` is an operand that
+    /// stays live across later sibling evaluation (review B2):
+    ///
+    /// - a field/element projection of handle type (a borrowed temp),
+    ///   via `held_projection_root`;
+    /// - a plain name of handle type (its slot handle is read only when
+    ///   the enclosing operation consumes it, and a later mutation may
+    ///   replace/drop the payload it aliases);
+    /// - an explicit `mut` operand of any type (an exclusive borrow of
+    ///   the slot itself, which later nested effects cannot overlap).
+    ///
+    /// Plain scalar reads are *not* holds: lowering snapshots them into
+    /// a temporary at their evaluation point (see MIR lowering), so
+    /// `pair(n, bump(mut n))` legally captures the earlier `n`.
+    fn held_operand_root(&self, expr: &Expr) -> Option<SymbolId> {
+        let operand = unwrap_argument(expr);
+        match &operand.kind {
+            ExprKind::Name(_) => {
+                let ty = self.place_type(operand)?;
+                let is_handle = matches!(
+                    ty,
+                    Type::Struct(_)
+                        | Type::Array { .. }
+                        | Type::Primitive(Primitive::String | Primitive::Buffer)
+                );
+                if is_handle || argument_mode(expr) == ParamMode::Mut {
+                    self.place_root(operand)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => self.held_projection_root(operand),
+            _ => None,
+        }
+    }
+
     /// Returns the root binding symbol when `expr` is a field/element
     /// projection of handle type rooted at a name. Scalar projections are
-    /// completed copies at load time and plain names address the root's
-    /// own slot, so neither is a live borrowed hold.
+    /// completed copies at load time, so they are not live holds; plain
+    /// names are classified by `held_operand_root` instead.
     fn held_projection_root(&self, expr: &Expr) -> Option<SymbolId> {
         if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
             return None;
@@ -2519,13 +2973,29 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     /// Collects `(root, span)` for every operation inside `expr` that can
-    /// mutate a root binding during evaluation: `mut self` method calls
-    /// and `buffer_push` on its first argument. Plain function calls only
-    /// borrow their arguments read-only, and read-only methods cannot
-    /// mutate their receiver, so neither counts here.
+    /// mutate or invalidate a root binding during evaluation: `mut
+    /// self` method calls, `buffer_push` on its first argument, and any
+    /// call with an explicit `mut` (exclusive mutation) or `move`
+    /// (ownership transfer) argument rooted at the binding (P3.01).
+    /// Plain read arguments and read-only methods cannot mutate their
+    /// receiver, so neither counts here.
     fn collect_root_mutations(&self, expr: &Expr, mutations: &mut Vec<(SymbolId, SourceSpan)>) {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
+                // Declared-arity truncation (R3.3): mutations from
+                // extra operands must not cascade `E2021`.
+                let arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                let declared = &args[..arity];
+                for arg in declared {
+                    if argument_mode(arg) != ParamMode::Read
+                        && let Some(root) = self.place_root(unwrap_argument(arg))
+                    {
+                        mutations.push((root, expr.span));
+                    }
+                }
                 match &callee.kind {
                     ExprKind::Member { object, field } => {
                         if self.is_mut_method_receiver(object, &field.name)
@@ -2545,7 +3015,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     _ => {}
                 }
                 self.collect_root_mutations(callee, mutations);
-                for arg in args {
+                for arg in declared {
                     self.collect_root_mutations(arg, mutations);
                 }
             }
@@ -2573,6 +3043,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_root_mutations(value, mutations);
             }
             ExprKind::Old(inner) => self.collect_root_mutations(inner, mutations),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.collect_root_mutations(inner, mutations)
+            }
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::BoolLit(_)
@@ -2589,6 +3062,40 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .struct_by_symbol(symbol)
             .and_then(|info| info.methods.get(field))
             .is_some_and(|method| method.receiver == Some(yom_ast::ReceiverMode::Mut))
+    }
+
+    /// Declared argument count for overlap-check truncation (review
+    /// R3.3): user functions/methods from signatures, builtins from
+    /// their fixed arities, anything else unrestricted (`None`).
+    fn declared_arity(&self, callee: &Expr) -> Option<usize> {
+        match &callee.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.resolution.symbol_at(ident.span)?;
+                let info = self.resolution.symbols().get(symbol)?;
+                match info.kind {
+                    SymbolKind::Function => self
+                        .signatures
+                        .get(&symbol)
+                        .map(|signature| signature.params.len()),
+                    SymbolKind::Builtin => Some(match info.name.as_str() {
+                        "print" | "clone" | "buffer_len" | "string_len" => 1,
+                        "buffer_push" | "buffer_get" => 2,
+                        _ => 0,
+                    }),
+                    _ => None,
+                }
+            }
+            ExprKind::Member { object, field } => {
+                let Type::Struct(symbol) = self.place_type(object)? else {
+                    return None;
+                };
+                self.info
+                    .struct_by_symbol(symbol)
+                    .and_then(|info| info.methods.get(&field.name))
+                    .map(|method| method.params.len())
+            }
+            _ => None,
+        }
     }
 
     fn is_buffer_push_callee(&self, ident: &Ident) -> bool {
@@ -2702,6 +3209,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.infer_array_repeat(value, *count, expected, expr.span)
             }
             ExprKind::Old(inner) => self.infer_old(inner, expr.span),
+            // Explicit argument modifiers carry no type of their own:
+            // the operand is checked with the parameter's expected type.
+            // Mode/target validation happens in `check_call_argument`
+            // for direct call arguments; any other occurrence is
+            // rejected by the parser or the enclosing call check.
+            ExprKind::MutArg(operand) | ExprKind::MoveArg(operand) => {
+                self.infer_expr(operand, expected)
+            }
         }
     }
 
@@ -3362,6 +3877,147 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    /// Ownership mode of a parameter symbol in the current function
+    /// (receiver included). Symbols that are not parameters of the
+    /// function being checked (for example the synthetic invariant
+    /// `self`) default to read-only.
+    fn param_mode_of(&self, symbol: SymbolId) -> ParamMode {
+        self.current_param_modes
+            .get(&symbol)
+            .copied()
+            .unwrap_or(ParamMode::Read)
+    }
+
+    /// Checks one explicit call argument against the mode its parameter
+    /// declares (P3.01), then type-checks the argument expression.
+    ///
+    /// A missing, extra or wrong modifier is `E2010` (the argument does
+    /// not match the callee signature) at the argument span. A correctly
+    /// spelled `mut`/`move` argument must also name a plain binding:
+    /// `mut` requires a mutable binding (`var` local, `mut` parameter or
+    /// `mut self`), otherwise `E2004`; `move` requires an owned binding
+    /// (any local, or a `take` parameter) and moving out of a borrowed
+    /// parameter or a partial move is `E2001`.
+    fn check_call_argument(
+        &mut self,
+        arg: &Expr,
+        expected_mode: ParamMode,
+        expected: Option<Type>,
+        param_name: &str,
+        callee_name: &str,
+    ) {
+        let actual = argument_mode(arg);
+        if actual != expected_mode {
+            let message = match expected_mode {
+                ParamMode::Read => format!(
+                    "`{callee_name}` parameter `{param_name}` is an ordinary read parameter; remove the `{}` modifier",
+                    argument_spelling(actual)
+                ),
+                ParamMode::Mut => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `mut` argument; write `mut <binding>`"
+                ),
+                ParamMode::Take => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `move` argument; write `move <binding>`"
+                ),
+                // Receivers are never explicit arguments.
+                ParamMode::MutReceiver => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `mut` argument; write `mut <binding>`"
+                ),
+            };
+            self.error(DiagnosticCode::INVALID_CALL, message, arg.span);
+        } else if actual != ParamMode::Read {
+            self.check_argument_target(arg, actual);
+        }
+        let _ = self.infer_expr(arg, expected);
+    }
+
+    /// Validates the binding named by a correctly-spelled `mut`/`move`
+    /// argument. Diagnostics are reported at the whole argument span
+    /// (modifier included) so the caret covers the explicit mode.
+    fn check_argument_target(&mut self, arg: &Expr, mode: ParamMode) {
+        let operand = unwrap_argument(arg);
+        let ExprKind::Name(ident) = &operand.kind else {
+            // P3.01 supports only plain named bindings for explicit
+            // arguments: no partial moves/borrows, no arbitrary
+            // expressions, nothing executed as an ordinary read.
+            if mode == ParamMode::Take {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "a `move` argument must name a binding directly; partial moves are rejected",
+                    arg.span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "a `mut` argument must name a binding directly; write `mut <binding>`",
+                    arg.span,
+                );
+            }
+            return;
+        };
+        let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
+            return;
+        };
+        let Some(info) = self.resolution.symbols().get(symbol_id).cloned() else {
+            return;
+        };
+        match mode {
+            ParamMode::Mut => {
+                // ADR-009/B1: `mut self` permits checked changes to its
+                // contents, never replacement of the receiver binding,
+                // so forwarding it as an explicit replaceable `mut`
+                // argument is rejected uniformly (call a mutating
+                // method on `self` instead).
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol_id) == ParamMode::MutReceiver
+                {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "cannot forward `self` as a `mut` argument; `mut self` permits changing its contents but not replacing `self`; call a mutating method on it instead",
+                        arg.span,
+                    );
+                    return;
+                }
+                let mutable_binding =
+                    info.mutable && matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter);
+                if !mutable_binding {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        format!(
+                            "cannot use `{}` as a `mut` argument; `mut` requires a `var` binding or a `mut` parameter",
+                            ident.name
+                        ),
+                        arg.span,
+                    );
+                }
+            }
+            ParamMode::Take => {
+                let owned = info.kind == SymbolKind::Local
+                    || (info.kind == SymbolKind::Parameter
+                        && self.param_mode_of(symbol_id) == ParamMode::Take);
+                if !owned {
+                    if info.kind == SymbolKind::Parameter {
+                        self.error(
+                            DiagnosticCode::USE_AFTER_MOVE,
+                            format!("cannot move out of borrowed parameter `{}`", ident.name),
+                            arg.span,
+                        );
+                    } else {
+                        self.error(
+                            DiagnosticCode::USE_AFTER_MOVE,
+                            format!(
+                                "cannot move `{}`; `move` requires an owned binding",
+                                ident.name
+                            ),
+                            arg.span,
+                        );
+                    }
+                }
+            }
+            ParamMode::Read | ParamMode::MutReceiver => {}
+        }
+    }
+
     fn infer_call(&mut self, callee: &Expr, args: &[Expr], span: SourceSpan) -> Type {
         match &callee.kind {
             ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
@@ -3412,8 +4068,30 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             );
                         }
                         for (index, arg) in args.iter().enumerate() {
-                            let expected = method.params.get(index).copied();
-                            let _ = self.infer_expr(arg, expected);
+                            // Arguments past the signature are covered
+                            // by the arity `E2010` above alone; checking
+                            // their modes too would duplicate it.
+                            let Some(expected) = method.params.get(index).copied() else {
+                                let _ = self.infer_expr(arg, None);
+                                continue;
+                            };
+                            let mode = method
+                                .param_modes
+                                .get(index)
+                                .copied()
+                                .unwrap_or(ParamMode::Read);
+                            let param_name = method
+                                .param_names
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or("argument");
+                            self.check_call_argument(
+                                arg,
+                                mode,
+                                Some(expected),
+                                param_name,
+                                &field.name,
+                            );
                         }
                         self.info.record_method_target(span, method.symbol);
                         method.return_type
@@ -3499,8 +4177,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             );
                         }
                         for (index, arg) in args.iter().enumerate() {
-                            let expected = signature.params.get(index).copied();
-                            let _ = self.infer_expr(arg, expected);
+                            // Extra arguments are covered by the arity
+                            // `E2010` alone (no duplicate mode `E2010`).
+                            let Some(expected) = signature.params.get(index).copied() else {
+                                let _ = self.infer_expr(arg, None);
+                                continue;
+                            };
+                            let mode = signature
+                                .param_modes
+                                .get(index)
+                                .copied()
+                                .unwrap_or(ParamMode::Read);
+                            let param_name = signature
+                                .param_names
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or("argument");
+                            self.check_call_argument(arg, mode, Some(expected), param_name, &name);
                         }
                         signature.return_type
                     }
@@ -3531,6 +4224,29 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn infer_builtin_call(&mut self, name: &str, args: &[Expr], span: SourceSpan) -> Type {
+        // Builtins borrow their arguments read-only (except `buffer_push`,
+        // which is checked separately below); explicit `mut`/`move`
+        // argument modifiers are never accepted here (P3.01). Only
+        // arguments within the builtin's arity are mode-checked, so an
+        // extra modified argument reports the arity `E2010` alone.
+        let expected_arity = match name {
+            "print" | "clone" | "buffer_len" | "string_len" => 1,
+            "buffer_push" | "buffer_get" => 2,
+            _ => 0,
+        };
+        for arg in args.iter().take(expected_arity) {
+            let mode = argument_mode(arg);
+            if mode != ParamMode::Read {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{name}` does not accept a `{}` argument; builtin arguments are plain reads",
+                        argument_spelling(mode)
+                    ),
+                    arg.span,
+                );
+            }
+        }
         let check_arity = |this: &mut Self, expected: usize| {
             if args.len() != expected {
                 this.error(
@@ -3667,6 +4383,36 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 Type::Error
             }
         }
+    }
+}
+
+/// Spelling of a mode at a call argument (`mut` / `move`), as opposed
+/// to its declaration spelling (`mut` / `take`) — diagnostics about a
+/// written argument must say `move`, never `take` (review R3.2).
+fn argument_spelling(mode: ParamMode) -> &'static str {
+    match mode {
+        ParamMode::Mut | ParamMode::MutReceiver => "mut",
+        ParamMode::Take => "move",
+        ParamMode::Read => "",
+    }
+}
+
+/// Explicit mode written on a call argument (`mut x` / `move x`), or
+/// `Read` for a plain argument expression.
+fn argument_mode(expr: &Expr) -> ParamMode {
+    match &expr.kind {
+        ExprKind::MutArg(_) => ParamMode::Mut,
+        ExprKind::MoveArg(_) => ParamMode::Take,
+        _ => ParamMode::Read,
+    }
+}
+
+/// The operand expression under an explicit `mut`/`move` argument
+/// wrapper, or the expression itself for a plain argument.
+fn unwrap_argument(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => inner,
+        _ => expr,
     }
 }
 

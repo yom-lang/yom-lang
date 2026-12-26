@@ -103,6 +103,8 @@ pub fn render_expr(expr: &Expr) -> String {
             format!("ArrayRepeat({}, {count})", render_expr(value))
         }
         ExprKind::Old(inner) => format!("Old({})", render_expr(inner)),
+        ExprKind::MutArg(inner) => format!("MutArg({})", render_expr(inner)),
+        ExprKind::MoveArg(inner) => format!("MoveArg({})", render_expr(inner)),
     }
 }
 
@@ -203,12 +205,14 @@ fn render_function(function: &Function, output: &mut String) {
             yom_ast::ReceiverMode::Mut => "mut self".to_owned(),
         });
     }
-    params.extend(
-        function
-            .params
-            .iter()
-            .map(|param| format!("{}: {}", param.name.name, render_type(&param.ty))),
-    );
+    params.extend(function.params.iter().map(|param| {
+        format!(
+            "{}{}: {}",
+            param.mode.modifier(),
+            param.name.name,
+            render_type(&param.ty)
+        )
+    }));
     let returns = function
         .return_type
         .as_ref()

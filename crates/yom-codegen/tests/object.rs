@@ -134,6 +134,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
             mutable: false,
             is_param: true,
             is_borrowed: false,
+            param_mode: yom_mir::ParamMode::Read,
         }],
         blocks: vec![BasicBlock {
             instructions: vec![yom_mir::Instruction {

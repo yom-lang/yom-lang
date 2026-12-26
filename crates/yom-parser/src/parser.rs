@@ -2,8 +2,8 @@
 
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, Expr, ExprKind, Field, Function, Ident, Import,
-    InvariantClause, Module, Param, Receiver, ReceiverMode, Stmt, StmtKind, StructDecl, Test,
-    TypeExpr,
+    InvariantClause, Module, Param, ParamMode, Receiver, ReceiverMode, Stmt, StmtKind, StructDecl,
+    Test, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -662,11 +662,34 @@ impl<'a> Parser<'a> {
                 break;
             }
             let before = self.pos;
+            // Parameter ownership modes (P3.01): `mut x: T` uses the `mut`
+            // keyword; `take x: T` is contextual so an ordinary parameter
+            // literally named `take` (`take: T`) and a `take` parameter
+            // named `take` (`take take: T`) both remain unambiguous.
+            let mut mode = ParamMode::Read;
+            let mut mode_span: Option<SourceSpan> = None;
+            if self.check_keyword(Keyword::Mut) {
+                mode_span = Some(self.bump().span);
+                mode = ParamMode::Mut;
+            } else if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "take")
+                && matches!(self.peek(1).kind, TokenKind::Identifier(_))
+            {
+                mode_span = Some(self.bump().span);
+                mode = ParamMode::Take;
+            }
             let name = self.expect_identifier("a parameter name");
             self.expect_kind(&TokenKind::Colon, "`:` and a parameter type");
             let ty = self.parse_type_expr();
-            let span = self.join(name.span, ty.span);
-            params.push(Param { name, ty, span });
+            let span = match mode_span {
+                Some(start) => self.join(start, ty.span),
+                None => self.join(name.span, ty.span),
+            };
+            params.push(Param {
+                name,
+                mode,
+                ty,
+                span,
+            });
             if self.eat(&TokenKind::Comma).is_some() {
                 if self.check(&TokenKind::RParen) {
                     let span = self.current().span;

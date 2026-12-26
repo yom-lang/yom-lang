@@ -129,11 +129,19 @@ pub(crate) fn signature_for_function(
                 function.name
             )));
         };
-        let Some(machine) = abi::machine_type(local.ty) else {
-            return Err(CodegenError::Unsupported(format!(
-                "function `{}` parameter has unsupported type `{}`",
-                function.name, local.ty
-            )));
+        // `mut` parameters are passed as pointers to the caller's
+        // local slot (copy-in at entry, store-back on every normal
+        // return), so their ABI type is always a pointer.
+        let machine = if local.param_mode.is_exclusive() {
+            cranelift_codegen::ir::types::I64
+        } else {
+            let Some(machine) = abi::machine_type(local.ty) else {
+                return Err(CodegenError::Unsupported(format!(
+                    "function `{}` parameter has unsupported type `{}`",
+                    function.name, local.ty
+                )));
+            };
+            machine
         };
         signature
             .params
