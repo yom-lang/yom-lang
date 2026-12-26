@@ -15,6 +15,15 @@ before adding more. Keep regression tests focused on distinct behaviors.
 Review broadly, but separate required corrections from speculative extensions.
 Never simplify by weakening safety checks, contracts or acceptance criteria.
 
+Keep ordinary ownership easy to use for people and coding agents. Explain
+each rule with a small example and a safe correction. Prefer diagnostics
+that identify the affected value, the relevant source locations and the
+next action, with stable codes for tools. Do not suggest cloning by default.
+Before proposing advanced memory machinery, show a real application case,
+why the core rules fall short, and the simplest safe alternative considered.
+If a planned task conflicts with this priority, ask the owner before starting
+it; do not silently skip dependencies or change semantics.
+
 ## Independent review
 
 Review the whole change before returning a verdict. Do not stop at the first
