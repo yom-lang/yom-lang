@@ -74,7 +74,9 @@ Owner-approved application improvements, in scheduling order:
 
 1. Immediately after P3.01, [P3.22](../planning/phase-03/P3.22.json):
    fixed-array `len`, integer `to_string` and `else if`.
-2. After P3.10 and P3.22, [P3.23](../planning/phase-03/P3.23.json):
+2. Immediately after P3.22, [P3.24](../planning/phase-03/P3.24.json):
+   basic VS Code support using the existing CLI, tested on the seven examples.
+3. After P3.10 and P3.22, [P3.23](../planning/phase-03/P3.23.json):
    `read_line` and `parse_int` with recoverable errors.
 
 For each package, revisit all seven examples, simplify where useful and
@@ -113,6 +115,19 @@ prerequisite separately.
 expected output and failure cases checked in.
 
 ## 5. Make Yom easy to use
+
+**Editor and agent support** uses one compiler analysis engine, not one
+implementation per client. Deliver in three stages:
+
+1. **Early (P3.24):** VS Code file recognition, highlighting, indentation,
+   snippets, explicit CLI commands and compiler diagnostics on save.
+2. **Before Core v0.1 release (P7.01–P7.15):** formatting, a shared language
+   server, completion, hover, definitions, references, ownership and contract
+   information, and structured queries for agents. Extend the same extension.
+   Document setup for other LSP clients as compatibility is verified.
+3. **Later:** debugging, profiling, refactoring and advanced code actions.
+
+Specific query spellings and editor distribution channels are not frozen.
 
 Provide a short path from creating a project to checking, running, testing,
 formatting and building it. Keep diagnostics stable across human and JSON

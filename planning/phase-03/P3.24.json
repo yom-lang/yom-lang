@@ -1,0 +1,22 @@
+{
+  "id": "P3.24",
+  "phase": 3,
+  "title": "Basic VS Code support using the Yom CLI",
+  "status": "pending",
+  "dependencies": ["P3.22"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/GRAMMAR.md", "docs/TOOLCHAIN.md", "docs/DIAGNOSTICS.md", "docs/TESTING.md", "docs/WORKING_PLAN.md"],
+  "scope": ["Recognize .yom files, highlight syntax with TextMate, configure indentation, comments, brackets and snippets.", "Expose explicit check, run, build and test commands. Show compiler JSON diagnostics on save."],
+  "out_of_scope": ["Language server, formatter, duplicate semantic analysis, debugging, publishing and deployment"],
+  "deliverables": ["Installable development extension and setup guide", "Editor smoke tests, CLI integration fixtures and independent review evidence"],
+  "acceptance_criteria": [
+    "Open the seven Core programs and verify highlighting, four-space indentation and snippets for supported syntax.",
+    "Use the configured Yom CLI with separate arguments, respect workspace trust, and never run user programs on save. Report missing tooling clearly.",
+    "Map yom check --json codes and spans to the correct editor locations, including Unicode. Ignore outdated responses and clear resolved diagnostics.",
+    "Exercise the four explicit commands, including a source with tests. Record supported hosts without claiming untested Windows or editor compatibility."
+  ],
+  "fixtures": ["examples/core/*.yom", "examples/hello.yom", "Invalid and repaired source, non-ASCII text before a diagnostic, path with spaces, missing CLI and untrusted workspace"],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --locked -p yom-driver --test core_applications"],
+  "unresolved_semantics": ["Before ready, refine allowed files, command arguments, exact expected ranges, remote editor tooling prerequisites and rbuild smoke commands. No language changes."],
+  "review_required": true
+}

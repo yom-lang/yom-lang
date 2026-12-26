@@ -1,10 +1,17 @@
 # Yom: start here
 
+**In progress:** [P3.01](phase-03/P3.01.json) — check read, `mut` and `take` calls.
+
+**Next:** [P3.22](phase-03/P3.22.json) immediately after P3.01 acceptance.
+Then [P3.24](phase-03/P3.24.json) adds basic VS Code support using the CLI.
+Schedule [P3.23](phase-03/P3.23.json) after P3.10 and P3.22. These IDs
+preserve the existing numbering; use roadmap order, not numeric order.
+
 **Current priority: Phase 3 — P3.01 Parameter ownership modes.** The owner approved the Phase 2 gate. Phase 2 tasks P2.01-P2.26 are completed after independent review. Milestone 2 planning is documented: seven core applications in `examples/core/`, minimum library scope in `planning/milestone-2/LIBRARY-01.md`, and the simplicity audit in `planning/milestone-2/SIMPLICITY-01.md`. P3.01 has satisfied dependencies and an approved gate.
 
-After approval, keep the application-first sequence. The owner moved
+The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
-into Phase 3, before advanced memory work. Both are currently blocked.
+into Phase 3, before advanced memory work. These are not part of P3.01.
 
 1. [Core guide](../docs/CORE.md) — what people and coding agents should learn.
 2. [Working plan](../docs/WORKING_PLAN.md) — six milestones and what waits.

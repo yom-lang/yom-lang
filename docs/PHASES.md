@@ -113,6 +113,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 |---|---|---|
 | P3.01 | Parameter ownership modes | Check read mut and take calls |
 | P3.22 | Everyday simplicity | Fixed-array `len`, integer `to_string`, `else if` and updated Core examples |
+| P3.24 | Basic VS Code support | Recognize `.yom`, highlight and indent, provide snippets, CLI commands and diagnostics on save |
 | P3.02 | Borrow representation | Represent borrow start and end in MIR |
 | P3.03 | Borrow lifetime analysis | Reject access beyond borrow scope |
 | P3.04 | Exclusive mutation | Reject conflicting mutable and read aliases |
@@ -247,7 +248,7 @@ P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.
 | P7.12 | Language server | Implement LSP lifecycle |
 | P7.13 | IDE navigation | Test hover references and definitions |
 | P7.14 | Completion | Test completion in incomplete source |
-| P7.15 | VS Code extension | Run editor smoke tests |
+| P7.15 | VS Code language server integration | Extend P3.24 with LSP and run editor smoke tests |
 | P7.16 | Documentation generator | Generate API documentation |
 | P7.17 | Benchmark runner | Measure repeatable workloads |
 | P7.18 | Coverage support | Verify coverage mapping |
