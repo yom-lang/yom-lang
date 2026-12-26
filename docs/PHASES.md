@@ -112,6 +112,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | ID | Work package | Acceptance target |
 |---|---|---|
 | P3.01 | Parameter ownership modes | Check read mut and take calls |
+| P3.22 | Everyday simplicity | Fixed-array `len`, integer `to_string`, `else if` and updated Core examples |
 | P3.02 | Borrow representation | Represent borrow start and end in MIR |
 | P3.03 | Borrow lifetime analysis | Reject access beyond borrow scope |
 | P3.04 | Exclusive mutation | Reject conflicting mutable and read aliases |
@@ -121,6 +122,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.08 | Option type | Test Some and None |
 | P3.09 | Result type | Test Ok and Err payload ownership |
 | P3.10 | Error propagation | Propagate errors with cleanup |
+| P3.23 | Interactive applications | Test `read_line` and `parse_int` with recoverable errors and scripted input |
 | P3.11 | Resource declarations | Reject resource copying |
 | P3.12 | Scoped resource blocks | Acquire and release scoped resources |
 | P3.13 | Cleanup control flow | Test return break continue and error cleanup |

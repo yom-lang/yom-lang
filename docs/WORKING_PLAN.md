@@ -40,7 +40,8 @@ in sequence. These are planning labels, not new ledger IDs.
    boilerplate or struggle to correct an error. Prioritize safe simplifications
    that address those cases and duplicated rules that have caused defects.
 
-Scope the library here; implement it in Milestone 4 as prerequisites permit.
+Scope the library here. The two approved early packages are scheduled below;
+the remaining implementation waits for Milestone 4 and its prerequisites.
 After the application-first sequence, use [P3.20](../planning/phase-03/P3.20.json)
 to isolate target layout, ABI, linking and executable naming. Keep language
 rules, safety checks and the CLI shared.
@@ -69,6 +70,17 @@ After the required gate, prioritize read-only, mutable and consuming parameters,
 exclusive access, borrow escape checks, resource cleanup, `Option`, `Result`
 and `?`. Keep predictable ownership without user-written lifetimes.
 
+Owner-approved application improvements, in scheduling order:
+
+1. Immediately after P3.01, [P3.22](../planning/phase-03/P3.22.json):
+   fixed-array `len`, integer `to_string` and `else if`.
+2. After P3.10 and P3.22, [P3.23](../planning/phase-03/P3.23.json):
+   `read_line` and `parse_int` with recoverable errors.
+
+For each package, revisit all seven examples, simplify where useful and
+compare readability, length and backend behavior. Preserve unattended
+tests. Scheduling does not freeze signatures or approve semantic changes.
+
 **Done when:** examples demonstrate normal and early-return cleanup, and
 negative tests reject conflicting access, escaping borrows and invalid moves.
 Recoverable errors remain distinct from contract failures.
@@ -88,6 +100,10 @@ Use small applications to decide which library features to build:
 | File processor | Scoped resources and error cleanup |
 | Configuration reader | JSON and useful invalid-input diagnostics |
 | Accounting tool | Validated state changes and contracts |
+
+Package 3 covers file persistence, arguments, text formatting, financial
+rounding, collections as needed, and JSON configuration. Keep existing
+task dependencies and gates.
 
 Add only the I/O, filesystem, text, math, collections, JSON, time and OS
 operations these examples need. Justify any generic or interoperability

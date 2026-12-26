@@ -1,0 +1,21 @@
+{
+  "id": "P3.23",
+  "phase": 3,
+  "title": "Interactive applications",
+  "status": "pending",
+  "dependencies": ["P3.10", "P3.22"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/STDLIB.md", "docs/TYPE_SYSTEM.md", "docs/CONTRACTS.md", "docs/RUNTIME.md", "planning/milestone-2/LIBRARY-01.md"],
+  "scope": ["Recoverable read_line() and parse_int(text) using the Phase 3 error model", "Exercise interactive use with deterministic scripted input."],
+  "out_of_scope": ["File persistence, networking, arbitrary numeric formats and unapproved semantic changes"],
+  "deliverables": ["Reviewed API decisions", "Implementation, documented interactive examples and paired interpreter/native input tests"],
+  "acceptance_criteria": [
+    "Distinguish an empty line from EOF and I/O failure. Ordinary input errors do not trigger contract failures.",
+    "Parse signed int bounds; reject overflow, empty input, a sign alone and trailing garbage without silent defaults.",
+    "Exercise Result propagation and normal cleanup. Keep the seven fixed-input baselines runnable unattended and compare example readability and output across backends."
+  ],
+  "fixtures": ["Calculator and grades with scripted valid input, invalid numbers and EOF", "Empty line, LF and CRLF, signed boundaries and one past each bound"],
+  "unresolved_semantics": ["Before dispatch, propose ADR for exact signatures, typed errors, encoding, line limits, whitespace and sign handling, and integration before P5.10. Refine files and transcript expectations."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "review_required": true
+}

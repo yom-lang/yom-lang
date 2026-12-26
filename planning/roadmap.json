@@ -1,5 +1,5 @@
 {
-  "total": 227,
+  "total": 229,
   "phases": [
     {
       "id": 0,
@@ -96,6 +96,7 @@
       "exit_gate": "Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.",
       "tasks": [
         "P3.01",
+        "P3.22",
         "P3.02",
         "P3.03",
         "P3.04",
@@ -105,6 +106,7 @@
         "P3.08",
         "P3.09",
         "P3.10",
+        "P3.23",
         "P3.11",
         "P3.12",
         "P3.13",

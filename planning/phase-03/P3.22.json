@@ -1,0 +1,22 @@
+{
+  "id": "P3.22",
+  "phase": 3,
+  "title": "Everyday simplicity",
+  "status": "pending",
+  "dependencies": ["P3.01"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/CONTRACTS.md", "docs/STDLIB.md", "planning/milestone-2/LIBRARY-01.md"],
+  "scope": ["Fixed-array len, decimal to_string(int), and else if chains", "Revisit the seven Core examples and simplify applicable uses."],
+  "out_of_scope": ["General formatting, interpolation, dynamic collections and unapproved semantic changes"],
+  "deliverables": ["Reviewed syntax and API decisions", "Implementation, documentation, updated examples and conformance tests"],
+  "acceptance_criteria": [
+    "len returns the fixed element count without consuming the array or evaluating its argument twice.",
+    "to_string covers zero, negatives and both signed int bounds; returned strings follow ordinary ownership.",
+    "else if evaluates conditions in order and executes only the first matching branch. Existing nested else blocks remain valid.",
+    "Compare all seven examples before and after for readability and interpreter/native parity. Record intentional output changes."
+  ],
+  "fixtures": ["Sorting and grades: replace repeated loop counts; grade thresholds and fallthrough", "Bank balance and cart totals: decimal labels", "Invalid argument types and malformed conditional chains"],
+  "unresolved_semantics": ["Before dispatch, propose ADR for syntax and builtin/library placement, name compatibility, contract eligibility and parser limits. Refine exact files and test outputs."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "review_required": true
+}
