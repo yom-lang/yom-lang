@@ -10,7 +10,7 @@ use yom_codegen::{EntryPoint, emit_object};
 use yom_mir::VerifiedMir;
 use yom_source::SourceMap;
 
-use crate::pipeline::internal_diagnostic;
+use crate::pipeline::{internal_diagnostic, output_alias_diagnostic};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -29,6 +29,27 @@ pub(crate) fn link_entry(
     entry: EntryPoint,
     output: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    link_entry_inner(sources, verified, entry, output, None)
+}
+
+pub(crate) fn link_entry_for_source(
+    sources: &SourceMap,
+    verified: &VerifiedMir,
+    entry: EntryPoint,
+    output: &Path,
+    source: &Path,
+) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    link_entry_inner(sources, verified, entry, output, Some(source))
+}
+
+fn link_entry_inner(
+    sources: &SourceMap,
+    verified: &VerifiedMir,
+    entry: EntryPoint,
+    output: &Path,
+    source: Option<&Path>,
+) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    ensure_output_is_distinct(source, output)?;
     let artifact = emit_object(verified, entry, sources).map_err(|error| error.to_diagnostic())?;
     let suffix = unique_suffix();
     let temp_dir = std::env::temp_dir();
@@ -45,6 +66,9 @@ pub(crate) fn link_entry(
             ))
         })?;
     }
+    // Re-check after directory creation: a path containing `..` or symlinks
+    // can resolve to the source only once its missing parent exists.
+    ensure_output_is_distinct(source, output)?;
     let file_name = output
         .file_name()
         .ok_or_else(|| codegen_diagnostic("output path has no file name"))?;
@@ -82,6 +106,18 @@ pub(crate) fn link_entry(
             "cannot move linked executable to `{}`: {error}",
             output.display()
         )));
+    }
+    Ok(())
+}
+
+fn ensure_output_is_distinct(
+    source: Option<&Path>,
+    output: &Path,
+) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    if let Some(source) = source
+        && let Some(diagnostic) = output_alias_diagnostic(source, output)
+    {
+        return Err(Box::new(diagnostic));
     }
     Ok(())
 }

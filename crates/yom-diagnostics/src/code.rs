@@ -17,7 +17,8 @@ use std::fmt;
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
 ///
 /// Phase 1 adds the lexer/parser (`E1xxx`), name/type (`E2xxx`), driver
-/// (`E0103`) and internal (`E9xxx`) codes documented in `docs/ADR-004.md`.
+/// (`E0103`-`E0104`) and internal (`E9xxx`) codes documented in
+/// `docs/ADR-004.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiagnosticCode(&'static str);
 
@@ -34,6 +35,8 @@ impl DiagnosticCode {
     pub const SOURCE_INVALID_UTF8: Self = Self::new("E0102");
     /// Build or run requested but the module has no entry point `main`.
     pub const MISSING_ENTRY_POINT: Self = Self::new("E0103");
+    /// Build output path identifies the loaded source file (alias, link or identity).
+    pub const OUTPUT_ALIASES_SOURCE: Self = Self::new("E0104");
 
     /// Invalid character or raw NUL byte in source.
     pub const INVALID_CHARACTER: Self = Self::new("E1001");
@@ -171,8 +174,9 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 38] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 39] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
+        DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,

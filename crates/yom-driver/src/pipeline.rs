@@ -1,6 +1,9 @@
 //! Compilation pipeline orchestration for the driver.
 
-use std::path::Path;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use yom_codegen::EntryPoint;
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
@@ -264,20 +267,296 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: None,
         };
     }
-    match crate::linker::link_entry(&analysis.sources, verified, EntryPoint::Main, output) {
+    match crate::linker::link_entry_for_source(
+        &analysis.sources,
+        verified,
+        EntryPoint::Main,
+        output,
+        path,
+    ) {
         Ok(()) => BuildOutcome {
             diagnostics: Vec::new(),
             sources: analysis.sources,
             internal: false,
             artifact: Some(output.to_path_buf()),
         },
-        Err(diagnostic) => BuildOutcome {
-            diagnostics: vec![*diagnostic],
-            sources: analysis.sources,
-            internal: true,
-            artifact: None,
-        },
+        Err(diagnostic) => {
+            let internal = diagnostic.code != DiagnosticCode::OUTPUT_ALIASES_SOURCE;
+            BuildOutcome {
+                diagnostics: vec![*diagnostic],
+                sources: analysis.sources,
+                internal,
+                artifact: None,
+            }
+        }
     }
+}
+
+/// Returns an `E0104` diagnostic when `output` identifies `source`, either by
+/// resolved path spelling or by filesystem identity (including symlinks and
+/// hard links), even if `output`'s parent does not exist yet.
+pub(crate) fn output_alias_diagnostic(source: &Path, output: &Path) -> Option<Diagnostic> {
+    if !output_identifies_source(source, output) {
+        return None;
+    }
+    Some(Diagnostic::error(
+        DiagnosticCode::OUTPUT_ALIASES_SOURCE,
+        format!(
+            "output path `{}` refers to the source file `{}`; refusing to overwrite source",
+            output.display(),
+            source.display()
+        ),
+    ))
+}
+
+fn output_identifies_source(source: &Path, output: &Path) -> bool {
+    let Ok(source_metadata) = fs::metadata(source) else {
+        return false;
+    };
+    match fs::metadata(output) {
+        Ok(output_metadata) => {
+            return same_file_identity(&source_metadata, &output_metadata);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    let Some(resolved_output) = simulate_output_resolution(output) else {
+        return false;
+    };
+    match fs::metadata(&resolved_output) {
+        Ok(output_metadata) => same_file_identity(&source_metadata, &output_metadata),
+        Err(_) => false,
+    }
+}
+
+#[cfg(unix)]
+fn same_file_identity(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    first.dev() == second.dev() && first.ino() == second.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_first: &fs::Metadata, _second: &fs::Metadata) -> bool {
+    false
+}
+
+const MAX_SYMLINK_EXPANSIONS: usize = 40;
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirectoryId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn directory_id(_path: &Path, metadata: &fs::Metadata) -> DirectoryId {
+    use std::os::unix::fs::MetadataExt;
+
+    DirectoryId {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    }
+}
+
+#[cfg(not(unix))]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirectoryId {
+    path: PathBuf,
+}
+
+#[cfg(not(unix))]
+fn directory_id(path: &Path, _metadata: &fs::Metadata) -> DirectoryId {
+    DirectoryId {
+        path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+enum ResolvePart {
+    Prefix(OsString),
+    Root,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+    RequireDir,
+}
+
+#[cfg(unix)]
+fn path_requires_directory(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || (bytes.len() == 1 && bytes[0] == b'.')
+}
+
+#[cfg(not(unix))]
+fn path_requires_directory(path: &Path) -> bool {
+    let text = path.as_os_str().to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    text.ends_with(['/', '\\'])
+        || trimmed.ends_with("/.")
+        || trimmed.ends_with("\\.")
+        || trimmed == "."
+}
+
+fn path_parts(path: &Path) -> Vec<ResolvePart> {
+    path.components()
+        .map(|component| match component {
+            Component::Prefix(prefix) => ResolvePart::Prefix(prefix.as_os_str().to_os_string()),
+            Component::RootDir => ResolvePart::Root,
+            Component::CurDir => ResolvePart::CurDir,
+            Component::ParentDir => ResolvePart::ParentDir,
+            Component::Normal(part) => ResolvePart::Normal(part.to_os_string()),
+        })
+        .collect()
+}
+
+fn simulate_output_resolution(output: &Path) -> Option<PathBuf> {
+    let parts = path_parts(output);
+    let last_index = parts.len().saturating_sub(1);
+    let mut pending: VecDeque<(ResolvePart, bool)> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| (part, index < last_index))
+        .collect();
+    if path_requires_directory(output) {
+        pending.push_back((ResolvePart::RequireDir, false));
+    }
+    let cwd_metadata = fs::metadata(".").ok()?;
+    let mut anchor_path = PathBuf::new();
+    let mut anchor_id = directory_id(Path::new("."), &cwd_metadata);
+    let mut prospective_stack: Vec<OsString> = Vec::new();
+    let mut prospective_keys: HashSet<(DirectoryId, Vec<OsString>)> = HashSet::new();
+    let mut resolved = PathBuf::new();
+    let mut current_is_dir = true;
+    let mut followed = 0usize;
+    while let Some((part, can_create_dir)) = pending.pop_front() {
+        match part {
+            ResolvePart::Prefix(prefix) => {
+                resolved = PathBuf::from(prefix);
+                anchor_path = resolved.clone();
+                prospective_stack.clear();
+                current_is_dir = true;
+                if let Ok(metadata) = fs::metadata(&anchor_path) {
+                    anchor_id = directory_id(&anchor_path, &metadata);
+                }
+            }
+            ResolvePart::Root => {
+                let mut root = anchor_path.clone();
+                root.push(std::path::MAIN_SEPARATOR_STR);
+                resolved = root;
+                anchor_path = resolved.clone();
+                prospective_stack.clear();
+                current_is_dir = true;
+                let metadata = fs::metadata(&anchor_path).ok()?;
+                anchor_id = directory_id(&anchor_path, &metadata);
+            }
+            ResolvePart::CurDir => {}
+            ResolvePart::RequireDir => {
+                if !current_is_dir {
+                    return None;
+                }
+            }
+            ResolvePart::ParentDir => {
+                if !current_is_dir {
+                    return None;
+                }
+                if prospective_stack.pop().is_some() {
+                    resolved.pop();
+                    current_is_dir = true;
+                } else {
+                    let parent = anchor_path.join("..");
+                    let metadata = fs::metadata(&parent).ok()?;
+                    if !metadata.is_dir() {
+                        return None;
+                    }
+                    resolved = parent;
+                    anchor_path = resolved.clone();
+                    anchor_id = directory_id(&anchor_path, &metadata);
+                    current_is_dir = true;
+                }
+            }
+            ResolvePart::Normal(part) => {
+                if !current_is_dir {
+                    return None;
+                }
+                if !prospective_stack.is_empty() {
+                    let mut key_stack = prospective_stack.clone();
+                    key_stack.push(part.clone());
+                    if can_create_dir {
+                        prospective_keys.insert((anchor_id.clone(), key_stack.clone()));
+                    } else if !prospective_keys.contains(&(anchor_id.clone(), key_stack.clone())) {
+                        return None;
+                    }
+                    resolved.push(&part);
+                    prospective_stack = key_stack;
+                    current_is_dir = true;
+                    continue;
+                }
+
+                let candidate = resolved.join(&part);
+                match fs::metadata(&candidate) {
+                    Ok(metadata) => {
+                        resolved = candidate;
+                        current_is_dir = metadata.is_dir();
+                        if metadata.is_dir() {
+                            anchor_path = resolved.clone();
+                            anchor_id = directory_id(&anchor_path, &metadata);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        match fs::symlink_metadata(&candidate) {
+                            Ok(metadata) if metadata.file_type().is_symlink() => {
+                                if followed >= MAX_SYMLINK_EXPANSIONS {
+                                    return None;
+                                }
+                                let Ok(target) = fs::read_link(&candidate) else {
+                                    return None;
+                                };
+                                followed += 1;
+                                resolved = anchor_path.clone();
+                                prospective_stack.clear();
+                                current_is_dir = true;
+                                if target.is_absolute() {
+                                    resolved.clear();
+                                    anchor_path.clear();
+                                }
+                                if path_requires_directory(&target) {
+                                    pending.push_front((ResolvePart::RequireDir, false));
+                                }
+                                for target_part in path_parts(&target).into_iter().rev() {
+                                    pending.push_front((target_part, false));
+                                }
+                            }
+                            Ok(_) => return None,
+                            Err(link_error)
+                                if link_error.kind() == std::io::ErrorKind::NotFound =>
+                            {
+                                let key_stack = vec![part];
+                                if can_create_dir {
+                                    prospective_keys.insert((anchor_id.clone(), key_stack.clone()));
+                                } else if !prospective_keys
+                                    .contains(&(anchor_id.clone(), key_stack.clone()))
+                                {
+                                    return None;
+                                }
+                                resolved = candidate;
+                                prospective_stack = key_stack;
+                                current_is_dir = true;
+                            }
+                            Err(_) => return None,
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    if prospective_keys.is_empty() {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// Runs the built-in test runner for `path`, applying an optional substring

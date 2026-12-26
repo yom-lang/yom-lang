@@ -445,6 +445,69 @@ fn build_creates_and_runs_an_executable_with_custom_output() {
 }
 
 #[test]
+fn build_rejects_output_aliasing_source_in_human_and_json_modes() {
+    let temp = TempDir::new("alias-output");
+    let expected = "fn main():\n    print(1)\n";
+    let source = temp.write("sample.yom", expected);
+    let source_path = source.to_string_lossy().into_owned();
+
+    let human = yom(&["build", "-o", &source_path, &source_path]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    let rendered = stderr(&human);
+    assert!(rendered.contains("error[E0104]"), "{rendered}");
+    assert!(rendered.contains("sample.yom"), "{rendered}");
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+
+    let missing_alias = temp.join("missing").join("..").join("sample.yom");
+    let missing_alias_path = missing_alias.to_string_lossy().into_owned();
+    let json = yom(&["build", "--json", "-o", &missing_alias_path, &source_path]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0104");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+    assert!(!temp.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+
+    let hard_link = temp.join("hardlink.yom");
+    fs::hard_link(&source, &hard_link).expect("hard link creates");
+    let missing_hard_link = temp.join("missing").join("..").join("hardlink.yom");
+    let missing_hard_link_path = missing_hard_link.to_string_lossy().into_owned();
+    let hard_link_build = yom(&["build", "-o", &missing_hard_link_path, &source_path]);
+    assert_eq!(hard_link_build.status.code(), Some(1));
+    assert!(stderr(&hard_link_build).contains("error[E0104]"));
+    assert!(!temp.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&hard_link).expect("hard link remains"),
+        expected
+    );
+
+    let distinct_dir = temp.join("distinct");
+    fs::create_dir_all(&distinct_dir).expect("distinct dir creates");
+    let distinct_output = distinct_dir.join("sample.yom");
+    let distinct_path = distinct_output.to_string_lossy().into_owned();
+    let build = yom(&["build", "-o", &distinct_path, &source_path]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    assert_eq!(stderr(&build), "");
+    let run = Command::new(&distinct_output).output().expect("run binary");
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "1\n");
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+}
+
+#[test]
 fn build_json_output_is_diagnostics_envelope_and_artifact_is_runnable() {
     let temp = TempDir::new("build-json");
     let output = temp.join("factorial-bin");
