@@ -1,5 +1,9 @@
 {
-  "id": "P2.21", "phase": 2, "title": "Effective predicate purity", "status": "pending",
+  "id": "P2.21", "phase": 2, "title": "Effective predicate purity", "status": "completed",
+  "final_review": "ACCEPT. Independent review verified all acceptance criteria, targeted/full jobs and CLI reproductions. Optional: richer diagnostic context and additional driver assertions. General default cycle diagnosis remains P2.24.",
+  "validation_recheck": "After field-based traversal and lifetime elision: targeted 153 passed 20261226T090536Z-7949924e8970; full check 428 passed 20261226T090558Z-32b5fbe44468; prior CLI repro and explicit override passed 20261226T090644Z-9bf45aabe5c4.",
+  "field_recheck": "153 targeted tests passed 20261226T090403Z-e8c6050f8291; check job 20261226T090427Z-90867cadc4dd failed clippy needless_lifetimes on check_module.",
+  "evidence": ["Initial targeted 148 passed 20261226T085920Z-401d904ee66b; check 423 passed 20261226T085944Z-1c33f40320e0. Probe 20261226T090036Z-6103eb378348: selecting different fields of the same struct skipped an impure nested default in requires, ensures and loop invariants."],
   "dependencies": ["P2.20"], "required_phase_gate": "P1",
   "specifications": ["docs/CONTRACTS.md", "docs/ADR-004.md"],
   "scope": ["Check implicit defaults in predicates including nested defaults without unbounded recursion."],

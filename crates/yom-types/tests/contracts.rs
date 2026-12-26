@@ -176,6 +176,264 @@ fn purity_rejects_calls_and_takes_precedence_over_bool_checking() {
 }
 
 #[test]
+fn effective_purity_rejects_impure_omitted_defaults_in_requires_and_ensures() {
+    // The P2.21 repro: evaluating `Flag {}.ok` at the clause would run the
+    // effectful default, so it is graded like a direct call (E2013).
+    let requires = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "fn main():\n",
+        "    requires Flag {}.ok\n",
+        "    print(7)\n",
+    );
+    assert_eq!(
+        pipeline_codes(requires),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    let ensures = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "fn check() -> bool:\n",
+        "    ensures Flag {}.ok\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(ensures),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    // Nested wrapper: `Outer {}.inner` itself defaults to `Inner {}`, whose
+    // omitted `ok` default is the same effectful call.
+    let nested = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Inner:\n",
+        "    ok: bool = effect()\n",
+        "struct Outer:\n",
+        "    inner: Inner = Inner {}\n",
+        "fn check() -> bool:\n",
+        "    requires Outer {}.inner.ok\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(nested),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    // Forward references: the clause precedes the struct and function.
+    let forward = concat!(
+        "fn check() -> bool:\n",
+        "    requires Flag {}.ok\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(forward),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+}
+
+#[test]
+fn effective_purity_allows_pure_explicit_and_existing_values() {
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+    );
+    // An explicitly supplied field selects its value; the overridden
+    // effectful default is not evaluated by the predicate.
+    expect_clean(&format!(
+        "{prelude}fn check() -> bool:\n    requires Flag {{ ok: true }}.ok\n    return true\n"
+    ));
+    // Reading a field of an already-constructed parameter selects no
+    // default during predicate evaluation.
+    expect_clean(&format!(
+        "{prelude}fn check(flag: Flag) -> bool:\n    requires flag.ok\n    return true\n"
+    ));
+    // Nested explicit values likewise override each selected default.
+    expect_clean(&format!(
+        "{prelude}struct Outer:\n    inner: Flag = Flag {{}}\nfn check() -> bool:\n    requires Outer {{ inner: Flag {{ ok: true }} }}.inner.ok\n    return true\n"
+    ));
+    // Ordinary pure defaults are still permitted (and evaluate normally).
+    expect_clean(concat!(
+        "struct Pure:\n",
+        "    ok: bool = true\n",
+        "fn check() -> bool:\n",
+        "    requires Pure {}.ok\n",
+        "    return true\n",
+    ));
+}
+
+#[test]
+fn same_struct_distinct_field_defaults_are_not_cycles() {
+    // P2.21 probe: `a` defaults to a fresh `Flag`'s `b`, and that fresh
+    // `Flag` omits `b`, selecting the effectful default. The inner literal
+    // selects a *different* field of the same struct, so it is graded like
+    // a direct call (E2013) exactly once, in both clause kinds.
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = effect()\n",
+    );
+    let requires = format!(
+        "{prelude}fn check() -> bool:\n    requires Flag {{ b: true }}.a\n    return true\n"
+    );
+    assert_eq!(
+        pipeline_codes(&requires),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+    let ensures = format!(
+        "{prelude}fn check() -> bool:\n    ensures Flag {{ b: true }}.a\n    return true\n"
+    );
+    assert_eq!(
+        pipeline_codes(&ensures),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    // Pure terminating override: with `b` pure, the same shape terminates
+    // (the inner literal supplies `a`) and is clean.
+    expect_clean(concat!(
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = true\n",
+        "fn check() -> bool:\n",
+        "    requires Flag { b: true }.a\n",
+        "    return true\n",
+    ));
+}
+
+#[test]
+fn cross_struct_distinct_field_reentry_is_effectively_impure() {
+    // A.a -> B.flag -> A.flag: re-entering struct A selects its *other*
+    // field's effectful default. Field-identity visiting keeps this from
+    // being pruned as a cycle and from recursing without limit.
+    let source = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct A:\n",
+        "    a: bool = B {}.flag\n",
+        "    flag: bool = effect()\n",
+        "struct B:\n",
+        "    flag: bool = A { a: true }.flag\n",
+        "fn check() -> bool:\n",
+        "    requires A {}.a\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(source),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    // The pure version terminates and is clean.
+    expect_clean(concat!(
+        "struct A:\n",
+        "    a: bool = B {}.flag\n",
+        "    flag: bool = true\n",
+        "struct B:\n",
+        "    flag: bool = A { a: true }.flag\n",
+        "fn check() -> bool:\n",
+        "    requires A {}.a\n",
+        "    return true\n",
+    ));
+}
+
+#[test]
+fn shared_defaults_are_diagnosed_once_per_predicate() {
+    // The same construction twice in one predicate selects the same
+    // default field identity twice; the call site is reported once.
+    let repeated = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "fn check() -> bool:\n",
+        "    requires Flag {}.ok and Flag {}.ok\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(repeated),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+
+    // Shared through two wrapper fields defaulting to fresh `Flag {}`.
+    let via_wrapper = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "struct Outer:\n",
+        "    x: Flag = Flag {}\n",
+        "    y: Flag = Flag {}\n",
+        "fn check() -> bool:\n",
+        "    requires Outer {}.x.ok and Outer {}.y.ok\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(via_wrapper),
+        vec![DiagnosticCode::CONTRACT_NOT_PURE.as_str().to_owned()]
+    );
+}
+
+#[test]
+fn impure_defaults_inside_old_keep_e2019_precedence() {
+    // `old(...)` subtrees stay under capture checking: a struct literal
+    // there is an invalid capture (E2019), not a purity error (E2013),
+    // and the E2019 diagnostic is not suppressed.
+    let source = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+        "fn check() -> bool:\n",
+        "    ensures old(Flag {}.ok)\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(source),
+        vec![DiagnosticCode::INVALID_OLD_CAPTURE.as_str().to_owned()]
+    );
+
+    // Same-struct distinct-field reentry inside `old(...)` is likewise
+    // governed by E2019, not converted to E2013.
+    let reentry = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = effect()\n",
+        "fn check() -> bool:\n",
+        "    ensures old(Flag { b: true }.a)\n",
+        "    return true\n",
+    );
+    assert_eq!(
+        pipeline_codes(reentry),
+        vec![DiagnosticCode::INVALID_OLD_CAPTURE.as_str().to_owned()]
+    );
+}
+
+#[test]
 fn non_bool_contract_roots_report_e2012() {
     for source in [
         "fn bad(x: int) -> int:\n    requires x + 1\n    return x\n",

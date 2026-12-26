@@ -510,6 +510,143 @@ fn loop_invariants_check_entry_continue_break_and_exit() {
 }
 
 #[test]
+fn effective_predicate_purity_rejects_impure_omitted_defaults() {
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+    );
+    // The P2.21 repro at driver level: rejected during checking as a user
+    // diagnostic, before any lowering or execution can print 42.
+    assert_user_code(
+        &format!("{prelude}fn main():\n    requires Flag {{}}.ok\n    print(7)\n"),
+        "effective-requires",
+        "E2013",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}fn check() -> bool:\n    ensures Flag {{}}.ok\n    return true\nfn main():\n    print(7)\n"
+        ),
+        "effective-ensures",
+        "E2013",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}fn main():\n    var i = 0\n    while i < 1:\n        invariant Flag {{}}.ok\n        i += 1\n"
+        ),
+        "effective-loop-invariant",
+        "E2020",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}struct Guard:\n    flag: Flag\n    invariant Flag {{}}.ok\nfn main():\n    print(7)\n"
+        ),
+        "effective-structure-invariant",
+        "E2020",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}struct Outer:\n    inner: Flag = Flag {{}}\nfn main():\n    requires Outer {{}}.inner.ok\n    print(7)\n"
+        ),
+        "effective-nested",
+        "E2013",
+    );
+
+    // Explicitly overriding the field means the predicate never evaluates
+    // the effectful default: only the main body's 7 is printed.
+    assert_stdout(
+        "effective-override",
+        &format!("{prelude}fn main():\n    requires Flag {{ ok: true }}.ok\n    print(7)\n"),
+        "7\n",
+    );
+    // Ordinary pure defaults still evaluate normally inside predicates.
+    assert_stdout(
+        "effective-pure-default",
+        concat!(
+            "struct Pure:\n",
+            "    ok: bool = true\n",
+            "fn main():\n",
+            "    requires Pure {}.ok\n",
+            "    print(7)\n",
+        ),
+        "7\n",
+    );
+}
+
+#[test]
+fn same_struct_distinct_field_defaults_are_effectively_pure_checked() {
+    // P2.21 probe at driver level, in all four predicate contexts:
+    // `Flag { b: true }.a` selects the `a` default, whose fresh
+    // `Flag { a: true }` selects the other field's effectful default.
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = effect()\n",
+    );
+    assert_user_code(
+        &format!("{prelude}fn main():\n    requires Flag {{ b: true }}.a\n    print(7)\n"),
+        "reentry-requires",
+        "E2013",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}fn check() -> bool:\n    ensures Flag {{ b: true }}.a\n    return true\nfn main():\n    print(7)\n"
+        ),
+        "reentry-ensures",
+        "E2013",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}fn main():\n    var i = 0\n    while i < 1:\n        invariant Flag {{ b: true }}.a\n        i += 1\n"
+        ),
+        "reentry-loop-invariant",
+        "E2020",
+    );
+    assert_user_code(
+        &format!(
+            "{prelude}struct Guard:\n    flag: Flag\n    invariant Flag {{ b: true }}.a\nfn main():\n    print(7)\n"
+        ),
+        "reentry-structure-invariant",
+        "E2020",
+    );
+
+    // Pure terminating override: the same shape with a pure `b` default
+    // terminates (inner literal supplies `a`) and runs normally.
+    assert_stdout(
+        "reentry-pure-override",
+        concat!(
+            "struct Flag:\n",
+            "    a: bool = Flag { a: true }.b\n",
+            "    b: bool = true\n",
+            "fn main():\n",
+            "    requires Flag { b: true }.a\n",
+            "    print(7)\n",
+        ),
+        "7\n",
+    );
+    // Cross-struct pure reentry likewise terminates and runs.
+    assert_stdout(
+        "reentry-cross-pure",
+        concat!(
+            "struct A:\n",
+            "    a: bool = B {}.flag\n",
+            "    flag: bool = true\n",
+            "struct B:\n",
+            "    flag: bool = A { a: true }.flag\n",
+            "fn main():\n",
+            "    requires A {}.a\n",
+            "    print(7)\n",
+        ),
+        "7\n",
+    );
+}
+
+#[test]
 fn invalid_phase2_constructs_report_user_codes() {
     assert_user_code(
         concat!(

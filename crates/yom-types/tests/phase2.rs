@@ -240,6 +240,113 @@ fn structure_invariants_validate_bool_purity_and_mutation_boundaries() {
 }
 
 #[test]
+fn effective_purity_rejects_impure_defaults_in_structure_and_loop_invariants() {
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    ok: bool = effect()\n",
+    );
+    // Structure invariant: constructing `Flag {}` inside the invariant
+    // would evaluate the effectful default, reported at the default's
+    // own call span.
+    let structure = format!(
+        "{prelude}struct Guard:\n    flag: Flag\n    invariant Flag {{}}.ok\nfn main():\n    return\n"
+    );
+    let (codes, checked) = check(&structure);
+    assert_eq!(
+        codes,
+        vec![DiagnosticCode::INVALID_INVARIANT.as_str().to_owned()]
+    );
+    let span = checked.diagnostics[0].span.expect("purity span");
+    assert_eq!(&structure[span.start()..span.end()], "effect()");
+
+    // Loop invariant: same effective call, same E2020 code.
+    let loop_invariant = format!(
+        "{prelude}fn main():\n    var i = 0\n    while i < 1:\n        invariant Flag {{}}.ok\n        i += 1\n"
+    );
+    let (codes, _) = check(&loop_invariant);
+    assert_eq!(
+        codes,
+        vec![DiagnosticCode::INVALID_INVARIANT.as_str().to_owned()]
+    );
+
+    // Overriding the field in the invariant's literal selects no default.
+    expect_clean(&format!(
+        "{prelude}fn main():\n    var i = 0\n    while i < 1:\n        invariant Flag {{ ok: true }}.ok\n        i += 1\n"
+    ));
+}
+
+#[test]
+fn cyclic_defaults_in_predicates_terminate_with_layout_errors() {
+    // Default expansion is bounded along a path: A -> B -> A stops instead
+    // of recursing forever, leaving the by-value layout cycle to E2017.
+    expect_code(
+        concat!(
+            "struct A:\n",
+            "    ok: bool = true\n",
+            "    b: B = B {}\n",
+            "struct B:\n",
+            "    a: A = A {}\n",
+            "fn check() -> bool:\n",
+            "    requires A {}.ok\n",
+            "    return true\n",
+            "fn main():\n",
+            "    return\n",
+        ),
+        DiagnosticCode::STRUCT_ERROR,
+    );
+}
+
+#[test]
+fn same_struct_distinct_field_reentry_is_effectively_impure_in_invariants() {
+    // The P2.21 probe in invariant contexts: `Flag { b: true }.a` selects
+    // the `a` default, whose fresh `Flag { a: true }` selects the other
+    // field's effectful default.
+    let prelude = concat!(
+        "fn effect() -> bool:\n",
+        "    print(42)\n",
+        "    return true\n",
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = effect()\n",
+    );
+
+    let structure = format!(
+        "{prelude}struct Guard:\n    flag: Flag\n    invariant Flag {{ b: true }}.a\nfn main():\n    return\n"
+    );
+    let (codes, checked) = check(&structure);
+    assert_eq!(
+        codes,
+        vec![DiagnosticCode::INVALID_INVARIANT.as_str().to_owned()]
+    );
+    let span = checked.diagnostics[0].span.expect("purity span");
+    assert_eq!(&structure[span.start()..span.end()], "effect()");
+
+    let loop_invariant = format!(
+        "{prelude}fn main():\n    var i = 0\n    while i < 1:\n        invariant Flag {{ b: true }}.a\n        i += 1\n"
+    );
+    let (codes, _) = check(&loop_invariant);
+    assert_eq!(
+        codes,
+        vec![DiagnosticCode::INVALID_INVARIANT.as_str().to_owned()]
+    );
+
+    // Pure terminating override in a loop invariant is clean.
+    expect_clean(concat!(
+        "struct Flag:\n",
+        "    a: bool = Flag { a: true }.b\n",
+        "    b: bool = true\n",
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while i < 1:\n",
+        "        invariant Flag { b: true }.a\n",
+        "        i += 1\n",
+    ));
+}
+
+#[test]
 fn method_receivers_require_mut_for_mutation_and_check_call_sites() {
     expect_clean(concat!(
         "struct Counter:\n",

@@ -218,12 +218,17 @@ struct FunctionSig {
     return_type: Type,
 }
 
-struct TypeChecker<'a> {
+struct TypeChecker<'a, 'm> {
     resolution: &'a Resolution,
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
     signatures: HashMap<SymbolId, FunctionSig>,
     struct_symbols: HashMap<String, SymbolId>,
+    /// Borrowed field default expressions by struct symbol, parallel to
+    /// declaration order, collected up front so predicate purity can
+    /// inspect defaults selected by struct literals regardless of
+    /// declaration order.
+    field_defaults: HashMap<SymbolId, Vec<Option<&'m Expr>>>,
     local_types: HashMap<SymbolId, Type>,
     current_return: Type,
     loop_depth: usize,
@@ -231,7 +236,7 @@ struct TypeChecker<'a> {
     in_ensures: bool,
 }
 
-impl<'a> TypeChecker<'a> {
+impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
             resolution,
@@ -239,6 +244,7 @@ impl<'a> TypeChecker<'a> {
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
             struct_symbols: HashMap::new(),
+            field_defaults: HashMap::new(),
             local_types: HashMap::new(),
             current_return: Type::void(),
             loop_depth: 0,
@@ -252,11 +258,19 @@ impl<'a> TypeChecker<'a> {
             .push(Diagnostic::error(code, message).with_span(span));
     }
 
-    fn check_module(&mut self, module: &Module) {
+    fn check_module(&mut self, module: &'m Module) {
         for structure in &module.structs {
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
                 self.struct_symbols
                     .insert(structure.name.name.clone(), symbol);
+                self.field_defaults.insert(
+                    symbol,
+                    structure
+                        .fields
+                        .iter()
+                        .map(|field| field.default.as_ref())
+                        .collect(),
+                );
             }
         }
         let mut field_types_by_symbol = HashMap::new();
@@ -710,7 +724,7 @@ impl<'a> TypeChecker<'a> {
             DiagnosticCode::CONTRACT_NOT_BOOL
         };
         let mut call_spans = Vec::new();
-        collect_contract_calls(expr, &mut call_spans);
+        self.collect_contract_calls(expr, &mut call_spans, &mut HashSet::new());
         if !call_spans.is_empty() {
             for span in call_spans {
                 self.error(
@@ -729,6 +743,98 @@ impl<'a> TypeChecker<'a> {
                 format!("{label} expression must have type `bool`, found `{actual_display}`"),
                 expr.span,
             );
+        }
+    }
+
+    /// Collects call spans that evaluating `expr` as a predicate would
+    /// perform, including calls hidden in field defaults selected by a
+    /// struct literal in the predicate (P2.21, effective purity). A field
+    /// supplied explicitly in the literal selects its given value instead,
+    /// so its default is not inspected; a read of an already-constructed
+    /// value (a name or member chain) selects no default. `old(...)`
+    /// subtrees are skipped so invalid captures keep reporting `E2019`
+    /// from capture checking rather than being converted to, or masked
+    /// as, a purity error. Default expansion is visited by field identity
+    /// (`visited` holds the `(struct symbol, field index)` of each default
+    /// already expanded for this predicate): distinct fields — including
+    /// distinct fields of the same struct reached through a default —
+    /// each expand once, while revisiting the same field default stops
+    /// that branch. This bounds traversal without unbounded recursion
+    /// and diagnoses each distinct call site once per predicate (general
+    /// default-cycle diagnostics belong to P2.24).
+    fn collect_contract_calls(
+        &self,
+        expr: &Expr,
+        spans: &mut Vec<SourceSpan>,
+        visited: &mut HashSet<(SymbolId, usize)>,
+    ) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+            ExprKind::Unary { operand, .. } => self.collect_contract_calls(operand, spans, visited),
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_contract_calls(left, spans, visited);
+                self.collect_contract_calls(right, spans, visited);
+            }
+            ExprKind::Call { callee, args } => {
+                spans.push(expr.span);
+                self.collect_contract_calls(callee, spans, visited);
+                for arg in args {
+                    self.collect_contract_calls(arg, spans, visited);
+                }
+            }
+            ExprKind::Member { object, .. } => self.collect_contract_calls(object, spans, visited),
+            ExprKind::Index { object, index } => {
+                self.collect_contract_calls(object, spans, visited);
+                self.collect_contract_calls(index, spans, visited);
+            }
+            ExprKind::StructLit { type_name, fields } => {
+                for field in fields {
+                    self.collect_contract_calls(&field.value, spans, visited);
+                }
+                let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+                    return;
+                };
+                let Some(info) = self.info.struct_by_symbol(symbol) else {
+                    return;
+                };
+                let Some(defaults) = self.field_defaults.get(&symbol) else {
+                    return;
+                };
+                for (index, field_info) in info.fields.iter().enumerate() {
+                    // Explicit fields select their given value in lowering;
+                    // only omitted fields evaluate their defaults.
+                    if fields
+                        .iter()
+                        .any(|field| field.name.name == field_info.name)
+                    {
+                        continue;
+                    }
+                    let Some(Some(default)) = defaults.get(index).copied() else {
+                        continue;
+                    };
+                    if !visited.insert((symbol, index)) {
+                        continue;
+                    }
+                    self.collect_contract_calls(default, spans, visited);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_contract_calls(element, spans, visited);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_contract_calls(value, spans, visited)
+            }
+            ExprKind::Old(_) => {
+                // Calls and defaults inside `old(...)` are validated by the
+                // old-capture checker and reported as `E2019` rather than
+                // generic purity `E2013`/`E2020`.
+            }
         }
     }
 
@@ -2114,48 +2220,6 @@ impl<'a> TypeChecker<'a> {
                 );
                 Type::Error
             }
-        }
-    }
-}
-
-fn collect_contract_calls(expr: &Expr, spans: &mut Vec<SourceSpan>) {
-    match &expr.kind {
-        ExprKind::IntLit(_)
-        | ExprKind::FloatLit(_)
-        | ExprKind::BoolLit(_)
-        | ExprKind::StringLit(_)
-        | ExprKind::Name(_) => {}
-        ExprKind::Unary { operand, .. } => collect_contract_calls(operand, spans),
-        ExprKind::Binary { left, right, .. } => {
-            collect_contract_calls(left, spans);
-            collect_contract_calls(right, spans);
-        }
-        ExprKind::Call { callee, args } => {
-            spans.push(expr.span);
-            collect_contract_calls(callee, spans);
-            for arg in args {
-                collect_contract_calls(arg, spans);
-            }
-        }
-        ExprKind::Member { object, .. } => collect_contract_calls(object, spans),
-        ExprKind::Index { object, index } => {
-            collect_contract_calls(object, spans);
-            collect_contract_calls(index, spans);
-        }
-        ExprKind::StructLit { fields, .. } => {
-            for field in fields {
-                collect_contract_calls(&field.value, spans);
-            }
-        }
-        ExprKind::ArrayLit(elements) => {
-            for element in elements {
-                collect_contract_calls(element, spans);
-            }
-        }
-        ExprKind::ArrayRepeat { value, .. } => collect_contract_calls(value, spans),
-        ExprKind::Old(_) => {
-            // Calls inside `old(...)` are validated by the old-capture checker
-            // and reported as `E2019` rather than generic purity `E2013`.
         }
     }
 }
