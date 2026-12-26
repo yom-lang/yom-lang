@@ -2,13 +2,17 @@
 
 Date: 2026-12-26
 Branch: `phase-2` (based on `main` at `cc98101`, the approved Phase 1 gate)
-Status: **Implementation complete; independent review changes requested
-(B1-B9) addressed and awaiting independent re-review.** P2.03-P2.18 are
-implemented with fixtures/tests and in `review` alongside P2.01 and P2.02. The
-Phase 2 gate remains `pending`; no Phase 2 task is marked `completed` until
-independent re-review passes and the gate is approved. `planning/progress.json`
-remains `completed: 42` of 219 with `phase_gates.P1: "approved"` and
-`phase_gates.P2: "pending"`.
+Status: **Implementation complete; independent re-review PASS; awaiting
+Lead/owner gate approval.** Independent review of `ba5eff3`
+(`docs/phase-2/REVIEW-INDEPENDENT.md`) requested changes B1-B9; the fixes in
+`896bd0c` were independently re-reviewed as **PASS**
+(`docs/phase-2/REVIEW-RECHECK.md`), with its minor B6 guard-provenance residual,
+B8 ownership message nit and B9 grammar comment nit also addressed in a
+follow-up commit. P2.03-P2.18 are implemented with fixtures/tests and remain in
+`review` alongside P2.01 and P2.02. The Phase 2 gate remains `pending` until the
+Lead/owner explicitly approves it; no Phase 2 task is marked `completed` before
+that approval. `planning/progress.json` remains `completed: 42` of 219 with
+`phase_gates.P1: "approved"` and `phase_gates.P2: "pending"`.
 
 This report is the review/validation artifact for P2.16 and records the actual
 test evidence. No proof or benchmark claims are made.
@@ -99,13 +103,17 @@ Final workspace gates on the current tree:
 
 | Command | Result |
 |---|---|
-| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** — job `20261226T043832Z-48cbeeeadd04`; **395 tests** passed, 0 failed, 0 ignored |
-| `rbuild cargo test --workspace --locked --release` | **passed** — job `20261226T043832Z-6e75004d1923`; **395 tests** passed, 0 failed, 0 ignored |
-| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** — job `20261226T043942Z-c0091d186b61` |
+| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** — job `20261226T045701Z-33ff70be7f7b`; **396 tests** passed, 0 failed, 0 ignored |
+| `rbuild cargo test --workspace --locked --release` | **passed** — job `20261226T045701Z-227b8b1ef2f5`; **396 tests** passed, 0 failed, 0 ignored |
+| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** — job `20261226T045701Z-60f8c15d9719` |
 
-The earlier implementation gates on `ba5eff3` were `20261226T020912Z-d690d5e0c1f9`
-(debug, 388 tests), `20261226T021000Z-49ce85fd407e` (release, 388 tests) and
-`20261226T021137Z-8bbaa9d9b55c` (docs); they are superseded by the post-review
+The post-review gates on `896bd0c` (independently reproduced in
+`docs/phase-2/REVIEW-RECHECK.md`) were `20261226T044422Z-92615d798aff` (debug,
+395 tests), `20261226T044557Z-fc39376b0d92` (release, 395 tests) and
+`20261226T044557Z-547d0f3ada24` (docs); the original implementation gates on
+`ba5eff3` were `20261226T020912Z-d690d5e0c1f9` (debug, 388 tests),
+`20261226T021000Z-49ce85fd407e` (release, 388 tests) and
+`20261226T021137Z-8bbaa9d9b55c` (docs). All are superseded by the 396-test
 gates above.
 
 Targeted evidence during implementation (all passed):
@@ -165,12 +173,13 @@ Targeted evidence during implementation (all passed):
 
 P2.01-P2.18 implementation and evidence are complete; all 18 Phase 2 tasks are
 in `review` in `planning/phase-02/`, and `planning/progress.json` still reports
-`completed: 42` of 219 with `phase_gates.P2: "pending"`. Independent review of
-`ba5eff3` (`docs/phase-2/REVIEW-INDEPENDENT.md`) returned **Changes requested**
-with blocking findings B1-B3 and additional findings B4-B9. All findings have
-been addressed with regression tests in the follow-up tree; independent
-re-review is required before any Phase 2 task moves to `completed` or the gate
-is approved.
+`completed: 42` of 219 with `phase_gates.P2: "pending"`. Independent review of `ba5eff3` (`docs/phase-2/REVIEW-INDEPENDENT.md`) returned
+**Changes requested** with blocking findings B1-B3 and additional findings
+B4-B9. All findings were addressed with regression tests in `896bd0c`;
+independent re-review (`docs/phase-2/REVIEW-RECHECK.md`) returned **PASS**, and
+its minor residual observations were then addressed in a follow-up commit
+(section 8). The tasks remain in `review` until the Lead/owner explicitly
+approves the Phase 2 gate.
 
 ## 7. Independent review findings and resolutions
 
@@ -189,3 +198,29 @@ is approved.
 Non-blocking review observations (dynamic-index conservative initialization,
 interpreter buffer cap and duplicated float formatter) are documented in
 section 5; no unsound behavior or proof claims were introduced.
+
+## 8. Independent re-review PASS and residual follow-up
+
+`docs/phase-2/REVIEW-RECHECK.md` records the independent re-review of
+`896bd0c`: verdict **PASS**, with B1-B4 independently reproduced as fixed and
+B5-B9 also verified fixed. The re-review noted two minor residuals and a doc
+nit; all are addressed in a follow-up commit on `phase-2`:
+
+- **B6 guard-provenance residual:** codegen now zero-initializes every local
+  stack slot before parameter binding (`crates/yom-codegen/src/emit.rs`), so
+  even crafted verified MIR that references an uninitialized local through a
+  spoofed `$flag_*` guard cannot feed uninitialized garbage to runtime helpers.
+- **B8 ownership message residual:** `yom-ownership` now formats struct/array
+  types using `MirStruct` names instead of internal symbol IDs in its defensive
+  `E2016` diagnostic (`crates/yom-ownership/src/lib.rs`), covered by a direct
+  crate unit test (`implicit_copy_diagnostic_uses_struct_name`).
+- **B9 grammar nit:** `docs/GRAMMAR.md` now states that struct invariants may
+  appear in struct bodies and only loop invariants have the before-statements
+  restriction.
+
+Post-follow-up gates: `rbuild --profile check` job
+`20261226T045701Z-33ff70be7f7b` (396 tests), release job
+`20261226T045701Z-227b8b1ef2f5` (396 tests), docs job
+`20261226T045701Z-60f8c15d9719`. All 18 Phase 2 tasks remain in `review` with
+evidence; `planning/progress.json` still reports `completed: 42` of 219 and
+`phase_gates.P2: "pending"` pending explicit Lead/owner approval.

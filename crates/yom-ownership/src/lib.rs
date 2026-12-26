@@ -419,6 +419,20 @@ fn check_aggregate_read(
     }
 }
 
+fn display_type(ty: Type, structs: &HashMap<SymbolId, MirStruct>) -> String {
+    match ty {
+        Type::Primitive(primitive) => primitive.name().to_owned(),
+        Type::Struct(symbol) => structs
+            .get(&symbol)
+            .map(|structure| structure.name.clone())
+            .unwrap_or_else(|| ty.name()),
+        Type::Array { element, length } => {
+            format!("[{}; {length}]", display_type(element.to_type(), structs))
+        }
+        Type::Error => "<error>".to_owned(),
+    }
+}
+
 fn local_type(function: &MirFunction, local: LocalId) -> Option<Type> {
     function.locals.get(local.index()).map(|entry| entry.ty)
 }
@@ -463,11 +477,12 @@ fn apply_instruction(
             }
             let dest_ty = local_type(function, *dest).unwrap_or(Type::Error);
             if needs_drop_type(dest_ty) && !is_copy_type(dest_ty, structs) {
+                let dest_display = display_type(dest_ty, structs);
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMPLICIT_COPY,
                     format!(
-                        "implicit copy of non-Copy value of type `{dest_ty}`; use `clone(...)`"
+                        "implicit copy of non-Copy value of type `{dest_display}`; use `clone(...)`"
                     ),
                     span,
                 );
@@ -993,5 +1008,73 @@ fn check_terminator(
             }
         }
         TerminatorKind::Trap { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_module;
+    use yom_diagnostics::DiagnosticCode;
+    use yom_mir::{
+        BasicBlock, Instruction, InstructionKind, LocalId, MirFunction, MirLocal, MirModule,
+        MirStruct, Operand, Terminator, TerminatorKind,
+    };
+    use yom_resolve::SymbolId;
+    use yom_source::{SourceId, SourceSpan};
+    use yom_types::{Layout, Type};
+
+    #[test]
+    fn implicit_copy_diagnostic_uses_struct_name() {
+        let span = SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span");
+        let symbol = SymbolId::from_index(0);
+        let ty = Type::Struct(symbol);
+        let local = |name: &str| MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(span),
+            mutable: false,
+            is_param: false,
+            is_borrowed: false,
+        };
+        let module = MirModule {
+            structs: vec![MirStruct {
+                symbol,
+                name: "Holder".to_owned(),
+                fields: Vec::new(),
+                copyable: false,
+                layout: Layout { size: 8, align: 8 },
+            }],
+            functions: vec![MirFunction {
+                symbol: Some(symbol),
+                name: "main".to_owned(),
+                params: Vec::new(),
+                locals: vec![local("source"), local("dest")],
+                blocks: vec![BasicBlock {
+                    instructions: vec![Instruction {
+                        kind: InstructionKind::Copy {
+                            dest: LocalId::from_index(1),
+                            source: Operand::Local(LocalId::from_index(0)),
+                        },
+                        span,
+                    }],
+                    terminator: Terminator {
+                        kind: TerminatorKind::Return { value: None },
+                        span,
+                    },
+                    span,
+                }],
+                return_type: Type::void(),
+                span,
+            }],
+            tests: Vec::new(),
+        };
+        let diagnostics = validate_module(&module);
+        let message = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code == DiagnosticCode::IMPLICIT_COPY)
+            .map(|diagnostic| diagnostic.message.as_str())
+            .expect("E2016 diagnostic");
+        assert!(message.contains("`Holder`"), "{message}");
+        assert!(!message.contains("struct#"), "{message}");
     }
 }

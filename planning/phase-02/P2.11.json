@@ -67,6 +67,7 @@
     "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
     "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
     "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)",
-    "Independent review docs/phase-2/REVIEW-INDEPENDENT.md findings B1-B9 addressed with regression tests; post-review gates passed: rbuild --profile check job 20261226T043832Z-48cbeeeadd04 (395 tests), release job 20261226T043832Z-6e75004d1923 (395 tests), docs job 20261226T043942Z-c0091d186b61; awaiting independent re-review"
+    "Independent review docs/phase-2/REVIEW-INDEPENDENT.md findings B1-B9 addressed with regression tests; post-review gates passed: rbuild --profile check job 20261226T043832Z-48cbeeeadd04 (395 tests), release job 20261226T043832Z-6e75004d1923 (395 tests), docs job 20261226T043942Z-c0091d186b61; awaiting independent re-review",
+    "Independent re-review docs/phase-2/REVIEW-RECHECK.md returned PASS on 896bd0c (B1-B9 resolved); minor B6 guard-provenance, B8 ownership message and B9 grammar nits fixed in follow-up commit; post-fix gates passed: rbuild --profile check job 20261226T045701Z-33ff70be7f7b (396 tests), release job 20261226T045701Z-227b8b1ef2f5 (396 tests), docs job 20261226T045701Z-60f8c15d9719; tasks remain review pending Lead/owner gate approval"
   ]
 }

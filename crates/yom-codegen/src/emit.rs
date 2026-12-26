@@ -286,6 +286,14 @@ impl<'a> CodegenContext<'a> {
                 })
                 .collect();
 
+            // Defensively zero-initialize every local slot before parameter
+            // binding so even unreachable/malformed verified MIR never feeds
+            // uninitialized garbage to runtime helpers.
+            let zero = builder.ins().iconst(types::I64, 0);
+            for slot in &slots {
+                builder.ins().stack_store(types::I64, zero, *slot, 0);
+            }
+
             for (param, value) in function.params.iter().zip(parameter_values) {
                 let Some(slot) = slots.get(param.index()) else {
                     return Err(CodegenError::Unsupported(format!(

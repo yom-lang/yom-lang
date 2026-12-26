@@ -32,7 +32,7 @@ pub_struct = "pub" struct ;
 struct = "struct" IDENT ":" NEWLINE INDENT
          { field | invariant | method } DEDENT ;
 field = IDENT ":" type [ "=" expr ] NEWLINE ;
-invariant = "invariant" expr NEWLINE ;   (* only before struct methods/loop statements *)
+invariant = "invariant" expr NEWLINE ;   (* struct invariants may appear in struct bodies; loop invariants must precede loop statements *)
 method = [ "pub" ] "fn" IDENT "(" receiver [ "," params_tail ] ")" [ "->" type ] ":" function_body ;
 receiver = "self" | "mut" "self" ;
 type = IDENT | "[" type ";" usize "]" ;
