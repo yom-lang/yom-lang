@@ -51,10 +51,12 @@ operations. Review whether P5.09–P5.10 (modules and library loading) need
 all preceding interoperability tasks. Any change to dependencies requires
 separate owner approval.
 
-Use GitHub repositories to distribute Yom libraries. Start with local
-dependencies (P5.18), then pinned Git dependencies (P5.19) and reproducible
-locks (P5.20). Normal builds reuse verified local dependencies and fetch
-only missing ones automatically. Refresh explicitly without upgrading.
+Start with [local folder dependencies](ADR-010.md#local-development-p518)
+(P5.18). Build directly from working files so edits are visible on the
+next build without publishing or refreshing. For distribution, use pinned
+GitHub dependencies (P5.19) and reproducible locks (P5.20). Normal builds
+reuse verified Git sources and fetch only missing ones automatically.
+Refresh Git sources explicitly without upgrading.
 No separate offline flag or Yom registry is required. See the
 [proposed workflow](ADR-010.md#library-distribution-via-github).
 
