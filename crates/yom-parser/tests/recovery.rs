@@ -249,6 +249,85 @@ fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
     );
 }
 
+#[test]
+fn assignment_target_and_rhs_each_start_a_fresh_expression_budget() {
+    // `-1` plus 63 additions is exactly 128 expression nodes (the limit):
+    // the unary and literal count 2, each `+ 1` adds a literal and a binary
+    // node. The assignment that follows parsed its target through the
+    // leftover count before, so both the target and the right-hand side
+    // must start with a budget of their own.
+    let at_limit = format!("-1{}", " + 1".repeat(63));
+    let source = format!("fn main():\n    var x = {at_limit}\n    x = 2\n    print(x)\n");
+    let (lexed, parsed) = parse_source(&source);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "at-limit: {:?}",
+        lexed.diagnostics
+    );
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "128-node initializer followed by an assignment must parse cleanly: {:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(parsed.module.functions[0].body.statements.len(), 3);
+
+    // The same shape with one more addition exceeds the node budget on
+    // either side of an assignment, with a single node-count E1108.
+    let over_limit = format!("-1{}", " + 1".repeat(64));
+    for (label, source) in [
+        (
+            "rhs",
+            format!("fn main():\n    var x = 0\n    x = {over_limit}\n"),
+        ),
+        (
+            "target",
+            format!("fn main():\n    var xs: [int; 1] = [0]\n    xs[{over_limit}] = 2\n"),
+        ),
+    ] {
+        let (lexed, parsed) = parse_source(&source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{label}: {:?}",
+            lexed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{label} over the node budget: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "{label}"
+        );
+        assert!(
+            parsed.diagnostics[0]
+                .message
+                .contains("expression node count"),
+            "{label}: {}",
+            parsed.diagnostics[0].message
+        );
+    }
+
+    // The fresh target budget does not bypass the nesting safeguard: a
+    // deeply grouped index expression in a target is still rejected.
+    let deep_target = format!(
+        "fn main():\n    var xs: [int; 1] = [0]\n    xs[{}1{}] = 2\n",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let (_, parsed) = parse_source(&deep_target);
+    assert!(
+        parsed.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP
+                && diagnostic.message.contains("expression nesting")
+        }),
+        "deep target nesting should report E1108: {:?}",
+        parsed.diagnostics
+    );
+}
+
 fn nested_block_source(depth: usize, mixed: bool) -> String {
     let mut source = String::from("fn main():\n");
     for level in 0..depth {

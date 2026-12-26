@@ -8,8 +8,21 @@ use crate::parser::{MAX_NESTING_DEPTH, Parser};
 
 impl Parser<'_> {
     pub(crate) fn parse_expr(&mut self) -> Expr {
-        let outermost = self.expression_nesting == 0;
-        if outermost {
+        if let Some(error) = self.begin_bounded_expression() {
+            return error;
+        }
+        let expr = self.parse_expr_inner();
+        self.end_bounded_expression();
+        expr
+    }
+
+    /// Starts one independent expression budget: an outermost expression
+    /// (nesting level zero) starts with a fresh node count and reports,
+    /// while nested expressions share the enclosing expression's budget.
+    /// Returns the recovery expression when the nesting limit is already
+    /// reached, after reporting it once and skipping to the end of the line.
+    fn begin_bounded_expression(&mut self) -> Option<Expr> {
+        if self.expression_nesting == 0 {
             self.expression_nodes = 0;
             self.expression_limit_reported = false;
             self.suppress_cascades = false;
@@ -23,12 +36,14 @@ impl Parser<'_> {
             self.suppress_cascades = true;
             self.skip_to_line_end_keep_newline();
             let empty = self.make_span(span.start(), span.start());
-            return self.error_expression(empty);
+            return Some(self.error_expression(empty));
         }
         self.expression_nesting += 1;
-        let expr = self.parse_expr_inner();
+        None
+    }
+
+    fn end_bounded_expression(&mut self) {
         self.expression_nesting -= 1;
-        expr
     }
 
     fn parse_expr_inner(&mut self) -> Expr {
@@ -278,7 +293,19 @@ impl Parser<'_> {
     }
 
     pub(crate) fn parse_lvalue_expr(&mut self) -> Expr {
-        self.parse_postfix()
+        // The assignment target is parsed through `parse_postfix` alone,
+        // but for budgets it is an independent expression just like the
+        // right-hand side parsed afterwards by `parse_assignment`: each
+        // starts with a fresh node count instead of inheriting the
+        // previous statement's count. Entering it as a bounded expression
+        // also keeps subexpressions (indices, call arguments) counting
+        // toward the target rather than resetting the budget.
+        if let Some(error) = self.begin_bounded_expression() {
+            return error;
+        }
+        let expr = self.parse_postfix();
+        self.end_bounded_expression();
+        expr
     }
 
     fn parse_primary(&mut self) -> Expr {

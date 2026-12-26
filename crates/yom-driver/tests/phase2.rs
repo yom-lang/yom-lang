@@ -1431,6 +1431,118 @@ fn struct_default_evaluation_order_is_declaration_order() {
 }
 
 #[test]
+fn explicit_struct_fields_evaluate_in_source_order_before_defaults() {
+    // P2.25 / ADR-008: explicit initializers run left to right as written,
+    // not in declaration order, in both backends.
+    assert_stdout(
+        "explicit-field-order",
+        concat!(
+            "fn mark(v: int) -> int:\n",
+            "    print(v)\n",
+            "    return v\n",
+            "struct Pair:\n",
+            "    first: int\n",
+            "    second: int\n",
+            "fn main():\n",
+            "    let p = Pair { second: mark(2), first: mark(1) }\n",
+            "    print(p.first)\n",
+        ),
+        "2\n1\n1\n",
+    );
+
+    // The ADR-008 four-field fixture: explicit `d` and `b` print 40, 20
+    // first (their defaults are overridden and never evaluated), then the
+    // omitted `a` and `c` defaults print 1, 3 in declaration order. The
+    // invariant sums every field, so it can only pass once all fields --
+    // explicit and defaulted -- are initialized.
+    assert_stdout(
+        "explicit-before-defaults",
+        concat!(
+            "fn mark(v: int) -> int:\n",
+            "    print(v)\n",
+            "    return v\n",
+            "struct Example:\n",
+            "    a: int = mark(1)\n",
+            "    b: int = mark(2)\n",
+            "    c: int = mark(3)\n",
+            "    d: int = mark(4)\n",
+            "    invariant self.a + self.b + self.c + self.d == 64\n",
+            "fn main():\n",
+            "    let e = Example { d: mark(40), b: mark(20) }\n",
+            "    print(e.a)\n",
+            "    print(e.b)\n",
+            "    print(e.c)\n",
+            "    print(e.d)\n",
+        ),
+        "40\n20\n1\n3\n1\n20\n3\n40\n",
+    );
+}
+
+#[test]
+fn grouped_contract_and_invariant_traps_report_full_clause_spans() {
+    let requires = concat!(
+        "fn blocked():\n",
+        "    requires ((false))\n",
+        "    print(\"unreachable\")\n",
+        "fn main():\n",
+        "    blocked()\n",
+    );
+    let span = assert_trap(
+        "grouped-requires",
+        requires,
+        TrapKind::PreconditionFailed,
+        "",
+    );
+    assert_eq!(&requires[span.start()..span.end()], "requires ((false))");
+
+    let ensures = concat!(
+        "fn check() -> int:\n",
+        "    ensures ((result == 99))\n",
+        "    return 1\n",
+        "fn main():\n",
+        "    print(check())\n",
+    );
+    let span = assert_trap(
+        "grouped-ensures",
+        ensures,
+        TrapKind::PostconditionFailed,
+        "",
+    );
+    assert_eq!(
+        &ensures[span.start()..span.end()],
+        "ensures ((result == 99))"
+    );
+
+    let invariant = concat!(
+        "struct Guarded:\n",
+        "    x: int\n",
+        "    invariant ((self.x > 0))\n",
+        "fn main():\n",
+        "    let g = Guarded { x: -1 }\n",
+        "    print(g.x)\n",
+    );
+    let span = assert_trap(
+        "grouped-invariant",
+        invariant,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &invariant[span.start()..span.end()],
+        "invariant ((self.x > 0))"
+    );
+}
+
+#[test]
+fn assignment_after_a_max_size_initializer_executes() {
+    // `-1` plus 63 additions is exactly the 128-node expression budget;
+    // the assignment statement after it must still parse and run.
+    let initializer = format!("-1{}", " + 1".repeat(63));
+    let source = format!("fn main():\n    var x = {initializer}\n    x = 2\n    print(x)\n");
+    assert_stdout("assignment-budget", &source, "2\n");
+}
+
+#[test]
 fn empty_and_escaped_strings_work() {
     assert_stdout(
         "strings-empty-escaped",

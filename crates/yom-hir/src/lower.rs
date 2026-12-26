@@ -533,23 +533,61 @@ impl Lowerer<'_> {
                     .find(|structure| structure.name.name == type_name.name)
                     .cloned()
                     .ok_or_else(|| self.internal(type_name.span, "missing struct declaration"))?;
-                let mut declarations = Vec::with_capacity(info.fields.len());
-                for (index, field_info) in info.fields.iter().enumerate() {
-                    let explicit = fields
+                // ADR-008 evaluation order: explicit initializers are
+                // evaluated once, left to right as written, then only the
+                // omitted fields' defaults, once each in declaration order.
+                // Each entry still carries its declaration index, so storage
+                // layout, ownership/drop handling and the invariant checks
+                // MIR emits after every field store are unchanged; only the
+                // order in which MIR evaluates the initializers changes.
+                let mut ordered: Vec<(usize, Expr)> = Vec::with_capacity(info.fields.len());
+                for field in fields {
+                    let index = info
+                        .fields
                         .iter()
-                        .find(|field| field.name.name == field_info.name)
-                        .map(|field| field.value.clone());
+                        .position(|field_info| field_info.name == field.name.name)
+                        .ok_or_else(|| {
+                            self.internal(
+                                field.name.span,
+                                format!(
+                                    "missing field `{}` on struct `{}`",
+                                    field.name.name, type_name.name
+                                ),
+                            )
+                        })?;
+                    if ordered.iter().any(|(existing, _)| *existing == index) {
+                        return Err(self.internal(
+                            field.name.span,
+                            format!(
+                                "duplicate initializer for field `{}` on struct `{}`",
+                                field.name.name, type_name.name
+                            ),
+                        ));
+                    }
+                    ordered.push((index, field.value.clone()));
+                }
+                for (index, field_info) in info.fields.iter().enumerate() {
+                    if fields
+                        .iter()
+                        .any(|field| field.name.name == field_info.name)
+                    {
+                        continue;
+                    }
                     let default = declaration
                         .fields
                         .get(index)
-                        .and_then(|field| field.default.clone());
-                    let value_expr = explicit.or(default).ok_or_else(|| {
-                        self.internal(
-                            type_name.span,
-                            format!("missing initializer for field `{}`", field_info.name),
-                        )
-                    })?;
-                    declarations.push((index, self.lower_expr(&value_expr)?));
+                        .and_then(|field| field.default.clone())
+                        .ok_or_else(|| {
+                            self.internal(
+                                type_name.span,
+                                format!("missing initializer for field `{}`", field_info.name),
+                            )
+                        })?;
+                    ordered.push((index, default));
+                }
+                let mut declarations = Vec::with_capacity(ordered.len());
+                for (index, value_expr) in &ordered {
+                    declarations.push((*index, self.lower_expr(value_expr)?));
                 }
                 HirExprKind::StructLit {
                     struct_symbol: info.symbol,

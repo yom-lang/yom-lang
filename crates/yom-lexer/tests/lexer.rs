@@ -280,6 +280,41 @@ fn lexical_errors_have_stable_codes_and_spans() {
 }
 
 #[test]
+fn nul_bytes_in_comments_report_e1001_at_each_byte() {
+    let cases = [
+        "# leading \0 comment\nfn main():\n    return\n",
+        "fn main():\n    # indented \0 comment\n    return\n",
+        "fn main():\n    return # trailing \0 comment\n",
+        "# two \0 bytes \0 here\nfn main():\n    return\n",
+        "# comment at eof \0",
+    ];
+    for source in cases {
+        let result = lex_text(source);
+        let expected: Vec<usize> = source
+            .match_indices('\0')
+            .map(|(position, _)| position)
+            .collect();
+        assert_eq!(
+            result.diagnostics.len(),
+            expected.len(),
+            "source {source:?}: {:?}",
+            result.diagnostics
+        );
+        for (diagnostic, position) in result.diagnostics.iter().zip(&expected) {
+            assert_eq!(diagnostic.code, DiagnosticCode::INVALID_CHARACTER);
+            assert_eq!(diagnostic.code.as_str(), "E1001");
+            let span = diagnostic.span.expect("comment NUL diagnostic has a span");
+            assert_eq!((span.start(), span.end()), (*position, position + 1));
+            assert_eq!(&source[span.start()..span.end()], "\0");
+        }
+    }
+
+    // Ordinary comments, full-line, indented and trailing, stay clean.
+    let clean = lex_text("# fine\nfn main(): # fine\n    # fine\n    return # fine\n");
+    assert!(clean.diagnostics.is_empty(), "{:?}", clean.diagnostics);
+}
+
+#[test]
 fn invalid_escape_message_lists_supported_escapes() {
     let result = lex_text("let s = \"\\q\"\n");
     let diagnostic = &result.diagnostics[0];

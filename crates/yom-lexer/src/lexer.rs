@@ -103,12 +103,14 @@ impl<'a> Lexer<'a> {
                     at_line_start = self.delimiters.is_empty();
                 }
                 b'#' => {
+                    let start = self.pos;
                     while self.pos < len
                         && self.bytes[self.pos] != b'\n'
                         && !(self.bytes[self.pos] == b'\r' && self.peek(1) == Some(b'\n'))
                     {
                         self.pos += 1;
                     }
+                    self.diagnose_comment_nuls(start, self.pos);
                 }
                 b'"' => self.lex_string(),
                 b'(' | b'[' | b'{' => self.open_delimiter(byte),
@@ -274,8 +276,12 @@ impl<'a> Lexer<'a> {
                     tab + 1,
                 );
             }
+            let comment_start = cursor;
             while cursor < len && self.bytes[cursor] != b'\n' {
                 cursor += 1;
+            }
+            if self.bytes.get(comment_start) == Some(&b'#') {
+                self.diagnose_comment_nuls(comment_start, cursor);
             }
             if cursor < len {
                 cursor += 1;
@@ -663,6 +669,22 @@ impl<'a> Lexer<'a> {
             None => Span::empty(start),
         };
         SourceSpan::new(self.file.id(), span)
+    }
+
+    /// Reports each raw NUL byte inside a comment (`start..end`, excluding the
+    /// terminating newline) as `E1001` at that byte, matching the NUL checks
+    /// for code and string literals. Ordinary comment bytes are unaffected.
+    fn diagnose_comment_nuls(&mut self, start: usize, end: usize) {
+        for pos in start..end {
+            if self.bytes[pos] == 0 {
+                self.diagnostic(
+                    DiagnosticCode::INVALID_CHARACTER,
+                    "raw NUL byte is not allowed in source text",
+                    pos,
+                    pos + 1,
+                );
+            }
+        }
     }
 
     fn diagnostic(

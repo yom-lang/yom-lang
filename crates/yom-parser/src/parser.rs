@@ -530,9 +530,28 @@ impl<'a> Parser<'a> {
             } else {
                 self.parse_expr()
             };
-        let span = self.join(start, expr.span);
+        let span = self.clause_span(start, &expr);
         self.expect_statement_newline("after invariant clause");
         InvariantClause { expr, span }
+    }
+
+    /// The full span of a contract or invariant clause: from its keyword
+    /// through the end of its predicate, including a closing delimiter of a
+    /// grouping whose span the inner expression does not carry (for example
+    /// the final `)` of `requires ((false))`). The inner expression span is
+    /// unchanged, and trailing comments or the newline are excluded because
+    /// they are consumed only after this span is taken.
+    fn clause_span(&self, start: SourceSpan, expr: &Expr) -> SourceSpan {
+        let mut end = expr.span;
+        if let Some(previous) = self
+            .pos
+            .checked_sub(1)
+            .and_then(|index| self.tokens.get(index))
+            && matches!(previous.kind, TokenKind::RParen)
+        {
+            end = self.join(end, previous.span);
+        }
+        self.join(start, end)
     }
 
     fn parse_method(&mut self, is_pub: bool, start: SourceSpan) -> Function {
@@ -1007,7 +1026,7 @@ impl<'a> Parser<'a> {
             } else {
                 self.parse_expr()
             };
-        let span = self.join(start, expr.span);
+        let span = self.clause_span(start, &expr);
         self.expect_statement_newline("after contract clause");
         ContractClause { kind, expr, span }
     }

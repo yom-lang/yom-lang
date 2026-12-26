@@ -19,10 +19,11 @@ of the Phase 2 gate.
 | [P2.22](phase-02/P2.22.json) | Protect nested fields from unchecked mutation | Completed |
 | [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Completed |
 | [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Completed ([ADR-007](../docs/ADR-007.md)) |
-| [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Next |
+| [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Completed ([ADR-008](../docs/ADR-008.md)) |
 
-The [original Phase 2 work](../docs/phase-2/PLAN.md) also needs review
-closure. Finishing the correction queue alone does not approve the phase.
+**Next: consolidated independent review of P2.01–P2.18.** Verify the
+[original Phase 2 work](../docs/phase-2/PLAN.md) against its acceptance
+criteria and gate evidence. Completing the corrections does not approve the phase.
 [ADR-006](../docs/ADR-006.md) remains a proposal, not an approved decision.
 
 ## Before starting work

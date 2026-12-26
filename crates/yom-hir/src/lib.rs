@@ -353,11 +353,14 @@ pub enum HirExprKind {
         /// The index expression.
         index: Box<HirExpr>,
     },
-    /// Struct literal with fields in declaration order.
+    /// Struct literal with field initializers in evaluation order (ADR-008).
     StructLit {
         /// Struct symbol.
         struct_symbol: SymbolId,
-        /// Field initializers in declaration order.
+        /// Field initializers in evaluation order: explicit initializers in
+        /// source order first, then the omitted fields' defaults in
+        /// declaration order. Each pair carries the field's declaration
+        /// index, which keeps storage layout and drop rules unchanged.
         fields: Vec<(usize, HirExpr)>,
     },
     /// Fixed-size array literal.

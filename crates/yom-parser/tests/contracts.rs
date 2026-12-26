@@ -105,7 +105,6 @@ fn valid_contract_fixtures_parse_with_prefix_clauses() {
                     ContractKind::Ensures => seen_ensures = true,
                 }
                 assert!(clause.span.start() < clause.span.end());
-                assert_eq!(clause.span.end(), clause.expr.span.end());
                 let keyword = match clause.kind {
                     ContractKind::Requires => "requires",
                     ContractKind::Ensures => "ensures",
@@ -115,7 +114,17 @@ fn valid_contract_fixtures_parse_with_prefix_clauses() {
                     "{}: clause span starts at keyword",
                     fixture.id
                 );
-                assert_eq!(clause.expr.span.end(), clause.span.end());
+                // The clause runs through the predicate's final closing
+                // delimiter; beyond the inner expression's own span only
+                // grouping `)` characters may follow.
+                assert!(clause.span.end() >= clause.expr.span.end());
+                assert!(
+                    source[clause.expr.span.end()..clause.span.end()]
+                        .chars()
+                        .all(|ch| ch == ')'),
+                    "{}: clause span extends past the expression only over grouping parens",
+                    fixture.id
+                );
             }
         }
     }
@@ -233,6 +242,92 @@ fn missing_contract_expression_is_e1104() {
     assert_eq!(
         found,
         vec![DiagnosticCode::EXPECTED_EXPRESSION.as_str().to_owned()]
+    );
+}
+
+#[test]
+fn grouped_clause_spans_run_through_the_final_closing_delimiter() {
+    let source = concat!(
+        "fn f(x: int) -> int:\n",
+        "    requires ((x > 0))\n",
+        "    requires ((false)) # trailing comment stays outside the span\n",
+        "    ensures (result == x)\n",
+        "    return x\n",
+        "\n",
+        "fn g(x: int) -> int:\n",
+        "    requires x > 0\n",
+        "    return x\n",
+        "\n",
+        "struct Guard:\n",
+        "    v: int\n",
+        "    invariant ((self.v > 0))\n",
+        "\n",
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while i < 1:\n",
+        "        invariant ((i >= 0))\n",
+        "        i += 1\n",
+    );
+    let module = parse_ok(source);
+    let text = |start: usize, end: usize| &source[start..end];
+
+    let clauses = &module.functions[0].contracts;
+    assert_eq!(clauses.len(), 3);
+    assert_eq!(
+        text(clauses[0].span.start(), clauses[0].span.end()),
+        "requires ((x > 0))"
+    );
+    assert_eq!(
+        text(clauses[0].expr.span.start(), clauses[0].expr.span.end()),
+        "x > 0"
+    );
+    assert_eq!(
+        text(clauses[1].span.start(), clauses[1].span.end()),
+        "requires ((false))"
+    );
+    assert_eq!(
+        text(clauses[1].expr.span.start(), clauses[1].expr.span.end()),
+        "false"
+    );
+    assert_eq!(
+        text(clauses[2].span.start(), clauses[2].span.end()),
+        "ensures (result == x)"
+    );
+    assert_eq!(
+        text(clauses[2].expr.span.start(), clauses[2].expr.span.end()),
+        "result == x"
+    );
+
+    // An ungrouped clause keeps the expression end as its span end.
+    let plain = &module.functions[1].contracts[0];
+    assert_eq!(text(plain.span.start(), plain.span.end()), "requires x > 0");
+    assert_eq!(plain.span.end(), plain.expr.span.end());
+
+    let invariant = &module.structs[0].invariants[0];
+    assert_eq!(
+        text(invariant.span.start(), invariant.span.end()),
+        "invariant ((self.v > 0))"
+    );
+    assert_eq!(
+        text(invariant.expr.span.start(), invariant.expr.span.end()),
+        "self.v > 0"
+    );
+
+    let main_body = &module.functions[2].body.statements;
+    let yom_ast::StmtKind::While { invariants, .. } = &main_body[1].kind else {
+        panic!("main's second statement should be a while loop");
+    };
+    assert_eq!(invariants.len(), 1);
+    assert_eq!(
+        text(invariants[0].span.start(), invariants[0].span.end()),
+        "invariant ((i >= 0))"
+    );
+    assert_eq!(
+        text(
+            invariants[0].expr.span.start(),
+            invariants[0].expr.span.end()
+        ),
+        "i >= 0"
     );
 }
 
