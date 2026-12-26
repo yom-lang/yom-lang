@@ -1,0 +1,49 @@
+# Sorting and searching a fixed array of five integers.
+# Bubble sort swaps neighbouring out-of-order values until the array
+# is in ascending order. find then does a linear search and returns
+# the index of the target, or -1 when the target is not present.
+
+fn find(values: [int; 5], target: int) -> int:
+    var index = 0
+    while index < 5:
+        if values[index] == target:
+            return index
+        index += 1
+    return -1
+
+fn main():
+    var values: [int; 5] = [42, 17, 88, 5, 23]
+    print("Original:")
+    var index = 0
+    while index < 5:
+        print(values[index])
+        index += 1
+    var pass = 0
+    while pass < 5:
+        var neighbour = 0
+        while neighbour < 4:
+            if values[neighbour] > values[neighbour + 1]:
+                let held = values[neighbour]
+                values[neighbour] = values[neighbour + 1]
+                values[neighbour + 1] = held
+            neighbour += 1
+        pass += 1
+    print("Sorted:")
+    index = 0
+    while index < 5:
+        print(values[index])
+        index += 1
+    let found_index = find(values, 23)
+    print("Search 23:")
+    if found_index >= 0:
+        print("Found at index:")
+        print(found_index)
+    else:
+        print("Not found")
+    let missing_index = find(values, 99)
+    print("Search 99:")
+    if missing_index >= 0:
+        print("Found at index:")
+        print(missing_index)
+    else:
+        print("Not found")

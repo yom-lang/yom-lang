@@ -1,0 +1,59 @@
+# Student scores with total, average, highest, lowest and grades.
+# Grade thresholds are inclusive: 90 and above is A, 80 is B, 70 is C,
+# 60 is D and anything below 60 is F. A score outside 0 to 100 is a
+# handled error in main; grade_for itself requires a valid score.
+
+struct Student:
+    name: string
+    score: int
+
+fn grade_for(score: int) -> string:
+    requires score >= 0
+    requires score <= 100
+    if score >= 90:
+        return "A"
+    else:
+        if score >= 80:
+            return "B"
+        else:
+            if score >= 70:
+                return "C"
+            else:
+                if score >= 60:
+                    return "D"
+                else:
+                    return "F"
+
+fn main():
+    let students: [Student; 5] = [Student { name: "Amina", score: 91 }, Student { name: "Ben", score: 82 }, Student { name: "Chidi", score: 73 }, Student { name: "Dana", score: 64 }, Student { name: "Eli", score: 55 }]
+    var index = 0
+    var total = 0
+    var highest = students[0].score
+    var lowest = students[0].score
+    while index < 5:
+        let student_score = students[index].score
+        print(students[index].name)
+        print(student_score)
+        print(grade_for(student_score))
+        total += student_score
+        if student_score > highest:
+            highest = student_score
+        if student_score < lowest:
+            lowest = student_score
+        index += 1
+    let average = total / 5
+    print("Total score:")
+    print(total)
+    print("Average score:")
+    print(average)
+    print("Highest score:")
+    print(highest)
+    print("Lowest score:")
+    print(lowest)
+    let invalid_score = 105
+    print("Invalid score:")
+    print(invalid_score)
+    if invalid_score >= 0 and invalid_score <= 100:
+        print(grade_for(invalid_score))
+    else:
+        print("Error: score out of range")

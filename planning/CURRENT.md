@@ -1,6 +1,6 @@
 # Yom: start here
 
-**Current priority: Milestone 2 — Core Applications 01.** The owner approved the Phase 2 gate. Phase 2 tasks P2.01-P2.26 are completed after independent review. Next write seven single-file Yom applications using existing features, then derive the minimum standard library and simplicity audit before Phase 3 implementation.
+**Current priority: Milestone 2 — Core Library 01.** The owner approved the Phase 2 gate. Phase 2 tasks P2.01-P2.26 are completed after independent review. Seven single-file Yom applications are complete in `examples/core/` with interpreter/native parity tests. Next derive the minimum standard library and simplicity audit before Phase 3 implementation.
 
 After approval, keep the application-first sequence. The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
