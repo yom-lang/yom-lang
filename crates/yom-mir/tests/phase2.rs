@@ -12,7 +12,7 @@ use yom_mir::{
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
-use yom_types::{ArrayElement, Layout, MAX_ARRAY_LENGTH, Primitive, Type};
+use yom_types::{ArrayElement, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type};
 
 fn sp() -> SourceSpan {
     SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
@@ -403,4 +403,155 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
         tests: Vec::new(),
     };
     expect_invalid(&bad_local, "has invalid type");
+}
+
+fn metadata_module(structs: Vec<MirStruct>) -> MirModule {
+    MirModule {
+        structs,
+        functions: Vec::new(),
+        tests: Vec::new(),
+    }
+}
+
+fn struct_field(name: &str, ty: Type, offset: usize) -> MirField {
+    MirField {
+        name: name.to_owned(),
+        ty,
+        offset,
+    }
+}
+
+#[test]
+fn lowering_uses_physical_handle_slot_offsets_for_struct_metadata() {
+    let module = lower_source(concat!(
+        "struct Tiny:\n",
+        "    x: u8\n",
+        "struct Mixed:\n",
+        "    a: u8\n",
+        "    child: Tiny\n",
+        "    tail: u8\n",
+        "struct EmptyField:\n",
+        "    xs: [u8; 0]\n",
+        "struct Wide:\n",
+        "    a: int\n",
+        "    b: int\n",
+        "fn main():\n",
+        "    let t = Tiny { x: 1 }\n",
+        "    let m = Mixed { a: 2, child: t, tail: 3 }\n",
+        "    let e = EmptyField { xs: [] }\n",
+        "    let e2 = clone(e)\n",
+        "    let w = Wide { a: 4, b: 5 }\n",
+        "    let ws: [Wide; 2] = [w, w]\n",
+        "    print(m.tail)\n",
+        "    print(ws[1].b)\n",
+    ));
+    let tiny = module
+        .structs
+        .iter()
+        .find(|structure| structure.name == "Tiny")
+        .expect("Tiny metadata");
+    assert_eq!(tiny.layout, Layout { size: 1, align: 1 });
+    assert_eq!(tiny.fields[0].offset, 0);
+
+    let mixed = module
+        .structs
+        .iter()
+        .find(|structure| structure.name == "Mixed")
+        .expect("Mixed metadata");
+    assert_eq!(
+        mixed
+            .fields
+            .iter()
+            .map(|field| field.offset)
+            .collect::<Vec<_>>(),
+        vec![0, 8, 16]
+    );
+    assert_eq!(mixed.layout, Layout { size: 24, align: 8 });
+
+    let empty = module
+        .structs
+        .iter()
+        .find(|structure| structure.name == "EmptyField")
+        .expect("EmptyField metadata");
+    assert_eq!(empty.fields[0].offset, 0);
+    assert_eq!(empty.layout, Layout { size: 8, align: 8 });
+
+    verify_module(&module).expect("physical metadata verifies");
+}
+
+#[test]
+fn verifier_rejects_invalid_physical_struct_metadata() {
+    let u8_ty = Type::primitive(Primitive::U8);
+
+    let overlap = metadata_module(vec![MirStruct {
+        symbol: SymbolId::from_index(0),
+        name: "Overlap".to_owned(),
+        fields: vec![
+            struct_field("a", u8_ty, 0),
+            struct_field("b", Type::int(), 0),
+        ],
+        copyable: true,
+        layout: Layout { size: 16, align: 8 },
+    }]);
+    expect_invalid(&overlap, "overlap");
+
+    let undersized = metadata_module(vec![MirStruct {
+        symbol: SymbolId::from_index(0),
+        name: "Undersized".to_owned(),
+        fields: vec![
+            struct_field("a", Type::int(), 0),
+            struct_field("b", u8_ty, 8),
+        ],
+        copyable: true,
+        layout: Layout { size: 9, align: 8 },
+    }]);
+    expect_invalid(&undersized, "undersized");
+
+    let unknown = metadata_module(vec![MirStruct {
+        symbol: SymbolId::from_index(0),
+        name: "UnknownField".to_owned(),
+        fields: vec![struct_field("x", Type::Struct(SymbolId::from_index(99)), 0)],
+        copyable: false,
+        layout: Layout { size: 8, align: 8 },
+    }]);
+    expect_invalid(&unknown, "unknown struct");
+
+    let cycle = metadata_module(vec![
+        MirStruct {
+            symbol: SymbolId::from_index(0),
+            name: "A".to_owned(),
+            fields: vec![struct_field("b", Type::Struct(SymbolId::from_index(1)), 0)],
+            copyable: false,
+            layout: Layout { size: 8, align: 8 },
+        },
+        MirStruct {
+            symbol: SymbolId::from_index(1),
+            name: "B".to_owned(),
+            fields: vec![struct_field("a", Type::Struct(SymbolId::from_index(0)), 0)],
+            copyable: false,
+            layout: Layout { size: 8, align: 8 },
+        },
+    ]);
+    expect_invalid(&cycle, "cycle");
+
+    let oversized = metadata_module(vec![MirStruct {
+        symbol: SymbolId::from_index(0),
+        name: "Oversized".to_owned(),
+        fields: vec![struct_field("x", u8_ty, 0)],
+        copyable: true,
+        layout: Layout {
+            size: MAX_AGGREGATE_BYTES + 1,
+            align: 1,
+        },
+    }]);
+    expect_invalid(&oversized, "exceeds the Phase 2 limit");
+
+    let misaligned = metadata_module(vec![MirStruct {
+        symbol: SymbolId::from_index(0),
+        name: "Misaligned".to_owned(),
+        fields: vec![struct_field("value", Type::primitive(Primitive::U64), 1)],
+        copyable: true,
+        layout: Layout { size: 16, align: 8 },
+    }]);
+    expect_invalid(&misaligned, "is not aligned");
 }

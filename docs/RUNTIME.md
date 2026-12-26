@@ -22,11 +22,20 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   with geometric capacity growth, checked capacity arithmetic, bounds-checked
   `get`, matching deallocation and allocation-failure traps.
 - Self-contained type descriptors emitted by codegen for recursive
-  `yom_clone_value` and `yom_drop_value`. Struct fields and array elements are
+  `yom_clone_value` and `yom_drop_value`. Descriptor struct field offsets and
+  array strides use the checked physical handle-slot storage layout from
+  `yom-types` (struct/array/string/buffer slots are 8-byte handles; scalar
+  elements keep their target size). Struct fields and array elements are
   cloned/dropped recursively in reverse declaration/element order; zeroed
   uninitialized owned slots are skipped, supporting partial initialization and
   partial drops. Copies of Copy-typed structs/arrays deep-copy their payloads
   through these descriptors.
+- `crates/yom-driver/tests/aggregate_sanitizers.sh` runs a reproducible Linux
+  ASan+UBSan smoke against `target/debug/yom`. It sets `YOM_CC` to a temporary
+  wrapper that links the current `crates/yom-runtime/src/runtime.c` with
+  sanitizers instead of the embedded runtime archive, and checks aggregate
+  clone/drop cleanup. Coverage is limited to the C runtime and its descriptor
+  recursion; Cranelift-generated instructions are not instrumented.
 
 The MIR interpreter models the same allocation events (including buffer
 capacity storage allocations/frees) so allocation counters agree between

@@ -1,6 +1,10 @@
 //! Integration tests for Phase 2 target data layout (P2.01).
 
-use yom_types::{Layout, LayoutError, align_up, array_layout, describe_struct, struct_layout};
+use yom_resolve::SymbolId;
+use yom_types::{
+    ArrayElement, HANDLE_LAYOUT, Layout, LayoutError, Primitive, Type, align_up, array_layout,
+    array_slot_layout, describe_struct, slot_layout, struct_layout, struct_slot_layout,
+};
 
 #[test]
 fn align_up_rounds_powers_of_two_and_rejects_invalid_alignments() {
@@ -97,4 +101,76 @@ fn layout_errors_display_useful_messages() {
             .contains("alignment")
     );
     assert!(LayoutError::Overflow.to_string().contains("overflow"));
+    assert!(
+        LayoutError::UnsupportedType(Type::void())
+            .to_string()
+            .contains("`void`")
+    );
+}
+
+#[test]
+fn physical_slots_match_handle_storage_and_mixed_offsets() {
+    let tiny = Type::Struct(SymbolId::from_index(0));
+    let wide = Type::Struct(SymbolId::from_index(1));
+    let u8_ty = Type::primitive(Primitive::U8);
+
+    assert_eq!(slot_layout(tiny), Ok(HANDLE_LAYOUT));
+    assert_eq!(slot_layout(wide), Ok(HANDLE_LAYOUT));
+    assert_eq!(
+        slot_layout(Type::Array {
+            element: ArrayElement::Struct(SymbolId::from_index(0)),
+            length: 3,
+        }),
+        Ok(HANDLE_LAYOUT)
+    );
+    assert_eq!(slot_layout(u8_ty), Ok(Layout { size: 1, align: 1 }));
+    assert_eq!(
+        slot_layout(Type::primitive(Primitive::String)),
+        Ok(HANDLE_LAYOUT)
+    );
+    assert_eq!(
+        slot_layout(Type::primitive(Primitive::Buffer)),
+        Ok(HANDLE_LAYOUT)
+    );
+
+    let (mixed, offsets) = struct_slot_layout(&[u8_ty, tiny, u8_ty]).expect("mixed");
+    assert_eq!(offsets, vec![0, 8, 16]);
+    assert_eq!(mixed, Layout { size: 24, align: 8 });
+
+    let (tiny_layout, tiny_offsets) = struct_slot_layout(&[u8_ty]).expect("tiny");
+    assert_eq!(tiny_layout, Layout { size: 1, align: 1 });
+    assert_eq!(tiny_offsets, vec![0]);
+
+    let (empty_field, offsets) = struct_slot_layout(&[Type::Array {
+        element: ArrayElement::Primitive(Primitive::U8),
+        length: 0,
+    }])
+    .expect("empty array field");
+    assert_eq!(offsets, vec![0]);
+    assert_eq!(empty_field, Layout { size: 8, align: 8 });
+
+    assert_eq!(
+        array_slot_layout(ArrayElement::Struct(SymbolId::from_index(0)), 3),
+        Ok(Layout { size: 24, align: 8 })
+    );
+    assert_eq!(
+        array_slot_layout(ArrayElement::Primitive(Primitive::U8), 3),
+        Ok(Layout { size: 3, align: 1 })
+    );
+    assert_eq!(
+        array_slot_layout(ArrayElement::Struct(SymbolId::from_index(1)), 4),
+        Ok(Layout { size: 32, align: 8 })
+    );
+    assert_eq!(
+        array_slot_layout(ArrayElement::Primitive(Primitive::Int), usize::MAX),
+        Err(LayoutError::Overflow)
+    );
+    assert_eq!(
+        slot_layout(Type::void()),
+        Err(LayoutError::UnsupportedType(Type::void()))
+    );
+    assert_eq!(
+        slot_layout(Type::Error),
+        Err(LayoutError::UnsupportedType(Type::Error))
+    );
 }

@@ -1,0 +1,126 @@
+#!/bin/sh
+# Reproducible Linux aggregate smoke with ASan+UBSan instrumentation of the
+# current C runtime (crates/yom-runtime/src/runtime.c), linked through YOM_CC
+# instead of the embedded runtime archive. Coverage is limited to the C runtime
+# helpers and descriptor recursion; Cranelift-generated instructions are not
+# instrumented. Run from the repository root or via:
+#   rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh
+set -eu
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
+yom="$repo_root/target/debug/yom"
+runtime_c="$repo_root/crates/yom-runtime/src/runtime.c"
+
+if [ ! -x "$yom" ]; then
+    echo "missing built compiler binary: $yom" >&2
+    exit 1
+fi
+if [ ! -f "$runtime_c" ]; then
+    echo "missing runtime source: $runtime_c" >&2
+    exit 1
+fi
+
+workdir=$(mktemp -d "${TMPDIR:-/tmp}/yom-aggregate-asan.XXXXXX")
+trap 'rm -rf "$workdir"' EXIT HUP INT TERM
+
+wrapper="$workdir/yom-cc"
+cat > "$wrapper" <<'WRAPPER'
+#!/bin/sh
+set -eu
+
+output=""
+object=""
+previous=""
+for argument in "$@"; do
+    if [ "$previous" = "-o" ]; then
+        output="$argument"
+    fi
+    case "$argument" in
+        *.o) object="$argument" ;;
+    esac
+    previous="$argument"
+done
+
+if [ -z "$output" ] || [ -z "$object" ]; then
+    echo "unexpected YOM_CC link invocation: $*" >&2
+    exit 2
+fi
+: "${YOM_RUNTIME_C:?YOM_RUNTIME_C must point at crates/yom-runtime/src/runtime.c}"
+
+exec "${REAL_CC:-cc}" \
+    -fsanitize=address,undefined \
+    -fno-sanitize-recover=all \
+    -fno-omit-frame-pointer \
+    -g -O1 \
+    -o "$output" "$object" "$YOM_RUNTIME_C"
+WRAPPER
+chmod +x "$wrapper"
+
+source="$workdir/program.yom"
+cat > "$source" <<'YOM'
+struct Tiny:
+    x: u8
+struct Mixed:
+    a: u8
+    child: Tiny
+    tail: u8
+struct EmptyField:
+    xs: [u8; 0]
+struct Wide:
+    a: int
+    b: int
+    c: int
+fn main():
+    let base = live_allocations()
+    if true:
+        let t = Tiny { x: 7 }
+        let m = Mixed { a: 1, child: t, tail: 9 }
+        var m2 = clone(m)
+        m2.tail = 10
+        m2.child = Tiny { x: 42 }
+        print(m.child.x)
+        print(m2.child.x)
+        print(m2.tail)
+        let ts: [Tiny; 3] = [Tiny { x: 1 }, Tiny { x: 2 }, Tiny { x: 3 }]
+        let ts_copy = ts
+        print(ts_copy[1].x)
+        let e = EmptyField { xs: [] }
+        let e2 = clone(e)
+        var ws: [Wide; 2] = [Wide { a: 1, b: 2, c: 3 }, Wide { a: 4, b: 5, c: 6 }]
+        let ws_copy = ws
+        print(ws_copy[1].b)
+    print(live_allocations() - base)
+YOM
+
+binary="$workdir/program"
+REAL_CC="${REAL_CC:-cc}" \
+YOM_RUNTIME_C="$runtime_c" \
+YOM_CC="$wrapper" \
+"$yom" build "$source" -o "$binary"
+
+cat > "$workdir/expected" <<'EXPECTED'
+7
+42
+10
+2
+5
+0
+EXPECTED
+
+if ! ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" \
+    UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+    "$binary" > "$workdir/stdout" 2> "$workdir/stderr"; then
+    echo "sanitized program failed" >&2
+    cat "$workdir/stderr" >&2
+    exit 1
+fi
+
+if [ -s "$workdir/stderr" ]; then
+    echo "sanitized program wrote unexpected stderr:" >&2
+    cat "$workdir/stderr" >&2
+    exit 1
+fi
+
+diff -u "$workdir/expected" "$workdir/stdout"
+echo "aggregate sanitizer smoke passed (C runtime instrumentation only; Cranelift code is uninstrumented)"

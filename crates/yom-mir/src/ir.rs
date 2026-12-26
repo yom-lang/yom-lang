@@ -176,29 +176,30 @@ pub struct Instruction {
     pub span: SourceSpan,
 }
 
-/// A checked struct field layout attached to a MIR module.
+/// A checked physical struct field layout attached to a MIR module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MirField {
     /// Field name.
     pub name: String,
     /// Checked field type.
     pub ty: Type,
-    /// Byte offset within the struct payload.
+    /// Physical byte offset within the struct payload. Owned handles occupy
+    /// pointer-sized slots even when their logical aggregate layout is smaller.
     pub offset: usize,
 }
 
-/// Checked struct layout metadata attached to a MIR module.
+/// Checked physical struct payload metadata attached to a MIR module.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirStruct {
     /// Resolved struct symbol.
     pub symbol: SymbolId,
     /// Struct name.
     pub name: String,
-    /// Fields in declaration order.
+    /// Fields in declaration order with physical handle-slot offsets.
     pub fields: Vec<MirField>,
     /// Whether all fields are Copy.
     pub copyable: bool,
-    /// Target layout.
+    /// Physical payload layout used for allocation and clone/drop descriptors.
     pub layout: Layout,
 }
 

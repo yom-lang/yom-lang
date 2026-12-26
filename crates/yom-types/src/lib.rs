@@ -14,7 +14,8 @@ mod primitive;
 
 pub use check::{MethodInfo, StructFieldInfo, StructInfo, TypeCheckResult, TypeInfo, check_module};
 pub use layout::{
-    FieldLayout, LayoutError, align_up, array_layout, describe_struct, struct_layout,
+    FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,
+    describe_struct, slot_layout, struct_layout, struct_slot_layout,
 };
 pub use literal::ConstValue;
 pub use ops::{

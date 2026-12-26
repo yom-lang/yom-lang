@@ -16,7 +16,7 @@ use yom_mir::{
     MirModule, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{ArrayElement, Layout, Primitive, Type};
+use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
 use crate::abi::{RuntimeSymbols, machine_type};
 use crate::{
@@ -116,7 +116,7 @@ impl<'a> CodegenContext<'a> {
         let mut descriptor_types = Vec::new();
         collect_heap_types(mir, &mut descriptor_types);
         for (index, ty) in descriptor_types.into_iter().enumerate() {
-            let Some(bytes) = descriptor_bytes(mir, ty) else {
+            let Some(bytes) = descriptor_bytes(mir, ty)? else {
                 continue;
             };
             let data_id = module
@@ -421,12 +421,10 @@ impl<'a> CodegenContext<'a> {
                 let machine = machine_type(field.ty).ok_or_else(|| {
                     CodegenError::Unsupported(format!("unsupported field load type `{}`", field.ty))
                 })?;
-                let value = builder.ins().load(
-                    machine,
-                    MemFlagsData::new(),
-                    object_ptr,
-                    field.offset as i32,
-                );
+                let offset = field_offset(field.offset)?;
+                let value = builder
+                    .ins()
+                    .load(machine, MemFlagsData::new(), object_ptr, offset);
                 store_local(builder, *dest, slots, value)
             }
             InstructionKind::FieldStore {
@@ -453,29 +451,24 @@ impl<'a> CodegenContext<'a> {
                     function,
                     slots,
                 )?;
+                let offset = field_offset(field.offset)?;
                 if is_heap_type(field.ty) {
-                    let old = builder.ins().load(
-                        types::I64,
-                        MemFlagsData::new(),
-                        object_ptr,
-                        field.offset as i32,
-                    );
+                    let old =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), object_ptr, offset);
                     self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
                 }
                 let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
-                let machine = machine_type(field.ty).ok_or_else(|| {
+                let _machine = machine_type(field.ty).ok_or_else(|| {
                     CodegenError::Unsupported(format!(
                         "unsupported field store type `{}`",
                         field.ty
                     ))
                 })?;
-                builder.ins().store(
-                    MemFlagsData::new(),
-                    new_value,
-                    object_ptr,
-                    field.offset as i32,
-                );
-                let _ = machine;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, object_ptr, offset);
                 Ok(())
             }
             InstructionKind::ArrayAlloc {
@@ -483,7 +476,9 @@ impl<'a> CodegenContext<'a> {
                 element,
                 length,
             } => {
-                let layout = array_layout_of(self.mir, *element, *length)?;
+                let layout = array_slot_layout(*element, *length).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid array storage layout: {error}"))
+                })?;
                 let ptr = self.emit_alloc(builder, layout, span)?;
                 store_local(builder, *dest, slots, ptr)
             }
@@ -494,7 +489,7 @@ impl<'a> CodegenContext<'a> {
                 length,
             } => {
                 let dest_ty = local_type(function, *dest)?;
-                let (element_size, object_ty) = array_object_info(self.mir, dest_ty, *length)?;
+                let (element_size, object_ty) = array_object_info(dest_ty, *length)?;
                 let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
                 let index_value =
                     self.emit_operand(builder, index, Type::int(), function, slots)?;
@@ -529,7 +524,13 @@ impl<'a> CodegenContext<'a> {
                         ));
                     }
                 };
-                let element_size = type_size(self.mir, element_ty)?;
+                let element_size = slot_layout(element_ty)
+                    .map_err(|error| {
+                        CodegenError::Unsupported(format!(
+                            "invalid array element storage layout for `{element_ty}`: {error}"
+                        ))
+                    })?
+                    .size;
                 let object_ptr = self.emit_operand(
                     builder,
                     &Operand::Local(*object),
@@ -1381,56 +1382,7 @@ fn is_heap_type(ty: Type) -> bool {
     )
 }
 
-fn type_layout(mir: &MirModule, ty: Type) -> Option<Layout> {
-    match ty {
-        Type::Primitive(primitive) => Some(primitive.layout()),
-        Type::Struct(symbol) => mir
-            .structs
-            .iter()
-            .find(|structure| structure.symbol == symbol)
-            .map(|structure| structure.layout),
-        Type::Array { element, length } => {
-            let element_ty = element.to_type();
-            let element_layout = type_layout(mir, element_ty)?;
-            let size = element_layout.size.checked_mul(length)?;
-            Some(Layout {
-                size,
-                align: element_layout.align,
-            })
-        }
-        Type::Error => None,
-    }
-}
-
-fn type_size(mir: &MirModule, ty: Type) -> Result<usize, CodegenError> {
-    type_layout(mir, ty)
-        .map(|layout| layout.size)
-        .ok_or_else(|| CodegenError::Unsupported(format!("no layout for type `{ty}`")))
-}
-
-fn array_layout_of(
-    mir: &MirModule,
-    element: ArrayElement,
-    length: usize,
-) -> Result<Layout, CodegenError> {
-    let element_layout = type_layout(mir, element.to_type()).ok_or_else(|| {
-        CodegenError::Unsupported(format!("no layout for array element `{element:?}`"))
-    })?;
-    let size = element_layout
-        .size
-        .checked_mul(length)
-        .ok_or_else(|| CodegenError::Unsupported("array layout overflow".to_owned()))?;
-    Ok(Layout {
-        size,
-        align: element_layout.align,
-    })
-}
-
-fn array_object_info(
-    mir: &MirModule,
-    element_ty: Type,
-    length: usize,
-) -> Result<(usize, Type), CodegenError> {
+fn array_object_info(element_ty: Type, length: usize) -> Result<(usize, Type), CodegenError> {
     let element = match element_ty {
         Type::Primitive(primitive) if primitive != Primitive::Void => {
             ArrayElement::Primitive(primitive)
@@ -1442,8 +1394,22 @@ fn array_object_info(
             )));
         }
     };
-    let size = type_size(mir, element_ty)?;
+    let size = slot_layout(element_ty)
+        .map_err(|error| {
+            CodegenError::Unsupported(format!(
+                "invalid array element storage layout for `{element_ty}`: {error}"
+            ))
+        })?
+        .size;
     Ok((size, Type::Array { element, length }))
+}
+
+fn field_offset(offset: usize) -> Result<i32, CodegenError> {
+    i32::try_from(offset).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "physical field offset {offset} does not fit in an addressing immediate"
+        ))
+    })
 }
 
 fn load_local_raw(
@@ -1478,52 +1444,85 @@ fn descriptor_header(size: u32, align: u16, kind: u8, a: u32, b: u32) -> Vec<u8>
     bytes
 }
 
-fn descriptor_bytes(mir: &MirModule, ty: Type) -> Option<Vec<u8>> {
+fn descriptor_u32(value: usize, field: &str) -> Result<u32, CodegenError> {
+    u32::try_from(value).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "descriptor {field} value {value} does not fit in 32 bits"
+        ))
+    })
+}
+
+fn descriptor_u16(value: usize, field: &str) -> Result<u16, CodegenError> {
+    u16::try_from(value).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "descriptor {field} value {value} does not fit in 16 bits"
+        ))
+    })
+}
+
+fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, CodegenError> {
     match ty {
-        Type::Primitive(Primitive::String) => Some(descriptor_header(0, 0, 1, 0, 0)),
-        Type::Primitive(Primitive::Buffer) => Some(descriptor_header(0, 0, 2, 0, 0)),
+        Type::Primitive(Primitive::String) => Ok(Some(descriptor_header(0, 0, 1, 0, 0))),
+        Type::Primitive(Primitive::Buffer) => Ok(Some(descriptor_header(0, 0, 2, 0, 0))),
         Type::Struct(symbol) => {
             let structure = mir
                 .structs
                 .iter()
-                .find(|structure| structure.symbol == symbol)?;
+                .find(|structure| structure.symbol == symbol)
+                .ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "missing descriptor metadata for struct symbol {symbol}"
+                    ))
+                })?;
             let mut children = Vec::new();
             for field in structure.fields.iter().rev() {
-                if let Some(child) = descriptor_bytes(mir, field.ty) {
-                    children.push((field.offset as u32, child));
+                if let Some(child) = descriptor_bytes(mir, field.ty)? {
+                    children.push((descriptor_u32(field.offset, "field offset")?, child));
                 }
             }
             let mut bytes = descriptor_header(
-                structure.layout.size as u32,
-                structure.layout.align as u16,
+                descriptor_u32(structure.layout.size, "struct size")?,
+                descriptor_u16(structure.layout.align, "struct alignment")?,
                 3,
-                children.len() as u32,
+                descriptor_u32(children.len(), "struct child count")?,
                 0,
             );
             for (offset, child) in children {
                 write_u32(&mut bytes, offset);
-                write_u32(&mut bytes, child.len() as u32);
+                write_u32(
+                    &mut bytes,
+                    descriptor_u32(child.len(), "child descriptor length")?,
+                );
                 bytes.extend_from_slice(&child);
             }
-            Some(bytes)
+            Ok(Some(bytes))
         }
         Type::Array { element, length } => {
             let element_ty = element.to_type();
-            let element_layout = type_layout(mir, element_ty)?;
-            let size = element_layout.size.checked_mul(length)?;
-            let child = descriptor_bytes(mir, element_ty).unwrap_or_default();
+            let element_layout = slot_layout(element_ty).map_err(|error| {
+                CodegenError::Unsupported(format!(
+                    "invalid array element storage layout for `{element_ty}`: {error}"
+                ))
+            })?;
+            let layout = array_slot_layout(element, length).map_err(|error| {
+                CodegenError::Unsupported(format!("invalid array storage layout: {error}"))
+            })?;
+            let child = descriptor_bytes(mir, element_ty)?.unwrap_or_default();
             let mut bytes = descriptor_header(
-                size as u32,
-                element_layout.align as u16,
+                descriptor_u32(layout.size, "array size")?,
+                descriptor_u16(layout.align, "array alignment")?,
                 4,
-                element_layout.size as u32,
-                length as u32,
+                descriptor_u32(element_layout.size, "array element stride")?,
+                descriptor_u32(length, "array length")?,
             );
-            write_u32(&mut bytes, child.len() as u32);
+            write_u32(
+                &mut bytes,
+                descriptor_u32(child.len(), "child descriptor length")?,
+            );
             bytes.extend_from_slice(&child);
-            Some(bytes)
+            Ok(Some(bytes))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -1713,5 +1712,149 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
         && seen.insert(value.clone())
     {
         strings.push(value.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::descriptor_bytes;
+    use yom_mir::{MirField, MirModule, MirStruct};
+    use yom_resolve::SymbolId;
+    use yom_types::{ArrayElement, Layout, Primitive, Type};
+
+    fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("u32 bytes"))
+    }
+
+    fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("u16 bytes"))
+    }
+
+    fn descriptor_module() -> MirModule {
+        let tiny = SymbolId::from_index(0);
+        let mixed = SymbolId::from_index(1);
+        let wide = SymbolId::from_index(2);
+        MirModule {
+            structs: vec![
+                MirStruct {
+                    symbol: tiny,
+                    name: "Tiny".to_owned(),
+                    fields: vec![MirField {
+                        name: "x".to_owned(),
+                        ty: Type::primitive(Primitive::U8),
+                        offset: 0,
+                    }],
+                    copyable: true,
+                    layout: Layout { size: 1, align: 1 },
+                },
+                MirStruct {
+                    symbol: mixed,
+                    name: "Mixed".to_owned(),
+                    fields: vec![
+                        MirField {
+                            name: "a".to_owned(),
+                            ty: Type::primitive(Primitive::U8),
+                            offset: 0,
+                        },
+                        MirField {
+                            name: "child".to_owned(),
+                            ty: Type::Struct(tiny),
+                            offset: 8,
+                        },
+                        MirField {
+                            name: "tail".to_owned(),
+                            ty: Type::primitive(Primitive::U8),
+                            offset: 16,
+                        },
+                    ],
+                    copyable: true,
+                    layout: Layout { size: 24, align: 8 },
+                },
+                MirStruct {
+                    symbol: wide,
+                    name: "Wide".to_owned(),
+                    fields: vec![
+                        MirField {
+                            name: "a".to_owned(),
+                            ty: Type::int(),
+                            offset: 0,
+                        },
+                        MirField {
+                            name: "b".to_owned(),
+                            ty: Type::int(),
+                            offset: 8,
+                        },
+                        MirField {
+                            name: "c".to_owned(),
+                            ty: Type::int(),
+                            offset: 16,
+                        },
+                    ],
+                    copyable: true,
+                    layout: Layout { size: 24, align: 8 },
+                },
+            ],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn descriptors_encode_physical_field_offsets_and_array_strides() {
+        let module = descriptor_module();
+        let mixed = descriptor_bytes(&module, Type::Struct(SymbolId::from_index(1)))
+            .expect("mixed descriptor")
+            .expect("heap struct descriptor");
+        assert_eq!(read_u32(&mixed, 0), 24);
+        assert_eq!(read_u16(&mixed, 4), 8);
+        assert_eq!(mixed[6], 3);
+        assert_eq!(read_u32(&mixed, 8), 1);
+        assert_eq!(read_u32(&mixed, 16), 8);
+
+        let tiny_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Struct(SymbolId::from_index(0)),
+                length: 3,
+            },
+        )
+        .expect("tiny array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&tiny_array, 0), 24);
+        assert_eq!(read_u16(&tiny_array, 4), 8);
+        assert_eq!(tiny_array[6], 4);
+        assert_eq!(read_u32(&tiny_array, 8), 8);
+        assert_eq!(read_u32(&tiny_array, 12), 3);
+        assert_ne!(read_u32(&tiny_array, 16), 0);
+
+        let byte_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Primitive(Primitive::U8),
+                length: 3,
+            },
+        )
+        .expect("byte array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&byte_array, 0), 3);
+        assert_eq!(read_u16(&byte_array, 4), 1);
+        assert_eq!(read_u32(&byte_array, 8), 1);
+        assert_eq!(read_u32(&byte_array, 12), 3);
+        assert_eq!(read_u32(&byte_array, 16), 0);
+
+        let wide_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Struct(SymbolId::from_index(2)),
+                length: 2,
+            },
+        )
+        .expect("wide array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&wide_array, 0), 16);
+        assert_eq!(read_u16(&wide_array, 4), 8);
+        assert_eq!(read_u32(&wide_array, 8), 8);
+        assert_eq!(read_u32(&wide_array, 12), 2);
+        assert_ne!(read_u32(&wide_array, 16), 0);
     }
 }

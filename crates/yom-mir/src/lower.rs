@@ -10,7 +10,9 @@ use yom_hir::{
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ArrayElement, MAX_ARRAY_LENGTH, Primitive, Type};
+use yom_types::{
+    ArrayElement, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type, struct_slot_layout,
+};
 
 use crate::ir::{
     BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
@@ -22,20 +24,38 @@ use crate::ir::{
 pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
     let mut structs = Vec::with_capacity(module.structs.len());
     for structure in &module.structs {
+        let field_types: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();
+        let (layout, offsets) = struct_slot_layout(&field_types).map_err(|error| {
+            internal_layout_diagnostic(
+                structure.span,
+                format!("cannot lay out struct `{}`: {error}", structure.name),
+            )
+        })?;
+        if layout.size > MAX_AGGREGATE_BYTES {
+            return Err(internal_layout_diagnostic(
+                structure.span,
+                format!(
+                    "struct `{}` physical size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                    structure.name, layout.size
+                ),
+            ));
+        }
+        let fields = structure
+            .fields
+            .iter()
+            .zip(offsets)
+            .map(|(field, offset)| MirField {
+                name: field.name.clone(),
+                ty: field.ty,
+                offset,
+            })
+            .collect();
         structs.push(MirStruct {
             symbol: structure.symbol,
             name: structure.name.clone(),
-            fields: structure
-                .fields
-                .iter()
-                .map(|field| MirField {
-                    name: field.name.clone(),
-                    ty: field.ty,
-                    offset: field.offset,
-                })
-                .collect(),
+            fields,
             copyable: structure.copyable,
-            layout: structure.layout,
+            layout,
         });
     }
     let mut functions = Vec::with_capacity(module.functions.len());
@@ -51,6 +71,16 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
         functions,
         tests,
     })
+}
+
+fn internal_layout_diagnostic(span: SourceSpan, message: String) -> Box<Diagnostic> {
+    Box::new(
+        Diagnostic::error(
+            DiagnosticCode::INTERNAL_ERROR,
+            format!("internal compiler error: {message}"),
+        )
+        .with_span(span),
+    )
 }
 
 fn lower_function(

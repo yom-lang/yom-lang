@@ -6,7 +6,10 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::CallTarget;
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type, array_layout};
+use yom_types::{
+    ArrayElement, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type,
+    array_slot_layout, slot_layout, struct_slot_layout,
+};
 
 use crate::ir::{
     BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand, Terminator,
@@ -166,10 +169,7 @@ impl Verifier {
     }
 
     fn precheck_header(&mut self, function: &MirFunction) -> Option<FunctionSig> {
-        if !function.return_type.is_void()
-            && self
-                .type_layout_checked(function.return_type, &mut HashSet::new())
-                .is_none()
+        if !function.return_type.is_void() && self.check_type_storage(function.return_type).is_err()
         {
             let span = function.span;
             let name = function.name.clone();
@@ -185,9 +185,7 @@ impl Verifier {
         for (index, local) in function.locals.iter().enumerate() {
             let valid = !local.ty.is_error()
                 && !local.ty.is_void()
-                && self
-                    .type_layout_checked(local.ty, &mut HashSet::new())
-                    .is_some();
+                && self.check_type_storage(local.ty).is_ok();
             if !valid {
                 let span = local.span.unwrap_or(function.span);
                 let ty = local.ty;
@@ -253,6 +251,9 @@ impl Verifier {
                     structure.name, structure.layout.size
                 ));
             }
+            let mut field_types = Vec::with_capacity(structure.fields.len());
+            let mut field_ranges = Vec::with_capacity(structure.fields.len());
+            let mut types_valid = true;
             for (index, field) in structure.fields.iter().enumerate() {
                 if structure.fields[..index]
                     .iter()
@@ -263,13 +264,17 @@ impl Verifier {
                         structure.name, field.name
                     ));
                 }
-                let Some(field_layout) = self.type_layout_checked(field.ty, &mut HashSet::new())
-                else {
-                    errors.push(format!(
-                        "struct `{}` field `{}` has invalid type or layout",
-                        structure.name, field.name
-                    ));
-                    continue;
+                field_types.push(field.ty);
+                let field_layout = match self.check_type_storage(field.ty) {
+                    Ok(layout) => layout,
+                    Err(reason) => {
+                        types_valid = false;
+                        errors.push(format!(
+                            "struct `{}` field `{}` has invalid type or layout: {reason}",
+                            structure.name, field.name
+                        ));
+                        continue;
+                    }
                 };
                 if field.offset % field_layout.align != 0 {
                     errors.push(format!(
@@ -277,9 +282,12 @@ impl Verifier {
                         structure.name, field.name, field.offset, field_layout.align
                     ));
                 }
-                match field.offset.checked_add(field_layout.size) {
-                    Some(end) if end <= structure.layout.size => {}
-                    _ => errors.push(format!(
+                let end = field.offset.checked_add(field_layout.size);
+                match end {
+                    Some(end) if end <= structure.layout.size => {
+                        field_ranges.push((field.name.as_str(), field.offset, end));
+                    }
+                    Some(_) | None => errors.push(format!(
                         "struct `{}` field `{}` at offset {} with size {} exceeds layout size {}",
                         structure.name,
                         field.name,
@@ -289,37 +297,167 @@ impl Verifier {
                     )),
                 }
             }
+            for (index, (name, start, end)) in field_ranges.iter().enumerate() {
+                for (other_name, other_start, other_end) in field_ranges.iter().skip(index + 1) {
+                    if start < other_end && other_start < end {
+                        errors.push(format!(
+                            "struct `{}` fields `{}` and `{}` overlap",
+                            structure.name, name, other_name
+                        ));
+                    }
+                }
+            }
+            if types_valid {
+                match struct_slot_layout(&field_types) {
+                    Ok((expected, offsets)) => {
+                        if structure.layout.align != expected.align {
+                            errors.push(format!(
+                                "struct `{}` layout alignment {} does not match physical alignment {}",
+                                structure.name, structure.layout.align, expected.align
+                            ));
+                        }
+                        if structure.layout.size < expected.size {
+                            errors.push(format!(
+                                "struct `{}` layout size {} is undersized; physical layout requires {}",
+                                structure.name, structure.layout.size, expected.size
+                            ));
+                        } else if structure.layout.size > expected.size {
+                            errors.push(format!(
+                                "struct `{}` layout size {} does not match physical size {}",
+                                structure.name, structure.layout.size, expected.size
+                            ));
+                        }
+                        for (field, expected_offset) in structure.fields.iter().zip(offsets) {
+                            if field.offset != expected_offset {
+                                errors.push(format!(
+                                    "struct `{}` field `{}` offset {} does not match physical offset {}",
+                                    structure.name, field.name, field.offset, expected_offset
+                                ));
+                            }
+                        }
+                    }
+                    Err(error) => errors.push(format!(
+                        "struct `{}` physical layout is invalid: {error}",
+                        structure.name
+                    )),
+                }
+            }
+        }
+
+        let mut states = HashMap::new();
+        for structure in structures {
+            if states.get(&structure.symbol).copied().unwrap_or(0) == 0
+                && self.structs.contains_key(&structure.symbol)
+            {
+                Self::check_struct_cycle(structure.symbol, &self.structs, &mut states, &mut errors);
+            }
         }
         for error in errors {
             self.error_spanless(error);
         }
     }
 
-    fn type_layout_checked(&self, ty: Type, visiting: &mut HashSet<SymbolId>) -> Option<Layout> {
+    fn check_struct_cycle(
+        symbol: SymbolId,
+        structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+        states: &mut HashMap<SymbolId, u8>,
+        errors: &mut Vec<String>,
+    ) {
+        states.insert(symbol, 1);
+        if let Some(structure) = structs.get(&symbol) {
+            for field in &structure.fields {
+                let target = match field.ty {
+                    Type::Struct(target) => Some(target),
+                    Type::Array {
+                        element: ArrayElement::Struct(target),
+                        ..
+                    } => Some(target),
+                    _ => None,
+                };
+                let Some(target) = target else {
+                    continue;
+                };
+                let Some(target_structure) = structs.get(&target) else {
+                    continue;
+                };
+                match states.get(&target).copied().unwrap_or(0) {
+                    1 => errors.push(format!(
+                        "struct `{}` has a recursive by-value field cycle involving `{}`",
+                        structure.name, target_structure.name
+                    )),
+                    0 => Self::check_struct_cycle(target, structs, states, errors),
+                    _ => {}
+                }
+            }
+        }
+        states.insert(symbol, 2);
+    }
+
+    fn check_type_storage(&self, ty: Type) -> Result<Layout, String> {
         match ty {
-            Type::Primitive(Primitive::Void) | Type::Error => None,
-            Type::Primitive(primitive) => Some(primitive.layout()),
+            Type::Primitive(Primitive::Void) | Type::Error => {
+                Err(format!("type `{ty}` has no physical storage layout"))
+            }
+            Type::Primitive(_) => slot_layout(ty).map_err(|error| error.to_string()),
             Type::Struct(symbol) => {
-                if !visiting.insert(symbol) {
-                    return None;
+                let Some(structure) = self.structs.get(&symbol) else {
+                    return Err(format!("references unknown struct symbol {symbol}"));
+                };
+                if structure.layout.align == 0 || !structure.layout.align.is_power_of_two() {
+                    return Err(format!(
+                        "struct `{}` has invalid layout alignment {}",
+                        structure.name, structure.layout.align
+                    ));
                 }
-                let layout = self.structs.get(&symbol)?.layout;
-                visiting.remove(&symbol);
-                if layout.align == 0 || !layout.align.is_power_of_two() {
-                    return None;
+                if structure.layout.size > MAX_AGGREGATE_BYTES {
+                    return Err(format!(
+                        "struct `{}` layout size {} exceeds the Phase 2 limit",
+                        structure.name, structure.layout.size
+                    ));
                 }
-                Some(layout)
+                slot_layout(ty).map_err(|error| error.to_string())
             }
             Type::Array { element, length } => {
                 if length > MAX_ARRAY_LENGTH {
-                    return None;
+                    return Err(format!(
+                        "array length {length} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                    ));
                 }
-                let element_layout = self.type_layout_checked(element.to_type(), visiting)?;
-                let layout = array_layout(element_layout, length).ok()?;
-                if layout.size > MAX_AGGREGATE_BYTES {
-                    return None;
+                match element {
+                    ArrayElement::Primitive(Primitive::Void) => {
+                        return Err("array element type `void` is not valid".to_owned());
+                    }
+                    ArrayElement::Primitive(_) => {}
+                    ArrayElement::Struct(symbol) => {
+                        let Some(structure) = self.structs.get(&symbol) else {
+                            return Err(format!(
+                                "array element references unknown struct symbol {symbol}"
+                            ));
+                        };
+                        if structure.layout.align == 0 || !structure.layout.align.is_power_of_two()
+                        {
+                            return Err(format!(
+                                "struct `{}` has invalid layout alignment {}",
+                                structure.name, structure.layout.align
+                            ));
+                        }
+                        if structure.layout.size > MAX_AGGREGATE_BYTES {
+                            return Err(format!(
+                                "struct `{}` layout size {} exceeds the Phase 2 limit",
+                                structure.name, structure.layout.size
+                            ));
+                        }
+                    }
                 }
-                Some(layout)
+                let payload =
+                    array_slot_layout(element, length).map_err(|error| error.to_string())?;
+                if payload.size > MAX_AGGREGATE_BYTES {
+                    return Err(format!(
+                        "array size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                        payload.size
+                    ));
+                }
+                slot_layout(ty).map_err(|error| error.to_string())
             }
         }
     }
@@ -641,6 +779,12 @@ impl Verifier {
                     element: *element,
                     length: *length,
                 };
+                if let Err(reason) = self.check_type_storage(expected) {
+                    self.error(
+                        span,
+                        format!("array allocation has invalid metadata: {reason}"),
+                    );
+                }
                 if let Some(dest_ty) = self.local_type(function, *dest, span)
                     && dest_ty != expected
                 {

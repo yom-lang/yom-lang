@@ -5,7 +5,13 @@
 //! maximum field alignment, and size is rounded up to struct alignment. All
 //! arithmetic is checked so oversized layouts are reported instead of wrapping.
 
-use crate::primitive::Layout;
+use crate::primitive::{ArrayElement, Layout, Primitive, Type};
+
+/// Physical storage slot of an owned heap handle on the Linux x86-64 target.
+///
+/// Strings, buffers, structs and arrays are represented in payload storage as
+/// `i64` pointers, even when their logical aggregate layout is smaller.
+pub const HANDLE_LAYOUT: Layout = Layout { size: 8, align: 8 };
 
 /// Why a layout calculation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +20,8 @@ pub enum LayoutError {
     InvalidAlignment(usize),
     /// Size, offset, or element-count arithmetic overflowed `usize`.
     Overflow,
+    /// The type has no physical storage layout (`void` or the recovery type).
+    UnsupportedType(Type),
 }
 
 impl std::fmt::Display for LayoutError {
@@ -23,6 +31,9 @@ impl std::fmt::Display for LayoutError {
                 write!(formatter, "alignment {align} is not a nonzero power of two")
             }
             Self::Overflow => formatter.write_str("layout arithmetic overflows the target size"),
+            Self::UnsupportedType(ty) => {
+                write!(formatter, "type `{ty}` has no physical storage layout")
+            }
         }
     }
 }
@@ -96,6 +107,41 @@ pub fn array_layout(element: Layout, length: usize) -> Result<Layout, LayoutErro
     })
 }
 
+/// Returns the checked physical storage slot layout for one value of `ty`.
+///
+/// Primitive scalars keep their target layout; string/buffer handles and
+/// struct/array values occupy pointer-sized handle slots because MIR locals and
+/// payload fields store handles, not inline aggregate payloads.
+pub fn slot_layout(ty: Type) -> Result<Layout, LayoutError> {
+    match ty {
+        Type::Primitive(Primitive::Void) | Type::Error => Err(LayoutError::UnsupportedType(ty)),
+        Type::Primitive(Primitive::String | Primitive::Buffer)
+        | Type::Struct(_)
+        | Type::Array { .. } => Ok(HANDLE_LAYOUT),
+        Type::Primitive(primitive) => Ok(primitive.layout()),
+    }
+}
+
+/// Computes checked physical payload offsets for a struct from its field types.
+///
+/// Each field occupies the physical slot described by [`slot_layout`], so
+/// nested struct/array fields are pointer-sized handle slots.
+pub fn struct_slot_layout(fields: &[Type]) -> Result<(Layout, Vec<usize>), LayoutError> {
+    let layouts = fields
+        .iter()
+        .map(|ty| slot_layout(*ty))
+        .collect::<Result<Vec<_>, _>>()?;
+    struct_layout(&layouts)
+}
+
+/// Computes the checked physical payload layout of an array.
+///
+/// The stride of the array is the element's [`slot_layout`] size: struct
+/// elements use 8-byte handle slots and primitive scalars keep their size.
+pub fn array_slot_layout(element: ArrayElement, length: usize) -> Result<Layout, LayoutError> {
+    array_layout(slot_layout(element.to_type())?, length)
+}
+
 /// Returns detailed field layouts (offset, size and alignment) for `fields`.
 pub fn describe_struct(fields: &[Layout]) -> Result<(Layout, Vec<FieldLayout>), LayoutError> {
     let (layout, offsets) = struct_layout(fields)?;
@@ -113,8 +159,12 @@ pub fn describe_struct(fields: &[Layout]) -> Result<(Layout, Vec<FieldLayout>), 
 
 #[cfg(test)]
 mod tests {
-    use super::{LayoutError, align_up, array_layout, describe_struct, struct_layout};
-    use crate::primitive::Layout;
+    use super::{
+        HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout, describe_struct,
+        slot_layout, struct_layout, struct_slot_layout,
+    };
+    use crate::primitive::{ArrayElement, Layout, Primitive, Type};
+    use yom_resolve::SymbolId;
 
     #[test]
     fn alignment_and_overflow_are_checked() {
@@ -179,6 +229,65 @@ mod tests {
                 },
                 Layout { size: 1, align: 1 }
             ]),
+            Err(LayoutError::Overflow)
+        );
+    }
+
+    #[test]
+    fn physical_slots_use_handle_storage_for_aggregates() {
+        let tiny = Type::Struct(SymbolId::from_index(0));
+        assert_eq!(slot_layout(tiny), Ok(HANDLE_LAYOUT));
+        assert_eq!(
+            slot_layout(Type::Array {
+                element: ArrayElement::Primitive(Primitive::U8),
+                length: 3,
+            }),
+            Ok(HANDLE_LAYOUT)
+        );
+        assert_eq!(
+            slot_layout(Type::primitive(Primitive::U8)),
+            Ok(Layout { size: 1, align: 1 })
+        );
+        assert_eq!(
+            slot_layout(Type::primitive(Primitive::String)),
+            Ok(HANDLE_LAYOUT)
+        );
+        assert_eq!(
+            slot_layout(Type::void()),
+            Err(LayoutError::UnsupportedType(Type::void()))
+        );
+        assert_eq!(
+            slot_layout(Type::Error),
+            Err(LayoutError::UnsupportedType(Type::Error))
+        );
+
+        let (mixed, offsets) = struct_slot_layout(&[
+            Type::primitive(Primitive::U8),
+            tiny,
+            Type::primitive(Primitive::U8),
+        ])
+        .expect("mixed layout");
+        assert_eq!(offsets, vec![0, 8, 16]);
+        assert_eq!(mixed, Layout { size: 24, align: 8 });
+
+        let (empty_array_field, offsets) = struct_slot_layout(&[Type::Array {
+            element: ArrayElement::Primitive(Primitive::U8),
+            length: 0,
+        }])
+        .expect("empty array field");
+        assert_eq!(offsets, vec![0]);
+        assert_eq!(empty_array_field, Layout { size: 8, align: 8 });
+
+        assert_eq!(
+            array_slot_layout(ArrayElement::Struct(SymbolId::from_index(0)), 3),
+            Ok(Layout { size: 24, align: 8 })
+        );
+        assert_eq!(
+            array_slot_layout(ArrayElement::Primitive(Primitive::U8), 3),
+            Ok(Layout { size: 3, align: 1 })
+        );
+        assert_eq!(
+            array_slot_layout(ArrayElement::Primitive(Primitive::Int), usize::MAX),
             Err(LayoutError::Overflow)
         );
     }
