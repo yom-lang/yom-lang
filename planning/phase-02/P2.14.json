@@ -2,7 +2,8 @@
   "id": "P2.14",
   "phase": 2,
   "title": "Bounds checking",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.13 not completed.",
   "dependencies": [
     "P2.13"
   ],

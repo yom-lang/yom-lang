@@ -2,7 +2,8 @@
   "id": "P2.11",
   "phase": 2,
   "title": "String implementation",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1, R3 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.10 not completed.",
   "dependencies": [
     "P2.10"
   ],

@@ -2,7 +2,8 @@
   "id": "P2.16",
   "phase": 2,
   "title": "Ownership conformance",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.15 not completed.",
   "dependencies": [
     "P2.15"
   ],

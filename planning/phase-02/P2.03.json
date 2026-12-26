@@ -2,7 +2,8 @@
   "id": "P2.03",
   "phase": 2,
   "title": "Owned heap values",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1, R2, R3 in docs/phase-2/REVIEW-CONSOLIDATED.md.",
   "dependencies": [
     "P2.02"
   ],

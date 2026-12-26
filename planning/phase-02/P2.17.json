@@ -2,7 +2,8 @@
   "id": "P2.17",
   "phase": 2,
   "title": "Structure and loop invariants",
-  "status": "review",
+  "status": "blocked",
+  "blocker": "Independent PASS; pending P2.16. See docs/phase-2/REVIEW-CONSOLIDATED.md.",
   "dependencies": [
     "P2.16"
   ],

@@ -2,7 +2,8 @@
   "id": "P2.15",
   "phase": 2,
   "title": "Memory instrumentation",
-  "status": "review",
+  "status": "blocked",
+  "blocker": "Independent PASS for normal-path instrumentation; pending P2.14. See docs/phase-2/REVIEW-CONSOLIDATED.md.",
   "dependencies": [
     "P2.14"
   ],

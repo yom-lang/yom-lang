@@ -2,7 +2,8 @@
   "id": "P2.01",
   "phase": 2,
   "title": "Target data layout",
-  "status": "review",
+  "status": "completed",
+  "final_review": "Independent PASS; Lead accepted after P1.30. See docs/phase-2/REVIEW-CONSOLIDATED.md at 219fe14: 75 type tests and workspace check passed.",
   "dependencies": [
     "P1.30"
   ],

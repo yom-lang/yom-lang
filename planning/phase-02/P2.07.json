@@ -2,7 +2,8 @@
   "id": "P2.07",
   "phase": 2,
   "title": "Drop elaboration",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1, R2 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.06 not completed.",
   "dependencies": [
     "P2.06"
   ],

@@ -21,9 +21,11 @@ of the Phase 2 gate.
 | [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Completed ([ADR-007](../docs/ADR-007.md)) |
 | [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Completed ([ADR-008](../docs/ADR-008.md)) |
 
-**Next: consolidated independent review of P2.01–P2.18.** Verify the
-[original Phase 2 work](../docs/phase-2/PLAN.md) against its acceptance
-criteria and gate evidence. Completing the corrections does not approve the phase.
+**Changes requested: [consolidated review](../docs/phase-2/REVIEW-CONSOLIDATED.md).**
+P2.01–P2.02 accepted. P2.03 is the first unresolved dependency. Address
+overlapping borrows, moved-from MIR values and unsafe string constants
+together before re-review. Later passes do not bypass the dependency chain.
+Completing the corrections does not approve the phase.
 [ADR-006](../docs/ADR-006.md) remains a proposal, not an approved decision.
 
 ## Before starting work

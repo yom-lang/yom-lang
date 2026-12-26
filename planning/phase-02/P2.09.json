@@ -2,7 +2,8 @@
   "id": "P2.09",
   "phase": 2,
   "title": "Struct declarations",
-  "status": "review",
+  "status": "blocked",
+  "blocker": "Independent PASS; pending P2.08. See docs/phase-2/REVIEW-CONSOLIDATED.md.",
   "dependencies": [
     "P2.08"
   ],

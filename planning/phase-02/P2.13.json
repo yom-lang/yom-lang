@@ -2,7 +2,8 @@
   "id": "P2.13",
   "phase": 2,
   "title": "Dynamic buffers",
-  "status": "review",
+  "status": "changes_requested",
+  "review_findings": "R1 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.12 not completed.",
   "dependencies": [
     "P2.12"
   ],

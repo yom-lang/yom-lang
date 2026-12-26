@@ -2,7 +2,8 @@
   "id": "P2.06",
   "phase": 2,
   "title": "Initialization analysis",
-  "status": "review",
+  "status": "blocked",
+  "blocker": "Independent PASS; pending P2.05. See docs/phase-2/REVIEW-CONSOLIDATED.md.",
   "dependencies": [
     "P2.05"
   ],
