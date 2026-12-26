@@ -4,7 +4,9 @@ Status: Phase 2 implementation landed on branch `phase-2` after owner approval o
 the Phase 1 gate (2026-12-25). P2.01 (target data layout) and P2.02 (allocator
 interface) are implemented and in `review`; P2.03-P2.18 are implemented with
 fixtures/tests and evidence recorded in their task files, also awaiting
-independent review. Validation runs through `rbuild` only. The Phase 2 gate
+independent review. Independent review of `ba5eff3` returned changes requested
+(B1-B9); all findings are addressed with regression tests and the tree awaits
+independent re-review. Validation runs through `rbuild` only. The Phase 2 gate
 remains `pending`; no task moves to `completed` without independent review.
 
 Implementation notes (subject to review):

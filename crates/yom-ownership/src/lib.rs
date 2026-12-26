@@ -96,8 +96,13 @@ fn join_aggregate(left: &Option<Vec<u8>>, right: &Option<Vec<u8>>) -> Option<Vec
                 .map(|(x, y)| join_status(*x, *y))
                 .collect(),
         ),
-        (Some(_), Some(_)) => None,
-        (Some(values), None) | (None, Some(values)) => Some(vec![LIVE; values.len()]),
+        (Some(a), Some(b)) => Some(vec![UNINIT | MOVED | LIVE; a.len().max(b.len())]),
+        // `None` represents an aggregate whose parts are all assumed LIVE on
+        // that path (parameters, call results). Joining with a tracked
+        // aggregate preserves every UNINIT/MOVED bit from the other path.
+        (Some(values), None) | (None, Some(values)) => {
+            Some(values.iter().map(|status| *status | LIVE).collect())
+        }
         (None, None) => None,
     }
 }
@@ -651,7 +656,12 @@ fn apply_instruction(
             if let Some(entry) = state.locals.get_mut(dest.index()) {
                 entry.status = LIVE;
                 entry.bool_value = None;
-                entry.aggregate = Some(vec![UNINIT; *length]);
+                if *length <= yom_types::MAX_ARRAY_LENGTH {
+                    entry.aggregate = Some(vec![UNINIT; *length]);
+                } else {
+                    entry.status = LIVE | UNINIT;
+                    entry.aggregate = None;
+                }
             }
         }
         InstructionKind::IndexLoad {

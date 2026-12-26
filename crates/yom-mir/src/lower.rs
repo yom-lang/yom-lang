@@ -10,7 +10,7 @@ use yom_hir::{
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ArrayElement, Primitive, Type};
+use yom_types::{ArrayElement, MAX_ARRAY_LENGTH, Primitive, Type};
 
 use crate::ir::{
     BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
@@ -530,12 +530,14 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn emit_drop_scopes_down_to(&mut self, depth: usize, span: SourceSpan) {
+        // Collect in declaration order across scopes and let `emit_drop_list`
+        // perform the single reversal: inner-scope locals drop in reverse
+        // declaration order before outer-scope locals.
         let locals: Vec<LocalId> = self
             .scopes
             .iter()
             .skip(depth)
-            .rev()
-            .flat_map(|scope| scope.iter().rev().copied())
+            .flat_map(|scope| scope.iter().copied())
             .collect();
         self.emit_drop_list(&locals, span);
     }
@@ -799,6 +801,12 @@ impl<'a> FunctionLowerer<'a> {
                                 self.set_flag(local, true, statement.span);
                             }
                         } else if let Type::Array { element, length } = ty {
+                            if *length > MAX_ARRAY_LENGTH {
+                                return Err(self.internal(
+                                    statement.span,
+                                    "array length exceeds the Phase 2 compiler limit",
+                                ));
+                            }
                             self.emit(
                                 InstructionKind::ArrayAlloc {
                                     dest: local,
@@ -1592,6 +1600,11 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Array { element, length } => (element, length),
                     _ => return Err(self.internal(expr.span, "array literal has non-array type")),
                 };
+                if length > MAX_ARRAY_LENGTH {
+                    return Err(
+                        self.internal(expr.span, "array length exceeds the Phase 2 compiler limit")
+                    );
+                }
                 let dest = self.temp_local(expr.ty, expr.span, "array");
                 self.emit(
                     InstructionKind::ArrayAlloc {
@@ -1613,6 +1626,12 @@ impl<'a> FunctionLowerer<'a> {
                     Type::Array { element, length } => (element, length),
                     _ => return Err(self.internal(expr.span, "array repeat has non-array type")),
                 };
+                if length > MAX_ARRAY_LENGTH || *count > MAX_ARRAY_LENGTH {
+                    return Err(self.internal(
+                        expr.span,
+                        "array repeat count exceeds the Phase 2 compiler limit",
+                    ));
+                }
                 let dest = self.temp_local(expr.ty, expr.span, "array");
                 self.emit(
                     InstructionKind::ArrayAlloc {
@@ -1799,9 +1818,13 @@ impl<'a> FunctionLowerer<'a> {
         ty: Type,
         span: SourceSpan,
     ) -> Result<Operand, Box<Diagnostic>> {
+        let left_mark = self.pending_temps.len();
         let Some(lhs) = self.lower_expr(left)? else {
             return Err(self.internal(span, "void logical operand"));
         };
+        // Left-operand temporaries are dead before the branch and must be
+        // dropped on both the short-circuit and right-hand paths.
+        self.emit_drop_temps_since(left_mark, span);
         let dest = self.temp_local(ty, span, "logical");
         let rhs_block = self.new_block(span);
         let short_block = self.new_block(span);
@@ -1821,10 +1844,11 @@ impl<'a> FunctionLowerer<'a> {
         );
 
         self.set_current(rhs_block);
+        let right_mark = self.pending_temps.len();
         let Some(rhs) = self.lower_expr(right)? else {
             return Err(self.internal(span, "void logical operand"));
         };
-        self.emit_drop_temps(span);
+        self.emit_drop_temps_since(right_mark, span);
         self.emit(InstructionKind::Copy { dest, source: rhs }, span);
         self.terminate(TerminatorKind::Goto { target: join_block }, span);
 

@@ -26,8 +26,10 @@ emission, minimal embedded C-shim runtime, driver/linker, CLI `check` / `build`
 / `run` / `test` and isolated subprocess test runner. Native Design by Contract
 `requires` / `ensures` clauses (with contextual `result`, purity/type checks,
 runtime pre/postcondition checks and exact clause-kind/function/span fatal
-lines) are implemented; `old` and `invariant` are reserved and rejected in
-Phase 1 (`E1107`).
+lines) were implemented in Phase 1 (where `old` and `invariant` were reserved
+and rejected with `E1107`); Phase 2 implements structure/loop invariants,
+`invariant failed` traps, and `old(...)` scalar entry capture per
+`docs/phase-2/REVIEW.md`.
 
 ## Workspace
 

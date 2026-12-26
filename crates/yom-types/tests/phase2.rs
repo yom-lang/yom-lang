@@ -318,3 +318,98 @@ fn array_element_types_are_restricted_to_primitives_and_structs() {
         "    let empty: [int; 0] = []\n",
     ));
 }
+
+#[test]
+fn oversized_array_and_aggregate_layouts_are_user_errors() {
+    let huge = "18446744073709551615";
+    for source in [
+        format!("fn main():\n    var xs: [int; {huge}]\n"),
+        format!("fn main():\n    let xs = [1; {huge}]\n"),
+        format!("struct Big:\n    a: [u8; {huge}]\n    b: u8\nfn main():\n    return\n"),
+    ] {
+        let (codes, checked) = check(&source);
+        assert!(
+            codes.iter().any(|code| code == "E2008" || code == "E2017"),
+            "expected user layout error for source:\n{source}\ncodes: {codes:?}"
+        );
+        assert!(!checked.diagnostics.is_empty());
+    }
+
+    // Five 16 MiB array fields exceed the 64 MiB aggregate byte limit; this
+    // must report a layout error, not a recursive-cycle diagnostic, and must
+    // not panic in either debug or release builds.
+    let fields: String = (0..5)
+        .map(|index| format!("    f{index}: [Inner; 1048576]\n"))
+        .collect();
+    let aggregate = format!(
+        "struct Inner:\n    a: int\n    b: int\nstruct Big:\n{fields}fn main():\n    return\n"
+    );
+    let (codes, checked) = check(&aggregate);
+    assert!(
+        codes.contains(&DiagnosticCode::STRUCT_ERROR.as_str().to_owned()),
+        "codes: {codes:?}"
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("cycle")),
+        "{:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn clone_of_void_and_duplicate_mismatch_diagnostics_are_fixed() {
+    let (codes, _) = check("fn main():\n    let x = clone(print(1))\n");
+    assert_eq!(codes, vec!["E2005".to_owned()]);
+
+    let (codes, checked) = check(concat!(
+        "struct P:\n",
+        "    x: int\n",
+        "struct Q:\n",
+        "    y: int\n",
+        "fn main():\n",
+        "    let p: Q = P { x: 1 }\n",
+    ));
+    assert_eq!(codes, vec!["E2005".to_owned()]);
+    let message = &checked.diagnostics[0].message;
+    assert!(
+        message.contains("`Q`") && message.contains("`P`") && !message.contains("struct#"),
+        "{message}"
+    );
+
+    let (codes, _) = check("fn main():\n    let xs: [int; 3] = [1, 2]\n");
+    assert_eq!(codes, vec!["E2005".to_owned()]);
+
+    let (codes, _) = check("fn main():\n    let x: [int; 2] = [1; 3]\n");
+    assert_eq!(codes, vec!["E2005".to_owned()]);
+
+    let (codes, checked) = check(concat!(
+        "struct P:\n",
+        "    x: int\n",
+        "fn main():\n",
+        "    let p = P { x: 1 }\n",
+        "    print(p)\n",
+    ));
+    assert!(
+        codes.contains(&DiagnosticCode::INVALID_CALL.as_str().to_owned()),
+        "{codes:?}"
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("`P`")),
+        "{:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("struct#")),
+        "{:?}",
+        checked.diagnostics
+    );
+}

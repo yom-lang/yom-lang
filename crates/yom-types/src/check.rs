@@ -12,6 +12,14 @@ use yom_source::SourceSpan;
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
 use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
+use crate::{MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH};
+
+use crate::layout::{align_up as checked_align_up, array_layout};
+
+enum LayoutCheckError {
+    Cycle { name: String },
+    Layout(String),
+}
 
 /// Checked metadata for one struct field.
 #[derive(Clone, Debug, PartialEq)]
@@ -280,24 +288,35 @@ impl<'a> TypeChecker<'a> {
             let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
                 continue;
             };
-            let (_, copyable) = match type_layout_and_copy(
+            let (layout, copyable, layout_ok) = match type_layout_and_copy(
                 Type::Struct(symbol),
                 &field_types_by_symbol,
                 &self.struct_symbols,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
-                Ok(result) => result,
-                Err(cycle) => {
+                Ok(result) => (result.0, result.1, true),
+                Err(LayoutCheckError::Cycle { name }) => {
                     self.error(
                         DiagnosticCode::STRUCT_ERROR,
                         format!(
-                            "struct `{}` has a recursive by-value field cycle involving `{}`",
-                            structure.name.name, cycle.1
+                            "struct `{}` has a recursive by-value field cycle involving `{name}`",
+                            structure.name.name
                         ),
                         structure.name.span,
                     );
-                    (Layout { size: 0, align: 1 }, false)
+                    (Layout { size: 0, align: 1 }, false, false)
+                }
+                Err(LayoutCheckError::Layout(message)) => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has an invalid layout: {message}",
+                            structure.name.name
+                        ),
+                        structure.name.span,
+                    );
+                    (Layout { size: 0, align: 1 }, false, false)
                 }
             };
             let field_types = field_types_by_symbol
@@ -309,27 +328,36 @@ impl<'a> TypeChecker<'a> {
             let mut fields = Vec::new();
             for (index, field) in structure.fields.iter().enumerate() {
                 let ty = field_types.get(index).copied().unwrap_or(Type::Error);
-                let field_layout = type_layout_and_copy(
-                    ty,
-                    &field_types_by_symbol,
-                    &self.struct_symbols,
-                    &mut Vec::new(),
-                    &mut layout_cache,
-                )
-                .map(|(layout, _)| layout)
-                .unwrap_or(Layout { size: 8, align: 8 });
-                offset = align_up(offset, field_layout.align.max(1));
+                let field_layout = if layout_ok {
+                    type_layout_and_copy(
+                        ty,
+                        &field_types_by_symbol,
+                        &self.struct_symbols,
+                        &mut Vec::new(),
+                        &mut layout_cache,
+                    )
+                    .map(|(layout, _)| layout)
+                    .unwrap_or(Layout { size: 0, align: 1 })
+                } else {
+                    Layout { size: 0, align: 1 }
+                };
+                let aligned = checked_align_up(offset, field_layout.align.max(1)).unwrap_or(offset);
+                let next = aligned.checked_add(field_layout.size).unwrap_or(aligned);
                 fields.push(StructFieldInfo {
                     name: field.name.name.clone(),
                     ty,
-                    offset,
+                    offset: aligned,
                     has_default: field.default.is_some(),
                     span: field.span,
                 });
-                offset += field_layout.size;
+                offset = next;
                 align = align.max(field_layout.align.max(1));
             }
-            let size = align_up(offset, align);
+            let size = if layout_ok {
+                layout.size
+            } else {
+                checked_align_up(offset, align).unwrap_or(0)
+            };
             struct_infos.push(StructInfo {
                 symbol,
                 name: structure.name.name.clone(),
@@ -441,9 +469,10 @@ impl<'a> TypeChecker<'a> {
             && !return_type.is_void()
             && !block_always_returns(&function.body)
         {
+            let return_display = self.display_type(return_type);
             self.error(
                 DiagnosticCode::MISSING_RETURN,
-                format!("not all paths return a value of type `{return_type}`"),
+                format!("not all paths return a value of type `{return_display}`"),
                 function.name.span,
             );
         }
@@ -563,6 +592,9 @@ impl<'a> TypeChecker<'a> {
                     return Type::Error;
                 }
             };
+            if !self.validate_array_layout(array_element, array.length, ty.span) {
+                return Type::Error;
+            }
             return Type::Array {
                 element: array_element,
                 length: array.length,
@@ -589,6 +621,72 @@ impl<'a> TypeChecker<'a> {
                 );
                 Type::Error
             }
+        }
+    }
+
+    fn validate_array_layout(
+        &mut self,
+        element: ArrayElement,
+        length: usize,
+        span: SourceSpan,
+    ) -> bool {
+        if length > MAX_ARRAY_LENGTH {
+            self.error(
+                DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                format!(
+                    "array length {length} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                ),
+                span,
+            );
+            return false;
+        }
+        let element_layout = match element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => {
+                self.info.struct_by_symbol(symbol).map(|info| info.layout)
+            }
+        };
+        let Some(element_layout) = element_layout else {
+            // Struct layouts are not available yet while resolving struct field
+            // types; the struct layout pass validates the aggregate size.
+            return true;
+        };
+        match array_layout(element_layout, length) {
+            Ok(layout) if layout.size <= MAX_AGGREGATE_BYTES => true,
+            Ok(layout) => {
+                self.error(
+                    DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                    format!(
+                        "array size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                        layout.size
+                    ),
+                    span,
+                );
+                false
+            }
+            Err(_) => {
+                self.error(
+                    DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                    "array layout overflows the target size",
+                    span,
+                );
+                false
+            }
+        }
+    }
+
+    fn display_type(&self, ty: Type) -> String {
+        match ty {
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+            Type::Struct(symbol) => self
+                .info
+                .struct_by_symbol(symbol)
+                .map(|info| info.name.clone())
+                .unwrap_or_else(|| ty.name()),
+            Type::Array { element, length } => {
+                format!("[{}; {length}]", self.display_type(element.to_type()))
+            }
+            Type::Error => "<error>".to_owned(),
         }
     }
 
@@ -625,9 +723,10 @@ impl<'a> TypeChecker<'a> {
         }
         let actual = self.infer_expr(expr, None);
         if !actual.is_error() && actual != Type::bool() {
+            let actual_display = self.display_type(actual);
             self.error(
                 bool_code,
-                format!("{label} expression must have type `bool`, found `{actual}`"),
+                format!("{label} expression must have type `bool`, found `{actual_display}`"),
                 expr.span,
             );
         }
@@ -701,9 +800,10 @@ impl<'a> TypeChecker<'a> {
                 }
                 (return_type, None) if return_type.is_void() => {}
                 (return_type, None) => {
+                    let return_display = self.display_type(return_type);
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
-                        format!("missing return value of type `{return_type}`"),
+                        format!("missing return value of type `{return_display}`"),
                         statement.span,
                     );
                 }
@@ -789,10 +889,11 @@ impl<'a> TypeChecker<'a> {
             }
             AssignOp::AddAssign | AssignOp::SubAssign => {
                 if !target_ty.is_error() && !target_ty.is_numeric() {
+                    let target_display = self.display_type(target_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
                         format!(
-                            "compound assignment requires a numeric binding, found `{target_ty}`"
+                            "compound assignment requires a numeric binding, found `{target_display}`"
                         ),
                         statement_span,
                     );
@@ -893,9 +994,10 @@ impl<'a> TypeChecker<'a> {
                     }
                     Type::Error => Type::Error,
                     other => {
+                        let other_display = self.display_type(other);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("cannot assign to a field of `{other}`"),
+                            format!("cannot assign to a field of `{other_display}`"),
                             target.span,
                         );
                         Type::Error
@@ -906,9 +1008,10 @@ impl<'a> TypeChecker<'a> {
                 let object_ty = self.infer_expr(object, None);
                 let index_ty = self.infer_expr(index, Some(Type::int()));
                 if !index_ty.is_error() && !index_ty.is_integer() {
+                    let index_display = self.display_type(index_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("array index must be an integer, found `{index_ty}`"),
+                        format!("array index must be an integer, found `{index_display}`"),
                         index.span,
                     );
                 }
@@ -925,9 +1028,10 @@ impl<'a> TypeChecker<'a> {
                     }
                     Type::Error => Type::Error,
                     other => {
+                        let other_display = self.display_type(other);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("index assignment is not supported for `{other}`"),
+                            format!("index assignment is not supported for `{other_display}`"),
                             target.span,
                         );
                         Type::Error
@@ -967,9 +1071,11 @@ impl<'a> TypeChecker<'a> {
         let final_type = match expected {
             Some(expected) if expected.is_error() || actual.is_error() => Type::Error,
             Some(expected) if actual != expected => {
+                let expected_display = self.display_type(expected);
+                let actual_display = self.display_type(actual);
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("expected `{expected}`, found `{actual}`"),
+                    format!("expected `{expected_display}`, found `{actual_display}`"),
                     expr.span,
                 );
                 Type::Error
@@ -1016,10 +1122,11 @@ impl<'a> TypeChecker<'a> {
                     }
                     Type::Error => Type::Error,
                     other => {
+                        let other_display = self.display_type(other);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
                             format!(
-                                "member access `.{}` is not supported for `{other}`",
+                                "member access `.{}` is not supported for `{other_display}`",
                                 field.name
                             ),
                             expr.span,
@@ -1032,9 +1139,10 @@ impl<'a> TypeChecker<'a> {
                 let object_ty = self.infer_expr(object, None);
                 let index_ty = self.infer_expr(index, Some(Type::int()));
                 if !index_ty.is_error() && !index_ty.is_integer() {
+                    let index_display = self.display_type(index_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("array index must be an integer, found `{index_ty}`"),
+                        format!("array index must be an integer, found `{index_display}`"),
                         index.span,
                     );
                 }
@@ -1042,9 +1150,10 @@ impl<'a> TypeChecker<'a> {
                     Type::Array { element, .. } => element.to_type(),
                     Type::Error => Type::Error,
                     other => {
+                        let other_display = self.display_type(other);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("indexing is not supported for `{other}`"),
+                            format!("indexing is not supported for `{other_display}`"),
                             expr.span,
                         );
                         Type::Error
@@ -1052,7 +1161,7 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             ExprKind::StructLit { type_name, fields } => {
-                self.infer_struct_literal(type_name, fields, expected, expr.span)
+                self.infer_struct_literal(type_name, fields, expr.span)
             }
             ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
             ExprKind::ArrayRepeat { value, count } => {
@@ -1075,9 +1184,12 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         };
         if !is_old_capture_scalar(ty) {
+            let ty_display = self.display_type(ty);
             self.error(
                 DiagnosticCode::INVALID_OLD_CAPTURE,
-                format!("`old(...)` may only capture copyable scalar projections, found `{ty}`"),
+                format!(
+                    "`old(...)` may only capture copyable scalar projections, found `{ty_display}`"
+                ),
                 span,
             );
             return Type::Error;
@@ -1128,10 +1240,11 @@ impl<'a> TypeChecker<'a> {
             ExprKind::Member { object, field } => {
                 let object_ty = self.resolve_old_projection(object)?;
                 let Type::Struct(struct_symbol) = object_ty else {
+                    let object_display = self.display_type(object_ty);
                     self.error(
                         DiagnosticCode::INVALID_OLD_CAPTURE,
                         format!(
-                            "`old(...)` field projection requires a struct parameter, found `{object_ty}`"
+                            "`old(...)` field projection requires a struct parameter, found `{object_display}`"
                         ),
                         expr.span,
                     );
@@ -1143,10 +1256,11 @@ impl<'a> TypeChecker<'a> {
                     .and_then(|info| info.fields.iter().find(|entry| entry.name == field.name))
                     .map(|entry| entry.ty);
                 let Some(ty) = field_ty else {
+                    let object_display = self.display_type(object_ty);
                     self.error(
                         DiagnosticCode::INVALID_OLD_CAPTURE,
                         format!(
-                            "`old(...)` references unknown field `{}` of `{object_ty}`",
+                            "`old(...)` references unknown field `{}` of `{object_display}`",
                             field.name
                         ),
                         field.span,
@@ -1187,7 +1301,6 @@ impl<'a> TypeChecker<'a> {
         &mut self,
         type_name: &Ident,
         fields: &[yom_ast::FieldInit],
-        expected: Option<Type>,
         span: SourceSpan,
     ) -> Type {
         let Some(struct_symbol) = self.struct_symbols.get(&type_name.name).copied() else {
@@ -1202,16 +1315,6 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         };
         let struct_ty = Type::Struct(struct_symbol);
-        if let Some(expected) = expected
-            && !expected.is_error()
-            && expected != struct_ty
-        {
-            self.error(
-                DiagnosticCode::TYPE_MISMATCH,
-                format!("expected `{expected}`, found `{struct_ty}`"),
-                span,
-            );
-        }
         let info = self.info.struct_by_symbol(struct_symbol).cloned();
         let mut seen = HashSet::new();
         for field in fields {
@@ -1299,9 +1402,11 @@ impl<'a> TypeChecker<'a> {
                 && !current.is_error()
                 && current != ty
             {
+                let current_display = self.display_type(current);
+                let ty_display = self.display_type(ty);
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("array elements must have the same type, found `{current}` and `{ty}`"),
+                    format!("array elements must have the same type, found `{current_display}` and `{ty_display}`"),
                     element.span,
                 );
                 inferred = Some(Type::Error);
@@ -1323,17 +1428,8 @@ impl<'a> TypeChecker<'a> {
                 return Type::Error;
             }
         };
-        if let Some((expected_element, expected_length)) = expected_array
-            && (expected_element != array_element || expected_length != elements.len())
-        {
-            self.error(
-                DiagnosticCode::TYPE_MISMATCH,
-                format!(
-                    "expected array of length {expected_length}, found length {}",
-                    elements.len()
-                ),
-                span,
-            );
+        if !self.validate_array_layout(array_element, elements.len(), span) {
+            return Type::Error;
         }
         Type::Array {
             element: array_element,
@@ -1348,24 +1444,27 @@ impl<'a> TypeChecker<'a> {
         expected: Option<Type>,
         span: SourceSpan,
     ) -> Type {
+        if count > MAX_ARRAY_LENGTH {
+            self.error(
+                DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                format!(
+                    "array repeat count {count} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                ),
+                span,
+            );
+            let _ = self.infer_expr(value, None);
+            return Type::Error;
+        }
         let expected_element = expected.and_then(|ty| match ty {
-            Type::Array { element, length } => {
-                if length != count {
-                    self.error(
-                        DiagnosticCode::TYPE_MISMATCH,
-                        format!("expected array of length {length}, found length {count}"),
-                        span,
-                    );
-                }
-                Some(element.to_type())
-            }
+            Type::Array { element, .. } => Some(element.to_type()),
             _ => None,
         });
         let value_ty = self.infer_expr(value, expected_element);
         if !value_ty.is_error() && !self.info.is_copy_type(value_ty) {
+            let display = self.display_type(value_ty);
             self.error(
                 DiagnosticCode::IMPLICIT_COPY,
-                format!("array repeat requires a Copy element type; `{value_ty}` is non-Copy"),
+                format!("array repeat requires a Copy element type; `{display}` is non-Copy"),
                 value.span,
             );
             return Type::Error;
@@ -1385,6 +1484,9 @@ impl<'a> TypeChecker<'a> {
                 return Type::Error;
             }
         };
+        if !self.validate_array_layout(array_element, count, span) {
+            return Type::Error;
+        }
         Type::Array {
             element: array_element,
             length: count,
@@ -1400,9 +1502,10 @@ impl<'a> TypeChecker<'a> {
         if let Some(primitive) = target.as_primitive()
             && !unsigned_literal_fits(primitive, value)
         {
+            let target_display = self.display_type(target);
             self.error(
                 DiagnosticCode::LITERAL_OUT_OF_RANGE,
-                format!("integer literal {value} is out of range for `{target}`"),
+                format!("integer literal {value} is out of range for `{target_display}`"),
                 span,
             );
         }
@@ -1515,17 +1618,19 @@ impl<'a> TypeChecker<'a> {
                         operand_ty
                     }
                     Some(primitive) if primitive.is_unsigned_integer() => {
+                        let operand_display = self.display_type(operand_ty);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("cannot apply unary `-` to unsigned type `{operand_ty}`"),
+                            format!("cannot apply unary `-` to unsigned type `{operand_display}`"),
                             span,
                         );
                         Type::Error
                     }
                     _ => {
+                        let operand_display = self.display_type(operand_ty);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("cannot apply unary `-` to `{operand_ty}`"),
+                            format!("cannot apply unary `-` to `{operand_display}`"),
                             span,
                         );
                         Type::Error
@@ -1549,9 +1654,10 @@ impl<'a> TypeChecker<'a> {
         };
         if let Some(primitive) = target.as_primitive() {
             if !negative_literal_fits(primitive, magnitude) {
+                let target_display = self.display_type(target);
                 self.error(
                     DiagnosticCode::LITERAL_OUT_OF_RANGE,
-                    format!("integer literal -{magnitude} is out of range for `{target}`"),
+                    format!("integer literal -{magnitude} is out of range for `{target_display}`"),
                     span,
                 );
             }
@@ -1592,10 +1698,12 @@ impl<'a> TypeChecker<'a> {
                     return Type::Error;
                 }
                 if left_ty != right_ty {
+                    let left_display = self.display_type(left_ty);
+                    let right_display = self.display_type(right_ty);
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
                         format!(
-                            "operator `{}` requires operands of the same type, found `{left_ty}` and `{right_ty}`",
+                            "operator `{}` requires operands of the same type, found `{left_display}` and `{right_display}`",
                             binary_op_name(op)
                         ),
                         span,
@@ -1606,10 +1714,11 @@ impl<'a> TypeChecker<'a> {
                     return string_ty;
                 }
                 if !left_ty.is_numeric() {
+                    let left_display = self.display_type(left_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
                         format!(
-                            "operator `{}` is not valid for `{left_ty}`",
+                            "operator `{}` is not valid for `{left_display}`",
                             binary_op_name(op)
                         ),
                         span,
@@ -1617,9 +1726,10 @@ impl<'a> TypeChecker<'a> {
                     return Type::Error;
                 }
                 if op == BinaryOp::Rem && left_ty.is_float() {
+                    let left_display = self.display_type(left_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("operator `%` is only valid for integers, found `{left_ty}`"),
+                        format!("operator `%` is only valid for integers, found `{left_display}`"),
                         span,
                     );
                     return Type::Error;
@@ -1651,10 +1761,12 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         }
         if left_ty != right_ty {
+            let left_display = self.display_type(left_ty);
+            let right_display = self.display_type(right_ty);
             self.error(
                 DiagnosticCode::TYPE_MISMATCH,
                 format!(
-                    "operator `{}` requires operands of the same type, found `{left_ty}` and `{right_ty}`",
+                    "operator `{}` requires operands of the same type, found `{left_display}` and `{right_display}`",
                     binary_op_name(op)
                 ),
                 span,
@@ -1667,10 +1779,11 @@ impl<'a> TypeChecker<'a> {
             left_ty.is_numeric()
         };
         if !valid {
+            let left_display = self.display_type(left_ty);
             self.error(
                 DiagnosticCode::INVALID_OPERATION,
                 format!(
-                    "operator `{}` is not valid for `{left_ty}`",
+                    "operator `{}` is not valid for `{left_display}`",
                     binary_op_name(op)
                 ),
                 span,
@@ -1777,10 +1890,11 @@ impl<'a> TypeChecker<'a> {
                         Type::Error
                     }
                     other => {
+                        let other_display = self.display_type(other);
                         self.error(
                             DiagnosticCode::INVALID_CALL,
                             format!(
-                                "method call `.{}` is not supported for `{other}`",
+                                "method call `.{}` is not supported for `{other_display}`",
                                 field.name
                             ),
                             span,
@@ -1900,9 +2014,10 @@ impl<'a> TypeChecker<'a> {
                 for arg in args {
                     let arg_ty = self.infer_expr(arg, None);
                     if !arg_ty.is_error() && !arg_ty.is_printable() {
+                        let arg_display = self.display_type(arg_ty);
                         self.error(
                             DiagnosticCode::INVALID_CALL,
-                            format!("`print` cannot print a value of type `{arg_ty}`"),
+                            format!("`print` cannot print a value of type `{arg_display}`"),
                             arg.span,
                         );
                     }
@@ -1915,7 +2030,14 @@ impl<'a> TypeChecker<'a> {
                     return Type::Error;
                 };
                 let arg_ty = self.infer_expr(arg, None);
-                if arg_ty.is_void() || arg_ty.is_error() {
+                if arg_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        "cannot clone a value of type `void`",
+                        arg.span,
+                    );
+                    Type::Error
+                } else if arg_ty.is_error() {
                     Type::Error
                 } else {
                     arg_ty
@@ -2054,23 +2176,17 @@ fn is_equality_comparable(ty: Type) -> bool {
     )
 }
 
-fn align_up(value: usize, align: usize) -> usize {
-    if align <= 1 {
-        value
-    } else {
-        (value + align - 1) & !(align - 1)
-    }
-}
-
 fn type_layout_and_copy(
     ty: Type,
     field_types: &HashMap<SymbolId, Vec<Type>>,
     struct_symbols: &HashMap<String, SymbolId>,
     visiting: &mut Vec<SymbolId>,
     cache: &mut HashMap<SymbolId, (Layout, bool)>,
-) -> Result<(Layout, bool), (SymbolId, String)> {
+) -> Result<(Layout, bool), LayoutCheckError> {
     match ty {
-        Type::Primitive(Primitive::Void) => Err((SymbolId::from_index(0), "void".to_owned())),
+        Type::Primitive(Primitive::Void) => Err(LayoutCheckError::Layout(
+            "`void` is not a valid field or array element type".to_owned(),
+        )),
         Type::Primitive(Primitive::String | Primitive::Buffer) => {
             Ok((Layout { size: 8, align: 8 }, false))
         }
@@ -2085,7 +2201,7 @@ fn type_layout_and_copy(
                     .find(|(_, candidate)| **candidate == visiting[position])
                     .map(|(name, _)| name.clone())
                     .unwrap_or_else(|| format!("struct#{symbol}"));
-                return Err((symbol, cycle_name));
+                return Err(LayoutCheckError::Cycle { name: cycle_name });
             }
             visiting.push(symbol);
             let types = field_types.get(&symbol).cloned().unwrap_or_default();
@@ -2095,20 +2211,35 @@ fn type_layout_and_copy(
             for field_ty in types {
                 let (field_layout, field_copy) =
                     type_layout_and_copy(field_ty, field_types, struct_symbols, visiting, cache)?;
-                offset = align_up(offset, field_layout.align.max(1));
-                offset += field_layout.size;
+                let aligned =
+                    checked_align_up(offset, field_layout.align.max(1)).map_err(|_| {
+                        LayoutCheckError::Layout("struct field offset overflows".to_owned())
+                    })?;
+                offset = aligned.checked_add(field_layout.size).ok_or_else(|| {
+                    LayoutCheckError::Layout("struct size overflows the target".to_owned())
+                })?;
                 align = align.max(field_layout.align.max(1));
                 copyable = copyable && field_copy;
             }
             visiting.pop();
-            let layout = Layout {
-                size: align_up(offset, align),
-                align,
-            };
+            let size = checked_align_up(offset, align).map_err(|_| {
+                LayoutCheckError::Layout("struct size overflows the target".to_owned())
+            })?;
+            if size > MAX_AGGREGATE_BYTES {
+                return Err(LayoutCheckError::Layout(format!(
+                    "struct size {size} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes"
+                )));
+            }
+            let layout = Layout { size, align };
             cache.insert(symbol, (layout, copyable));
             Ok((layout, copyable))
         }
         Type::Array { element, length } => {
+            if length > MAX_ARRAY_LENGTH {
+                return Err(LayoutCheckError::Layout(format!(
+                    "array length {length} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                )));
+            }
             let (element_layout, element_copy) = type_layout_and_copy(
                 element.to_type(),
                 field_types,
@@ -2116,17 +2247,16 @@ fn type_layout_and_copy(
                 visiting,
                 cache,
             )?;
-            let size = element_layout
-                .size
-                .checked_mul(length)
-                .ok_or_else(|| (SymbolId::from_index(0), "array size overflow".to_owned()))?;
-            Ok((
-                Layout {
-                    size,
-                    align: element_layout.align,
-                },
-                element_copy,
-            ))
+            let layout = array_layout(element_layout, length).map_err(|_| {
+                LayoutCheckError::Layout("array layout overflows the target size".to_owned())
+            })?;
+            if layout.size > MAX_AGGREGATE_BYTES {
+                return Err(LayoutCheckError::Layout(format!(
+                    "array size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                    layout.size
+                )));
+            }
+            Ok((layout, element_copy))
         }
         Type::Error => Ok((Layout { size: 8, align: 8 }, true)),
     }

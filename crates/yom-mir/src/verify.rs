@@ -6,7 +6,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::CallTarget;
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{Primitive, Type};
+use yom_types::{Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type, array_layout};
 
 use crate::ir::{
     BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand, Terminator,
@@ -82,12 +82,28 @@ impl Verifier {
         );
     }
 
+    fn error_spanless(&mut self, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            format!("internal compiler error: invalid MIR: {}", message.into()),
+        ));
+    }
+
     fn verify(&mut self, module: &MirModule) {
         let mut function_names = HashSet::new();
         let mut test_names = HashSet::new();
+        let mut struct_symbols = HashSet::new();
         for structure in &module.structs {
-            self.structs.insert(structure.symbol, structure.clone());
+            if !struct_symbols.insert(structure.symbol) {
+                self.error_spanless(format!(
+                    "duplicate struct symbol {} (`{}`)",
+                    structure.symbol, structure.name
+                ));
+            } else {
+                self.structs.insert(structure.symbol, structure.clone());
+            }
         }
+        self.validate_struct_metadata(&module.structs);
 
         // Pass 1: validate headers and collect callable signatures.
         for function in &module.functions {
@@ -150,7 +166,11 @@ impl Verifier {
     }
 
     fn precheck_header(&mut self, function: &MirFunction) -> Option<FunctionSig> {
-        if function.return_type.is_error() {
+        if !function.return_type.is_void()
+            && self
+                .type_layout_checked(function.return_type, &mut HashSet::new())
+                .is_none()
+        {
             let span = function.span;
             let name = function.name.clone();
             self.error(
@@ -163,7 +183,12 @@ impl Verifier {
             self.error(span, "function has an empty name");
         }
         for (index, local) in function.locals.iter().enumerate() {
-            if local.ty.is_error() || local.ty.is_void() {
+            let valid = !local.ty.is_error()
+                && !local.ty.is_void()
+                && self
+                    .type_layout_checked(local.ty, &mut HashSet::new())
+                    .is_some();
+            if !valid {
                 let span = local.span.unwrap_or(function.span);
                 let ty = local.ty;
                 self.error(span, format!("local %{index} has invalid type `{ty}`"));
@@ -212,6 +237,93 @@ impl Verifier {
         })
     }
 
+    fn validate_struct_metadata(&mut self, structures: &[crate::ir::MirStruct]) {
+        let mut errors = Vec::new();
+        for structure in structures {
+            if structure.layout.align == 0 || !structure.layout.align.is_power_of_two() {
+                errors.push(format!(
+                    "struct `{}` has invalid layout alignment {}",
+                    structure.name, structure.layout.align
+                ));
+                continue;
+            }
+            if structure.layout.size > MAX_AGGREGATE_BYTES {
+                errors.push(format!(
+                    "struct `{}` layout size {} exceeds the Phase 2 limit",
+                    structure.name, structure.layout.size
+                ));
+            }
+            for (index, field) in structure.fields.iter().enumerate() {
+                if structure.fields[..index]
+                    .iter()
+                    .any(|previous| previous.name == field.name)
+                {
+                    errors.push(format!(
+                        "struct `{}` has duplicate field `{}`",
+                        structure.name, field.name
+                    ));
+                }
+                let Some(field_layout) = self.type_layout_checked(field.ty, &mut HashSet::new())
+                else {
+                    errors.push(format!(
+                        "struct `{}` field `{}` has invalid type or layout",
+                        structure.name, field.name
+                    ));
+                    continue;
+                };
+                if field.offset % field_layout.align != 0 {
+                    errors.push(format!(
+                        "struct `{}` field `{}` offset {} is not aligned to {}",
+                        structure.name, field.name, field.offset, field_layout.align
+                    ));
+                }
+                match field.offset.checked_add(field_layout.size) {
+                    Some(end) if end <= structure.layout.size => {}
+                    _ => errors.push(format!(
+                        "struct `{}` field `{}` at offset {} with size {} exceeds layout size {}",
+                        structure.name,
+                        field.name,
+                        field.offset,
+                        field_layout.size,
+                        structure.layout.size
+                    )),
+                }
+            }
+        }
+        for error in errors {
+            self.error_spanless(error);
+        }
+    }
+
+    fn type_layout_checked(&self, ty: Type, visiting: &mut HashSet<SymbolId>) -> Option<Layout> {
+        match ty {
+            Type::Primitive(Primitive::Void) | Type::Error => None,
+            Type::Primitive(primitive) => Some(primitive.layout()),
+            Type::Struct(symbol) => {
+                if !visiting.insert(symbol) {
+                    return None;
+                }
+                let layout = self.structs.get(&symbol)?.layout;
+                visiting.remove(&symbol);
+                if layout.align == 0 || !layout.align.is_power_of_two() {
+                    return None;
+                }
+                Some(layout)
+            }
+            Type::Array { element, length } => {
+                if length > MAX_ARRAY_LENGTH {
+                    return None;
+                }
+                let element_layout = self.type_layout_checked(element.to_type(), visiting)?;
+                let layout = array_layout(element_layout, length).ok()?;
+                if layout.size > MAX_AGGREGATE_BYTES {
+                    return None;
+                }
+                Some(layout)
+            }
+        }
+    }
+
     fn verify_body(&mut self, function: &MirFunction) {
         if function.blocks.is_empty() {
             return;
@@ -223,12 +335,14 @@ impl Verifier {
             })
             .collect();
         let states = compute_initialization_states(function, &param_init);
+        let guarded_drops = guarded_drop_blocks(function);
 
         for (block_index, block) in function.blocks.iter().enumerate() {
             let mut init_state = states[block_index].clone();
+            let guard = guarded_drops.get(&block_index).copied();
             for instruction in &block.instructions {
                 let initialized = init_state.as_deref();
-                self.verify_instruction(function, instruction, initialized);
+                self.verify_instruction(function, instruction, initialized, guard);
                 if let Some(state) = init_state.as_mut()
                     && let Some(dest) = instruction_dest(&instruction.kind)
                     && let Some(slot) = state.get_mut(dest.index())
@@ -367,6 +481,7 @@ impl Verifier {
         function: &MirFunction,
         instruction: &Instruction,
         initialized: Option<&[bool]>,
+        guarded_drop: Option<LocalId>,
     ) {
         let span = instruction.span;
         match &instruction.kind {
@@ -424,6 +539,13 @@ impl Verifier {
             }
             InstructionKind::Drop { local } => {
                 let _ = self.local_type(function, *local, span);
+                if guarded_drop != Some(*local)
+                    && let Some(state) = initialized
+                    && let Some(is_initialized) = state.get(local.index())
+                    && !*is_initialized
+                {
+                    self.error(span, format!("use of uninitialized local {local} in drop"));
+                }
             }
             InstructionKind::StructAlloc {
                 dest,
@@ -608,21 +730,10 @@ impl Verifier {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
                     return;
                 };
-                let source_ty = match source {
-                    Operand::Local(local) => function.locals.get(local.index()).map(|l| l.ty),
-                    Operand::Const(_) => None,
-                };
-                if let Some(source_ty) = source_ty
-                    && source_ty != dest_ty
-                {
-                    self.error(
-                        span,
-                        format!("clone type mismatch: `{dest_ty}` from `{source_ty}`"),
-                    );
-                }
                 if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
                     self.error(span, "clone destination cannot be void");
                 }
+                self.check_operand(function, source, dest_ty, initialized, span, "clone");
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -828,7 +939,21 @@ impl Verifier {
                         );
                     }
                     if let Some(dest) = dest {
-                        let _ = self.local_type(function, *dest, span);
+                        if let Some(dest_ty) = self.local_type(function, *dest, span) {
+                            if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
+                                self.error(span, "`clone` destination cannot be void");
+                            }
+                            if let Some(arg) = args.first() {
+                                self.check_operand(
+                                    function,
+                                    arg,
+                                    dest_ty,
+                                    initialized,
+                                    span,
+                                    "clone argument",
+                                );
+                            }
+                        }
                     } else {
                         self.error(span, "`clone` call has no destination");
                     }
@@ -1082,6 +1207,39 @@ fn terminator_successors(terminator: &Terminator) -> Vec<usize> {
         } => vec![then_block.index(), else_block.index()],
         TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
     }
+}
+
+fn guarded_drop_blocks(function: &MirFunction) -> HashMap<usize, LocalId> {
+    let mut guarded = HashMap::new();
+    for block in &function.blocks {
+        if let TerminatorKind::Branch {
+            condition: Operand::Local(flag),
+            then_block,
+            ..
+        } = &block.terminator.kind
+            && let Some(entry) = function.locals.get(flag.index())
+            && let Some(index_text) = entry.name.strip_prefix("$flag_")
+            && let Ok(index) = index_text.parse::<usize>()
+            && index < function.locals.len()
+        {
+            // Only mark the branch block when it directly guards a `Drop` of
+            // the flagged local.
+            let target_block = function.blocks.get(then_block.index());
+            let drops_local = target_block.is_some_and(|target| {
+                target.instructions.first().is_some_and(|instruction| {
+                    matches!(
+                        &instruction.kind,
+                        InstructionKind::Drop { local }
+                            if local.index() == index
+                    )
+                })
+            });
+            if drops_local {
+                guarded.insert(then_block.index(), LocalId::from_index(index));
+            }
+        }
+    }
+    guarded
 }
 
 fn compute_initialization_states(

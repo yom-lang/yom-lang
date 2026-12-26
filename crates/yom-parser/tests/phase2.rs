@@ -148,6 +148,28 @@ fn parses_loop_invariants_before_statements_and_rejects_late_ones() {
         late.contains(&DiagnosticCode::INVALID_INVARIANT.as_str().to_owned()),
         "{late:?}"
     );
+
+    let (_, parsed) = parse_source("fn main():\n    invariant 1 > 0\n    return\n");
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(
+        parsed.diagnostics[0]
+            .message
+            .contains("only allowed in struct declarations or at the start of a `while` body"),
+        "{}",
+        parsed.diagnostics[0].message
+    );
+    let (_, parsed) =
+        parse_source("fn f(x: int) -> bool:\n    requires old(x) > 0\n    return true\n");
+    assert!(parsed.diagnostics.is_empty());
+    let (_, parsed) = parse_source("old(1)\n");
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(
+        parsed.diagnostics[0]
+            .message
+            .contains("only allowed in `ensures` clauses"),
+        "{}",
+        parsed.diagnostics[0].message
+    );
 }
 
 #[test]

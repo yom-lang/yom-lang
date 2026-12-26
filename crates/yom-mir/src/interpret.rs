@@ -779,6 +779,9 @@ impl<'a> Runner<'a> {
                 element,
                 length,
             } => {
+                if *length > yom_types::MAX_ARRAY_LENGTH {
+                    return Err(self.trap(TrapKind::AllocationFailed, span));
+                }
                 let id = self.allocate(HeapObject::Array {
                     values: vec![Value::Uninit; *length],
                 });

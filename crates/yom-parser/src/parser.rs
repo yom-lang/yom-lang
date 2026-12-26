@@ -348,18 +348,12 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Keyword(Keyword::Invariant) | TokenKind::Keyword(Keyword::Old) => {
                     let span = self.current().span;
-                    let word = if kind.is_keyword(Keyword::Invariant) {
-                        "invariant"
+                    let message = if kind.is_keyword(Keyword::Invariant) {
+                        "`invariant` is only allowed in struct declarations or at the start of a `while` body"
                     } else {
-                        "old"
+                        "`old(...)` is only allowed in `ensures` clauses"
                     };
-                    self.diagnostic(
-                        DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                        format!(
-                            "`{word}` is reserved for Phase 2 contracts and is not supported in Phase 1"
-                        ),
-                        span,
-                    );
+                    self.diagnostic(DiagnosticCode::RESERVED_CONTRACT_KEYWORD, message, span);
                     self.sync_to_declaration();
                 }
                 _ => {
@@ -911,18 +905,12 @@ impl<'a> Parser<'a> {
                 }
                 TokenKind::Keyword(Keyword::Invariant) | TokenKind::Keyword(Keyword::Old) => {
                     let span = self.current().span;
-                    let word = if kind.is_keyword(Keyword::Invariant) {
-                        "invariant"
+                    let message = if kind.is_keyword(Keyword::Invariant) {
+                        "`invariant` is only allowed in struct declarations or at the start of a `while` body"
                     } else {
-                        "old"
+                        "`old(...)` is only allowed in `ensures` clauses"
                     };
-                    self.diagnostic(
-                        DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                        format!(
-                            "`{word}` is reserved for Phase 2 contracts and is not supported in Phase 1"
-                        ),
-                        span,
-                    );
+                    self.diagnostic(DiagnosticCode::RESERVED_CONTRACT_KEYWORD, message, span);
                     self.bump();
                     self.sync_to_line_end();
                 }
@@ -1035,7 +1023,7 @@ impl<'a> Parser<'a> {
                 let span = self.current().span;
                 self.diagnostic(
                     DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    "`invariant` is reserved for Phase 2 contracts and is not supported in Phase 1",
+                    "`invariant` is only allowed in struct declarations or at the start of a `while` body",
                     span,
                 );
                 self.sync_to_line_end();

@@ -21,6 +21,40 @@ expr = PrattExpression ;
 ```
 Pratt precedence low to high: or; and; equality; comparison; addition/subtraction; multiplication/division/remainder; prefix not/minus; postfix call/member/index. Binary operators left associative; chained comparisons rejected initially. Assignment is a statement, not expression. Lexer emits INDENT/DEDENT using stack, ignores blank/comment-only lines, emits pending DEDENT at EOF. Strings support escaped quote, backslash, newline and tab; invalid escapes rejected. Later grammar extensions require positive and negative parser fixtures before adoption. Extended syntax in other specifications is normative intent but not yet a complete formal grammar.
 
+## Phase 2 syntax additions (P2.09-P2.18)
+
+The Phase 2 language extends the foundation grammar (and supersedes the Phase 1
+reserved-keyword rule for `invariant`/`old` where noted):
+
+```ebnf
+module = { import | pub_struct | struct | function | test } EOF ;
+pub_struct = "pub" struct ;
+struct = "struct" IDENT ":" NEWLINE INDENT
+         { field | invariant | method } DEDENT ;
+field = IDENT ":" type [ "=" expr ] NEWLINE ;
+invariant = "invariant" expr NEWLINE ;   (* only before struct methods/loop statements *)
+method = [ "pub" ] "fn" IDENT "(" receiver [ "," params_tail ] ")" [ "->" type ] ":" function_body ;
+receiver = "self" | "mut" "self" ;
+type = IDENT | "[" type ";" usize "]" ;
+binding = ("let" | "var") IDENT [ ":" type ] [ "=" expr ] ;  (* uninitialized var requires type *)
+while = "while" expr ":" NEWLINE INDENT { invariant } statement { statement } DEDENT ;
+expression additions:
+  struct_literal = IDENT "{" [ IDENT ":" expr { "," IDENT ":" expr } ] "}" ;
+  array_literal  = "[" [ expr { "," expr } ] "]" ;
+  array_repeat   = "[" expr ";" usize "]" ;
+  old_capture    = "old" "(" expr ")" ;   (* valid only in ensures *)
+assignment target = IDENT | postfix_member | postfix_index ;
+```
+
+`struct`, `mut`, and `self` are keywords in Phase 2. Structure invariants may
+appear inside struct bodies; loop invariants must precede loop body statements
+(late loop invariants report `E2020`). `old(expr)` is valid only in `ensures`
+and initially captures only copyable scalar parameter/field projections;
+invalid captures report `E2019`. Array type/repeat/aggregate sizes are bounded
+by the Phase 2 compiler limits (`MAX_ARRAY_LENGTH`, `MAX_AGGREGATE_BYTES`) and
+oversized layouts report `E2008`/`E2017` instead of wrapping or panicking.
+Assignment remains a statement, not an expression.
+
 P1 extension: function body begins with zero or more `requires expr NEWLINE` clauses followed by zero or more `ensures expr NEWLINE` clauses, then ordinary statements. Reserve requires, ensures, invariant and old; result is contextual. Later invariant and old grammar follows CONTRACTS.md and phase review.
 
 Formal P1 function-body extension (clauses are valid only in this prefix; `if`/`while`/`test` blocks are unchanged):

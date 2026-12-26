@@ -1417,3 +1417,148 @@ fn phase2_invalid_fixtures_report_expected_user_codes() {
         "before\n",
     );
 }
+
+#[test]
+fn short_circuit_heap_temporaries_drop_on_both_paths() {
+    assert_stdout(
+        "short-circuit-temps",
+        concat!(
+            "fn rhs_true() -> bool:\n",
+            "    print(\"rhs\")\n",
+            "    return true\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let a = (\"a\" + \"b\") == \"xx\" and rhs_true()\n",
+            "    let b = (\"a\" + \"b\") == \"zz\" or rhs_true()\n",
+            "    let c = (\"a\" + \"b\") == \"xx\" or (\"c\" + \"d\") == \"cd\"\n",
+            "    print(a)\n",
+            "    print(b)\n",
+            "    print(c)\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "rhs\nfalse\ntrue\ntrue\n0\n",
+    );
+
+    assert_stdout(
+        "short-circuit-enclosing-call",
+        concat!(
+            "fn f() -> bool:\n",
+            "    print(\"f\")\n",
+            "    return true\n",
+            "fn g(a: string, b: bool):\n",
+            "    print(a)\n",
+            "    print(b)\n",
+            "fn main():\n",
+            "    let s = \"a\"\n",
+            "    g(s + \"b\", true and f())\n",
+        ),
+        "f\nab\ntrue\n",
+    );
+
+    assert_stdout(
+        "short-circuit-contracts-invariants",
+        concat!(
+            "fn f():\n",
+            "    requires (\"a\" + \"b\") == \"ab\" or true\n",
+            "    return\n",
+            "struct Guard:\n",
+            "    x: int\n",
+            "    invariant (\"a\" + \"b\") == \"ab\" or true\n",
+            "fn check_guard() -> int:\n",
+            "    let g = Guard { x: 1 }\n",
+            "    return g.x\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    f()\n",
+            "    print(check_guard())\n",
+            "    var i = 0\n",
+            "    while i < 2:\n",
+            "        invariant (\"a\" + \"b\") == \"ab\" or true\n",
+            "        i += 1\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "1\n0\n",
+    );
+}
+
+#[test]
+fn aggregate_joins_reject_partially_initialized_fields() {
+    assert_user_code(
+        concat!(
+            "struct H:\n",
+            "    text: string\n",
+            "fn make() -> H:\n",
+            "    return H { text: \"made\" }\n",
+            "fn main():\n",
+            "    var h: H\n",
+            "    if false:\n",
+            "        h = make()\n",
+            "    print(h.text)\n",
+        ),
+        "b2-struct-join",
+        "E2015",
+    );
+    assert_user_code(
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "fn make() -> Holder:\n",
+            "    return Holder { text: \"made\", n: 1 }\n",
+            "fn main():\n",
+            "    var flag = false\n",
+            "    var h: Holder\n",
+            "    if flag:\n",
+            "        h = make()\n",
+            "    print(h.n)\n",
+        ),
+        "b2-int-join",
+        "E2015",
+    );
+    assert_user_code(
+        concat!(
+            "fn make_arr() -> [string; 2]:\n",
+            "    return [\"a\", \"b\"]\n",
+            "fn main():\n",
+            "    var xs: [string; 2]\n",
+            "    if false:\n",
+            "        xs = make_arr()\n",
+            "    print(xs[0])\n",
+        ),
+        "b2-array-join",
+        "E2015",
+    );
+    assert_stdout(
+        "b2-control",
+        concat!(
+            "struct H:\n",
+            "    text: string\n",
+            "fn make() -> H:\n",
+            "    return H { text: \"made\" }\n",
+            "fn main():\n",
+            "    var h: H\n",
+            "    h = make()\n",
+            "    print(h.text)\n",
+        ),
+        "made\n",
+    );
+}
+
+#[test]
+fn clone_of_void_is_a_user_error() {
+    assert_user_code(
+        concat!("fn main():\n", "    let x = clone(print(1))\n",),
+        "clone-void-print",
+        "E2005",
+    );
+    assert_user_code(
+        concat!(
+            "fn v():\n",
+            "    return\n",
+            "fn main():\n",
+            "    let x = clone(v())\n",
+        ),
+        "clone-void-call",
+        "E2005",
+    );
+}

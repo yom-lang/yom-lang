@@ -2,12 +2,13 @@
 
 Date: 2026-12-26
 Branch: `phase-2` (based on `main` at `cc98101`, the approved Phase 1 gate)
-Status: **Implementation complete; awaiting independent review.** P2.03-P2.18
-are implemented with fixtures/tests and moved to `review` alongside P2.01 and
-P2.02. The Phase 2 gate remains `pending`; no Phase 2 task is marked
-`completed` until independent review passes and the gate is approved.
-`planning/progress.json` remains `completed: 42` of 219 with
-`phase_gates.P1: "approved"` and `phase_gates.P2: "pending"`.
+Status: **Implementation complete; independent review changes requested
+(B1-B9) addressed and awaiting independent re-review.** P2.03-P2.18 are
+implemented with fixtures/tests and in `review` alongside P2.01 and P2.02. The
+Phase 2 gate remains `pending`; no Phase 2 task is marked `completed` until
+independent re-review passes and the gate is approved. `planning/progress.json`
+remains `completed: 42` of 219 with `phase_gates.P1: "approved"` and
+`phase_gates.P2: "pending"`.
 
 This report is the review/validation artifact for P2.16 and records the actual
 test evidence. No proof or benchmark claims are made.
@@ -98,25 +99,31 @@ Final workspace gates on the current tree:
 
 | Command | Result |
 |---|---|
-| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** — job `20261226T020912Z-d690d5e0c1f9`; **388 tests** passed, 0 failed, 0 ignored |
-| `rbuild cargo test --workspace --locked --release` | **passed** — job `20261226T021000Z-49ce85fd407e`; **388 tests** passed, 0 failed, 0 ignored |
-| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** — job `20261226T021137Z-8bbaa9d9b55c` |
+| `rbuild --profile check` (fmt, clippy `-D warnings`, debug build, all workspace tests) | **passed** — job `20261226T043832Z-48cbeeeadd04`; **395 tests** passed, 0 failed, 0 ignored |
+| `rbuild cargo test --workspace --locked --release` | **passed** — job `20261226T043832Z-6e75004d1923`; **395 tests** passed, 0 failed, 0 ignored |
+| `rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked` | **passed** — job `20261226T043942Z-c0091d186b61` |
+
+The earlier implementation gates on `ba5eff3` were `20261226T020912Z-d690d5e0c1f9`
+(debug, 388 tests), `20261226T021000Z-49ce85fd407e` (release, 388 tests) and
+`20261226T021137Z-8bbaa9d9b55c` (docs); they are superseded by the post-review
+gates above.
 
 Targeted evidence during implementation (all passed):
 
-- `rbuild cargo test -p yom-driver --test phase2 --locked`: 32 Phase 2
-  integration/differential tests covering all features and fixtures (job
-  `20261226T015510Z-5751f5ed064e`; final gate includes 32).
-- `rbuild cargo test -p yom-mir -p yom-types --locked`: Phase 2 MIR
-  verifier/interpreter/leak tests and type-system/layout/copyability tests (job
-  `20261226T015241Z-5913c66191cc`).
+- `rbuild cargo test -p yom-driver --test phase2 --locked`: 35 Phase 2
+  integration/differential tests covering all features, fixtures and
+  review-fix regressions (job `20261226T043455Z-4f6ddb8f3372` included the 35
+  driver and 5 parser tests; final gate includes all 35).
+- `rbuild cargo test -p yom-types -p yom-mir --locked`: Phase 2 MIR
+  verifier/interpreter/leak/drop-order tests and type-system/layout/copyability/
+  diagnostic tests (job `20261226T043327Z-13d6b391cfc5`, rerun green in the
+  final gate).
 - `rbuild cargo test -p yom-runtime --locked`: allocator + Phase 2 runtime C
   probes for strings, buffers, bounds/overflow traps and leak checking (job
   `20261226T015334Z-60bffda186f0`).
-- `rbuild --profile fmt` / `rbuild --profile clippy` passed repeatedly after
-  formatting and warning cleanup (final clippy job
-  `20261226T020511Z-18c846bd07c5`; final fmt job
-  `20261226T020851Z-7c2325771da8`).
+- `rbuild --profile fmt` / `rbuild --profile clippy` passed after formatting and
+  warning cleanup (clippy job `20261226T043719Z-ebf35a0e9e3d`; final fmt job
+  `20261226T043813Z-d6be00c0e26d`).
 - Phase 2 fixtures under `fixtures/phase-2/valid/` (11 programs) are all checked,
   interpreted and built/executed natively with exact expected stdout, exit 0 and
   leak-free counters; `fixtures/phase-2/invalid/` covers exact user codes and
@@ -130,12 +137,21 @@ Targeted evidence during implementation (all passed):
   without `clone`.
 - `string` indexing/slicing and byte APIs are deferred; `string_len` reports
   bytes. Arrays are one-dimensional with primitive or struct elements; nested
-  arrays/slices are rejected (`E2003`). Empty arrays are supported.
+  arrays/slices are rejected (`E2006`). Empty arrays are supported.
 - Copy-typed structs/arrays are heap-handle values with deep-copy semantics on
   `Copy`; no custom `Clone` trait/methods (`clone` is a builtin deep copy).
 - Partial moves remain rejected; partial initialization supports simple direct
   field/element tracking (no alias path-sensitive field-splitting across
-  borrowed nested aggregates).
+  borrowed nested aggregates). Dynamic-index stores conservatively mark array
+  elements as maybe-initialized, so loops that fill a partially initialized
+  array through a dynamic index may be rejected with `E2015`; this is
+  conservative rather than unsound.
+- The interpreter models buffer growth with a 1,000,000,000-byte cap, whereas
+  the native runtime traps only on checked capacity overflow or actual
+  allocation failure; this is not reachable in ordinary fixture tests but is a
+  known behavioral difference.
+- `format_float_g` is implemented independently in the interpreter and runtime
+  reference helpers and kept aligned by shared vectors and differential tests.
 - Invariant predicates remain conservative (calls disallowed; no termination
   proof from loop invariants). `old` supports only copyable scalar
   parameter/field projection chains; invariant old-state, traits, async and
@@ -150,5 +166,26 @@ Targeted evidence during implementation (all passed):
 P2.01-P2.18 implementation and evidence are complete; all 18 Phase 2 tasks are
 in `review` in `planning/phase-02/`, and `planning/progress.json` still reports
 `completed: 42` of 219 with `phase_gates.P2: "pending"`. Independent review of
-this tree is required before any Phase 2 task moves to `completed` or the gate
+`ba5eff3` (`docs/phase-2/REVIEW-INDEPENDENT.md`) returned **Changes requested**
+with blocking findings B1-B3 and additional findings B4-B9. All findings have
+been addressed with regression tests in the follow-up tree; independent
+re-review is required before any Phase 2 task moves to `completed` or the gate
 is approved.
+
+## 7. Independent review findings and resolutions
+
+| Finding | Resolution | Verification |
+|---|---|---|
+| **B1 (Blocking)** short-circuit `and`/`or` leaks/drops left heap temporaries on only the right-hand path | `lower_logical` now records left/right temporary marks, drops left temporaries before the branch on both paths, and drops only right-created temporaries in the right-hand block (`crates/yom-mir/src/lower.rs`) | Driver `short_circuit_heap_temporaries_drop_on_both_paths` covers taken/short-circuited `and`/`or`, enclosing-call argument case, contracts, struct invariants and loop invariants with exact stdout/live-count parity; final gates 395 tests |
+| **B2 (Blocking)** aggregate join discards `UNINIT` when joining tracked aggregate with `None` (call result), allowing uninitialized native field reads | `join_aggregate` preserves tracked status bits ORed with the all-`LIVE` path (`status \| LIVE`), so `UNINIT`/`MOVED` are never erased; `Call` result `None` remains an all-live path and joins conservatively (`crates/yom-ownership/src/lib.rs`) | Driver `aggregate_joins_reject_partially_initialized_fields` covers the struct, int-field and array reproducers (all `E2015`) plus unconditional control (`made`); final gates |
+| **B3 (High)** early-return/break/continue drops ran in forward order due to double reversal | `emit_drop_scopes_down_to` now collects locals in forward declaration order across scopes and relies on `emit_drop_list`'s single reversal, yielding inner-reverse before outer-reverse (`crates/yom-mir/src/lower.rs`) | MIR test `early_exit_drop_order_is_reverse_across_nested_scopes` asserts `d,c,b,a` on early return, `c,b,a` on continue, `d,b,a` on break and `b,a` on normal exit |
+| **B4 (High)** oversized array/layout inputs and unchecked layout arithmetic could panic or silently wrap in debug/release | Type checker validates array lengths (`MAX_ARRAY_LENGTH`), aggregate byte limits (`MAX_AGGREGATE_BYTES`), checked array/struct layout arithmetic and distinct cycle vs layout errors (`crates/yom-types/src/check.rs`, `lib.rs`); ownership/interpreter/MIR lowering bound element counts and verifier rejects oversized local types | Type test `oversized_array_and_aggregate_layouts_are_user_errors` covers `usize::MAX` array/repeat/fields and >64 MiB struct layout (no panic, no misleading cycle message); MIR verifier test rejects oversized array local; debug + release gates 395 tests |
+| **B5 (Medium)** `clone` of a `void` expression produced internal `E9001` | `clone` builtin now emits user `E2005` "cannot clone a value of type `void`" (`crates/yom-types/src/check.rs`) | Driver `clone_of_void_is_a_user_error` and type test assert `E2005`, non-internal, both `print` and void function call |
+| **B6 (Medium)** verifier accepted uninitialized `Clone`/`Drop`/`CallTarget::Clone` and malformed `MirStruct` metadata | Verifier now checks `Clone` and `CallTarget::Clone` operands via `check_operand`, allows `Drop` only when guarded by its compiler-generated `$flag_N` branch block (valid conditional drops still verify), validates unique struct symbols, alignments, field types, offsets/alignment/size bounds and local/return type layouts (`crates/yom-mir/src/verify.rs`) | MIR test `verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata` covers uninitialized clone/drop/call, valid flag-guarded drop, bad field offset, duplicate struct symbol and oversized array local |
+| **B7 (Minor)** duplicate `E2005` diagnostics for struct literal and array literal/repeat mismatches | Removed inner expected-type/length reporting and let `infer_expr` report one mismatch per expression (`crates/yom-types/src/check.rs`) | Type test asserts exact single `E2005` for struct mismatch, array literal length mismatch and repeat length mismatch |
+| **B8 (Minor)** diagnostics printed internal `struct#sym#N` IDs | Added `TypeChecker::display_type` resolving struct/array names and used it in user-facing type diagnostics (`crates/yom-types/src/check.rs`) | Type test asserts messages contain declared names `P`/`Q` and no `struct#` for mismatches and `print` rejection |
+| **B9 (Minor)** stale Phase 1 parser messages and incomplete Phase 2 docs/stale counts | Parser messages now state Phase 2 placement rules for `invariant`/`old`; `docs/GRAMMAR.md` documents Phase 2 syntax; `docs/ADR-004.md` adds D3b Phase 2 additions superseding Phase 1 statements; `README.md` historical wording clarified; `E2003` typo corrected in this report; `planning/phase-01/P1.07.json` already recorded 10 recovery tests | Parser tests assert updated placement messages; final fmt/clippy/docs gates passed; docs reviewed against implementation |
+
+Non-blocking review observations (dynamic-index conservative initialization,
+interpreter buffer cap and duplicated float formatter) are documented in
+section 5; no unsound behavior or proof claims were introduced.

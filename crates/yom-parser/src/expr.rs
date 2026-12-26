@@ -368,7 +368,7 @@ impl Parser<'_> {
                 let token = self.bump();
                 self.diagnostic(
                     DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    "`invariant` is reserved for Phase 2 contracts and is not supported in Phase 1",
+                    "`invariant` is only allowed in struct declarations or at the start of a `while` body",
                     token.span,
                 );
                 self.make_expr(ExprKind::Name(error_ident(token.span)), token.span)
