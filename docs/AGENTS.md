@@ -4,6 +4,17 @@ Lead owns spec and phase gates; Explorer investigates libraries and design alter
 
 Agents MUST preserve contracts and never remove unproven checks or claim proof from tests. Review ADR-002 and CONTRACTS.md.
 
+## Simple solutions to fundamental problems
+
+State the rule that must hold and the smallest example that breaks it. Fix
+the root cause where that rule belongs. Prefer existing APIs and one shared
+implementation over parallel logic or a growing list of exceptions.
+
+If a fix keeps accumulating special cases, pause and compare simpler designs
+before adding more. Keep regression tests focused on distinct behaviors.
+Review broadly, but separate required corrections from speculative extensions.
+Never simplify by weakening safety checks, contracts or acceptance criteria.
+
 ## Independent review
 
 Review the whole change before returning a verdict. Do not stop at the first
