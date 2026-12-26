@@ -77,6 +77,8 @@ static const char *trap_name(int64_t kind) {
         return "index out of bounds";
     case 6:
         return "allocation failed";
+    case 7:
+        return "invariant failed";
     default:
         return "unknown trap";
     }
@@ -95,6 +97,7 @@ void yom_contract_trap(int64_t kind, const char *function, int64_t line,
                        int64_t column) {
     const char *clause = kind == 0   ? "precondition"
                          : kind == 1 ? "postcondition"
+                         : kind == 2 ? "invariant"
                                      : "contract clause";
     fflush(stdout);
     if (function != NULL && function[0] != '\0') {
@@ -162,4 +165,283 @@ int64_t yom_free_count(void) {
 
 int64_t yom_live_allocations(void) {
     return (int64_t)(yom_allocation_count - yom_deallocation_count);
+}
+
+void yom_check_leaks(void) {
+    int64_t live = yom_live_allocations();
+    if (live != 0) {
+        fflush(stdout);
+        fprintf(stderr,
+                "fatal error: memory leak: %" PRId64
+                " allocation(s) still live\n",
+                live);
+        fflush(stderr);
+        abort();
+    }
+}
+
+/* Phase 2 owned string helpers. Strings are NUL-terminated char payloads. */
+char *yom_string_new(const char *data, uint64_t len, int64_t line,
+                     int64_t column) {
+    char *result = (char *)yom_alloc(len + 1, 1, line, column);
+    if (len > 0 && data != NULL) {
+        memcpy(result, data, (size_t)len);
+    }
+    result[len] = '\0';
+    return result;
+}
+
+void yom_string_drop(char *string) {
+    yom_free(string);
+}
+
+char *yom_string_clone(const char *string, int64_t line, int64_t column) {
+    if (string == NULL) {
+        return NULL;
+    }
+    return yom_string_new(string, (uint64_t)strlen(string), line, column);
+}
+
+char *yom_string_concat(const char *left, const char *right, int64_t line,
+                        int64_t column) {
+    uint64_t left_len = left == NULL ? 0 : (uint64_t)strlen(left);
+    uint64_t right_len = right == NULL ? 0 : (uint64_t)strlen(right);
+    if (left_len > SIZE_MAX - right_len - 1) {
+        yom_trap(6, line, column);
+    }
+    uint64_t total = left_len + right_len;
+    char *result = (char *)yom_alloc(total + 1, 1, line, column);
+    if (left_len > 0) {
+        memcpy(result, left, (size_t)left_len);
+    }
+    if (right_len > 0) {
+        memcpy(result + left_len, right, (size_t)right_len);
+    }
+    result[total] = '\0';
+    return result;
+}
+
+int64_t yom_string_len(const char *string) {
+    return string == NULL ? 0 : (int64_t)strlen(string);
+}
+
+/* Phase 2 dynamic byte buffers. */
+typedef struct {
+    uint8_t *data;
+    uint64_t length;
+    uint64_t capacity;
+} YomBuffer;
+
+YomBuffer *yom_buffer_new(int64_t line, int64_t column) {
+    return (YomBuffer *)yom_alloc(sizeof(YomBuffer), _Alignof(YomBuffer), line,
+                                  column);
+}
+
+void yom_buffer_reserve(YomBuffer *buffer, uint64_t needed, int64_t line,
+                        int64_t column) {
+    if (needed <= buffer->capacity) {
+        return;
+    }
+    uint64_t capacity = buffer->capacity == 0 ? 8 : buffer->capacity;
+    while (capacity < needed) {
+        if (capacity > UINT64_MAX / 2) {
+            yom_trap(6, line, column);
+        }
+        capacity *= 2;
+    }
+    if (capacity > SIZE_MAX) {
+        yom_trap(6, line, column);
+    }
+    uint8_t *data = (uint8_t *)yom_alloc(capacity, 1, line, column);
+    if (buffer->length > 0 && buffer->data != NULL) {
+        memcpy(data, buffer->data, (size_t)buffer->length);
+    }
+    yom_free(buffer->data);
+    buffer->data = data;
+    buffer->capacity = capacity;
+}
+
+void yom_buffer_push(YomBuffer *buffer, uint64_t value, int64_t line,
+                     int64_t column) {
+    if (buffer == NULL) {
+        yom_trap(6, line, column);
+    }
+    if (buffer->length == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    yom_buffer_reserve(buffer, buffer->length + 1, line, column);
+    buffer->data[buffer->length] = (uint8_t)value;
+    buffer->length += 1;
+}
+
+uint64_t yom_buffer_len(const YomBuffer *buffer) {
+    return buffer == NULL ? 0 : buffer->length;
+}
+
+uint64_t yom_buffer_get(const YomBuffer *buffer, int64_t index, int64_t line,
+                        int64_t column) {
+    if (buffer == NULL || index < 0 ||
+        (uint64_t)index >= buffer->length) {
+        yom_trap(5, line, column);
+    }
+    return (uint64_t)buffer->data[index];
+}
+
+void yom_buffer_drop(YomBuffer *buffer) {
+    if (buffer == NULL) {
+        return;
+    }
+    yom_free(buffer->data);
+    yom_free(buffer);
+}
+
+YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
+                            int64_t column) {
+    if (buffer == NULL) {
+        return NULL;
+    }
+    YomBuffer *copy = yom_buffer_new(line, column);
+    if (buffer->length > 0) {
+        yom_buffer_reserve(copy, buffer->length, line, column);
+        memcpy(copy->data, buffer->data, (size_t)buffer->length);
+        copy->length = buffer->length;
+    }
+    return copy;
+}
+
+/*
+ * Phase 2 self-contained type descriptors for recursive drop/clone.
+ *
+ * Descriptor header (16 bytes):
+ *   u32 size, u16 align, u8 kind, u8 reserved, u32 a, u32 b
+ * kind 1 = string, kind 2 = buffer, kind 3 = struct (a=child_count;
+ * each child record is u32 offset, u32 desc_len, then desc bytes),
+ * kind 4 = array (a=element_size, b=length; at offset 16 is a single child
+ * record u32 desc_len + desc bytes; desc_len 0 means scalar elements).
+ */
+static uint32_t read_u32(const uint8_t *data) {
+    uint32_t value = 0;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+static uint16_t read_u16(const uint8_t *data) {
+    uint16_t value = 0;
+    memcpy(&value, data, sizeof(value));
+    return value;
+}
+
+void *yom_clone_value(const void *payload, const uint8_t *descriptor,
+                      int64_t line, int64_t column);
+void yom_drop_value(void *payload, const uint8_t *descriptor);
+
+void yom_drop_value(void *payload, const uint8_t *descriptor) {
+    if (payload == NULL || descriptor == NULL) {
+        return;
+    }
+    uint8_t kind = descriptor[6];
+    if (kind == 1) {
+        yom_string_drop((char *)payload);
+        return;
+    }
+    if (kind == 2) {
+        yom_buffer_drop((YomBuffer *)payload);
+        return;
+    }
+    if (kind == 3) {
+        uint32_t count = read_u32(descriptor + 8);
+        const uint8_t *cursor = descriptor + 16;
+        for (uint32_t index = 0; index < count; index += 1) {
+            uint32_t offset = read_u32(cursor);
+            uint32_t length = read_u32(cursor + 4);
+            const uint8_t *child = cursor + 8;
+            void *field = NULL;
+            memcpy(&field, (const uint8_t *)payload + offset, sizeof(field));
+            if (field != NULL) {
+                yom_drop_value(field, child);
+            }
+            cursor = child + length;
+        }
+        yom_free(payload);
+        return;
+    }
+    if (kind == 4) {
+        uint32_t element_size = read_u32(descriptor + 8);
+        uint32_t length = read_u32(descriptor + 12);
+        uint32_t child_len = read_u32(descriptor + 16);
+        const uint8_t *child = descriptor + 20;
+        if (child_len > 0) {
+            for (uint32_t index = length; index > 0; index -= 1) {
+                uint8_t *element =
+                    (uint8_t *)payload + (uint64_t)(index - 1) * element_size;
+                void *handle = NULL;
+                memcpy(&handle, element, sizeof(handle));
+                if (handle != NULL) {
+                    yom_drop_value(handle, child);
+                }
+            }
+        }
+        yom_free(payload);
+    }
+}
+
+void *yom_clone_value(const void *payload, const uint8_t *descriptor,
+                      int64_t line, int64_t column) {
+    if (payload == NULL || descriptor == NULL) {
+        return NULL;
+    }
+    uint32_t size = read_u32(descriptor);
+    uint16_t align = read_u16(descriptor + 4);
+    uint8_t kind = descriptor[6];
+    if (kind == 1) {
+        return yom_string_clone((const char *)payload, line, column);
+    }
+    if (kind == 2) {
+        return yom_buffer_clone((const YomBuffer *)payload, line, column);
+    }
+    if (kind == 3 || kind == 4) {
+        uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);
+        if (size > 0) {
+            memcpy(copy, payload, size);
+        }
+        if (kind == 3) {
+            uint32_t count = read_u32(descriptor + 8);
+            const uint8_t *cursor = descriptor + 16;
+            for (uint32_t index = 0; index < count; index += 1) {
+                uint32_t offset = read_u32(cursor);
+                uint32_t length = read_u32(cursor + 4);
+                const uint8_t *child = cursor + 8;
+                void *field = NULL;
+                memcpy(&field, (const uint8_t *)payload + offset, sizeof(field));
+                if (field != NULL) {
+                    void *cloned = yom_clone_value(field, child, line, column);
+                    memcpy(copy + offset, &cloned, sizeof(cloned));
+                }
+                cursor = child + length;
+            }
+        } else {
+            uint32_t element_size = read_u32(descriptor + 8);
+            uint32_t length = read_u32(descriptor + 12);
+            uint32_t child_len = read_u32(descriptor + 16);
+            const uint8_t *child = descriptor + 20;
+            if (child_len > 0) {
+                for (uint32_t index = 0; index < length; index += 1) {
+                    uint8_t *offset_ptr =
+                        copy + (uint64_t)index * element_size;
+                    void *handle = NULL;
+                    memcpy(&handle,
+                           (const uint8_t *)payload +
+                               (uint64_t)index * element_size,
+                           sizeof(handle));
+                    if (handle != NULL) {
+                        void *cloned =
+                            yom_clone_value(handle, child, line, column);
+                        memcpy(offset_ptr, &cloned, sizeof(cloned));
+                    }
+                }
+            }
+        }
+        return copy;
+    }
+    return NULL;
 }

@@ -1,0 +1,7 @@
+struct Account:
+    balance: int
+    invariant self.balance >= 0
+
+fn main():
+    var a = Account { balance: 1 }
+    a.balance = 2

@@ -32,6 +32,7 @@ fn local(ty: Type, is_param: bool) -> MirLocal {
         span: Some(sp()),
         mutable: !is_param,
         is_param,
+        is_borrowed: false,
     }
 }
 
@@ -95,6 +96,7 @@ fn simple_function(
 
 fn module_of(functions: Vec<MirFunction>) -> MirModule {
     MirModule {
+        structs: Vec::new(),
         functions,
         tests: Vec::new(),
     }

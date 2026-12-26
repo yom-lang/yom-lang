@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use cranelift_codegen::ir::MemFlagsData;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     Block, InstBuilder, StackSlot, TrapCode, Value as CraneliftValue, types,
@@ -15,7 +16,7 @@ use yom_mir::{
     MirModule, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{Primitive, Type};
+use yom_types::{ArrayElement, Layout, Primitive, Type};
 
 use crate::abi::{RuntimeSymbols, machine_type};
 use crate::{
@@ -31,6 +32,7 @@ pub(crate) struct CodegenContext<'a> {
     runtime: RuntimeSymbols,
     strings: HashMap<String, DataId>,
     function_names: Vec<DataId>,
+    descriptors: HashMap<Type, DataId>,
     function_ids: Vec<FuncId>,
     test_ids: Vec<FuncId>,
     target_config: TargetFrontendConfig,
@@ -110,6 +112,25 @@ impl<'a> CodegenContext<'a> {
             function_names.push(data_id);
         }
 
+        let mut descriptors = HashMap::new();
+        let mut descriptor_types = Vec::new();
+        collect_heap_types(mir, &mut descriptor_types);
+        for (index, ty) in descriptor_types.into_iter().enumerate() {
+            let Some(bytes) = descriptor_bytes(mir, ty) else {
+                continue;
+            };
+            let data_id = module
+                .declare_data(&format!("yom_desc_{index}"), Linkage::Local, false, false)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            let mut description = DataDescription::new();
+            description.define(bytes.into_boxed_slice());
+            description.set_align(8);
+            module
+                .define_data(data_id, &description)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            descriptors.insert(ty, data_id);
+        }
+
         Ok(Self {
             module,
             mir,
@@ -117,6 +138,7 @@ impl<'a> CodegenContext<'a> {
             runtime,
             strings,
             function_names,
+            descriptors,
             function_ids,
             test_ids,
             target_config,
@@ -210,6 +232,10 @@ impl<'a> CodegenContext<'a> {
                     builder.ins().ireduce(types::I32, value)
                 }
             };
+            let check_leaks = self
+                .module
+                .declare_func_in_func(self.runtime.check_leaks, builder.func);
+            builder.ins().call(check_leaks, &[]);
             builder.ins().return_(&[exit_code]);
             builder.seal_all_blocks();
             builder.finalize(self.target_config);
@@ -311,7 +337,231 @@ impl<'a> CodegenContext<'a> {
             InstructionKind::Copy { dest, source } => {
                 let ty = local_type(function, *dest)?;
                 let value = self.emit_operand(builder, source, ty, function, slots)?;
+                if is_heap_type(ty) {
+                    let cloned = self.emit_clone(builder, value, ty, span)?;
+                    store_local(builder, *dest, slots, cloned)
+                } else {
+                    store_local(builder, *dest, slots, value)
+                }
+            }
+            InstructionKind::Move { dest, source } => {
+                let value = load_local_raw(builder, *source, slots)?;
                 store_local(builder, *dest, slots, value)
+            }
+            InstructionKind::MakeString { dest, value } => {
+                let data_id = self.strings.get(value).copied().ok_or_else(|| {
+                    CodegenError::Unsupported("string literal data was not interned".to_owned())
+                })?;
+                let global = self.module.declare_data_in_func(data_id, builder.func);
+                let data_ptr = builder.ins().symbol_value(types::I64, global);
+                let len = builder.ins().iconst(types::I64, value.len() as i64);
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let string_new = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_new, builder.func);
+                let call = builder
+                    .ins()
+                    .call(string_new, &[data_ptr, len, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_new returned no value".to_owned())
+                })?;
+                store_local(builder, *dest, slots, result)
+            }
+            InstructionKind::Drop { local } => {
+                let ty = local_type(function, *local)?;
+                let value = load_local_raw(builder, *local, slots)?;
+                self.emit_drop_value(builder, value, ty, span)
+            }
+            InstructionKind::StructAlloc {
+                dest,
+                struct_symbol,
+            } => {
+                let layout = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .map(|structure| structure.layout)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing layout for struct symbol {struct_symbol}"
+                        ))
+                    })?;
+                let ptr = self.emit_alloc(builder, layout, span)?;
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::FieldLoad {
+                dest,
+                object,
+                struct_symbol,
+                field_index,
+            } => {
+                let field = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .and_then(|structure| structure.fields.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported("field load has unknown struct/field".to_owned())
+                    })?;
+                let object_ty = Type::Struct(*struct_symbol);
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                let machine = machine_type(field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!("unsupported field load type `{}`", field.ty))
+                })?;
+                let value = builder.ins().load(
+                    machine,
+                    MemFlagsData::new(),
+                    object_ptr,
+                    field.offset as i32,
+                );
+                store_local(builder, *dest, slots, value)
+            }
+            InstructionKind::FieldStore {
+                object,
+                struct_symbol,
+                field_index,
+                value,
+            } => {
+                let field = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .and_then(|structure| structure.fields.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported("field store has unknown struct/field".to_owned())
+                    })?;
+                let object_ty = Type::Struct(*struct_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                if is_heap_type(field.ty) {
+                    let old = builder.ins().load(
+                        types::I64,
+                        MemFlagsData::new(),
+                        object_ptr,
+                        field.offset as i32,
+                    );
+                    self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
+                let machine = machine_type(field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "unsupported field store type `{}`",
+                        field.ty
+                    ))
+                })?;
+                builder.ins().store(
+                    MemFlagsData::new(),
+                    new_value,
+                    object_ptr,
+                    field.offset as i32,
+                );
+                let _ = machine;
+                Ok(())
+            }
+            InstructionKind::ArrayAlloc {
+                dest,
+                element,
+                length,
+            } => {
+                let layout = array_layout_of(self.mir, *element, *length)?;
+                let ptr = self.emit_alloc(builder, layout, span)?;
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::IndexLoad {
+                dest,
+                object,
+                index,
+                length,
+            } => {
+                let dest_ty = local_type(function, *dest)?;
+                let (element_size, object_ty) = array_object_info(self.mir, dest_ty, *length)?;
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                let index_value =
+                    self.emit_operand(builder, index, Type::int(), function, slots)?;
+                let index_i64 = to_i64(builder, index_value, true);
+                let out_of_bounds = builder.ins().icmp_imm_u(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    index_i64,
+                    *length as i64,
+                );
+                self.guard_trap(builder, out_of_bounds, span, TrapKind::BoundsCheck)?;
+                let elem_size = builder.ins().iconst(types::I64, element_size as i64);
+                let offset = builder.ins().imul(index_i64, elem_size);
+                let address = builder.ins().iadd(object_ptr, offset);
+                let machine = machine_type(dest_ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!("unsupported element type `{dest_ty}`"))
+                })?;
+                let value = builder.ins().load(machine, MemFlagsData::new(), address, 0);
+                store_local(builder, *dest, slots, value)
+            }
+            InstructionKind::IndexStore {
+                object,
+                index,
+                length,
+                value,
+            } => {
+                let object_ty = local_type(function, *object)?;
+                let element_ty = match object_ty {
+                    Type::Array { element, .. } => element.to_type(),
+                    _ => {
+                        return Err(CodegenError::Unsupported(
+                            "index store object is not an array".to_owned(),
+                        ));
+                    }
+                };
+                let element_size = type_size(self.mir, element_ty)?;
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                let index_value =
+                    self.emit_operand(builder, index, Type::int(), function, slots)?;
+                let index_i64 = to_i64(builder, index_value, true);
+                let out_of_bounds = builder.ins().icmp_imm_u(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    index_i64,
+                    *length as i64,
+                );
+                self.guard_trap(builder, out_of_bounds, span, TrapKind::BoundsCheck)?;
+                let elem_size = builder.ins().iconst(types::I64, element_size as i64);
+                let offset = builder.ins().imul(index_i64, elem_size);
+                let address = builder.ins().iadd(object_ptr, offset);
+                if is_heap_type(element_ty) {
+                    let old = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), address, 0);
+                    self.emit_drop_if_nonnull(builder, old, element_ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, element_ty, function, slots)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, address, 0);
+                Ok(())
+            }
+            InstructionKind::Clone { dest, source } => {
+                let ty = local_type(function, *dest)?;
+                let value = self.emit_operand(builder, source, ty, function, slots)?;
+                let cloned = if is_heap_type(ty) {
+                    self.emit_clone(builder, value, ty, span)?
+                } else {
+                    value
+                };
+                store_local(builder, *dest, slots, cloned)
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let ty = local_type(function, *dest)?;
@@ -335,8 +585,8 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, result)
             }
-            InstructionKind::Call { dest, target, args } => {
-                self.emit_call(builder, function, *dest, *target, args, slots)
+            InstructionKind::Call { .. } => {
+                self.emit_call(builder, function, instruction, slots, span)
             }
         }
     }
@@ -381,7 +631,9 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             TerminatorKind::Trap { kind } => {
-                if contract_clause_code(*kind).is_some() {
+                if contract_clause_code(*kind).is_some()
+                    && !(matches!(kind, TrapKind::InvariantFailed) && function_name_data.is_none())
+                {
                     self.emit_contract_trap(builder, terminator.span, *kind, function_name_data)
                 } else {
                     self.emit_runtime_trap(builder, terminator.span, *kind)
@@ -504,6 +756,20 @@ impl<'a> CodegenContext<'a> {
                 "arithmetic operand type is invalid".to_owned(),
             ));
         };
+        if primitive == Primitive::String && op == BinaryOp::Add {
+            let (line, column) = trap_location(self.sources, span);
+            let line_value = builder.ins().iconst(types::I64, line);
+            let column_value = builder.ins().iconst(types::I64, column);
+            let concat = self
+                .module
+                .declare_func_in_func(self.runtime.string_concat, builder.func);
+            let call = builder
+                .ins()
+                .call(concat, &[left, right, line_value, column_value]);
+            return builder.inst_results(call).first().copied().ok_or_else(|| {
+                CodegenError::Unsupported("yom_string_concat returned no value".to_owned())
+            });
+        }
         if primitive.is_integer() {
             let signed = primitive.is_signed_integer();
             match op {
@@ -664,11 +930,17 @@ impl<'a> CodegenContext<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         function: &MirFunction,
-        dest: Option<LocalId>,
-        target: CallTarget,
-        args: &[Operand],
+        instruction: &Instruction,
         slots: &[StackSlot],
+        span: SourceSpan,
     ) -> Result<(), CodegenError> {
+        let InstructionKind::Call { dest, target, args } = &instruction.kind else {
+            return Err(CodegenError::Unsupported(
+                "emit_call encountered a non-call instruction".to_owned(),
+            ));
+        };
+        let dest = *dest;
+        let target = *target;
         match target {
             CallTarget::Print => {
                 if args.len() != 1 {
@@ -701,10 +973,10 @@ impl<'a> CodegenContext<'a> {
                     Primitive::F32 => (self.runtime.print_f32, value),
                     Primitive::F64 | Primitive::Float => (self.runtime.print_f64, value),
                     Primitive::String => (self.runtime.puts, value),
-                    Primitive::Void => {
-                        return Err(CodegenError::Unsupported(
-                            "`print` argument has type `void`".to_owned(),
-                        ));
+                    Primitive::Void | Primitive::Buffer => {
+                        return Err(CodegenError::Unsupported(format!(
+                            "`print` argument has unsupported type `{arg_ty}`"
+                        )));
                     }
                 };
                 let func_ref = self.module.declare_func_in_func(func_id, builder.func);
@@ -754,7 +1026,265 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::Clone => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "clone without argument".to_owned(),
+                    ));
+                };
+                let arg_ty = operand_type(function, arg)?;
+                let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                let cloned = self.emit_clone(builder, value, arg_ty, span)?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, cloned)?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferNew => {
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let new_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_new, builder.func);
+                let call = builder.ins().call(new_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_new returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferPush => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_push expects 2 arguments".to_owned(),
+                    ));
+                }
+                let buffer = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let value = self.emit_operand(
+                    builder,
+                    &args[1],
+                    Type::primitive(Primitive::U8),
+                    function,
+                    slots,
+                )?;
+                let value_i64 = to_i64(builder, value, false);
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let push_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_push, builder.func);
+                builder
+                    .ins()
+                    .call(push_fn, &[buffer, value_i64, line_value, column_value]);
+                Ok(())
+            }
+            CallTarget::BufferGet => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_get expects 2 arguments".to_owned(),
+                    ));
+                }
+                let buffer = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let get_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_get, builder.func);
+                let call = builder
+                    .ins()
+                    .call(get_fn, &[buffer, index, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_get returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferLen => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_len requires an argument".to_owned(),
+                    ));
+                };
+                let buffer = self.emit_operand(
+                    builder,
+                    arg,
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let len_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_len, builder.func);
+                let call = builder.ins().call(len_fn, &[buffer]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_len returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::StringLen => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "string_len requires an argument".to_owned(),
+                    ));
+                };
+                let string = self.emit_operand(
+                    builder,
+                    arg,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let len_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_len, builder.func);
+                let call = builder.ins().call(len_fn, &[string]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_len returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
+                let func_id = match target {
+                    CallTarget::AllocCount => self.runtime.alloc_count,
+                    CallTarget::FreeCount => self.runtime.free_count,
+                    CallTarget::LiveAllocations => self.runtime.live_allocations,
+                    _ => unreachable!(),
+                };
+                let func_ref = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(func_ref, &[]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("memory counter returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
         }
+    }
+
+    fn emit_alloc(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: Layout,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let (line, column) = trap_location(self.sources, span);
+        let size = builder.ins().iconst(types::I64, layout.size as i64);
+        let align = builder.ins().iconst(types::I64, layout.align as i64);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let alloc = self
+            .module
+            .declare_func_in_func(self.runtime.alloc, builder.func);
+        let call = builder
+            .ins()
+            .call(alloc, &[size, align, line_value, column_value]);
+        builder
+            .inst_results(call)
+            .first()
+            .copied()
+            .ok_or_else(|| CodegenError::Unsupported("yom_alloc returned no value".to_owned()))
+    }
+
+    fn emit_clone(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(value);
+        };
+        let (line, column) = trap_location(self.sources, span);
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let clone = self
+            .module
+            .declare_func_in_func(self.runtime.clone_value, builder.func);
+        let call = builder
+            .ins()
+            .call(clone, &[value, desc, line_value, column_value]);
+        builder.inst_results(call).first().copied().ok_or_else(|| {
+            CodegenError::Unsupported("yom_clone_value returned no value".to_owned())
+        })
+    }
+
+    fn emit_drop_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        _span: SourceSpan,
+    ) -> Result<(), CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(());
+        };
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let drop_fn = self
+            .module
+            .declare_func_in_func(self.runtime.drop_value, builder.func);
+        builder.ins().call(drop_fn, &[value, desc]);
+        Ok(())
+    }
+
+    fn emit_drop_if_nonnull(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        span: SourceSpan,
+    ) -> Result<(), CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(());
+        };
+        let drop_block = builder.create_block();
+        let continuation = builder.create_block();
+        let nonnull = builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+        builder
+            .ins()
+            .brif(nonnull, drop_block, &[], continuation, &[]);
+        builder.switch_to_block(drop_block);
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let drop_fn = self
+            .module
+            .declare_func_in_func(self.runtime.drop_value, builder.func);
+        builder.ins().call(drop_fn, &[value, desc]);
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        let _ = span;
+        Ok(())
     }
 
     fn guard_trap(
@@ -831,6 +1361,199 @@ impl<'a> CodegenContext<'a> {
             .ins()
             .trap(TrapCode::unwrap_user(trap_user_code(kind)));
         Ok(())
+    }
+}
+
+fn is_heap_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
+}
+
+fn type_layout(mir: &MirModule, ty: Type) -> Option<Layout> {
+    match ty {
+        Type::Primitive(primitive) => Some(primitive.layout()),
+        Type::Struct(symbol) => mir
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == symbol)
+            .map(|structure| structure.layout),
+        Type::Array { element, length } => {
+            let element_ty = element.to_type();
+            let element_layout = type_layout(mir, element_ty)?;
+            let size = element_layout.size.checked_mul(length)?;
+            Some(Layout {
+                size,
+                align: element_layout.align,
+            })
+        }
+        Type::Error => None,
+    }
+}
+
+fn type_size(mir: &MirModule, ty: Type) -> Result<usize, CodegenError> {
+    type_layout(mir, ty)
+        .map(|layout| layout.size)
+        .ok_or_else(|| CodegenError::Unsupported(format!("no layout for type `{ty}`")))
+}
+
+fn array_layout_of(
+    mir: &MirModule,
+    element: ArrayElement,
+    length: usize,
+) -> Result<Layout, CodegenError> {
+    let element_layout = type_layout(mir, element.to_type()).ok_or_else(|| {
+        CodegenError::Unsupported(format!("no layout for array element `{element:?}`"))
+    })?;
+    let size = element_layout
+        .size
+        .checked_mul(length)
+        .ok_or_else(|| CodegenError::Unsupported("array layout overflow".to_owned()))?;
+    Ok(Layout {
+        size,
+        align: element_layout.align,
+    })
+}
+
+fn array_object_info(
+    mir: &MirModule,
+    element_ty: Type,
+    length: usize,
+) -> Result<(usize, Type), CodegenError> {
+    let element = match element_ty {
+        Type::Primitive(primitive) if primitive != Primitive::Void => {
+            ArrayElement::Primitive(primitive)
+        }
+        Type::Struct(symbol) => ArrayElement::Struct(symbol),
+        _ => {
+            return Err(CodegenError::Unsupported(format!(
+                "unsupported array element type `{element_ty}`"
+            )));
+        }
+    };
+    let size = type_size(mir, element_ty)?;
+    Ok((size, Type::Array { element, length }))
+}
+
+fn load_local_raw(
+    builder: &mut FunctionBuilder,
+    local: LocalId,
+    slots: &[StackSlot],
+) -> Result<CraneliftValue, CodegenError> {
+    let Some(slot) = slots.get(local.index()) else {
+        return Err(CodegenError::Unsupported(format!(
+            "undefined local {local}"
+        )));
+    };
+    Ok(builder.ins().stack_load(types::I64, types::I64, *slot, 0))
+}
+
+fn write_u16(bytes: &mut Vec<u8>, value: u16) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn descriptor_header(size: u32, align: u16, kind: u8, a: u32, b: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_u32(&mut bytes, size);
+    write_u16(&mut bytes, align);
+    bytes.push(kind);
+    bytes.push(0);
+    write_u32(&mut bytes, a);
+    write_u32(&mut bytes, b);
+    bytes
+}
+
+fn descriptor_bytes(mir: &MirModule, ty: Type) -> Option<Vec<u8>> {
+    match ty {
+        Type::Primitive(Primitive::String) => Some(descriptor_header(0, 0, 1, 0, 0)),
+        Type::Primitive(Primitive::Buffer) => Some(descriptor_header(0, 0, 2, 0, 0)),
+        Type::Struct(symbol) => {
+            let structure = mir
+                .structs
+                .iter()
+                .find(|structure| structure.symbol == symbol)?;
+            let mut children = Vec::new();
+            for field in structure.fields.iter().rev() {
+                if let Some(child) = descriptor_bytes(mir, field.ty) {
+                    children.push((field.offset as u32, child));
+                }
+            }
+            let mut bytes = descriptor_header(
+                structure.layout.size as u32,
+                structure.layout.align as u16,
+                3,
+                children.len() as u32,
+                0,
+            );
+            for (offset, child) in children {
+                write_u32(&mut bytes, offset);
+                write_u32(&mut bytes, child.len() as u32);
+                bytes.extend_from_slice(&child);
+            }
+            Some(bytes)
+        }
+        Type::Array { element, length } => {
+            let element_ty = element.to_type();
+            let element_layout = type_layout(mir, element_ty)?;
+            let size = element_layout.size.checked_mul(length)?;
+            let child = descriptor_bytes(mir, element_ty).unwrap_or_default();
+            let mut bytes = descriptor_header(
+                size as u32,
+                element_layout.align as u16,
+                4,
+                element_layout.size as u32,
+                length as u32,
+            );
+            write_u32(&mut bytes, child.len() as u32);
+            bytes.extend_from_slice(&child);
+            Some(bytes)
+        }
+        _ => None,
+    }
+}
+
+fn collect_heap_types(mir: &MirModule, output: &mut Vec<Type>) {
+    let mut seen = HashSet::new();
+    fn add_type(mir: &MirModule, ty: Type, seen: &mut HashSet<Type>, output: &mut Vec<Type>) {
+        if !is_heap_type(ty) || !seen.insert(ty) {
+            return;
+        }
+        output.push(ty);
+        match ty {
+            Type::Struct(symbol) => {
+                if let Some(structure) = mir.structs.iter().find(|s| s.symbol == symbol) {
+                    for field in &structure.fields {
+                        add_type(mir, field.ty, seen, output);
+                    }
+                }
+            }
+            Type::Array { element, .. } => {
+                add_type(mir, element.to_type(), seen, output);
+            }
+            _ => {}
+        }
+    }
+    let functions = mir
+        .functions
+        .iter()
+        .chain(mir.tests.iter().map(|test| &test.function));
+    for function in functions {
+        add_type(mir, function.return_type, &mut seen, output);
+        for local in &function.locals {
+            add_type(mir, local.ty, &mut seen, output);
+        }
+    }
+    for structure in &mir.structs {
+        for field in &structure.fields {
+            add_type(mir, field.ty, &mut seen, output);
+        }
     }
 }
 
@@ -916,7 +1639,13 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     InstructionKind::Const { value, .. } => {
                         push_string(value, &mut seen, &mut strings);
                     }
-                    InstructionKind::Copy { source, .. } => {
+                    InstructionKind::MakeString { value, .. } => {
+                        if seen.insert(value.clone()) {
+                            strings.push(value.clone());
+                        }
+                    }
+                    InstructionKind::Copy { source, .. }
+                    | InstructionKind::Clone { source, .. } => {
                         push_operand_string(source, &mut seen, &mut strings);
                     }
                     InstructionKind::Unary { operand, .. } => {
@@ -931,6 +1660,24 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                             push_operand_string(arg, &mut seen, &mut strings);
                         }
                     }
+                    InstructionKind::FieldLoad { object, .. } => {
+                        push_operand_string(object, &mut seen, &mut strings);
+                    }
+                    InstructionKind::FieldStore { value, .. } => {
+                        push_operand_string(value, &mut seen, &mut strings);
+                    }
+                    InstructionKind::IndexLoad { object, index, .. } => {
+                        push_operand_string(object, &mut seen, &mut strings);
+                        push_operand_string(index, &mut seen, &mut strings);
+                    }
+                    InstructionKind::IndexStore { index, value, .. } => {
+                        push_operand_string(index, &mut seen, &mut strings);
+                        push_operand_string(value, &mut seen, &mut strings);
+                    }
+                    InstructionKind::Move { .. }
+                    | InstructionKind::Drop { .. }
+                    | InstructionKind::StructAlloc { .. }
+                    | InstructionKind::ArrayAlloc { .. } => {}
                 }
             }
             match &block.terminator.kind {

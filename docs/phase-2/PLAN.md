@@ -1,10 +1,29 @@
 # Phase 2 refinement plan (P2.01-P2.18)
 
-Status: Phase 2 started on branch `phase-2` after owner approval of the Phase 1
-gate (2026-12-25). P2.01 (target data layout) and P2.02 (allocator interface)
-are implemented and in `review`; P2.03-P2.18 are refined work orders and remain
-`pending` until their predecessors pass independent review. Validation runs
-through `rbuild` only.
+Status: Phase 2 implementation landed on branch `phase-2` after owner approval of
+the Phase 1 gate (2026-12-25). P2.01 (target data layout) and P2.02 (allocator
+interface) are implemented and in `review`; P2.03-P2.18 are implemented with
+fixtures/tests and evidence recorded in their task files, also awaiting
+independent review. Validation runs through `rbuild` only. The Phase 2 gate
+remains `pending`; no task moves to `completed` without independent review.
+
+Implementation notes (subject to review):
+
+- Owned values (`string`, `buffer`, structs, arrays) are represented at runtime
+  as unique heap handles. MIR `Copy` deep-copies Copy-typed aggregates through
+  emitted descriptors; non-Copy values use `Move`/`Clone`, and drop flags plus
+  conditional branches implement lexical/partial cleanup.
+- `crates/yom-ownership` performs path-sensitive move/initialization/aggregate
+  part dataflow over the MIR CFG before `verify_module`; diagnostics
+  `E2001`/`E2015`/`E2016` are user errors. Parameters and method receivers are
+  borrowed for the call duration (P3 syntax/modes remain later work); borrowed
+  returns/stores and partial moves are rejected.
+- Structure/loop invariants lower to explicit MIR checks and trap as
+  `invariant failed`; `old(...)` scalar projections are captured once at entry
+  after preconditions into ordinary scalar locals and read by `ensures`.
+- Native entry wrappers invoke `yom_check_leaks`; the interpreter models the
+  same allocation events (including buffer capacity storage) and checks leaks on
+  normal entry return.
 
 ## Phase 2 decisions (proposed, subject to review)
 

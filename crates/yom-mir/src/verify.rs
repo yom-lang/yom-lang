@@ -59,6 +59,7 @@ struct FunctionSig {
 
 struct Verifier {
     signatures: HashMap<SymbolId, FunctionSig>,
+    structs: HashMap<SymbolId, crate::ir::MirStruct>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -66,6 +67,7 @@ impl Verifier {
     fn new() -> Self {
         Self {
             signatures: HashMap::new(),
+            structs: HashMap::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -83,6 +85,9 @@ impl Verifier {
     fn verify(&mut self, module: &MirModule) {
         let mut function_names = HashSet::new();
         let mut test_names = HashSet::new();
+        for structure in &module.structs {
+            self.structs.insert(structure.symbol, structure.clone());
+        }
 
         // Pass 1: validate headers and collect callable signatures.
         for function in &module.functions {
@@ -385,6 +390,240 @@ impl Verifier {
                 };
                 self.check_operand(function, source, dest_ty, initialized, span, "copy");
             }
+            InstructionKind::Move { dest, source } => {
+                let Some(dest_ty) = self.local_type(function, *dest, span) else {
+                    return;
+                };
+                let source_ty = self.local_type(function, *source, span);
+                if let Some(source_ty) = source_ty
+                    && source_ty != dest_ty
+                {
+                    self.error(
+                        span,
+                        format!("move type mismatch: `{dest_ty}` from `{source_ty}`"),
+                    );
+                }
+                self.check_operand(
+                    function,
+                    &Operand::Local(*source),
+                    dest_ty,
+                    initialized,
+                    span,
+                    "move",
+                );
+            }
+            InstructionKind::MakeString { dest, .. } => {
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != Type::primitive(Primitive::String)
+                {
+                    self.error(
+                        span,
+                        format!("string literal destination has type `{dest_ty}`"),
+                    );
+                }
+            }
+            InstructionKind::Drop { local } => {
+                let _ = self.local_type(function, *local, span);
+            }
+            InstructionKind::StructAlloc {
+                dest,
+                struct_symbol,
+            } => {
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != Type::Struct(*struct_symbol)
+                {
+                    self.error(
+                        span,
+                        format!("struct allocation destination has type `{dest_ty}`"),
+                    );
+                }
+                if !self.structs.contains_key(struct_symbol) {
+                    self.error(
+                        span,
+                        format!("struct allocation has unknown symbol {struct_symbol}"),
+                    );
+                }
+            }
+            InstructionKind::FieldLoad {
+                dest,
+                object,
+                struct_symbol,
+                field_index,
+            } => {
+                let Some(field_ty) = self
+                    .structs
+                    .get(struct_symbol)
+                    .and_then(|s| s.fields.get(*field_index))
+                    .map(|f| f.ty)
+                else {
+                    self.error(span, "field load has unknown struct/field");
+                    return;
+                };
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != field_ty
+                {
+                    self.error(span, format!("field load destination has type `{dest_ty}`"));
+                }
+                self.check_operand(
+                    function,
+                    object,
+                    Type::Struct(*struct_symbol),
+                    initialized,
+                    span,
+                    "field load object",
+                );
+            }
+            InstructionKind::FieldStore {
+                object,
+                struct_symbol,
+                field_index,
+                value,
+            } => {
+                let Some(field_ty) = self
+                    .structs
+                    .get(struct_symbol)
+                    .and_then(|s| s.fields.get(*field_index))
+                    .map(|f| f.ty)
+                else {
+                    self.error(span, "field store has unknown struct/field");
+                    return;
+                };
+                if let Some(object_ty) = self.local_type(function, *object, span)
+                    && object_ty != Type::Struct(*struct_symbol)
+                {
+                    self.error(span, format!("field store object has type `{object_ty}`"));
+                }
+                self.check_operand(
+                    function,
+                    &Operand::Local(*object),
+                    Type::Struct(*struct_symbol),
+                    initialized,
+                    span,
+                    "field store object",
+                );
+                self.check_operand(
+                    function,
+                    value,
+                    field_ty,
+                    initialized,
+                    span,
+                    "field store value",
+                );
+            }
+            InstructionKind::ArrayAlloc {
+                dest,
+                element,
+                length,
+            } => {
+                let expected = Type::Array {
+                    element: *element,
+                    length: *length,
+                };
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != expected
+                {
+                    self.error(
+                        span,
+                        format!("array allocation destination has type `{dest_ty}`"),
+                    );
+                }
+            }
+            InstructionKind::IndexLoad {
+                dest,
+                object,
+                index,
+                length,
+            } => {
+                let object_ty = match object {
+                    Operand::Local(local) => function.locals.get(local.index()).map(|l| l.ty),
+                    Operand::Const(_) => None,
+                };
+                let (element, actual_len) = match object_ty {
+                    Some(Type::Array { element, length }) => (element, length),
+                    _ => {
+                        self.error(span, "index load object is not an array handle");
+                        return;
+                    }
+                };
+                if actual_len != *length {
+                    self.error(span, "index load length does not match array type");
+                }
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != element.to_type()
+                {
+                    self.error(span, format!("index load destination has type `{dest_ty}`"));
+                }
+                self.check_operand(
+                    function,
+                    object,
+                    Type::Array {
+                        element,
+                        length: *length,
+                    },
+                    initialized,
+                    span,
+                    "index load object",
+                );
+                self.check_operand(function, index, Type::int(), initialized, span, "index");
+            }
+            InstructionKind::IndexStore {
+                object,
+                index,
+                length,
+                value,
+            } => {
+                let object_ty = function.locals.get(object.index()).map(|l| l.ty);
+                let (element, actual_len) = match object_ty {
+                    Some(Type::Array { element, length }) => (element, length),
+                    _ => {
+                        self.error(span, "index store object is not an array handle");
+                        return;
+                    }
+                };
+                if actual_len != *length {
+                    self.error(span, "index store length does not match array type");
+                }
+                self.check_operand(
+                    function,
+                    &Operand::Local(*object),
+                    Type::Array {
+                        element,
+                        length: *length,
+                    },
+                    initialized,
+                    span,
+                    "index store object",
+                );
+                self.check_operand(function, index, Type::int(), initialized, span, "index");
+                self.check_operand(
+                    function,
+                    value,
+                    element.to_type(),
+                    initialized,
+                    span,
+                    "index store value",
+                );
+            }
+            InstructionKind::Clone { dest, source } => {
+                let Some(dest_ty) = self.local_type(function, *dest, span) else {
+                    return;
+                };
+                let source_ty = match source {
+                    Operand::Local(local) => function.locals.get(local.index()).map(|l| l.ty),
+                    Operand::Const(_) => None,
+                };
+                if let Some(source_ty) = source_ty
+                    && source_ty != dest_ty
+                {
+                    self.error(
+                        span,
+                        format!("clone type mismatch: `{dest_ty}` from `{source_ty}`"),
+                    );
+                }
+                if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
+                    self.error(span, "clone destination cannot be void");
+                }
+            }
             InstructionKind::Unary { dest, op, operand } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
                     return;
@@ -433,7 +672,13 @@ impl Verifier {
             } => {
                 let dest_ty = self.local_type(function, *dest, span);
                 if op.is_arithmetic() {
-                    if let Some(dest_ty) = dest_ty
+                    if *op == BinaryOp::Add && *operand_ty == Type::primitive(Primitive::String) {
+                        if let Some(dest_ty) = dest_ty
+                            && dest_ty != *operand_ty
+                        {
+                            self.error(span, "string concat destination type mismatch");
+                        }
+                    } else if let Some(dest_ty) = dest_ty
                         && dest_ty != *operand_ty
                     {
                         self.error(
@@ -443,7 +688,9 @@ impl Verifier {
                             ),
                         );
                     }
-                    if !operand_ty.is_numeric() {
+                    if *op == BinaryOp::Add && *operand_ty == Type::primitive(Primitive::String) {
+                        // String concatenation is valid.
+                    } else if !operand_ty.is_numeric() {
                         self.error(
                             span,
                             format!(
@@ -573,6 +820,157 @@ impl Verifier {
                         );
                     }
                 }
+                CallTarget::Clone => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`clone` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(dest) = dest {
+                        let _ = self.local_type(function, *dest, span);
+                    } else {
+                        self.error(span, "`clone` call has no destination");
+                    }
+                }
+                CallTarget::BufferNew => {
+                    if !args.is_empty() {
+                        self.error(span, "`buffer_new` takes no arguments");
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::primitive(Primitive::Buffer)
+                    {
+                        self.error(span, "`buffer_new` destination must be buffer");
+                    }
+                }
+                CallTarget::BufferPush => {
+                    if args.len() != 2 {
+                        self.error(
+                            span,
+                            format!("`buffer_push` expects 2 arguments, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::Buffer),
+                            initialized,
+                            span,
+                            "buffer_push buffer",
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::U8),
+                            initialized,
+                            span,
+                            "buffer_push byte",
+                        );
+                    }
+                    if dest.is_some() {
+                        self.error(
+                            span,
+                            "`buffer_push` returns void but call has a destination",
+                        );
+                    }
+                }
+                CallTarget::BufferGet => {
+                    if args.len() != 2 {
+                        self.error(
+                            span,
+                            format!("`buffer_get` expects 2 arguments, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::Buffer),
+                            initialized,
+                            span,
+                            "buffer_get buffer",
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "buffer_get index",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::primitive(Primitive::U8)
+                    {
+                        self.error(span, "`buffer_get` destination must be u8");
+                    }
+                }
+                CallTarget::BufferLen => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`buffer_len` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::Buffer),
+                            initialized,
+                            span,
+                            "buffer_len buffer",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "`buffer_len` destination must be int");
+                    }
+                }
+                CallTarget::StringLen => {
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`string_len` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::String),
+                            initialized,
+                            span,
+                            "string_len string",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "`string_len` destination must be int");
+                    }
+                }
+                CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
+                    if !args.is_empty() {
+                        self.error(span, "memory counter builtin takes no arguments");
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "memory counter destination must be int");
+                    }
+                }
             },
         }
     }
@@ -657,10 +1055,20 @@ impl Verifier {
 fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
     match kind {
         InstructionKind::Const { dest, .. }
+        | InstructionKind::Move { dest, .. }
+        | InstructionKind::MakeString { dest, .. }
+        | InstructionKind::StructAlloc { dest, .. }
+        | InstructionKind::FieldLoad { dest, .. }
+        | InstructionKind::ArrayAlloc { dest, .. }
+        | InstructionKind::IndexLoad { dest, .. }
+        | InstructionKind::Clone { dest, .. }
         | InstructionKind::Copy { dest, .. }
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
+        InstructionKind::Drop { .. }
+        | InstructionKind::FieldStore { .. }
+        | InstructionKind::IndexStore { .. } => None,
     }
 }
 

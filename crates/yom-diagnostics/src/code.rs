@@ -71,6 +71,8 @@ impl DiagnosticCode {
 
     /// Reference to a name with no visible declaration.
     pub const UNDEFINED_NAME: Self = Self::new("E2002");
+    /// Use of a value after it was moved (Phase 2).
+    pub const USE_AFTER_MOVE: Self = Self::new("E2001");
     /// Duplicate declaration in the same scope or duplicate function/test name.
     pub const DUPLICATE_NAME: Self = Self::new("E2003");
     /// Assignment to an immutable binding.
@@ -95,6 +97,18 @@ impl DiagnosticCode {
     pub const CONTRACT_NOT_PURE: Self = Self::new("E2013");
     /// `result` used outside `ensures` of a non-void function.
     pub const RESULT_OUT_OF_SCOPE: Self = Self::new("E2014");
+    /// Read of an uninitialized local, field, or element.
+    pub const UNINITIALIZED_USE: Self = Self::new("E2015");
+    /// Implicit copy of a non-Copy value where an owned transfer is required.
+    pub const IMPLICIT_COPY: Self = Self::new("E2016");
+    /// Invalid struct declaration, construction, field access, or layout.
+    pub const STRUCT_ERROR: Self = Self::new("E2017");
+    /// Direct mutation of an invariant-bearing field outside its methods.
+    pub const INVARIANT_MUTATION: Self = Self::new("E2018");
+    /// Invalid `old(...)` capture placement or expression.
+    pub const INVALID_OLD_CAPTURE: Self = Self::new("E2019");
+    /// Invalid structure or loop invariant placement, type, or purity.
+    pub const INVALID_INVARIANT: Self = Self::new("E2020");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -157,8 +171,9 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 31] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 38] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
+        DiagnosticCode::USE_AFTER_MOVE,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,
         DiagnosticCode::INVALID_INDENTATION,
@@ -188,6 +203,12 @@ mod tests {
         DiagnosticCode::CONTRACT_NOT_BOOL,
         DiagnosticCode::CONTRACT_NOT_PURE,
         DiagnosticCode::RESULT_OUT_OF_SCOPE,
+        DiagnosticCode::UNINITIALIZED_USE,
+        DiagnosticCode::IMPLICIT_COPY,
+        DiagnosticCode::STRUCT_ERROR,
+        DiagnosticCode::INVARIANT_MUTATION,
+        DiagnosticCode::INVALID_OLD_CAPTURE,
+        DiagnosticCode::INVALID_INVARIANT,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -210,8 +231,8 @@ mod tests {
         let unique: HashSet<&str> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len());
         assert!(
-            !unique.contains("E2001"),
-            "E2001 stays reserved for Phase 2"
+            unique.contains("E2001"),
+            "E2001 allocated for use-after-move"
         );
     }
 

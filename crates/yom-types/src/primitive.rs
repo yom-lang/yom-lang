@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use yom_resolve::SymbolId;
+
 /// The primitive types of the Phase 1 foundation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Primitive {
@@ -33,15 +35,17 @@ pub enum Primitive {
     F64,
     /// `float` (IEEE 754 binary64, distinct name from `f64`).
     Float,
-    /// `string` (Phase 1: pointer-sized immutable UTF-8 literal/handle).
+    /// `string` (Phase 2: uniquely owned UTF-8 heap string handle).
     String,
+    /// `buffer` (uniquely owned growable byte buffer handle).
+    Buffer,
     /// `void` (no value; function return type only).
     Void,
 }
 
 impl Primitive {
     /// All primitive types in catalog order.
-    pub const ALL: [Primitive; 16] = [
+    pub const ALL: [Primitive; 17] = [
         Self::Bool,
         Self::Int,
         Self::I8,
@@ -57,6 +61,7 @@ impl Primitive {
         Self::F64,
         Self::Float,
         Self::String,
+        Self::Buffer,
         Self::Void,
     ];
 
@@ -78,6 +83,7 @@ impl Primitive {
             "f64" => Some(Self::F64),
             "float" => Some(Self::Float),
             "string" => Some(Self::String),
+            "buffer" => Some(Self::Buffer),
             "void" => Some(Self::Void),
             _ => None,
         }
@@ -101,6 +107,7 @@ impl Primitive {
             Self::F64 => "f64",
             Self::Float => "float",
             Self::String => "string",
+            Self::Buffer => "buffer",
             Self::Void => "void",
         }
     }
@@ -117,7 +124,8 @@ impl Primitive {
             | Self::Usize
             | Self::F64
             | Self::Float
-            | Self::String => Layout { size: 8, align: 8 },
+            | Self::String
+            | Self::Buffer => Layout { size: 8, align: 8 },
             Self::Void => Layout { size: 0, align: 1 },
         }
     }
@@ -220,12 +228,41 @@ pub enum OwnershipCategory {
     Owned,
 }
 
+/// Element type of a fixed-size array (one-dimensional arrays of primitives or
+/// nominal structs in Phase 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrayElement {
+    /// Primitive element type.
+    Primitive(Primitive),
+    /// Struct element type.
+    Struct(SymbolId),
+}
+
+impl ArrayElement {
+    /// Returns the corresponding [`Type`].
+    pub const fn to_type(self) -> Type {
+        match self {
+            Self::Primitive(primitive) => Type::Primitive(primitive),
+            Self::Struct(symbol) => Type::Struct(symbol),
+        }
+    }
+}
+
 /// A checked type. `Error` is an internal recovery type that is compatible
 /// with everything and suppresses cascading diagnostics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     /// A primitive type.
     Primitive(Primitive),
+    /// A nominal struct type identified by its resolved symbol.
+    Struct(SymbolId),
+    /// A fixed-size array type.
+    Array {
+        /// Element type.
+        element: ArrayElement,
+        /// Number of elements.
+        length: usize,
+    },
     /// Error recovery type.
     Error,
 }
@@ -257,25 +294,47 @@ impl Type {
     }
 
     /// Returns the source name, or `<error>` for the recovery type.
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Primitive(primitive) => primitive.name(),
-            Self::Error => "<error>",
+            Self::Primitive(primitive) => primitive.name().to_owned(),
+            Self::Struct(symbol) => format!("struct#{symbol}"),
+            Self::Array { element, length } => format!("[{}; {length}]", element.to_type()),
+            Self::Error => "<error>".to_owned(),
         }
     }
 
-    /// Returns the primitive, if this is not the error type.
+    /// Returns the primitive, if this is a primitive type.
     pub const fn as_primitive(self) -> Option<Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Error => None,
+            Self::Struct(_) | Self::Array { .. } | Self::Error => None,
         }
     }
 
-    /// Returns the layout, or `None` for the error type.
+    /// Returns the layout for primitives; aggregates need struct layouts.
     pub const fn layout(self) -> Option<Layout> {
         match self {
             Self::Primitive(primitive) => Some(primitive.layout()),
+            Self::Struct(_) | Self::Array { .. } | Self::Error => None,
+        }
+    }
+
+    /// Returns the target layout using `structs` to resolve struct layouts.
+    pub fn layout_with(self, structs: &dyn Fn(SymbolId) -> Option<Layout>) -> Option<Layout> {
+        match self {
+            Self::Primitive(primitive) => Some(primitive.layout()),
+            Self::Struct(symbol) => structs(symbol),
+            Self::Array { element, length } => {
+                let element = match element {
+                    ArrayElement::Primitive(primitive) => primitive.layout(),
+                    ArrayElement::Struct(symbol) => structs(symbol)?,
+                };
+                let size = element.size.checked_mul(length)?;
+                Some(Layout {
+                    size,
+                    align: element.align,
+                })
+            }
             Self::Error => None,
         }
     }
@@ -315,16 +374,18 @@ impl Type {
         matches!(self, Self::Primitive(primitive) if primitive.is_value_type())
     }
 
-    /// Returns the ownership category for Phase 1 values.
+    /// Returns the ownership category for primitive values.
     pub const fn ownership_category(self) -> OwnershipCategory {
         match self {
-            Self::Primitive(_) | Self::Error => OwnershipCategory::Copy,
+            Self::Primitive(Primitive::String | Primitive::Buffer) => OwnershipCategory::Owned,
+            Self::Primitive(_) => OwnershipCategory::Copy,
+            Self::Struct(_) | Self::Array { .. } | Self::Error => OwnershipCategory::Owned,
         }
     }
 }
 
 impl fmt::Display for Type {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.name())
+        formatter.write_str(&self.name())
     }
 }

@@ -1,14 +1,17 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
-use yom_ast::{Block, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind, Test, UnaryOp};
+use yom_ast::{
+    Block, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind, StructDecl, Test, UnaryOp,
+};
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 use yom_types::{ConstValue, Primitive, Type, TypeInfo};
 
 use crate::{
-    CallTarget, HirBlock, HirContractClause, HirExpr, HirExprKind, HirFunction, HirImport,
-    HirModule, HirParam, HirStmt, HirStmtKind, HirTest,
+    CallTarget, HirBlock, HirContractClause, HirExpr, HirExprKind, HirField, HirFunction,
+    HirImport, HirInvariant, HirLValue, HirModule, HirParam, HirStmt, HirStmtKind, HirStruct,
+    HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.
@@ -23,6 +26,7 @@ pub fn lower_module(
     type_info: &TypeInfo,
 ) -> Result<HirModule, Box<Diagnostic>> {
     let mut lowerer = Lowerer {
+        module,
         resolution,
         type_info,
     };
@@ -34,9 +38,24 @@ pub fn lower_module(
             span: import.span,
         })
         .collect();
+    let mut structs = Vec::with_capacity(module.structs.len());
     let mut functions = Vec::with_capacity(module.functions.len());
+    for structure in &module.structs {
+        structs.push(lowerer.lower_struct_decl(structure)?);
+    }
     for function in &module.functions {
-        functions.push(lowerer.lower_function(function)?);
+        functions.push(lowerer.lower_function(function, None, None)?);
+    }
+    for structure in &module.structs {
+        let struct_symbol = lowerer.symbol_at(&structure.name, "struct")?;
+        let struct_name = structure.name.name.clone();
+        for method in &structure.methods {
+            functions.push(lowerer.lower_function(
+                method,
+                Some(struct_symbol),
+                Some(&struct_name),
+            )?);
+        }
     }
     let mut tests = Vec::with_capacity(module.tests.len());
     for test in &module.tests {
@@ -44,6 +63,7 @@ pub fn lower_module(
     }
     Ok(HirModule {
         imports,
+        structs,
         functions,
         tests,
         span: module.span,
@@ -70,6 +90,14 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
         ExprKind::Member { object, .. } => collect_result_symbol(object, resolution),
         ExprKind::Index { object, index } => collect_result_symbol(object, resolution)
             .or_else(|| collect_result_symbol(index, resolution)),
+        ExprKind::StructLit { fields, .. } => fields
+            .iter()
+            .find_map(|field| collect_result_symbol(&field.value, resolution)),
+        ExprKind::ArrayLit(elements) => elements
+            .iter()
+            .find_map(|element| collect_result_symbol(element, resolution)),
+        ExprKind::ArrayRepeat { value, .. } => collect_result_symbol(value, resolution),
+        ExprKind::Old(inner) => collect_result_symbol(inner, resolution),
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
@@ -78,6 +106,7 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
 }
 
 struct Lowerer<'a> {
+    module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
 }
@@ -126,7 +155,70 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_function(&mut self, function: &Function) -> Result<HirFunction, Box<Diagnostic>> {
+    fn lower_struct_decl(&mut self, structure: &StructDecl) -> Result<HirStruct, Box<Diagnostic>> {
+        let symbol = self.symbol_at(&structure.name, "struct")?;
+        let info = self
+            .type_info
+            .struct_by_symbol(symbol)
+            .cloned()
+            .ok_or_else(|| {
+                self.internal(
+                    structure.name.span,
+                    format!("missing struct info for `{}`", structure.name.name),
+                )
+            })?;
+        let mut fields = Vec::with_capacity(structure.fields.len());
+        for (index, field) in structure.fields.iter().enumerate() {
+            let field_info = info
+                .fields
+                .get(index)
+                .ok_or_else(|| self.internal(field.span, "missing checked field metadata"))?;
+            let default = field
+                .default
+                .as_ref()
+                .map(|expr| self.lower_expr(expr))
+                .transpose()?;
+            fields.push(HirField {
+                name: field.name.name.clone(),
+                ty: field_info.ty,
+                offset: field_info.offset,
+                default,
+                span: field.span,
+            });
+        }
+        let mut invariants = Vec::with_capacity(structure.invariants.len());
+        for invariant in &structure.invariants {
+            let self_symbol = self.resolution.symbol_at(invariant.span);
+            let expr = self.lower_expr(&invariant.expr)?;
+            invariants.push(HirInvariant {
+                self_symbol,
+                expr,
+                span: invariant.span,
+            });
+        }
+        let mut methods = Vec::with_capacity(structure.methods.len());
+        for method in &structure.methods {
+            methods.push(self.symbol_at(&method.name, "method")?);
+        }
+        Ok(HirStruct {
+            symbol,
+            name: structure.name.name.clone(),
+            is_pub: structure.is_pub,
+            fields,
+            invariants,
+            methods,
+            copyable: info.copyable,
+            layout: info.layout,
+            span: structure.span,
+        })
+    }
+
+    fn lower_function(
+        &mut self,
+        function: &Function,
+        self_struct: Option<SymbolId>,
+        struct_name: Option<&str>,
+    ) -> Result<HirFunction, Box<Diagnostic>> {
         let symbol = self.symbol_at(&function.name, "function")?;
         let return_type = self.type_info.function_return_type(symbol).ok_or_else(|| {
             self.internal(
@@ -134,7 +226,24 @@ impl Lowerer<'_> {
                 format!("missing return type for function `{}`", function.name.name),
             )
         })?;
-        let mut params = Vec::with_capacity(function.params.len());
+        let mut params = Vec::new();
+        if let Some(receiver) = function.receiver {
+            let receiver_symbol = self
+                .resolution
+                .symbol_at(receiver.span)
+                .ok_or_else(|| self.internal(receiver.span, "missing receiver symbol"))?;
+            let receiver_ty = self
+                .type_info
+                .symbol_type(receiver_symbol)
+                .or_else(|| self_struct.map(Type::Struct))
+                .ok_or_else(|| self.internal(receiver.span, "missing receiver type"))?;
+            params.push(HirParam {
+                symbol: receiver_symbol,
+                name: "self".to_owned(),
+                ty: receiver_ty,
+                span: receiver.span,
+            });
+        }
         for param in &function.params {
             let param_symbol = self.symbol_at(&param.name, "parameter")?;
             let ty = self.symbol_type(param_symbol, param.name.span)?;
@@ -161,10 +270,17 @@ impl Lowerer<'_> {
             });
         }
         let body = self.lower_block(&function.body)?;
+        let name = if let Some(struct_name) = struct_name {
+            format!("{struct_name}.{}", function.name.name)
+        } else {
+            function.name.name.clone()
+        };
         Ok(HirFunction {
             symbol,
-            name: function.name.name.clone(),
+            name,
             is_pub: function.is_pub,
+            receiver: function.receiver.map(|receiver| receiver.mode),
+            owner_struct: self_struct,
             params,
             return_type,
             contracts,
@@ -204,7 +320,10 @@ impl Lowerer<'_> {
             } => {
                 let symbol = self.symbol_at(name, "binding")?;
                 let ty = self.symbol_type(symbol, name.span)?;
-                let value = self.lower_expr(value)?;
+                let value = value
+                    .as_ref()
+                    .map(|value| self.lower_expr(value))
+                    .transpose()?;
                 HirStmtKind::Let {
                     symbol,
                     name: name.name.clone(),
@@ -214,11 +333,34 @@ impl Lowerer<'_> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let symbol = self.symbol_at(target, "assignment target")?;
-                let target_ty = self.symbol_type(symbol, target.span)?;
+                let lowered_target = self.lower_lvalue(target)?;
+                let target_ty = self
+                    .type_info
+                    .expr_type(target.span)
+                    .filter(|ty| !ty.is_error())
+                    .or_else(|| match &lowered_target {
+                        HirLValue::Local(symbol) => self.type_info.symbol_type(*symbol),
+                        HirLValue::Field {
+                            struct_symbol,
+                            field_index,
+                            ..
+                        } => self
+                            .type_info
+                            .struct_by_symbol(*struct_symbol)
+                            .and_then(|info| info.fields.get(*field_index))
+                            .map(|field| field.ty),
+                        HirLValue::Index { object, .. } => self
+                            .type_info
+                            .expr_type(object.span)
+                            .and_then(|ty| match ty {
+                                Type::Array { element, .. } => Some(element.to_type()),
+                                _ => None,
+                            }),
+                    })
+                    .unwrap_or(Type::Error);
                 let value = self.lower_expr(value)?;
                 HirStmtKind::Assign {
-                    target: symbol,
+                    target: lowered_target,
                     target_ty,
                     op: *op,
                     value,
@@ -246,10 +388,26 @@ impl Lowerer<'_> {
                     .map(|block| self.lower_block(block))
                     .transpose()?,
             },
-            StmtKind::While { condition, body } => HirStmtKind::While {
-                condition: self.lower_expr(condition)?,
-                body: self.lower_block(body)?,
-            },
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
+                let condition = self.lower_expr(condition)?;
+                let mut lowered_invariants = Vec::with_capacity(invariants.len());
+                for invariant in invariants {
+                    lowered_invariants.push(HirInvariant {
+                        self_symbol: None,
+                        expr: self.lower_expr(&invariant.expr)?,
+                        span: invariant.span,
+                    });
+                }
+                HirStmtKind::While {
+                    condition,
+                    invariants: lowered_invariants,
+                    body: self.lower_block(body)?,
+                }
+            }
             StmtKind::Break => HirStmtKind::Break,
             StmtKind::Continue => HirStmtKind::Continue,
         };
@@ -284,6 +442,12 @@ impl Lowerer<'_> {
                     Some(SymbolKind::Function | SymbolKind::Builtin) => {
                         HirExprKind::FunctionRef(symbol)
                     }
+                    Some(SymbolKind::Struct | SymbolKind::Method) => {
+                        return Err(self.internal(
+                            ident.span,
+                            format!("`{}` is not a value in HIR lowering", ident.name),
+                        ));
+                    }
                     None => {
                         return Err(self.internal(
                             ident.span,
@@ -311,30 +475,158 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args } => {
-                let target = self.lower_call_target(callee)?;
-                let mut lowered_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    lowered_args.push(self.lower_expr(arg)?);
-                }
-                HirExprKind::Call {
-                    target,
-                    args: lowered_args,
+                if let ExprKind::Member { object, .. } = &callee.kind {
+                    let method_symbol = self
+                        .type_info
+                        .method_target(expr.span)
+                        .ok_or_else(|| self.internal(expr.span, "missing method call target"))?;
+                    let mut lowered_args = Vec::with_capacity(args.len() + 1);
+                    lowered_args.push(self.lower_expr(object)?);
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target: CallTarget::Function(method_symbol),
+                        args: lowered_args,
+                    }
+                } else {
+                    let target = self.lower_call_target(callee)?;
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target,
+                        args: lowered_args,
+                    }
                 }
             }
-            ExprKind::Member { object, field } => HirExprKind::Member {
-                object: Box::new(self.lower_expr(object)?),
-                field: field.name.clone(),
-            },
+            ExprKind::Member { object, field } => {
+                let lowered_object = self.lower_expr(object)?;
+                let (struct_symbol, field_index) = self.member_metadata(object, field)?;
+                HirExprKind::Member {
+                    object: Box::new(lowered_object),
+                    field: field.name.clone(),
+                    struct_symbol,
+                    field_index,
+                }
+            }
             ExprKind::Index { object, index } => HirExprKind::Index {
                 object: Box::new(self.lower_expr(object)?),
                 index: Box::new(self.lower_expr(index)?),
             },
+            ExprKind::StructLit { type_name, fields } => {
+                let info = self
+                    .type_info
+                    .struct_by_name(&type_name.name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.internal(
+                            type_name.span,
+                            format!("missing struct metadata for `{}`", type_name.name),
+                        )
+                    })?;
+                let declaration = self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|structure| structure.name.name == type_name.name)
+                    .cloned()
+                    .ok_or_else(|| self.internal(type_name.span, "missing struct declaration"))?;
+                let mut declarations = Vec::with_capacity(info.fields.len());
+                for (index, field_info) in info.fields.iter().enumerate() {
+                    let explicit = fields
+                        .iter()
+                        .find(|field| field.name.name == field_info.name)
+                        .map(|field| field.value.clone());
+                    let default = declaration
+                        .fields
+                        .get(index)
+                        .and_then(|field| field.default.clone());
+                    let value_expr = explicit.or(default).ok_or_else(|| {
+                        self.internal(
+                            type_name.span,
+                            format!("missing initializer for field `{}`", field_info.name),
+                        )
+                    })?;
+                    declarations.push((index, self.lower_expr(&value_expr)?));
+                }
+                HirExprKind::StructLit {
+                    struct_symbol: info.symbol,
+                    fields: declarations,
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                let mut lowered = Vec::with_capacity(elements.len());
+                for element in elements {
+                    lowered.push(self.lower_expr(element)?);
+                }
+                HirExprKind::ArrayLit(lowered)
+            }
+            ExprKind::ArrayRepeat { value, count } => HirExprKind::ArrayRepeat {
+                value: Box::new(self.lower_expr(value)?),
+                count: *count,
+            },
+            ExprKind::Old(inner) => HirExprKind::Old(Box::new(self.lower_expr(inner)?)),
         };
         Ok(HirExpr {
             kind,
             ty,
             span: expr.span,
         })
+    }
+
+    fn member_metadata(
+        &self,
+        object: &Expr,
+        field: &Ident,
+    ) -> Result<(SymbolId, usize), Box<Diagnostic>> {
+        let object_ty = self
+            .type_info
+            .expr_type(object.span)
+            .ok_or_else(|| self.internal(object.span, "missing object type for member access"))?;
+        let Type::Struct(struct_symbol) = object_ty else {
+            return Err(self.internal(
+                object.span,
+                format!("member access on non-struct type `{object_ty}`"),
+            ));
+        };
+        let field_index = self
+            .type_info
+            .struct_by_symbol(struct_symbol)
+            .and_then(|info| info.fields.iter().position(|f| f.name == field.name))
+            .ok_or_else(|| {
+                self.internal(
+                    field.span,
+                    format!("missing field `{}` on struct", field.name),
+                )
+            })?;
+        Ok((struct_symbol, field_index))
+    }
+
+    fn lower_lvalue(&mut self, target: &Expr) -> Result<HirLValue, Box<Diagnostic>> {
+        match &target.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.symbol_at(ident, "assignment target")?;
+                Ok(HirLValue::Local(symbol))
+            }
+            ExprKind::Member { object, field } => {
+                let lowered_object = self.lower_expr(object)?;
+                let (struct_symbol, field_index) = self.member_metadata(object, field)?;
+                Ok(HirLValue::Field {
+                    object: Box::new(lowered_object),
+                    struct_symbol,
+                    field_index,
+                    span: target.span,
+                })
+            }
+            ExprKind::Index { object, index } => Ok(HirLValue::Index {
+                object: Box::new(self.lower_expr(object)?),
+                index: Box::new(self.lower_expr(index)?),
+                span: target.span,
+            }),
+            _ => Err(self.internal(target.span, "unsupported assignment target in HIR lowering")),
+        }
     }
 
     fn lower_call_target(&self, callee: &Expr) -> Result<CallTarget, Box<Diagnostic>> {
@@ -349,10 +641,27 @@ impl Lowerer<'_> {
             .resolution
             .symbols()
             .get(symbol)
-            .map(|symbol| symbol.kind)
+            .map(|symbol| (symbol.kind, symbol.name.as_str()))
         {
-            Some(SymbolKind::Builtin) => Ok(CallTarget::Print),
-            Some(SymbolKind::Function) => Ok(CallTarget::Function(symbol)),
+            Some((SymbolKind::Builtin, name)) => match name {
+                "print" => Ok(CallTarget::Print),
+                "clone" => Ok(CallTarget::Clone),
+                "buffer_new" => Ok(CallTarget::BufferNew),
+                "buffer_push" => Ok(CallTarget::BufferPush),
+                "buffer_get" => Ok(CallTarget::BufferGet),
+                "buffer_len" => Ok(CallTarget::BufferLen),
+                "string_len" => Ok(CallTarget::StringLen),
+                "alloc_count" => Ok(CallTarget::AllocCount),
+                "free_count" => Ok(CallTarget::FreeCount),
+                "live_allocations" => Ok(CallTarget::LiveAllocations),
+                _ => Err(self.internal(
+                    callee.span,
+                    format!("unknown builtin `{name}` in HIR lowering"),
+                )),
+            },
+            Some((SymbolKind::Function | SymbolKind::Method, _)) => {
+                Ok(CallTarget::Function(symbol))
+            }
             _ => Err(self.internal(
                 callee.span,
                 format!("call target `{}` is not callable", ident.name),

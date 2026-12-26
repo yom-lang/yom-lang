@@ -228,6 +228,7 @@ fn literals_lower_to_typed_constant_values() {
         };
         assert_eq!(found_name, name);
         assert_eq!(*found_ty, ty);
+        let found_value = found_value.as_ref().expect("initializer present");
         assert_eq!(found_value.ty, ty);
         assert_eq!(found_value.kind, HirExprKind::Literal(value));
     }
@@ -256,6 +257,7 @@ fn bindings_assignments_and_params_carry_resolved_symbols() {
     };
     assert!(*mutable);
     assert_eq!(*ty, Type::int());
+    let value = value.as_ref().expect("initializer present");
     assert!(matches!(&value.kind, HirExprKind::Local(symbol) if *symbol == x));
     let HirStmtKind::Assign {
         target,
@@ -266,7 +268,7 @@ fn bindings_assignments_and_params_carry_resolved_symbols() {
     else {
         panic!("expected assignment");
     };
-    assert_eq!(*target, *y);
+    assert_eq!(*target, yom_hir::HirLValue::Local(*y));
     assert_eq!(*target_ty, Type::int());
     assert!(matches!(
         &value.kind,

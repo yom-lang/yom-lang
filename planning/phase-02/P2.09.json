@@ -2,7 +2,7 @@
   "id": "P2.09",
   "phase": 2,
   "title": "Struct declarations",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.08"
   ],
@@ -64,5 +64,12 @@
   ],
   "unresolved_semantics": [
     "Field visibility/trait impls later; mutation rules P2.17"
+  ],
+  "evidence": [
+    "Struct declarations with fields/defaults/invariants, named-field construction, field access/mutation, checked layouts and E2017 struct errors; defaults evaluated per construction in declaration order",
+    "fixtures/phase-2/valid/struct_methods.yom and invalid/struct_errors.yom; parser/type/driver struct tests and default-order test",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

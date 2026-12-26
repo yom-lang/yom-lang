@@ -2,7 +2,7 @@
   "id": "P2.17",
   "phase": 2,
   "title": "Structure and loop invariants",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.16"
   ],
@@ -65,5 +65,12 @@
   ],
   "unresolved_semantics": [
     "No termination proof; concurrent guard invariants P6"
+  ],
+  "evidence": [
+    "Structure invariants checked at construction and method entry/normal exit (entry before preconditions, exit after ensures); loop invariants before first condition, back edges/continue, break/normal exit; invariant failed trap category; E2018 external mutation and E2020 invariant errors",
+    "fixtures/phase-2/valid/invariants_loops.yom and invalid/invariant_fail.yom, invariant_mutation.yom, invalid_invariant.yom; driver invariant order/continue/break/entry/ripple tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

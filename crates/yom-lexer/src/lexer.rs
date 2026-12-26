@@ -111,8 +111,8 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 b'"' => self.lex_string(),
-                b'(' | b'[' => self.open_delimiter(byte),
-                b')' | b']' => self.close_delimiter(byte),
+                b'(' | b'[' | b'{' => self.open_delimiter(byte),
+                b')' | b']' | b'}' => self.close_delimiter(byte),
                 b'0'..=b'9' => self.lex_number(),
                 b'A'..=b'Z' | b'a'..=b'z' | b'_' => self.lex_identifier(),
                 b'+' => {
@@ -193,6 +193,7 @@ impl<'a> Lexer<'a> {
                 b':' => self.single(TokenKind::Colon),
                 b',' => self.single(TokenKind::Comma),
                 b'.' => self.single(TokenKind::Dot),
+                b';' => self.single(TokenKind::Semicolon),
                 _ => {
                     let start = self.pos;
                     let Some(ch) = self.text[start..].chars().next() else {
@@ -569,10 +570,10 @@ impl<'a> Lexer<'a> {
     fn open_delimiter(&mut self, byte: u8) {
         let start = self.pos;
         self.pos += 1;
-        let (ch, kind) = if byte == b'(' {
-            ('(', TokenKind::LParen)
-        } else {
-            ('[', TokenKind::LBracket)
+        let (ch, kind) = match byte {
+            b'(' => ('(', TokenKind::LParen),
+            b'[' => ('[', TokenKind::LBracket),
+            _ => ('{', TokenKind::LBrace),
         };
         let span = self.span(start, self.pos);
         self.delimiters.push((ch, span));
@@ -582,16 +583,22 @@ impl<'a> Lexer<'a> {
     fn close_delimiter(&mut self, byte: u8) {
         let start = self.pos;
         self.pos += 1;
-        let (ch, kind) = if byte == b')' {
-            (')', TokenKind::RParen)
-        } else {
-            (']', TokenKind::RBracket)
+        let (ch, kind) = match byte {
+            b')' => (')', TokenKind::RParen),
+            b']' => (']', TokenKind::RBracket),
+            _ => ('}', TokenKind::RBrace),
         };
         match self.delimiters.pop() {
             Some((open, open_span)) => {
-                let matches = (open == '(' && ch == ')') || (open == '[' && ch == ']');
+                let matches = (open == '(' && ch == ')')
+                    || (open == '[' && ch == ']')
+                    || (open == '{' && ch == '}');
                 if !matches {
-                    let expected = if open == '(' { ')' } else { ']' };
+                    let expected = match open {
+                        '(' => ')',
+                        '[' => ']',
+                        _ => '}',
+                    };
                     self.diagnostic(
                         DiagnosticCode::DELIMITER_ERROR,
                         format!(

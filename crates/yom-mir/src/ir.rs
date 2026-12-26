@@ -6,7 +6,7 @@ use std::fmt;
 pub use yom_hir::{CallTarget, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ConstValue, Type};
+use yom_types::{ArrayElement, ConstValue, Layout, Type};
 
 /// A dense index into a [`MirFunction`]'s locals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,6 +65,8 @@ pub struct MirLocal {
     pub mutable: bool,
     /// Whether this local is a function parameter.
     pub is_param: bool,
+    /// Whether this local is a borrowed view (never dropped by a temporary).
+    pub is_borrowed: bool,
 }
 
 /// The kinds of traps a MIR terminator can raise.
@@ -80,6 +82,12 @@ pub enum TrapKind {
     PreconditionFailed,
     /// An `ensures` contract predicate evaluated to false.
     PostconditionFailed,
+    /// A structure or loop invariant predicate evaluated to false.
+    InvariantFailed,
+    /// An array or buffer index was out of bounds.
+    BoundsCheck,
+    /// A heap allocation failed or overflowed its size calculation.
+    AllocationFailed,
     /// Control reached an unreachable block.
     Unreachable,
 }
@@ -94,6 +102,9 @@ impl TrapKind {
             Self::AssertionFailed => "assertion failed",
             Self::PreconditionFailed => "precondition failed",
             Self::PostconditionFailed => "postcondition failed",
+            Self::InvariantFailed => "invariant failed",
+            Self::BoundsCheck => "index out of bounds",
+            Self::AllocationFailed => "allocation failed",
             Self::Unreachable => "unreachable code reached",
         }
     }
@@ -165,7 +176,33 @@ pub struct Instruction {
     pub span: SourceSpan,
 }
 
-/// MIR instruction forms for Phase 1.
+/// A checked struct field layout attached to a MIR module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirField {
+    /// Field name.
+    pub name: String,
+    /// Checked field type.
+    pub ty: Type,
+    /// Byte offset within the struct payload.
+    pub offset: usize,
+}
+
+/// Checked struct layout metadata attached to a MIR module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirStruct {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Fields in declaration order.
+    pub fields: Vec<MirField>,
+    /// Whether all fields are Copy.
+    pub copyable: bool,
+    /// Target layout.
+    pub layout: Layout,
+}
+
+/// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
     /// Store a typed constant into a local.
@@ -175,11 +212,98 @@ pub enum InstructionKind {
         /// Constant value (must match the destination type).
         value: ConstValue,
     },
-    /// Copy a value from an operand into a local.
+    /// Copy a Copy-typed value from an operand into a local.
     Copy {
         /// Destination local.
         dest: LocalId,
         /// Source value.
+        source: Operand,
+    },
+    /// Move a uniquely owned value from a local into a destination local.
+    Move {
+        /// Destination local.
+        dest: LocalId,
+        /// Source local.
+        source: LocalId,
+    },
+    /// Allocate a fresh owned UTF-8 string from a literal value.
+    MakeString {
+        /// Destination local.
+        dest: LocalId,
+        /// Literal contents.
+        value: String,
+    },
+    /// Drop the owned value currently held in a local.
+    Drop {
+        /// Local holding the value to drop.
+        local: LocalId,
+    },
+    /// Allocate a zero-initialized struct payload.
+    StructAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+    },
+    /// Load a struct field into a borrowed destination local.
+    FieldLoad {
+        /// Destination local.
+        dest: LocalId,
+        /// Struct handle operand.
+        object: Operand,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index.
+        field_index: usize,
+    },
+    /// Store a field value into a struct payload (dropping an existing owned
+    /// field value if present).
+    FieldStore {
+        /// Struct handle local.
+        object: LocalId,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index.
+        field_index: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Allocate a zero-initialized array payload.
+    ArrayAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Element type.
+        element: ArrayElement,
+        /// Element count.
+        length: usize,
+    },
+    /// Load an array element with a mandatory bounds check.
+    IndexLoad {
+        /// Destination local.
+        dest: LocalId,
+        /// Array handle operand.
+        object: Operand,
+        /// Index operand.
+        index: Operand,
+        /// Element count.
+        length: usize,
+    },
+    /// Store an array element with a mandatory bounds check.
+    IndexStore {
+        /// Array handle local.
+        object: LocalId,
+        /// Index operand.
+        index: Operand,
+        /// Element count.
+        length: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Deep clone an explicit value (`clone(x)`).
+    Clone {
+        /// Destination local.
+        dest: LocalId,
+        /// Source operand.
         source: Operand,
     },
     /// Apply a unary operator (`not` or checked `-`) to an operand.
@@ -300,7 +424,9 @@ pub struct MirTest {
 /// A lowered module ready for verification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirModule {
-    /// Module functions in source order.
+    /// Struct layout metadata in source order.
+    pub structs: Vec<MirStruct>,
+    /// Module functions and flattened methods in source order.
     pub functions: Vec<MirFunction>,
     /// Test declarations in source order.
     pub tests: Vec<MirTest>,

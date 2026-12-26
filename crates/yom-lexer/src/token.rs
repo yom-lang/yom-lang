@@ -47,10 +47,16 @@ pub enum Keyword {
     Requires,
     /// `ensures` (contract postcondition keyword)
     Ensures,
-    /// `invariant` (reserved contract keyword for Phase 2)
+    /// `invariant` (structure/loop invariant keyword)
     Invariant,
-    /// `old` (reserved contract keyword for Phase 2)
+    /// `old` (reserved old-value capture keyword; P2.18)
     Old,
+    /// `struct` (nominal struct declaration)
+    Struct,
+    /// `mut` (mutable receiver modifier)
+    Mut,
+    /// `self` (method receiver and receiver expression)
+    SelfParam,
 }
 
 impl Keyword {
@@ -79,6 +85,9 @@ impl Keyword {
             "ensures" => Some(Self::Ensures),
             "invariant" => Some(Self::Invariant),
             "old" => Some(Self::Old),
+            "struct" => Some(Self::Struct),
+            "mut" => Some(Self::Mut),
+            "self" => Some(Self::SelfParam),
             _ => None,
         }
     }
@@ -108,6 +117,9 @@ impl Keyword {
             Self::Ensures => "ensures",
             Self::Invariant => "invariant",
             Self::Old => "old",
+            Self::Struct => "struct",
+            Self::Mut => "mut",
+            Self::SelfParam => "self",
         }
     }
 }
@@ -170,6 +182,12 @@ pub enum TokenKind {
     LBracket,
     /// `]`
     RBracket,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
+    /// `;`
+    Semicolon,
     /// `:`
     Colon,
     /// `,`
@@ -219,6 +237,9 @@ impl TokenKind {
             Self::RParen => ")".to_owned(),
             Self::LBracket => "[".to_owned(),
             Self::RBracket => "]".to_owned(),
+            Self::LBrace => "{".to_owned(),
+            Self::RBrace => "}".to_owned(),
+            Self::Semicolon => ";".to_owned(),
             Self::Colon => ":".to_owned(),
             Self::Comma => ",".to_owned(),
             Self::Dot => ".".to_owned(),

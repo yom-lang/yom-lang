@@ -2,10 +2,14 @@
 //! MIR. It captures stdout, reports traps with source spans and enforces step
 //! and recursion limits to protect host tests.
 
+use std::collections::HashMap;
+
 use yom_hir::{CallTarget, UnaryOp};
+use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
-    ArithmeticError, ArithmeticOp, ConstValue, Primitive, Type, checked_binary, checked_neg,
+    ArithmeticError, ArithmeticOp, ArrayElement, ConstValue, Primitive, Type, checked_binary,
+    checked_neg,
 };
 
 use crate::ir::{
@@ -61,7 +65,7 @@ impl Interpreter {
         };
         let mut runner = Runner::new(module, self.step_limit, self.recursion_limit);
         let result = runner.exec_function(main, Vec::new());
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(None) => ExecutionOutcome::Exited { code: 0 },
             Ok(Some(Value::Int(value))) => ExecutionOutcome::Exited { code: value as u8 },
             Ok(Some(other)) => ExecutionOutcome::InternalError(format!(
@@ -69,6 +73,14 @@ impl Interpreter {
             )),
             Err(error) => error.into_outcome(self.step_limit, self.recursion_limit),
         };
+        if matches!(outcome, ExecutionOutcome::Exited { .. })
+            && runner.allocations != runner.deallocations
+        {
+            outcome = ExecutionOutcome::InternalError(format!(
+                "memory leak: {} allocation(s) still live after `main` returned",
+                runner.allocations.saturating_sub(runner.deallocations)
+            ));
+        }
         ExecutionResult {
             stdout: runner.stdout,
             outcome,
@@ -88,13 +100,21 @@ impl Interpreter {
         };
         let mut runner = Runner::new(module, self.step_limit, self.recursion_limit);
         let result = runner.exec_function(&test.function, Vec::new());
-        let outcome = match result {
+        let mut outcome = match result {
             Ok(None) => ExecutionOutcome::Exited { code: 0 },
             Ok(Some(other)) => {
                 ExecutionOutcome::InternalError(format!("void test returned a value: {other:?}"))
             }
             Err(error) => error.into_outcome(self.step_limit, self.recursion_limit),
         };
+        if matches!(outcome, ExecutionOutcome::Exited { .. })
+            && runner.allocations != runner.deallocations
+        {
+            outcome = ExecutionOutcome::InternalError(format!(
+                "memory leak: {} allocation(s) still live after test returned",
+                runner.allocations.saturating_sub(runner.deallocations)
+            ));
+        }
         ExecutionResult {
             stdout: runner.stdout,
             outcome,
@@ -151,7 +171,36 @@ enum Value {
     Uint(u64),
     F32(f32),
     F64(f64),
+    /// Uninitialized placeholder inside a zeroed aggregate.
+    Uninit,
+    /// Owned UTF-8 heap string handle.
+    String(u64),
+    /// Owned growable byte buffer handle.
+    Buffer(u64),
+    /// Owned struct payload handle.
+    Struct {
+        /// Heap allocation ID.
+        id: u64,
+        /// Struct type symbol.
+        ty: SymbolId,
+    },
+    /// Owned fixed-size array payload handle.
+    Array {
+        /// Heap allocation ID.
+        id: u64,
+        /// Element type.
+        element: ArrayElement,
+        /// Element count.
+        length: usize,
+    },
+}
+
+#[derive(Clone, Debug)]
+enum HeapObject {
     String(String),
+    Buffer { bytes: Vec<u8>, capacity: usize },
+    Struct { fields: Vec<Value> },
+    Array { values: Vec<Value> },
 }
 
 impl Value {
@@ -162,7 +211,11 @@ impl Value {
             ConstValue::Uint(value) => Self::Uint(*value),
             ConstValue::Float32(value) => Self::F32(*value),
             ConstValue::Float64(value) => Self::F64(*value),
-            ConstValue::String(value) => Self::String(value.clone()),
+            ConstValue::String(_) => {
+                // String literals are lowered to MakeString; this fallback
+                // should never be reached in verified MIR.
+                Self::Uninit
+            }
         }
     }
 
@@ -173,7 +226,10 @@ impl Value {
             Self::Uint(value) => value.to_string(),
             Self::F32(value) => format_float_g((*value).into()),
             Self::F64(value) => format_float_g(*value),
-            Self::String(value) => value.clone(),
+            Self::Uninit => "<uninit>".to_owned(),
+            Self::String(_) | Self::Buffer(_) | Self::Struct { .. } | Self::Array { .. } => {
+                "<handle>".to_owned()
+            }
         }
     }
 }
@@ -295,6 +351,10 @@ struct Runner<'a> {
     step_limit: u64,
     call_depth: usize,
     recursion_limit: usize,
+    heap: HashMap<u64, HeapObject>,
+    next_allocation: u64,
+    allocations: u64,
+    deallocations: u64,
 }
 
 impl<'a> Runner<'a> {
@@ -306,6 +366,152 @@ impl<'a> Runner<'a> {
             step_limit,
             call_depth: 0,
             recursion_limit,
+            heap: HashMap::new(),
+            next_allocation: 1,
+            allocations: 0,
+            deallocations: 0,
+        }
+    }
+
+    fn allocate(&mut self, object: HeapObject) -> u64 {
+        let id = self.next_allocation;
+        self.next_allocation += 1;
+        self.heap.insert(id, object);
+        self.allocations += 1;
+        id
+    }
+
+    fn text_of(&self, id: u64) -> Result<String, RunError> {
+        match self.heap.get(&id) {
+            Some(HeapObject::String(text)) => Ok(text.clone()),
+            _ => Err(RunError::Internal(format!("invalid string handle {id}"))),
+        }
+    }
+
+    fn clone_value(&mut self, value: &Value) -> Result<Value, RunError> {
+        match value {
+            Value::Bool(_) | Value::Int(_) | Value::Uint(_) | Value::F32(_) | Value::F64(_) => {
+                Ok(value.clone())
+            }
+            Value::Uninit => Ok(Value::Uninit),
+            Value::String(id) => {
+                let text = self.text_of(*id)?;
+                let new_id = self.allocate(HeapObject::String(text));
+                Ok(Value::String(new_id))
+            }
+            Value::Buffer(id) => {
+                let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
+                    return Err(RunError::Internal(format!("invalid buffer handle {id}")));
+                };
+                let bytes = bytes.clone();
+                // Native `yom_buffer_clone` allocates a new buffer handle and,
+                // when non-empty, one rounded-up capacity allocation.
+                let capacity = if bytes.is_empty() {
+                    0
+                } else {
+                    let mut capacity = 8usize;
+                    while capacity < bytes.len() {
+                        capacity = capacity.checked_mul(2).ok_or_else(|| {
+                            RunError::Internal("buffer clone capacity overflow".to_owned())
+                        })?;
+                    }
+                    self.allocations += 1;
+                    capacity
+                };
+                let new_id = self.allocate(HeapObject::Buffer { bytes, capacity });
+                Ok(Value::Buffer(new_id))
+            }
+            Value::Struct { id, ty } => {
+                let Some(HeapObject::Struct { fields, .. }) = self.heap.get(id) else {
+                    return Err(RunError::Internal(format!("invalid struct handle {id}")));
+                };
+                let fields = fields.clone();
+                let mut cloned = Vec::with_capacity(fields.len());
+                for field in &fields {
+                    cloned.push(self.clone_value(field)?);
+                }
+                let new_id = self.allocate(HeapObject::Struct { fields: cloned });
+                Ok(Value::Struct {
+                    id: new_id,
+                    ty: *ty,
+                })
+            }
+            Value::Array {
+                id,
+                element,
+                length,
+            } => {
+                let Some(HeapObject::Array { values, .. }) = self.heap.get(id) else {
+                    return Err(RunError::Internal(format!("invalid array handle {id}")));
+                };
+                let values = values.clone();
+                let mut cloned = Vec::with_capacity(values.len());
+                for value in &values {
+                    cloned.push(self.clone_value(value)?);
+                }
+                let new_id = self.allocate(HeapObject::Array { values: cloned });
+                Ok(Value::Array {
+                    id: new_id,
+                    element: *element,
+                    length: *length,
+                })
+            }
+        }
+    }
+
+    fn drop_value(&mut self, value: Value) -> Result<(), RunError> {
+        match value {
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Uint(_)
+            | Value::F32(_)
+            | Value::F64(_)
+            | Value::Uninit => Ok(()),
+            Value::String(id) => {
+                if self.heap.remove(&id).is_none() {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid string handle {id}"
+                    )));
+                }
+                self.deallocations += 1;
+                Ok(())
+            }
+            Value::Buffer(id) => {
+                let Some(HeapObject::Buffer { capacity, .. }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid buffer handle {id}"
+                    )));
+                };
+                if capacity > 0 {
+                    self.deallocations += 1;
+                }
+                self.deallocations += 1;
+                Ok(())
+            }
+            Value::Struct { id, .. } => {
+                let Some(HeapObject::Struct { fields, .. }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid struct handle {id}"
+                    )));
+                };
+                self.deallocations += 1;
+                for field in fields.into_iter().rev() {
+                    self.drop_value(field)?;
+                }
+                Ok(())
+            }
+            Value::Array { id, .. } => {
+                let Some(HeapObject::Array { values, .. }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid array handle {id}"
+                    )));
+                };
+                self.deallocations += 1;
+                for value in values.into_iter().rev() {
+                    self.drop_value(value)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -451,7 +657,228 @@ impl<'a> Runner<'a> {
             }
             InstructionKind::Copy { dest, source } => {
                 let value = self.read_operand(locals, source)?;
+                let cloned = self.clone_value(&value)?;
+                Self::write_local(locals, *dest, cloned)?;
+            }
+            InstructionKind::Move { dest, source } => {
+                let value = locals
+                    .get_mut(source.index())
+                    .and_then(|slot| slot.take())
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("move from uninitialized/moved local {source}"))
+                    })?;
                 Self::write_local(locals, *dest, value)?;
+            }
+            InstructionKind::MakeString { dest, value } => {
+                let id = self.allocate(HeapObject::String(value.clone()));
+                Self::write_local(locals, *dest, Value::String(id))?;
+            }
+            InstructionKind::Drop { local } => {
+                let value = locals
+                    .get_mut(local.index())
+                    .and_then(|slot| slot.take())
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("drop of uninitialized local {local}"))
+                    })?;
+                self.drop_value(value)?;
+            }
+            InstructionKind::StructAlloc {
+                dest,
+                struct_symbol,
+            } => {
+                let field_count = self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .map(|structure| structure.fields.len())
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("unknown struct symbol {struct_symbol}"))
+                    })?;
+                let id = self.allocate(HeapObject::Struct {
+                    fields: vec![Value::Uninit; field_count],
+                });
+                Self::write_local(
+                    locals,
+                    *dest,
+                    Value::Struct {
+                        id,
+                        ty: *struct_symbol,
+                    },
+                )?;
+            }
+            InstructionKind::FieldLoad {
+                dest,
+                object,
+                struct_symbol,
+                field_index,
+            } => {
+                let object = self.read_operand(locals, object)?;
+                let Value::Struct { id, ty } = object else {
+                    return Err(RunError::Internal(
+                        "field load object is not a struct handle".to_owned(),
+                    ));
+                };
+                if ty != *struct_symbol {
+                    return Err(RunError::Internal(
+                        "field load struct type mismatch".to_owned(),
+                    ));
+                }
+                let Some(HeapObject::Struct { fields, .. }) = self.heap.get(&id) else {
+                    return Err(RunError::Internal(format!("invalid struct handle {id}")));
+                };
+                let value = fields.get(*field_index).cloned().ok_or_else(|| {
+                    RunError::Internal(format!("field index {field_index} out of range"))
+                })?;
+                if matches!(value, Value::Uninit) {
+                    return Err(RunError::Internal(format!(
+                        "read of uninitialized field {field_index}"
+                    )));
+                }
+                Self::write_local(locals, *dest, value)?;
+            }
+            InstructionKind::FieldStore {
+                object,
+                struct_symbol,
+                field_index,
+                value,
+            } => {
+                let object_value = locals
+                    .get(object.index())
+                    .and_then(|slot| slot.as_ref())
+                    .cloned()
+                    .ok_or_else(|| {
+                        RunError::Internal("field store on uninitialized local".to_owned())
+                    })?;
+                let Value::Struct { id, ty } = object_value else {
+                    return Err(RunError::Internal(
+                        "field store object is not a struct handle".to_owned(),
+                    ));
+                };
+                if ty != *struct_symbol {
+                    return Err(RunError::Internal(
+                        "field store struct type mismatch".to_owned(),
+                    ));
+                }
+                let new_value = self.read_operand(locals, value)?;
+                let old = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Struct { fields, .. }) => {
+                        let slot = fields.get_mut(*field_index).ok_or_else(|| {
+                            RunError::Internal(format!("field index {field_index} out of range"))
+                        })?;
+                        std::mem::replace(slot, new_value)
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid struct handle {id}")));
+                    }
+                };
+                self.drop_value(old)?;
+            }
+            InstructionKind::ArrayAlloc {
+                dest,
+                element,
+                length,
+            } => {
+                let id = self.allocate(HeapObject::Array {
+                    values: vec![Value::Uninit; *length],
+                });
+                Self::write_local(
+                    locals,
+                    *dest,
+                    Value::Array {
+                        id,
+                        element: *element,
+                        length: *length,
+                    },
+                )?;
+            }
+            InstructionKind::IndexLoad {
+                dest,
+                object,
+                index,
+                length,
+            } => {
+                let object = self.read_operand(locals, object)?;
+                let index_value = self.read_operand(locals, index)?;
+                let Value::Array {
+                    id,
+                    element,
+                    length: actual_length,
+                } = object
+                else {
+                    return Err(RunError::Internal(
+                        "index load object is not an array handle".to_owned(),
+                    ));
+                };
+                if actual_length != *length {
+                    return Err(RunError::Internal("index load length mismatch".to_owned()));
+                }
+                let index = Self::index_value(index_value)?;
+                if index < 0 || index as usize >= actual_length {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                }
+                let Some(HeapObject::Array { values, .. }) = self.heap.get(&id) else {
+                    return Err(RunError::Internal(format!("invalid array handle {id}")));
+                };
+                let value = values
+                    .get(index as usize)
+                    .cloned()
+                    .ok_or_else(|| RunError::Internal("array index out of range".to_owned()))?;
+                if matches!(value, Value::Uninit) {
+                    return Err(RunError::Internal(
+                        "read of uninitialized array element".to_owned(),
+                    ));
+                }
+                let _ = element;
+                Self::write_local(locals, *dest, value)?;
+            }
+            InstructionKind::IndexStore {
+                object,
+                index,
+                length,
+                value,
+            } => {
+                let object_value = locals
+                    .get(object.index())
+                    .and_then(|slot| slot.as_ref())
+                    .cloned()
+                    .ok_or_else(|| {
+                        RunError::Internal("index store on uninitialized local".to_owned())
+                    })?;
+                let index_value = self.read_operand(locals, index)?;
+                let Value::Array {
+                    id,
+                    length: actual_length,
+                    ..
+                } = object_value
+                else {
+                    return Err(RunError::Internal(
+                        "index store object is not an array handle".to_owned(),
+                    ));
+                };
+                if actual_length != *length {
+                    return Err(RunError::Internal("index store length mismatch".to_owned()));
+                }
+                let index = Self::index_value(index_value)?;
+                if index < 0 || index as usize >= actual_length {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                }
+                let new_value = self.read_operand(locals, value)?;
+                let old = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Array { values, .. }) => {
+                        let slot = values.get_mut(index as usize).ok_or_else(|| {
+                            RunError::Internal("array index out of range".to_owned())
+                        })?;
+                        std::mem::replace(slot, new_value)
+                    }
+                    _ => return Err(RunError::Internal(format!("invalid array handle {id}"))),
+                };
+                self.drop_value(old)?;
+            }
+            InstructionKind::Clone { dest, source } => {
+                let value = self.read_operand(locals, source)?;
+                let cloned = self.clone_value(&value)?;
+                Self::write_local(locals, *dest, cloned)?;
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let value = self.read_operand(locals, operand)?;
@@ -530,7 +957,11 @@ impl<'a> Runner<'a> {
                                 "`print` called without arguments".to_owned(),
                             ));
                         };
-                        self.stdout.push_str(&value.format_for_print());
+                        let text = match value {
+                            Value::String(id) => self.text_of(*id)?,
+                            other => other.format_for_print(),
+                        };
+                        self.stdout.push_str(&text);
                         self.stdout.push('\n');
                     }
                     CallTarget::Function(symbol) => {
@@ -555,14 +986,178 @@ impl<'a> Runner<'a> {
                             Self::write_local(locals, *dest, value)?;
                         }
                     }
+                    CallTarget::Clone => {
+                        // Clone is emitted as InstructionKind::Clone by the
+                        // lowering pass; retain a defensive implementation.
+                        let Some(value) = values.first() else {
+                            return Err(RunError::Internal("clone without arguments".to_owned()));
+                        };
+                        let cloned = self.clone_value(value)?;
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, cloned)?;
+                        }
+                    }
+                    CallTarget::BufferNew => {
+                        let id = self.allocate(HeapObject::Buffer {
+                            bytes: Vec::new(),
+                            capacity: 0,
+                        });
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Buffer(id))?;
+                        }
+                    }
+                    CallTarget::BufferPush => {
+                        let Some(Value::Buffer(id)) = values.first() else {
+                            return Err(RunError::Internal(
+                                "buffer_push needs a buffer".to_owned(),
+                            ));
+                        };
+                        let id = *id;
+                        let byte =
+                            values
+                                .get(1)
+                                .and_then(Self::unsigned_value)
+                                .ok_or_else(|| {
+                                    RunError::Internal("buffer_push needs a u8".to_owned())
+                                })?;
+                        let (length, capacity) = match self.heap.get(&id) {
+                            Some(HeapObject::Buffer { bytes, capacity }) => {
+                                (bytes.len(), *capacity)
+                            }
+                            _ => {
+                                return Err(RunError::Internal("invalid buffer handle".to_owned()));
+                            }
+                        };
+                        let needed = length
+                            .checked_add(1)
+                            .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?;
+                        if needed > 1_000_000_000 {
+                            return Err(self.trap(TrapKind::AllocationFailed, span));
+                        }
+                        if needed > capacity {
+                            let mut new_capacity = if capacity == 0 { 8 } else { capacity };
+                            while new_capacity < needed {
+                                new_capacity = new_capacity
+                                    .checked_mul(2)
+                                    .filter(|value| *value <= 1_000_000_000)
+                                    .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?;
+                            }
+                            // yom_buffer_reserve allocates new storage and frees
+                            // the previous storage when growing.
+                            self.allocations += 1;
+                            if capacity > 0 {
+                                self.deallocations += 1;
+                            }
+                            match self.heap.get_mut(&id) {
+                                Some(HeapObject::Buffer { capacity, .. }) => {
+                                    *capacity = new_capacity;
+                                }
+                                _ => {
+                                    return Err(RunError::Internal(
+                                        "invalid buffer handle".to_owned(),
+                                    ));
+                                }
+                            }
+                        }
+                        match self.heap.get_mut(&id) {
+                            Some(HeapObject::Buffer { bytes, .. }) => bytes.push(byte as u8),
+                            _ => {
+                                return Err(RunError::Internal("invalid buffer handle".to_owned()));
+                            }
+                        }
+                    }
+                    CallTarget::BufferGet => {
+                        let Some(Value::Buffer(id)) = values.first() else {
+                            return Err(RunError::Internal("buffer_get needs a buffer".to_owned()));
+                        };
+                        let index = values
+                            .get(1)
+                            .cloned()
+                            .map(Self::index_value)
+                            .transpose()?
+                            .unwrap_or(-1);
+                        let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
+                            return Err(RunError::Internal("invalid buffer handle".to_owned()));
+                        };
+                        let len = bytes.len();
+                        if index < 0 || index as usize >= len {
+                            return Err(self.trap(TrapKind::BoundsCheck, span));
+                        }
+                        let byte = bytes[index as usize];
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Uint(u64::from(byte)))?;
+                        }
+                    }
+                    CallTarget::BufferLen => {
+                        let Some(Value::Buffer(id)) = values.first() else {
+                            return Err(RunError::Internal("buffer_len needs a buffer".to_owned()));
+                        };
+                        let len = match self.heap.get(id) {
+                            Some(HeapObject::Buffer { bytes, .. }) => bytes.len() as i64,
+                            _ => {
+                                return Err(RunError::Internal("invalid buffer handle".to_owned()));
+                            }
+                        };
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(len))?;
+                        }
+                    }
+                    CallTarget::StringLen => {
+                        let Some(Value::String(id)) = values.first() else {
+                            return Err(RunError::Internal("string_len needs a string".to_owned()));
+                        };
+                        let len = self.text_of(*id)?.len() as i64;
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(len))?;
+                        }
+                    }
+                    CallTarget::AllocCount => {
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(self.allocations as i64))?;
+                        }
+                    }
+                    CallTarget::FreeCount => {
+                        if let Some(dest) = dest {
+                            Self::write_local(
+                                locals,
+                                *dest,
+                                Value::Int(self.deallocations as i64),
+                            )?;
+                        }
+                    }
+                    CallTarget::LiveAllocations => {
+                        if let Some(dest) = dest {
+                            Self::write_local(
+                                locals,
+                                *dest,
+                                Value::Int(self.allocations as i64 - self.deallocations as i64),
+                            )?;
+                        }
+                    }
                 }
             }
         }
         Ok(())
     }
 
+    fn index_value(value: Value) -> Result<i128, RunError> {
+        match value {
+            Value::Int(value) => Ok(i128::from(value)),
+            Value::Uint(value) => Ok(i128::from(value)),
+            _ => Err(RunError::Internal("index is not an integer".to_owned())),
+        }
+    }
+
+    fn unsigned_value(value: &Value) -> Option<u64> {
+        match value {
+            Value::Uint(value) => Some(*value),
+            Value::Int(value) if *value >= 0 => Some(*value as u64),
+            _ => None,
+        }
+    }
+
     fn exec_binary(
-        &self,
+        &mut self,
         op: BinaryOp,
         operand_ty: Type,
         left: Value,
@@ -574,6 +1169,18 @@ impl<'a> Runner<'a> {
                 "binary operand type is invalid".to_owned(),
             ));
         };
+        if primitive == Primitive::String && op == BinaryOp::Add {
+            let (Value::String(lhs_id), Value::String(rhs_id)) = (left, right) else {
+                return Err(RunError::Internal(
+                    "string concat operands are not strings".to_owned(),
+                ));
+            };
+            let lhs = self.text_of(lhs_id)?;
+            let rhs = self.text_of(rhs_id)?;
+            let joined = format!("{lhs}{rhs}");
+            let id = self.allocate(HeapObject::String(joined));
+            return Ok(Value::String(id));
+        }
         if op.is_comparison() {
             return self.exec_comparison(op, primitive, left, right);
         }
@@ -723,15 +1330,19 @@ impl<'a> Runner<'a> {
                 BinaryOp::Ge => lhs >= rhs,
                 _ => return Err(RunError::Internal("bad float comparison".to_owned())),
             },
-            (Primitive::String, Value::String(lhs), Value::String(rhs)) => match op {
-                BinaryOp::Eq => lhs == rhs,
-                BinaryOp::Ne => lhs != rhs,
-                _ => {
-                    return Err(RunError::Internal(
-                        "ordering comparison on string".to_owned(),
-                    ));
+            (Primitive::String, Value::String(lhs), Value::String(rhs)) => {
+                let lhs = self.text_of(lhs)?;
+                let rhs = self.text_of(rhs)?;
+                match op {
+                    BinaryOp::Eq => lhs == rhs,
+                    BinaryOp::Ne => lhs != rhs,
+                    _ => {
+                        return Err(RunError::Internal(
+                            "ordering comparison on string".to_owned(),
+                        ));
+                    }
                 }
-            },
+            }
             _ => {
                 return Err(RunError::Internal(format!(
                     "comparison operand mismatch for `{primitive}`"

@@ -1,0 +1,4 @@
+fn main():
+    let xs: [int; 3] = [1, 2, 3]
+    print(xs[0])
+    print(xs[3])

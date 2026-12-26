@@ -1,6 +1,6 @@
 //! Expression parsing with foundation precedence and associativity.
 
-use yom_ast::{BinaryOp, Expr, ExprKind, Ident, UnaryOp};
+use yom_ast::{BinaryOp, Expr, ExprKind, FieldInit, Ident, UnaryOp};
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::{Keyword, TokenKind};
 
@@ -277,6 +277,10 @@ impl Parser<'_> {
         args
     }
 
+    pub(crate) fn parse_lvalue_expr(&mut self) -> Expr {
+        self.parse_postfix()
+    }
+
     fn parse_primary(&mut self) -> Expr {
         let kind = self.current().kind.clone();
         match kind {
@@ -302,8 +306,18 @@ impl Parser<'_> {
             }
             TokenKind::Identifier(name) => {
                 let span = self.bump().span;
-                self.make_expr(ExprKind::Name(Ident::new(name, span)), span)
+                let ident = Ident::new(name, span);
+                if self.check(&TokenKind::LBrace) {
+                    self.parse_struct_literal(ident)
+                } else {
+                    self.make_expr(ExprKind::Name(ident), span)
+                }
             }
+            TokenKind::Keyword(Keyword::SelfParam) => {
+                let span = self.bump().span;
+                self.make_expr(ExprKind::Name(Ident::new("self", span)), span)
+            }
+            TokenKind::LBracket => self.parse_array_literal(),
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.parse_expr();
@@ -323,42 +337,32 @@ impl Parser<'_> {
             }
             TokenKind::Keyword(Keyword::Old) => {
                 let old_token = self.bump();
-                self.diagnostic(
-                    DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    "`old` is reserved for Phase 2 contracts (old-value capture) and is not supported in Phase 1",
-                    old_token.span,
-                );
-                let mut end = old_token.span.end();
-                if self.eat(&TokenKind::LParen).is_some() {
-                    if !self.check(&TokenKind::RParen) {
-                        loop {
-                            let before = self.pos;
-                            let _ = self.parse_expr();
-                            if self.eat(&TokenKind::Comma).is_some() {
-                                if self.check(&TokenKind::RParen) {
-                                    break;
-                                }
-                                continue;
-                            }
-                            if self.pos == before
-                                && !self.at_eof()
-                                && !self.check(&TokenKind::RParen)
-                            {
-                                self.bump();
-                            }
-                            break;
+                self.expect_kind(&TokenKind::LParen, "`(` after `old`");
+                let inner = if self.check(&TokenKind::RParen) {
+                    let span = self.current().span;
+                    self.diagnostic(
+                        DiagnosticCode::EXPECTED_EXPRESSION,
+                        "expected a scalar projection expression inside `old(...)`",
+                        span,
+                    );
+                    let empty = self.make_span(span.start(), span.start());
+                    self.error_expression(empty)
+                } else {
+                    self.parse_expr()
+                };
+                let close = self.expect_kind(&TokenKind::RParen, "`)` after `old(...)`");
+                let end = close
+                    .map(|token| token.span)
+                    .or_else(|| {
+                        if inner.span.end() > inner.span.start() {
+                            Some(inner.span)
+                        } else {
+                            None
                         }
-                    }
-                    if let Some(close) =
-                        self.expect_kind(&TokenKind::RParen, "`)` after `old(...)`")
-                    {
-                        end = close.span.end();
-                    } else {
-                        end = self.current().span.end().max(old_token.span.end());
-                    }
-                }
-                let span = self.make_span(old_token.span.start(), end);
-                self.make_expr(ExprKind::Name(error_ident(span)), span)
+                    })
+                    .unwrap_or(old_token.span);
+                let span = self.make_span(old_token.span.start(), end.end());
+                self.make_expr(ExprKind::Old(Box::new(inner)), span)
             }
             TokenKind::Keyword(Keyword::Invariant) => {
                 let token = self.bump();
@@ -381,6 +385,103 @@ impl Parser<'_> {
                 self.make_expr(ExprKind::Name(error_ident(empty)), empty)
             }
         }
+    }
+
+    fn parse_struct_literal(&mut self, type_name: Ident) -> Expr {
+        let open = self.bump(); // `{`
+        let mut fields = Vec::new();
+        if !self.check(&TokenKind::RBrace) {
+            loop {
+                if self.at_eof()
+                    || matches!(
+                        self.current().kind,
+                        TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent
+                    )
+                {
+                    self.unexpected("a struct field initializer or `}`");
+                    break;
+                }
+                let name = self.expect_identifier("a struct field name");
+                self.expect_kind(&TokenKind::Colon, "`:` after field name");
+                let value = self.parse_expr();
+                let span = self.join(name.span, value.span);
+                fields.push(FieldInit { name, value, span });
+                if self.eat(&TokenKind::Comma).is_some() {
+                    if self.check(&TokenKind::RBrace) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        let close = self.expect_kind(&TokenKind::RBrace, "`}` after struct literal");
+        let end = close
+            .map(|token| token.span)
+            .or_else(|| fields.last().map(|field| field.span))
+            .unwrap_or(open.span);
+        let span = self.make_span(type_name.span.start(), end.end());
+        self.make_expr(ExprKind::StructLit { type_name, fields }, span)
+    }
+
+    fn parse_array_literal(&mut self) -> Expr {
+        let open = self.bump(); // `[`
+        if self.check(&TokenKind::RBracket) {
+            let close = self.bump();
+            let span = self.make_span(open.span.start(), close.span.end());
+            return self.make_expr(ExprKind::ArrayLit(Vec::new()), span);
+        }
+        let first = self.parse_expr();
+        if self.eat(&TokenKind::Semicolon).is_some() {
+            let count_token = self.current().clone();
+            let count = match count_token.kind {
+                TokenKind::Int(value) => {
+                    self.bump();
+                    usize::try_from(value).unwrap_or_else(|_| {
+                        self.diagnostic(
+                            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                            "array repeat count is too large for this target",
+                            count_token.span,
+                        );
+                        1
+                    })
+                }
+                _ => {
+                    self.unexpected("a non-negative integer array repeat count");
+                    1
+                }
+            };
+            let close = self.expect_kind(&TokenKind::RBracket, "`]` after array repeat");
+            let end = close.map(|t| t.span).unwrap_or(first.span);
+            let span = self.make_span(open.span.start(), end.end());
+            return self.make_expr(
+                ExprKind::ArrayRepeat {
+                    value: Box::new(first),
+                    count,
+                },
+                span,
+            );
+        }
+        let mut elements = vec![first];
+        while self.eat(&TokenKind::Comma).is_some() {
+            if self.check(&TokenKind::RBracket) {
+                let span = self.current().span;
+                self.diagnostic(
+                    DiagnosticCode::SYNTAX_ERROR,
+                    "trailing comma in array literal is not allowed",
+                    span,
+                );
+                break;
+            }
+            elements.push(self.parse_expr());
+        }
+        let close = self.expect_kind(&TokenKind::RBracket, "`]` after array literal");
+        let end = close
+            .map(|t| t.span)
+            .or_else(|| elements.last().map(|e| e.span))
+            .unwrap_or(open.span);
+        let span = self.make_span(open.span.start(), end.end());
+        self.make_expr(ExprKind::ArrayLit(elements), span)
     }
 
     fn binary(&mut self, op: BinaryOp, left: Expr, right: Expr) -> Expr {

@@ -1,0 +1,15 @@
+[package]
+name = "yom-ownership"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+yom-diagnostics.workspace = true
+yom-mir.workspace = true
+yom-resolve.workspace = true
+yom-source.workspace = true
+yom-types.workspace = true
+
+[lints]
+workspace = true

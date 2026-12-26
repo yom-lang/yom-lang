@@ -40,6 +40,7 @@ pub fn single_file_map() -> SourceMap {
 
 pub fn empty_verified() -> VerifiedMir {
     verify_module(&yom_mir::MirModule {
+        structs: Vec::new(),
         functions: Vec::new(),
         tests: Vec::new(),
     })

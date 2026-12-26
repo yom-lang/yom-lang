@@ -133,6 +133,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
             span: Some(span),
             mutable: false,
             is_param: true,
+            is_borrowed: false,
         }],
         blocks: vec![BasicBlock {
             instructions: vec![yom_mir::Instruction {
@@ -152,6 +153,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
         span,
     };
     let module = MirModule {
+        structs: Vec::new(),
         functions: vec![function],
         tests: Vec::new(),
     };

@@ -1,0 +1,320 @@
+//! Phase 2 type-system tests: struct metadata/layout, recursive copyability,
+//! implicit-copy rejection, invariants, receivers and old-capture typing.
+
+use yom_diagnostics::DiagnosticCode;
+use yom_lexer::lex;
+use yom_parser::parse;
+use yom_resolve::resolve_module;
+use yom_source::{SourceFile, SourceId};
+use yom_types::{Layout, Type, check_module};
+
+fn check(source: &str) -> (Vec<String>, yom_types::TypeCheckResult) {
+    let file = SourceFile::new(SourceId::from_index(0), "phase2.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let checked = check_module(&parsed.module, &resolved.resolution);
+    let codes = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect();
+    (codes, checked)
+}
+
+fn expect_clean(source: &str) -> yom_types::TypeCheckResult {
+    let (codes, checked) = check(source);
+    assert!(codes.is_empty(), "expected clean check, got {codes:?}");
+    checked
+}
+
+fn expect_code(source: &str, code: DiagnosticCode) {
+    let (codes, _) = check(source);
+    assert!(
+        codes.contains(&code.as_str().to_owned()),
+        "expected {} in {codes:?}",
+        code.as_str()
+    );
+}
+
+#[test]
+fn struct_and_array_layout_metadata_are_checked() {
+    let checked = expect_clean(concat!(
+        "struct Mixed:\n",
+        "    a: u8\n",
+        "    b: int\n",
+        "    c: u16\n",
+        "fn main():\n",
+        "    let m = Mixed { a: 1, b: 2, c: 3 }\n",
+        "    let xs: [int; 3] = [1, 2, 3]\n",
+    ));
+    let structure = checked.info.struct_by_name("Mixed").expect("Mixed");
+    assert_eq!(structure.layout, Layout { size: 24, align: 8 });
+    assert_eq!(structure.fields[0].offset, 0);
+    assert_eq!(structure.fields[1].offset, 8);
+    assert_eq!(structure.fields[2].offset, 16);
+    assert!(structure.copyable);
+
+    let array_ty = Type::Array {
+        element: yom_types::ArrayElement::Primitive(yom_types::Primitive::Int),
+        length: 3,
+    };
+    assert_eq!(
+        checked.info.layout_of(array_ty),
+        Some(Layout { size: 24, align: 8 })
+    );
+    assert!(checked.info.is_copy_type(array_ty));
+}
+
+#[test]
+fn recursive_copyability_classifies_scalars_owned_fields_and_arrays() {
+    let checked = expect_clean(concat!(
+        "struct Scalar:\n",
+        "    x: int\n",
+        "    flag: bool\n",
+        "struct Owned:\n",
+        "    text: string\n",
+        "    point: Scalar\n",
+        "struct CopyArray:\n",
+        "    xs: [int; 2]\n",
+        "struct OwnedArray:\n",
+        "    xs: [string; 2]\n",
+        "struct BufferHolder:\n",
+        "    b: buffer\n",
+        "fn main():\n",
+        "    let s = Scalar { x: 1, flag: true }\n",
+        "    let o = Owned { text: \"x\", point: s }\n",
+        "    let c = CopyArray { xs: [1, 2] }\n",
+        "    let a = OwnedArray { xs: [\"a\", \"b\"] }\n",
+        "    let b = buffer_new()\n",
+        "    let h = BufferHolder { b: b }\n",
+    ));
+    let scalar = checked.info.struct_by_name("Scalar").expect("Scalar");
+    let owned = checked.info.struct_by_name("Owned").expect("Owned");
+    let copy_array = checked.info.struct_by_name("CopyArray").expect("CopyArray");
+    let owned_array = checked
+        .info
+        .struct_by_name("OwnedArray")
+        .expect("OwnedArray");
+    let buffer_holder = checked
+        .info
+        .struct_by_name("BufferHolder")
+        .expect("BufferHolder");
+    assert!(scalar.copyable);
+    assert!(!owned.copyable);
+    assert!(copy_array.copyable);
+    assert!(!owned_array.copyable);
+    assert!(!buffer_holder.copyable);
+
+    assert!(checked.info.is_copy_type(Type::Struct(scalar.symbol)));
+    assert!(!checked.info.is_copy_type(Type::Struct(owned.symbol)));
+    assert!(checked.info.is_copy_type(Type::Struct(copy_array.symbol)));
+    assert!(!checked.info.is_copy_type(Type::Struct(owned_array.symbol)));
+    assert!(
+        !checked
+            .info
+            .is_copy_type(Type::Struct(buffer_holder.symbol))
+    );
+}
+
+#[test]
+fn implicit_copy_of_non_copy_array_repeat_is_e2016() {
+    expect_code(
+        concat!(
+            "struct Owned:\n",
+            "    text: string\n",
+            "fn main():\n",
+            "    let xs = [\"a\"; 2]\n",
+        ),
+        DiagnosticCode::IMPLICIT_COPY,
+    );
+    expect_code(
+        concat!(
+            "struct Owned:\n",
+            "    text: string\n",
+            "fn main():\n",
+            "    let s = Owned { text: \"x\" }\n",
+            "    let xs = [s; 2]\n",
+        ),
+        DiagnosticCode::IMPLICIT_COPY,
+    );
+}
+
+#[test]
+fn struct_construction_and_declaration_errors_are_e2017() {
+    let cases = [
+        "struct P:\n    x: int\nfn main():\n    let p = P { }\n",
+        "struct P:\n    x: int\nfn main():\n    let p = P { x: 1, x: 2 }\n",
+        "struct P:\n    x: int\nfn main():\n    let p = P { x: 1, y: 2 }\n",
+        "struct P:\n    x: int\n    x: int\nfn main():\n    let p = P { x: 1 }\n",
+        "struct Node:\n    next: Node\nfn main():\n    return\n",
+    ];
+    for source in cases {
+        expect_code(source, DiagnosticCode::STRUCT_ERROR);
+    }
+}
+
+#[test]
+fn struct_defaults_are_type_checked_against_their_fields() {
+    expect_clean(concat!(
+        "fn make() -> int:\n",
+        "    return 1\n",
+        "struct WithDefault:\n",
+        "    x: int = make()\n",
+        "    y: int = 2\n",
+        "fn main():\n",
+        "    let w = WithDefault { }\n",
+    ));
+    expect_code(
+        concat!(
+            "struct BadDefault:\n",
+            "    x: int = true\n",
+            "fn main():\n",
+            "    let b = BadDefault { }\n",
+        ),
+        DiagnosticCode::TYPE_MISMATCH,
+    );
+}
+
+#[test]
+fn structure_invariants_validate_bool_purity_and_mutation_boundaries() {
+    expect_clean(concat!(
+        "struct Account:\n",
+        "    balance: int\n",
+        "    invariant self.balance >= 0\n",
+        "    fn deposit(mut self, amount: int):\n",
+        "        requires amount > 0\n",
+        "        self.balance += amount\n",
+        "fn main():\n",
+        "    var a = Account { balance: 1 }\n",
+        "    a.deposit(2)\n",
+    ));
+    expect_code(
+        concat!(
+            "struct Account:\n",
+            "    balance: int\n",
+            "    invariant self.balance >= 0\n",
+            "fn main():\n",
+            "    var a = Account { balance: 1 }\n",
+            "    a.balance = 2\n",
+        ),
+        DiagnosticCode::INVARIANT_MUTATION,
+    );
+    expect_code(
+        concat!(
+            "struct Bad:\n",
+            "    x: int\n",
+            "    invariant self.x\n",
+            "fn main():\n",
+            "    let b = Bad { x: 1 }\n",
+        ),
+        DiagnosticCode::INVALID_INVARIANT,
+    );
+    expect_code(
+        concat!(
+            "struct Bad:\n",
+            "    x: int\n",
+            "    invariant print(self.x)\n",
+            "fn main():\n",
+            "    let b = Bad { x: 1 }\n",
+        ),
+        DiagnosticCode::INVALID_INVARIANT,
+    );
+    expect_code(
+        concat!(
+            "fn main():\n",
+            "    var i = 0\n",
+            "    while i < 1:\n",
+            "        invariant i\n",
+            "        i += 1\n",
+        ),
+        DiagnosticCode::INVALID_INVARIANT,
+    );
+}
+
+#[test]
+fn method_receivers_require_mut_for_mutation_and_check_call_sites() {
+    expect_clean(concat!(
+        "struct Counter:\n",
+        "    value: int\n",
+        "    fn read(self) -> int:\n",
+        "        return self.value\n",
+        "    fn bump(mut self):\n",
+        "        self.value += 1\n",
+        "fn main():\n",
+        "    var c = Counter { value: 1 }\n",
+        "    c.bump()\n",
+        "    let r = c.read()\n",
+    ));
+    expect_code(
+        concat!(
+            "struct Counter:\n",
+            "    value: int\n",
+            "    fn bad(self):\n",
+            "        self.value = 2\n",
+            "fn main():\n",
+            "    let c = Counter { value: 1 }\n",
+        ),
+        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+    );
+    expect_code(
+        concat!(
+            "struct Counter:\n",
+            "    value: int\n",
+            "    fn bump(mut self):\n",
+            "        self.value += 1\n",
+            "fn main():\n",
+            "    let c = Counter { value: 1 }\n",
+            "    c.bump()\n",
+        ),
+        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+    );
+}
+
+#[test]
+fn old_capture_typing_accepts_scalar_projections_and_rejects_owned_or_calls() {
+    expect_clean(concat!(
+        "struct Account:\n",
+        "    balance: int\n",
+        "    fn deposit(mut self, amount: int):\n",
+        "        requires amount > 0\n",
+        "        ensures self.balance == old(self.balance) + amount\n",
+        "        self.balance += amount\n",
+        "fn main():\n",
+        "    var a = Account { balance: 1 }\n",
+        "    a.deposit(2)\n",
+    ));
+    let invalid = [
+        "fn f(x: int) -> bool:\n    requires old(x) > 0\n    return true\n",
+        "fn f(s: string) -> bool:\n    ensures old(s) == \"\"\n    return true\n",
+        "fn f(x: int) -> bool:\n    ensures old(x + 1) == 2\n    return true\n",
+        "fn f(x: int) -> bool:\n    ensures old(old(x)) == x\n    return true\n",
+        "fn helper(x: int) -> int:\n    return x\nfn f(x: int) -> bool:\n    ensures old(helper(x)) == x\n    return true\n",
+        "fn f(x: int) -> int:\n    ensures result == old(result)\n    return x\n",
+    ];
+    for source in invalid {
+        expect_code(source, DiagnosticCode::INVALID_OLD_CAPTURE);
+    }
+}
+
+#[test]
+fn array_element_types_are_restricted_to_primitives_and_structs() {
+    expect_code(
+        "fn main():\n    let xs: [[int; 2]; 2] = [[1, 2], [3, 4]]\n",
+        DiagnosticCode::UNKNOWN_TYPE,
+    );
+    expect_clean(concat!(
+        "struct P:\n",
+        "    x: int\n",
+        "fn main():\n",
+        "    let ps: [P; 1] = [P { x: 1 }]\n",
+        "    let empty: [int; 0] = []\n",
+    ));
+}

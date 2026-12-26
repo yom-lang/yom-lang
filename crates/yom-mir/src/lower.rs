@@ -1,39 +1,62 @@
-//! Lowering typed HIR into non-SSA control-flow MIR.
+//! Lowering typed HIR into non-SSA control-flow MIR (Phase 1 + Phase 2).
 
 use std::collections::HashMap;
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
     AssignOp, BinaryOp as HirBinaryOp, CallTarget, ConstValue, ContractKind, HirBlock,
-    HirContractClause, HirExpr, HirExprKind, HirFunction, HirModule, HirStmt, HirStmtKind, HirTest,
+    HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirModule,
+    HirStmt, HirStmtKind, HirTest,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::Type;
+use yom_types::{ArrayElement, Primitive, Type};
 
 use crate::ir::{
-    BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirFunction, MirLocal,
-    MirModule, MirTest, Operand, Terminator, TerminatorKind, TrapKind,
+    BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
+    MirLocal, MirModule, MirStruct, MirTest, Operand, Terminator, TerminatorKind, TrapKind,
 };
 
-/// Lowers a typed HIR module into MIR functions and tests.
-///
-/// Inconsistent HIR (for example a missing local symbol or void expression
-/// used as a value) is reported as an internal `E9001` diagnostic instead of
-/// panicking.
+/// Lowers a typed HIR module into MIR functions, methods, tests and struct
+/// layout metadata.
 pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
+    let mut structs = Vec::with_capacity(module.structs.len());
+    for structure in &module.structs {
+        structs.push(MirStruct {
+            symbol: structure.symbol,
+            name: structure.name.clone(),
+            fields: structure
+                .fields
+                .iter()
+                .map(|field| MirField {
+                    name: field.name.clone(),
+                    ty: field.ty,
+                    offset: field.offset,
+                })
+                .collect(),
+            copyable: structure.copyable,
+            layout: structure.layout,
+        });
+    }
     let mut functions = Vec::with_capacity(module.functions.len());
     for function in &module.functions {
-        functions.push(lower_function(function)?);
+        functions.push(lower_function(module, function)?);
     }
     let mut tests = Vec::with_capacity(module.tests.len());
     for (index, test) in module.tests.iter().enumerate() {
-        tests.push(lower_test(index, test)?);
+        tests.push(lower_test(module, index, test)?);
     }
-    Ok(MirModule { functions, tests })
+    Ok(MirModule {
+        structs,
+        functions,
+        tests,
+    })
 }
 
-fn lower_function(function: &HirFunction) -> Result<MirFunction, Box<Diagnostic>> {
+fn lower_function(
+    module: &HirModule,
+    function: &HirFunction,
+) -> Result<MirFunction, Box<Diagnostic>> {
     let requires: Vec<HirContractClause> = function
         .contracts
         .iter()
@@ -47,26 +70,46 @@ fn lower_function(function: &HirFunction) -> Result<MirFunction, Box<Diagnostic>
         .cloned()
         .collect();
     let return_void = function.return_type.is_void();
-    let mut lowerer = FunctionLowerer::new(function.return_type, function.span, ensures);
+    let has_owner_invariants = function.owner_struct.is_some_and(|symbol| {
+        module
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == symbol)
+            .is_some_and(|structure| !structure.invariants.is_empty())
+    });
+    let has_exit_checks = !ensures.is_empty() || has_owner_invariants;
+    let mut lowerer = FunctionLowerer::new(
+        module,
+        function.return_type,
+        function.span,
+        ensures,
+        function.owner_struct,
+    );
 
     let mut params = Vec::with_capacity(function.params.len());
-    for param in &function.params {
+    let mut receiver_local = None;
+    for (index, param) in function.params.iter().enumerate() {
         if lowerer.symbols.contains_key(&param.symbol) {
             return Err(lowerer.internal(
                 param.span,
                 format!("duplicate parameter symbol for `{}`", param.name),
             ));
         }
-        let local = lowerer.add_local(param.ty, &param.name, Some(param.span), false, true);
+        let local = lowerer.add_local(param.ty, &param.name, Some(param.span), false, true, false);
         lowerer.symbols.insert(param.symbol, local);
+        if index == 0 && function.receiver.is_some() {
+            receiver_local = Some(local);
+        }
         params.push(local);
     }
+    lowerer.receiver_local = receiver_local;
 
-    if !return_void && lowerer.has_ensures() {
+    if !return_void && has_exit_checks {
         let result_local = lowerer.add_local(
             function.return_type,
             "$result",
             Some(function.span),
+            false,
             false,
             false,
         );
@@ -83,15 +126,38 @@ fn lower_function(function: &HirFunction) -> Result<MirFunction, Box<Diagnostic>
             ));
         }
     }
-    if lowerer.has_ensures() {
-        let ensures_entry = lowerer.new_block(function.span);
-        lowerer.ensures_entry = Some(ensures_entry);
+    if has_exit_checks {
+        let exit_entry = lowerer.new_block(function.span);
+        lowerer.exit_entry = Some(exit_entry);
     }
 
-    // Preconditions execute in source order in the entry block, before any
-    // body instruction. Each false clause branches to its own trap block.
+    // Entry structure invariants precede method preconditions.
+    if let (Some(struct_symbol), Some(receiver)) = (function.owner_struct, receiver_local) {
+        lowerer.emit_struct_invariants(struct_symbol, receiver, function.span)?;
+    }
+    // Preconditions execute in source order before body instructions.
     for clause in &requires {
         lowerer.lower_contract_check(clause, TrapKind::PreconditionFailed)?;
+    }
+    // `old(...)` captures are evaluated once at entry after preconditions and
+    // before any body effects, in clause/source order.
+    let mut old_captures = Vec::new();
+    for clause in &lowerer.ensures {
+        collect_old_captures(&clause.expr, &mut old_captures);
+    }
+    for (old_span, inner) in old_captures {
+        let capture = lowerer.add_local(inner.ty, "$old", Some(old_span), false, false, false);
+        let Some(operand) = lowerer.lower_expr(&inner)? else {
+            return Err(lowerer.internal(old_span, "void old capture expression"));
+        };
+        lowerer.emit(
+            InstructionKind::Copy {
+                dest: capture,
+                source: operand,
+            },
+            old_span,
+        );
+        lowerer.old_locals.insert(old_span, capture);
     }
 
     lowerer.lower_block(&function.body)?;
@@ -107,8 +173,12 @@ fn lower_function(function: &HirFunction) -> Result<MirFunction, Box<Diagnostic>
     })
 }
 
-fn lower_test(index: usize, test: &HirTest) -> Result<MirTest, Box<Diagnostic>> {
-    let mut lowerer = FunctionLowerer::new(Type::void(), test.span, Vec::new());
+fn lower_test(
+    module: &HirModule,
+    index: usize,
+    test: &HirTest,
+) -> Result<MirTest, Box<Diagnostic>> {
+    let mut lowerer = FunctionLowerer::new(module, Type::void(), test.span, Vec::new(), None);
     lowerer.lower_block(&test.body)?;
     let (locals, blocks) = lowerer.finish()?;
     let function = MirFunction {
@@ -125,6 +195,50 @@ fn lower_test(index: usize, test: &HirTest) -> Result<MirTest, Box<Diagnostic>> 
         span: test.span,
         function,
     })
+}
+
+fn needs_drop_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
+}
+
+fn collect_old_captures(expr: &HirExpr, output: &mut Vec<(SourceSpan, HirExpr)>) {
+    match &expr.kind {
+        HirExprKind::Old(inner) => {
+            output.push((expr.span, (**inner).clone()));
+        }
+        HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
+        HirExprKind::Unary { operand, .. } => collect_old_captures(operand, output),
+        HirExprKind::Binary { left, right, .. } => {
+            collect_old_captures(left, output);
+            collect_old_captures(right, output);
+        }
+        HirExprKind::Call { args, .. } => {
+            for arg in args {
+                collect_old_captures(arg, output);
+            }
+        }
+        HirExprKind::Member { object, .. } => collect_old_captures(object, output),
+        HirExprKind::Index { object, index } => {
+            collect_old_captures(object, output);
+            collect_old_captures(index, output);
+        }
+        HirExprKind::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                collect_old_captures(value, output);
+            }
+        }
+        HirExprKind::ArrayLit(elements) => {
+            for element in elements {
+                collect_old_captures(element, output);
+            }
+        }
+        HirExprKind::ArrayRepeat { value, .. } => collect_old_captures(value, output),
+    }
 }
 
 struct OpenBlock {
@@ -147,9 +261,11 @@ impl OpenBlock {
 struct LoopTargets {
     break_block: BlockId,
     continue_block: BlockId,
+    scope_depth: usize,
 }
 
-struct FunctionLowerer {
+struct FunctionLowerer<'a> {
+    module: &'a HirModule,
     locals: Vec<MirLocal>,
     blocks: Vec<OpenBlock>,
     current: usize,
@@ -157,13 +273,27 @@ struct FunctionLowerer {
     loops: Vec<LoopTargets>,
     return_type: Type,
     ensures: Vec<HirContractClause>,
-    ensures_entry: Option<BlockId>,
+    exit_entry: Option<BlockId>,
     result_local: Option<LocalId>,
+    drop_flags: HashMap<LocalId, LocalId>,
+    flag_inits: Vec<LocalId>,
+    scopes: Vec<Vec<LocalId>>,
+    pending_temps: Vec<LocalId>,
+    owner_struct: Option<SymbolId>,
+    receiver_local: Option<LocalId>,
+    old_locals: HashMap<SourceSpan, LocalId>,
 }
 
-impl FunctionLowerer {
-    fn new(return_type: Type, entry_span: SourceSpan, ensures: Vec<HirContractClause>) -> Self {
+impl<'a> FunctionLowerer<'a> {
+    fn new(
+        module: &'a HirModule,
+        return_type: Type,
+        entry_span: SourceSpan,
+        ensures: Vec<HirContractClause>,
+        owner_struct: Option<SymbolId>,
+    ) -> Self {
         Self {
+            module,
             locals: Vec::new(),
             blocks: vec![OpenBlock::new(entry_span)],
             current: 0,
@@ -171,13 +301,16 @@ impl FunctionLowerer {
             loops: Vec::new(),
             return_type,
             ensures,
-            ensures_entry: None,
+            exit_entry: None,
             result_local: None,
+            drop_flags: HashMap::new(),
+            flag_inits: Vec::new(),
+            scopes: Vec::new(),
+            pending_temps: Vec::new(),
+            owner_struct,
+            receiver_local: None,
+            old_locals: HashMap::new(),
         }
-    }
-
-    fn has_ensures(&self) -> bool {
-        !self.ensures.is_empty()
     }
 
     fn internal(&self, span: SourceSpan, message: impl Into<String>) -> Box<Diagnostic> {
@@ -197,6 +330,7 @@ impl FunctionLowerer {
         span: Option<SourceSpan>,
         mutable: bool,
         is_param: bool,
+        is_borrowed: bool,
     ) -> LocalId {
         let id = LocalId::from_index(self.locals.len());
         self.locals.push(MirLocal {
@@ -205,12 +339,34 @@ impl FunctionLowerer {
             span,
             mutable,
             is_param,
+            is_borrowed,
         });
+        if !is_param && !is_borrowed && needs_drop_type(ty) {
+            let flag = LocalId::from_index(self.locals.len());
+            self.locals.push(MirLocal {
+                ty: Type::bool(),
+                name: format!("$flag_{}", id.index()),
+                span,
+                mutable: true,
+                is_param: false,
+                is_borrowed: false,
+            });
+            self.drop_flags.insert(id, flag);
+            self.flag_inits.push(flag);
+        }
         id
     }
 
     fn temp_local(&mut self, ty: Type, span: SourceSpan, label: &str) -> LocalId {
-        self.add_local(ty, label, Some(span), false, false)
+        let id = self.add_local(ty, label, Some(span), false, false, false);
+        if needs_drop_type(ty) {
+            self.pending_temps.push(id);
+        }
+        id
+    }
+
+    fn borrowed_temp(&mut self, ty: Type, span: SourceSpan, label: &str) -> LocalId {
+        self.add_local(ty, label, Some(span), false, false, true)
     }
 
     fn lookup_symbol(
@@ -257,14 +413,144 @@ impl FunctionLowerer {
         }
     }
 
+    fn set_flag(&mut self, local: LocalId, value: bool, span: SourceSpan) {
+        if let Some(flag) = self.drop_flags.get(&local).copied() {
+            self.emit(
+                InstructionKind::Const {
+                    dest: flag,
+                    value: ConstValue::Bool(value),
+                },
+                span,
+            );
+        }
+    }
+
+    fn consume_local(&mut self, local: LocalId, span: SourceSpan) {
+        self.set_flag(local, false, span);
+    }
+
+    fn emit_move(&mut self, dest: LocalId, source: LocalId, span: SourceSpan) {
+        self.emit(InstructionKind::Move { dest, source }, span);
+        self.consume_local(source, span);
+        self.set_flag(dest, true, span);
+    }
+
+    fn is_copy_type(&self, ty: Type) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer) => false,
+            Type::Primitive(Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => self
+                .module
+                .structs
+                .iter()
+                .find(|structure| structure.symbol == symbol)
+                .is_some_and(|structure| structure.copyable),
+            Type::Array { element, .. } => match element {
+                ArrayElement::Primitive(Primitive::String | Primitive::Buffer) => false,
+                ArrayElement::Primitive(Primitive::Void) => false,
+                ArrayElement::Primitive(_) => true,
+                ArrayElement::Struct(symbol) => self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == symbol)
+                    .is_some_and(|structure| structure.copyable),
+            },
+            Type::Error => true,
+        }
+    }
+
+    fn field_type(
+        &self,
+        struct_symbol: SymbolId,
+        index: usize,
+        span: SourceSpan,
+    ) -> Result<Type, Box<Diagnostic>> {
+        self.module
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == struct_symbol)
+            .and_then(|structure| structure.fields.get(index))
+            .map(|field| field.ty)
+            .ok_or_else(|| self.internal(span, "missing struct field type in MIR lowering"))
+    }
+
+    fn emit_conditional_drop(&mut self, local: LocalId, span: SourceSpan) {
+        let Some(flag) = self.drop_flags.get(&local).copied() else {
+            return;
+        };
+        self.ensure_open(span);
+        let drop_block = self.new_block(span);
+        let cont = self.new_block(span);
+        self.terminate(
+            TerminatorKind::Branch {
+                condition: Operand::Local(flag),
+                then_block: drop_block,
+                else_block: cont,
+            },
+            span,
+        );
+        self.set_current(drop_block);
+        self.emit(InstructionKind::Drop { local }, span);
+        self.emit(
+            InstructionKind::Const {
+                dest: flag,
+                value: ConstValue::Bool(false),
+            },
+            span,
+        );
+        self.terminate(TerminatorKind::Goto { target: cont }, span);
+        self.set_current(cont);
+    }
+
+    fn emit_drop_list(&mut self, locals: &[LocalId], span: SourceSpan) {
+        if self.current_terminated() {
+            return;
+        }
+        for local in locals.iter().rev() {
+            self.emit_conditional_drop(*local, span);
+        }
+    }
+
+    fn emit_drop_temps(&mut self, span: SourceSpan) {
+        if self.pending_temps.is_empty() {
+            return;
+        }
+        let temps = std::mem::take(&mut self.pending_temps);
+        self.emit_drop_list(&temps, span);
+    }
+
+    fn emit_drop_temps_since(&mut self, mark: usize, span: SourceSpan) {
+        if self.pending_temps.len() <= mark {
+            return;
+        }
+        let temps = self.pending_temps.split_off(mark);
+        self.emit_drop_list(&temps, span);
+    }
+
+    fn emit_drop_scopes_down_to(&mut self, depth: usize, span: SourceSpan) {
+        let locals: Vec<LocalId> = self
+            .scopes
+            .iter()
+            .skip(depth)
+            .rev()
+            .flat_map(|scope| scope.iter().rev().copied())
+            .collect();
+        self.emit_drop_list(&locals, span);
+    }
+
     fn lower_contract_check(
         &mut self,
         clause: &HirContractClause,
         trap_kind: TrapKind,
     ) -> Result<(), Box<Diagnostic>> {
+        self.ensure_open(clause.span);
+        let mark = self.pending_temps.len();
         let Some(condition) = self.lower_expr(&clause.expr)? else {
             return Err(self.internal(clause.span, "void contract predicate in HIR"));
         };
+        self.emit_drop_temps_since(mark, clause.span);
         let ok_block = self.new_block(clause.span);
         let fail_block = self.new_block(clause.span);
         self.terminate(
@@ -281,21 +567,97 @@ impl FunctionLowerer {
         Ok(())
     }
 
+    fn emit_invariant_check_expr(
+        &mut self,
+        expr: &HirExpr,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        self.ensure_open(span);
+        let mark = self.pending_temps.len();
+        let Some(condition) = self.lower_expr(expr)? else {
+            return Err(self.internal(span, "void invariant predicate in HIR"));
+        };
+        self.emit_drop_temps_since(mark, span);
+        let ok_block = self.new_block(span);
+        let fail_block = self.new_block(span);
+        self.terminate(
+            TerminatorKind::Branch {
+                condition,
+                then_block: ok_block,
+                else_block: fail_block,
+            },
+            span,
+        );
+        self.set_current(fail_block);
+        self.terminate(
+            TerminatorKind::Trap {
+                kind: TrapKind::InvariantFailed,
+            },
+            span,
+        );
+        self.set_current(ok_block);
+        Ok(())
+    }
+
+    fn emit_loop_invariants(
+        &mut self,
+        invariants: &[HirInvariant],
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        for invariant in invariants {
+            self.emit_invariant_check_expr(&invariant.expr, invariant.span)?;
+        }
+        let _ = span;
+        Ok(())
+    }
+
+    fn emit_struct_invariants(
+        &mut self,
+        struct_symbol: SymbolId,
+        object_local: LocalId,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let invariants: Vec<HirInvariant> = self
+            .module
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == struct_symbol)
+            .map(|structure| structure.invariants.clone())
+            .unwrap_or_default();
+        for invariant in invariants {
+            let saved = invariant
+                .self_symbol
+                .map(|symbol| (symbol, self.symbols.insert(symbol, object_local)));
+            let result = self.emit_invariant_check_expr(&invariant.expr, invariant.span);
+            if let Some((symbol, previous)) = saved {
+                match previous {
+                    Some(local) => {
+                        self.symbols.insert(symbol, local);
+                    }
+                    None => {
+                        self.symbols.remove(&symbol);
+                    }
+                }
+            }
+            result?;
+        }
+        let _ = span;
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(Vec<MirLocal>, Vec<BasicBlock>), Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
-        let ensures_entry = self.ensures_entry;
-        let ensures_entry_index = ensures_entry.map(BlockId::index);
+        let exit_entry = self.exit_entry;
+        let exit_index = exit_entry.map(BlockId::index);
 
-        // Open fallthrough/dead blocks: void functions route normal fallthrough
-        // through the shared ensures block when present; non-void fallthrough is
-        // unreachable (all-path return checking already rejected reachable
-        // fallthrough).
+        // Route implicit void fallthrough through the shared exit block when
+        // exit checks exist; non-void reachable fallthrough is unreachable.
         for index in 0..self.blocks.len() {
-            if Some(index) == ensures_entry_index || self.blocks[index].terminator.is_some() {
+            if Some(index) == exit_index || self.blocks[index].terminator.is_some() {
                 continue;
             }
             let kind = if return_void {
-                match ensures_entry {
+                match exit_entry {
                     Some(target) => TerminatorKind::Goto { target },
                     None => TerminatorKind::Return { value: None },
                 }
@@ -308,23 +670,23 @@ impl FunctionLowerer {
             self.blocks[index].terminator = Some(Terminator { kind, span });
         }
 
-        // Emit the shared ensures block: every normal return (and implicit void
-        // fallthrough) reaches here exactly once; the return value lives in the
-        // single result local and is returned after all ensures pass.
-        if let Some(entry) = ensures_entry {
+        if let Some(entry) = exit_entry {
             self.set_current(entry);
             let ensures = std::mem::take(&mut self.ensures);
             for clause in &ensures {
                 self.lower_contract_check(clause, TrapKind::PostconditionFailed)?;
             }
+            if let (Some(struct_symbol), Some(receiver)) = (self.owner_struct, self.receiver_local)
+            {
+                self.emit_struct_invariants(struct_symbol, receiver, self.blocks[0].span)?;
+            }
             let return_value = if return_void {
                 None
             } else {
                 let Some(result_local) = self.result_local else {
-                    return Err(self.internal(
-                        self.blocks[0].span,
-                        "missing result local for postconditions",
-                    ));
+                    return Err(
+                        self.internal(self.blocks[0].span, "missing result local for exit checks")
+                    );
                 };
                 Some(Operand::Local(result_local))
             };
@@ -335,6 +697,26 @@ impl FunctionLowerer {
                 },
                 span,
             );
+        }
+
+        // Initialize all drop flags to false at function entry before any
+        // branch can read them.
+        let flag_init_instructions: Vec<Instruction> = self
+            .flag_inits
+            .iter()
+            .map(|flag| Instruction {
+                kind: InstructionKind::Const {
+                    dest: *flag,
+                    value: ConstValue::Bool(false),
+                },
+                span: self.blocks[0].span,
+            })
+            .collect();
+        if !flag_init_instructions.is_empty() {
+            let mut existing = std::mem::take(&mut self.blocks[0].instructions);
+            let mut combined = flag_init_instructions;
+            combined.append(&mut existing);
+            self.blocks[0].instructions = combined;
         }
 
         let mut blocks = Vec::with_capacity(self.blocks.len());
@@ -355,9 +737,21 @@ impl FunctionLowerer {
     }
 
     fn lower_block(&mut self, block: &HirBlock) -> Result<(), Box<Diagnostic>> {
+        self.scopes.push(Vec::new());
         for statement in &block.statements {
             self.ensure_open(statement.span);
             self.lower_statement(statement)?;
+            if self.current_terminated() {
+                self.pending_temps.clear();
+            } else {
+                self.emit_drop_temps(statement.span);
+            }
+        }
+        if self.current_terminated() {
+            self.scopes.pop();
+        } else {
+            let scope = self.scopes.pop().unwrap_or_default();
+            self.emit_drop_list(&scope, block.span);
         }
         Ok(())
     }
@@ -371,120 +765,68 @@ impl FunctionLowerer {
                 ty,
                 value,
             } => {
-                let Some(operand) = self.lower_expr(value)? else {
-                    return Err(self.internal(value.span, "void expression in binding initializer"));
-                };
-                if ty.is_error() || ty.is_void() {
-                    return Err(self.internal(statement.span, format!("invalid local type `{ty}`")));
-                }
                 if self.symbols.contains_key(symbol) {
                     return Err(self.internal(
                         statement.span,
                         format!("duplicate local symbol for `{name}`"),
                     ));
                 }
-                let local = self.add_local(*ty, name, Some(statement.span), *mutable, false);
+                if ty.is_error() || ty.is_void() {
+                    return Err(self.internal(statement.span, format!("invalid local type `{ty}`")));
+                }
+                let local = self.add_local(*ty, name, Some(statement.span), *mutable, false, false);
                 self.symbols.insert(*symbol, local);
-                self.emit(
-                    InstructionKind::Copy {
-                        dest: local,
-                        source: operand,
-                    },
-                    statement.span,
-                );
+                if let Some(scope) = self.scopes.last_mut()
+                    && needs_drop_type(*ty)
+                {
+                    scope.push(local);
+                }
+                match value {
+                    Some(value) => self.initialize_local(local, *ty, value, statement.span)?,
+                    None => {
+                        // Uninitialized aggregate locals still own an empty
+                        // zeroed block so field/element initialization and
+                        // partial drops are well-defined.
+                        if matches!(ty, Type::Struct(_)) {
+                            if let Type::Struct(struct_symbol) = ty {
+                                self.emit(
+                                    InstructionKind::StructAlloc {
+                                        dest: local,
+                                        struct_symbol: *struct_symbol,
+                                    },
+                                    statement.span,
+                                );
+                                self.set_flag(local, true, statement.span);
+                            }
+                        } else if let Type::Array { element, length } = ty {
+                            self.emit(
+                                InstructionKind::ArrayAlloc {
+                                    dest: local,
+                                    element: *element,
+                                    length: *length,
+                                },
+                                statement.span,
+                            );
+                            self.set_flag(local, true, statement.span);
+                        }
+                    }
+                }
             }
             HirStmtKind::Assign {
                 target,
                 target_ty,
                 op,
                 value,
-            } => {
-                let Some(rhs) = self.lower_expr(value)? else {
-                    return Err(self.internal(value.span, "void expression in assignment"));
-                };
-                let dest = self.lookup_symbol(*target, statement.span)?;
-                match op {
-                    AssignOp::Assign => {
-                        self.emit(InstructionKind::Copy { dest, source: rhs }, statement.span);
-                    }
-                    AssignOp::AddAssign | AssignOp::SubAssign => {
-                        let op = if *op == AssignOp::AddAssign {
-                            BinaryOp::Add
-                        } else {
-                            BinaryOp::Sub
-                        };
-                        let temp = self.temp_local(*target_ty, statement.span, "assign_tmp");
-                        self.emit(
-                            InstructionKind::Binary {
-                                dest: temp,
-                                op,
-                                operand_ty: *target_ty,
-                                lhs: Operand::Local(dest),
-                                rhs,
-                            },
-                            statement.span,
-                        );
-                        self.emit(
-                            InstructionKind::Copy {
-                                dest,
-                                source: Operand::Local(temp),
-                            },
-                            statement.span,
-                        );
-                    }
-                }
-            }
+            } => self.lower_assignment(target, *target_ty, *op, value, statement.span)?,
             HirStmtKind::Expr(expr) => {
                 let _ = self.lower_expr(expr)?;
             }
-            HirStmtKind::Return { value } => {
-                let operand = match value {
-                    Some(expr) => Some(
-                        self.lower_expr(expr)?
-                            .ok_or_else(|| self.internal(expr.span, "void return value"))?,
-                    ),
-                    None => None,
-                };
-                if let Some(ensures_entry) = self.ensures_entry {
-                    if self.return_type.is_void() {
-                        if operand.is_some() {
-                            return Err(
-                                self.internal(statement.span, "void return with a value in HIR")
-                            );
-                        }
-                    } else {
-                        let Some(operand) = operand else {
-                            return Err(self
-                                .internal(statement.span, "value return without operand in HIR"));
-                        };
-                        let Some(result_local) = self.result_local else {
-                            return Err(self.internal(
-                                statement.span,
-                                "missing result local for postconditions",
-                            ));
-                        };
-                        self.emit(
-                            InstructionKind::Copy {
-                                dest: result_local,
-                                source: operand,
-                            },
-                            statement.span,
-                        );
-                    }
-                    self.terminate(
-                        TerminatorKind::Goto {
-                            target: ensures_entry,
-                        },
-                        statement.span,
-                    );
-                } else {
-                    self.terminate(TerminatorKind::Return { value: operand }, statement.span);
-                }
-            }
+            HirStmtKind::Return { value } => self.lower_return(value.as_ref(), statement.span)?,
             HirStmtKind::Assert { condition } => {
                 let Some(condition) = self.lower_expr(condition)? else {
                     return Err(self.internal(statement.span, "void assert condition"));
                 };
+                self.emit_drop_temps(statement.span);
                 let ok_block = self.new_block(statement.span);
                 let fail_block = self.new_block(statement.span);
                 self.terminate(
@@ -512,6 +854,7 @@ impl FunctionLowerer {
                 let Some(condition) = self.lower_expr(condition)? else {
                     return Err(self.internal(statement.span, "void if condition"));
                 };
+                self.emit_drop_temps(statement.span);
                 let then_id = self.new_block(statement.span);
                 let else_id = self.new_block(statement.span);
                 let join_id = self.new_block(statement.span);
@@ -537,59 +880,572 @@ impl FunctionLowerer {
                 }
                 self.set_current(join_id);
             }
-            HirStmtKind::While { condition, body } => {
+            HirStmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
+                self.ensure_open(statement.span);
+                self.emit_loop_invariants(invariants, statement.span)?;
                 let cond_id = self.new_block(statement.span);
                 let body_id = self.new_block(statement.span);
+                let back_check_id = self.new_block(statement.span);
+                let exit_check_id = self.new_block(statement.span);
                 let exit_id = self.new_block(statement.span);
                 self.terminate(TerminatorKind::Goto { target: cond_id }, statement.span);
                 self.set_current(cond_id);
                 let Some(condition) = self.lower_expr(condition)? else {
                     return Err(self.internal(statement.span, "void while condition"));
                 };
+                self.emit_drop_temps(statement.span);
                 self.terminate(
                     TerminatorKind::Branch {
                         condition,
                         then_block: body_id,
-                        else_block: exit_id,
+                        else_block: exit_check_id,
                     },
                     statement.span,
                 );
                 self.set_current(body_id);
+                let scope_depth = self.scopes.len();
                 self.loops.push(LoopTargets {
-                    break_block: exit_id,
-                    continue_block: cond_id,
+                    break_block: exit_check_id,
+                    continue_block: back_check_id,
+                    scope_depth,
                 });
                 self.lower_block(body)?;
                 self.loops.pop();
                 if !self.current_terminated() {
-                    self.terminate(TerminatorKind::Goto { target: cond_id }, statement.span);
+                    self.terminate(
+                        TerminatorKind::Goto {
+                            target: back_check_id,
+                        },
+                        statement.span,
+                    );
                 }
+                self.set_current(back_check_id);
+                self.emit_loop_invariants(invariants, statement.span)?;
+                self.terminate(TerminatorKind::Goto { target: cond_id }, statement.span);
+                self.set_current(exit_check_id);
+                self.emit_loop_invariants(invariants, statement.span)?;
+                self.terminate(TerminatorKind::Goto { target: exit_id }, statement.span);
                 self.set_current(exit_id);
             }
             HirStmtKind::Break => {
-                let Some(target) = self.loops.last().map(|loop_target| loop_target.break_block)
-                else {
+                let Some(target) = self.loops.last().copied() else {
                     return Err(self.internal(statement.span, "`break` outside loop in HIR"));
                 };
-                self.terminate(TerminatorKind::Goto { target }, statement.span);
+                self.emit_drop_temps(statement.span);
+                self.emit_drop_scopes_down_to(target.scope_depth, statement.span);
+                self.terminate(
+                    TerminatorKind::Goto {
+                        target: target.break_block,
+                    },
+                    statement.span,
+                );
             }
             HirStmtKind::Continue => {
-                let Some(target) = self
-                    .loops
-                    .last()
-                    .map(|loop_target| loop_target.continue_block)
-                else {
+                let Some(target) = self.loops.last().copied() else {
                     return Err(self.internal(statement.span, "`continue` outside loop in HIR"));
                 };
-                self.terminate(TerminatorKind::Goto { target }, statement.span);
+                self.emit_drop_temps(statement.span);
+                self.emit_drop_scopes_down_to(target.scope_depth, statement.span);
+                self.terminate(
+                    TerminatorKind::Goto {
+                        target: target.continue_block,
+                    },
+                    statement.span,
+                );
             }
+        }
+        Ok(())
+    }
+
+    fn initialize_local(
+        &mut self,
+        local: LocalId,
+        ty: Type,
+        value: &HirExpr,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        if needs_drop_type(ty) {
+            if self.is_copy_type(ty) {
+                let Some(operand) = self.lower_expr(value)? else {
+                    return Err(self.internal(span, "void expression in binding initializer"));
+                };
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: local,
+                        source: operand,
+                    },
+                    span,
+                );
+                self.set_flag(local, true, span);
+            } else {
+                let source = self.lower_owned(value, ty)?;
+                self.emit_move(local, source, span);
+            }
+        } else {
+            let Some(operand) = self.lower_expr(value)? else {
+                return Err(self.internal(span, "void expression in binding initializer"));
+            };
+            self.emit(
+                InstructionKind::Copy {
+                    dest: local,
+                    source: operand,
+                },
+                span,
+            );
+        }
+        Ok(())
+    }
+
+    fn lower_assignment(
+        &mut self,
+        target: &HirLValue,
+        target_ty: Type,
+        op: AssignOp,
+        value: &HirExpr,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        match target {
+            HirLValue::Local(symbol) => {
+                let local = self.lookup_symbol(*symbol, span)?;
+                if op != AssignOp::Assign {
+                    let Some(rhs) = self.lower_expr(value)? else {
+                        return Err(self.internal(span, "void expression in assignment"));
+                    };
+                    let binary_op = if op == AssignOp::AddAssign {
+                        BinaryOp::Add
+                    } else {
+                        BinaryOp::Sub
+                    };
+                    let temp = self.temp_local(target_ty, span, "assign_tmp");
+                    self.emit(
+                        InstructionKind::Binary {
+                            dest: temp,
+                            op: binary_op,
+                            operand_ty: target_ty,
+                            lhs: Operand::Local(local),
+                            rhs,
+                        },
+                        span,
+                    );
+                    if needs_drop_type(target_ty) {
+                        self.set_flag(temp, true, span);
+                        if self.drop_flags.contains_key(&local) {
+                            self.emit_conditional_drop(local, span);
+                        }
+                        self.emit_move(local, temp, span);
+                    } else {
+                        self.emit(
+                            InstructionKind::Copy {
+                                dest: local,
+                                source: Operand::Local(temp),
+                            },
+                            span,
+                        );
+                    }
+                    return Ok(());
+                }
+                if needs_drop_type(target_ty) {
+                    if self.is_copy_type(target_ty) {
+                        let Some(rhs) = self.lower_expr(value)? else {
+                            return Err(self.internal(span, "void expression in assignment"));
+                        };
+                        let temp = self.temp_local(target_ty, span, "assign_copy");
+                        self.emit(
+                            InstructionKind::Copy {
+                                dest: temp,
+                                source: rhs,
+                            },
+                            span,
+                        );
+                        self.set_flag(temp, true, span);
+                        if self.drop_flags.contains_key(&local) {
+                            self.emit_conditional_drop(local, span);
+                        }
+                        self.emit_move(local, temp, span);
+                    } else {
+                        let source = self.lower_owned(value, target_ty)?;
+                        if self.drop_flags.contains_key(&local) {
+                            self.emit_conditional_drop(local, span);
+                        }
+                        self.emit_move(local, source, span);
+                    }
+                } else {
+                    let Some(rhs) = self.lower_expr(value)? else {
+                        return Err(self.internal(span, "void expression in assignment"));
+                    };
+                    self.emit(
+                        InstructionKind::Copy {
+                            dest: local,
+                            source: rhs,
+                        },
+                        span,
+                    );
+                }
+            }
+            HirLValue::Field {
+                object,
+                struct_symbol,
+                field_index,
+                span: target_span,
+            } => {
+                let span = *target_span;
+                let Some(Operand::Local(object_local)) = self.lower_expr(object)? else {
+                    return Err(self.internal(span, "field assignment object is not a handle"));
+                };
+                if op != AssignOp::Assign {
+                    let borrowed = self.borrowed_temp(target_ty, span, "field_old");
+                    self.emit(
+                        InstructionKind::FieldLoad {
+                            dest: borrowed,
+                            object: Operand::Local(object_local),
+                            struct_symbol: *struct_symbol,
+                            field_index: *field_index,
+                        },
+                        span,
+                    );
+                    let Some(rhs) = self.lower_expr(value)? else {
+                        return Err(self.internal(span, "void expression in assignment"));
+                    };
+                    let binary_op = if op == AssignOp::AddAssign {
+                        BinaryOp::Add
+                    } else {
+                        BinaryOp::Sub
+                    };
+                    let result = self.temp_local(target_ty, span, "field_assign_tmp");
+                    self.emit(
+                        InstructionKind::Binary {
+                            dest: result,
+                            op: binary_op,
+                            operand_ty: target_ty,
+                            lhs: Operand::Local(borrowed),
+                            rhs,
+                        },
+                        span,
+                    );
+                    if needs_drop_type(target_ty) {
+                        self.set_flag(result, true, span);
+                    }
+                    self.emit(
+                        InstructionKind::FieldStore {
+                            object: object_local,
+                            struct_symbol: *struct_symbol,
+                            field_index: *field_index,
+                            value: Operand::Local(result),
+                        },
+                        span,
+                    );
+                    if needs_drop_type(target_ty) {
+                        self.consume_local(result, span);
+                    }
+                } else {
+                    let field_ty = target_ty;
+                    let operand = self.lower_store_value(value, field_ty, span)?;
+                    let consumed = match &operand {
+                        Operand::Local(local) if needs_drop_type(field_ty) => Some(*local),
+                        _ => None,
+                    };
+                    self.emit(
+                        InstructionKind::FieldStore {
+                            object: object_local,
+                            struct_symbol: *struct_symbol,
+                            field_index: *field_index,
+                            value: operand,
+                        },
+                        span,
+                    );
+                    if let Some(local) = consumed {
+                        self.consume_local(local, span);
+                    }
+                }
+            }
+            HirLValue::Index {
+                object,
+                index,
+                span: target_span,
+            } => {
+                let span = *target_span;
+                let Some(Operand::Local(object_local)) = self.lower_expr(object)? else {
+                    return Err(self.internal(span, "array assignment object is not a handle"));
+                };
+                let Some(index_operand) = self.lower_expr(index)? else {
+                    return Err(self.internal(span, "void array index"));
+                };
+                let length = match object.ty {
+                    Type::Array { length, .. } => length,
+                    _ => {
+                        return Err(
+                            self.internal(span, "indexed assignment object is not an array")
+                        );
+                    }
+                };
+                if op != AssignOp::Assign {
+                    let borrowed = self.borrowed_temp(target_ty, span, "index_old");
+                    self.emit(
+                        InstructionKind::IndexLoad {
+                            dest: borrowed,
+                            object: Operand::Local(object_local),
+                            index: index_operand.clone(),
+                            length,
+                        },
+                        span,
+                    );
+                    let Some(rhs) = self.lower_expr(value)? else {
+                        return Err(self.internal(span, "void expression in assignment"));
+                    };
+                    let binary_op = if op == AssignOp::AddAssign {
+                        BinaryOp::Add
+                    } else {
+                        BinaryOp::Sub
+                    };
+                    let result = self.temp_local(target_ty, span, "index_assign_tmp");
+                    self.emit(
+                        InstructionKind::Binary {
+                            dest: result,
+                            op: binary_op,
+                            operand_ty: target_ty,
+                            lhs: Operand::Local(borrowed),
+                            rhs,
+                        },
+                        span,
+                    );
+                    if needs_drop_type(target_ty) {
+                        self.set_flag(result, true, span);
+                    }
+                    self.emit(
+                        InstructionKind::IndexStore {
+                            object: object_local,
+                            index: index_operand.clone(),
+                            length,
+                            value: Operand::Local(result),
+                        },
+                        span,
+                    );
+                    if needs_drop_type(target_ty) {
+                        self.consume_local(result, span);
+                    }
+                } else {
+                    let operand = self.lower_store_value(value, target_ty, span)?;
+                    let consumed = match &operand {
+                        Operand::Local(local) if needs_drop_type(target_ty) => Some(*local),
+                        _ => None,
+                    };
+                    self.emit(
+                        InstructionKind::IndexStore {
+                            object: object_local,
+                            index: index_operand,
+                            length,
+                            value: operand,
+                        },
+                        span,
+                    );
+                    if let Some(local) = consumed {
+                        self.consume_local(local, span);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_return(
+        &mut self,
+        value: Option<&HirExpr>,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let exit_entry = self.exit_entry;
+        let return_void = self.return_type.is_void();
+        let mut return_operand: Option<Operand> = None;
+        if let Some(expr) = value {
+            if return_void {
+                return Err(self.internal(span, "void return with value in HIR"));
+            }
+            let return_type = self.return_type;
+            let handle = if needs_drop_type(return_type) {
+                if self.is_copy_type(return_type) {
+                    let Some(operand) = self.lower_expr(expr)? else {
+                        return Err(self.internal(span, "void return value"));
+                    };
+                    let temp = self.temp_local(return_type, span, "return_copy");
+                    self.emit(
+                        InstructionKind::Copy {
+                            dest: temp,
+                            source: operand,
+                        },
+                        span,
+                    );
+                    self.set_flag(temp, true, span);
+                    Some(temp)
+                } else {
+                    Some(self.lower_owned(expr, return_type)?)
+                }
+            } else {
+                None
+            };
+            if let (Some(exit), Some(result_local), Some(source)) =
+                (exit_entry, self.result_local, handle)
+            {
+                self.emit_move(result_local, source, span);
+                self.emit_drop_temps(span);
+                self.emit_drop_scopes_down_to(0, span);
+                self.terminate(TerminatorKind::Goto { target: exit }, span);
+                return Ok(());
+            }
+            if let Some(source) = handle {
+                self.consume_local(source, span);
+                return_operand = Some(Operand::Local(source));
+            } else if let Some(exit) = exit_entry {
+                let Some(operand) = self.lower_expr(expr)? else {
+                    return Err(self.internal(span, "void return value"));
+                };
+                let Some(result_local) = self.result_local else {
+                    return Err(self.internal(span, "missing result local"));
+                };
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: result_local,
+                        source: operand,
+                    },
+                    span,
+                );
+                self.emit_drop_temps(span);
+                self.emit_drop_scopes_down_to(0, span);
+                self.terminate(TerminatorKind::Goto { target: exit }, span);
+                return Ok(());
+            } else {
+                return_operand = self.lower_expr(expr)?;
+            }
+        }
+        if return_void && let Some(exit_entry) = exit_entry {
+            self.emit_drop_temps(span);
+            self.emit_drop_scopes_down_to(0, span);
+            self.terminate(TerminatorKind::Goto { target: exit_entry }, span);
+            return Ok(());
+        }
+        self.emit_drop_temps(span);
+        self.emit_drop_scopes_down_to(0, span);
+        self.terminate(
+            TerminatorKind::Return {
+                value: return_operand,
+            },
+            span,
+        );
+        Ok(())
+    }
+
+    fn lower_store_value(
+        &mut self,
+        expr: &HirExpr,
+        target_ty: Type,
+        span: SourceSpan,
+    ) -> Result<Operand, Box<Diagnostic>> {
+        if !needs_drop_type(target_ty) {
+            return self
+                .lower_expr(expr)?
+                .ok_or_else(|| self.internal(span, "void value in store"));
+        }
+        if self.is_copy_type(target_ty) {
+            let Some(operand) = self.lower_expr(expr)? else {
+                return Err(self.internal(span, "void value in store"));
+            };
+            let temp = self.temp_local(target_ty, span, "store_copy");
+            self.emit(
+                InstructionKind::Copy {
+                    dest: temp,
+                    source: operand,
+                },
+                span,
+            );
+            self.set_flag(temp, true, span);
+            Ok(Operand::Local(temp))
+        } else {
+            let source = self.lower_owned(expr, target_ty)?;
+            if matches!(expr.kind, HirExprKind::Local(_)) {
+                let temp = self.temp_local(target_ty, span, "store_move");
+                self.emit_move(temp, source, span);
+                Ok(Operand::Local(temp))
+            } else {
+                Ok(Operand::Local(source))
+            }
+        }
+    }
+
+    fn lower_owned(&mut self, expr: &HirExpr, expected: Type) -> Result<LocalId, Box<Diagnostic>> {
+        if let HirExprKind::Local(symbol) = &expr.kind {
+            let local = self.lookup_symbol(*symbol, expr.span)?;
+            if self.locals[local.index()].ty != expected {
+                return Err(self.internal(expr.span, "owned local type mismatch"));
+            }
+            return Ok(local);
+        }
+        match self.lower_expr(expr)? {
+            Some(Operand::Local(local)) => {
+                if self.locals[local.index()].ty != expected {
+                    return Err(self.internal(expr.span, "owned expression type mismatch"));
+                }
+                Ok(local)
+            }
+            Some(Operand::Const(_)) => Err(self.internal(
+                expr.span,
+                "owned expression unexpectedly produced a scalar constant",
+            )),
+            None => Err(self.internal(expr.span, "void expression where owned value required")),
+        }
+    }
+
+    fn store_array_element(
+        &mut self,
+        object: LocalId,
+        length: usize,
+        index: usize,
+        element_ty: Type,
+        value: &HirExpr,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let operand = self.lower_store_value(value, element_ty, span)?;
+        let consumed = match &operand {
+            Operand::Local(local) if needs_drop_type(element_ty) => Some(*local),
+            _ => None,
+        };
+        self.emit(
+            InstructionKind::IndexStore {
+                object,
+                index: Operand::Const(ConstValue::Int(index as i64)),
+                length,
+                value: operand,
+            },
+            span,
+        );
+        if let Some(local) = consumed {
+            self.consume_local(local, span);
         }
         Ok(())
     }
 
     fn lower_expr(&mut self, expr: &HirExpr) -> Result<Option<Operand>, Box<Diagnostic>> {
         match &expr.kind {
+            HirExprKind::Literal(ConstValue::String(value)) => {
+                let dest = self.temp_local(Type::Primitive(Primitive::String), expr.span, "string");
+                self.emit(
+                    InstructionKind::MakeString {
+                        dest,
+                        value: value.clone(),
+                    },
+                    expr.span,
+                );
+                self.set_flag(dest, true, expr.span);
+                Ok(Some(Operand::Local(dest)))
+            }
             HirExprKind::Literal(value) => Ok(Some(Operand::Const(value.clone()))),
+            HirExprKind::Old(_) => {
+                let capture = self.old_locals.get(&expr.span).copied().ok_or_else(|| {
+                    self.internal(expr.span, "old capture was not lowered at function entry")
+                })?;
+                Ok(Some(Operand::Local(capture)))
+            }
             HirExprKind::Local(symbol) => {
                 let local = self.lookup_symbol(*symbol, expr.span)?;
                 Ok(Some(Operand::Local(local)))
@@ -638,60 +1494,299 @@ impl FunctionLowerer {
                         },
                         expr.span,
                     );
+                    if needs_drop_type(expr.ty) {
+                        self.set_flag(dest, true, expr.span);
+                    }
                     Ok(Some(Operand::Local(dest)))
                 }
             },
             HirExprKind::Call { target, args } => {
-                let mut operands = Vec::with_capacity(args.len());
-                for arg in args {
-                    let Some(operand) = self.lower_expr(arg)? else {
-                        return Err(self.internal(arg.span, "void call argument in HIR"));
+                self.lower_call(*target, args, expr.ty, expr.span)
+            }
+            HirExprKind::Member {
+                object,
+                struct_symbol,
+                field_index,
+                ..
+            } => {
+                let Some(object_operand) = self.lower_expr(object)? else {
+                    return Err(self.internal(expr.span, "void struct object in member access"));
+                };
+                let dest = self.borrowed_temp(expr.ty, expr.span, "field");
+                self.emit(
+                    InstructionKind::FieldLoad {
+                        dest,
+                        object: object_operand,
+                        struct_symbol: *struct_symbol,
+                        field_index: *field_index,
+                    },
+                    expr.span,
+                );
+                Ok(Some(Operand::Local(dest)))
+            }
+            HirExprKind::Index { object, index } => {
+                let Some(object_operand) = self.lower_expr(object)? else {
+                    return Err(self.internal(expr.span, "void array object in index"));
+                };
+                let Some(index_operand) = self.lower_expr(index)? else {
+                    return Err(self.internal(expr.span, "void array index"));
+                };
+                let length = match object.ty {
+                    Type::Array { length, .. } => length,
+                    _ => {
+                        return Err(
+                            self.internal(expr.span, "index expression is not over an array")
+                        );
+                    }
+                };
+                let dest = self.borrowed_temp(expr.ty, expr.span, "element");
+                self.emit(
+                    InstructionKind::IndexLoad {
+                        dest,
+                        object: object_operand,
+                        index: index_operand,
+                        length,
+                    },
+                    expr.span,
+                );
+                Ok(Some(Operand::Local(dest)))
+            }
+            HirExprKind::StructLit {
+                struct_symbol,
+                fields,
+            } => {
+                let dest = self.temp_local(expr.ty, expr.span, "struct");
+                self.emit(
+                    InstructionKind::StructAlloc {
+                        dest,
+                        struct_symbol: *struct_symbol,
+                    },
+                    expr.span,
+                );
+                self.set_flag(dest, true, expr.span);
+                for (field_index, value) in fields {
+                    let field_ty = self.field_type(*struct_symbol, *field_index, expr.span)?;
+                    let operand = self.lower_store_value(value, field_ty, expr.span)?;
+                    let consumed = match &operand {
+                        Operand::Local(local) if needs_drop_type(field_ty) => Some(*local),
+                        _ => None,
                     };
-                    operands.push(operand);
+                    self.emit(
+                        InstructionKind::FieldStore {
+                            object: dest,
+                            struct_symbol: *struct_symbol,
+                            field_index: *field_index,
+                            value: operand,
+                        },
+                        expr.span,
+                    );
+                    if let Some(local) = consumed {
+                        self.consume_local(local, expr.span);
+                    }
                 }
-                match target {
-                    CallTarget::Print => {
+                self.emit_struct_invariants(*struct_symbol, dest, expr.span)?;
+                Ok(Some(Operand::Local(dest)))
+            }
+            HirExprKind::ArrayLit(elements) => {
+                let (element, length) = match expr.ty {
+                    Type::Array { element, length } => (element, length),
+                    _ => return Err(self.internal(expr.span, "array literal has non-array type")),
+                };
+                let dest = self.temp_local(expr.ty, expr.span, "array");
+                self.emit(
+                    InstructionKind::ArrayAlloc {
+                        dest,
+                        element,
+                        length,
+                    },
+                    expr.span,
+                );
+                self.set_flag(dest, true, expr.span);
+                let element_ty = element.to_type();
+                for (index, value) in elements.iter().enumerate() {
+                    self.store_array_element(dest, length, index, element_ty, value, expr.span)?;
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
+            HirExprKind::ArrayRepeat { value, count } => {
+                let (element, length) = match expr.ty {
+                    Type::Array { element, length } => (element, length),
+                    _ => return Err(self.internal(expr.span, "array repeat has non-array type")),
+                };
+                let dest = self.temp_local(expr.ty, expr.span, "array");
+                self.emit(
+                    InstructionKind::ArrayAlloc {
+                        dest,
+                        element,
+                        length,
+                    },
+                    expr.span,
+                );
+                self.set_flag(dest, true, expr.span);
+                let element_ty = element.to_type();
+                if needs_drop_type(element_ty) {
+                    let Some(source) = self.lower_expr(value)? else {
+                        return Err(self.internal(expr.span, "void array repeat value"));
+                    };
+                    for index in 0..*count {
+                        let copy_temp = self.temp_local(element_ty, expr.span, "repeat_copy");
                         self.emit(
-                            InstructionKind::Call {
-                                dest: None,
-                                target: CallTarget::Print,
-                                args: operands,
+                            InstructionKind::Copy {
+                                dest: copy_temp,
+                                source: source.clone(),
                             },
                             expr.span,
                         );
-                        Ok(None)
+                        self.set_flag(copy_temp, true, expr.span);
+                        self.emit(
+                            InstructionKind::IndexStore {
+                                object: dest,
+                                index: Operand::Const(ConstValue::Int(index as i64)),
+                                length,
+                                value: Operand::Local(copy_temp),
+                            },
+                            expr.span,
+                        );
+                        self.consume_local(copy_temp, expr.span);
                     }
-                    CallTarget::Function(symbol) => {
-                        if expr.ty.is_void() {
-                            self.emit(
-                                InstructionKind::Call {
-                                    dest: None,
-                                    target: CallTarget::Function(*symbol),
-                                    args: operands,
-                                },
-                                expr.span,
-                            );
-                            Ok(None)
-                        } else {
-                            let dest = self.temp_local(expr.ty, expr.span, "call");
-                            self.emit(
-                                InstructionKind::Call {
-                                    dest: Some(dest),
-                                    target: CallTarget::Function(*symbol),
-                                    args: operands,
-                                },
-                                expr.span,
-                            );
-                            Ok(Some(Operand::Local(dest)))
-                        }
+                } else {
+                    let Some(operand) = self.lower_expr(value)? else {
+                        return Err(self.internal(expr.span, "void array repeat value"));
+                    };
+                    for index in 0..*count {
+                        self.emit(
+                            InstructionKind::IndexStore {
+                                object: dest,
+                                index: Operand::Const(ConstValue::Int(index as i64)),
+                                length,
+                                value: operand.clone(),
+                            },
+                            expr.span,
+                        );
                     }
                 }
+                Ok(Some(Operand::Local(dest)))
             }
-            HirExprKind::Member { .. } => {
-                Err(self.internal(expr.span, "member access is not supported in MIR"))
+        }
+    }
+
+    fn lower_call(
+        &mut self,
+        target: CallTarget,
+        args: &[HirExpr],
+        result_ty: Type,
+        span: SourceSpan,
+    ) -> Result<Option<Operand>, Box<Diagnostic>> {
+        let mut operands = Vec::with_capacity(args.len());
+        for arg in args {
+            let Some(operand) = self.lower_expr(arg)? else {
+                return Err(self.internal(arg.span, "void call argument in HIR"));
+            };
+            operands.push(operand);
+        }
+        match target {
+            CallTarget::Print => {
+                self.emit(
+                    InstructionKind::Call {
+                        dest: None,
+                        target: CallTarget::Print,
+                        args: operands,
+                    },
+                    span,
+                );
+                Ok(None)
             }
-            HirExprKind::Index { .. } => {
-                Err(self.internal(expr.span, "indexing is not supported in MIR"))
+            CallTarget::Clone => {
+                let source = operands
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| self.internal(span, "clone without argument"))?;
+                let dest = self.temp_local(result_ty, span, "clone");
+                self.emit(InstructionKind::Clone { dest, source }, span);
+                if needs_drop_type(result_ty) {
+                    self.set_flag(dest, true, span);
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
+            CallTarget::BufferNew => {
+                let dest = self.temp_local(result_ty, span, "buffer");
+                self.emit(
+                    InstructionKind::Call {
+                        dest: Some(dest),
+                        target: CallTarget::BufferNew,
+                        args: operands,
+                    },
+                    span,
+                );
+                if needs_drop_type(result_ty) {
+                    self.set_flag(dest, true, span);
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
+            CallTarget::BufferPush => {
+                self.emit(
+                    InstructionKind::Call {
+                        dest: None,
+                        target: CallTarget::BufferPush,
+                        args: operands,
+                    },
+                    span,
+                );
+                Ok(None)
+            }
+            CallTarget::Function(_) => {
+                if result_ty.is_void() {
+                    self.emit(
+                        InstructionKind::Call {
+                            dest: None,
+                            target,
+                            args: operands,
+                        },
+                        span,
+                    );
+                    Ok(None)
+                } else {
+                    let dest = self.temp_local(result_ty, span, "call");
+                    self.emit(
+                        InstructionKind::Call {
+                            dest: Some(dest),
+                            target,
+                            args: operands,
+                        },
+                        span,
+                    );
+                    if needs_drop_type(result_ty) {
+                        self.set_flag(dest, true, span);
+                    }
+                    Ok(Some(Operand::Local(dest)))
+                }
+            }
+            other => {
+                if result_ty.is_void() {
+                    self.emit(
+                        InstructionKind::Call {
+                            dest: None,
+                            target: other,
+                            args: operands,
+                        },
+                        span,
+                    );
+                    Ok(None)
+                } else {
+                    let dest = self.temp_local(result_ty, span, "builtin");
+                    self.emit(
+                        InstructionKind::Call {
+                            dest: Some(dest),
+                            target: other,
+                            args: operands,
+                        },
+                        span,
+                    );
+                    if needs_drop_type(result_ty) {
+                        self.set_flag(dest, true, span);
+                    }
+                    Ok(Some(Operand::Local(dest)))
+                }
             }
         }
     }
@@ -729,6 +1824,7 @@ impl FunctionLowerer {
         let Some(rhs) = self.lower_expr(right)? else {
             return Err(self.internal(span, "void logical operand"));
         };
+        self.emit_drop_temps(span);
         self.emit(InstructionKind::Copy { dest, source: rhs }, span);
         self.terminate(TerminatorKind::Goto { target: join_block }, span);
 

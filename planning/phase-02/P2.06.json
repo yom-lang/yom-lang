@@ -2,7 +2,7 @@
   "id": "P2.06",
   "phase": 2,
   "title": "Initialization analysis",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.05"
   ],
@@ -58,5 +58,12 @@
   ],
   "unresolved_semantics": [
     "Resource/fallible initialization P3"
+  ],
+  "evidence": [
+    "Definite-initialization and aggregate field/element initialization dataflow in crates/yom-ownership with E2015 user diagnostics",
+    "fixtures/phase-2/invalid/uninitialized_local.yom, uninitialized_field.yom and one_branch_init.yom; driver uninit join/loop/invariant tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

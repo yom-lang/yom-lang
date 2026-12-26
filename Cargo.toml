@@ -9,6 +9,7 @@ members = [
     "crates/yom-hir",
     "crates/yom-lexer",
     "crates/yom-mir",
+    "crates/yom-ownership",
     "crates/yom-parser",
     "crates/yom-resolve",
     "crates/yom-runtime",
@@ -35,6 +36,7 @@ yom-driver = { path = "crates/yom-driver" }
 yom-hir = { path = "crates/yom-hir" }
 yom-lexer = { path = "crates/yom-lexer" }
 yom-mir = { path = "crates/yom-mir" }
+yom-ownership = { path = "crates/yom-ownership" }
 yom-parser = { path = "crates/yom-parser" }
 yom-resolve = { path = "crates/yom-resolve" }
 yom-runtime = { path = "crates/yom-runtime" }

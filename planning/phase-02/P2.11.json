@@ -2,7 +2,7 @@
   "id": "P2.11",
   "phase": 2,
   "title": "String implementation",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.10"
   ],
@@ -60,5 +60,12 @@
   ],
   "unresolved_semantics": [
     "Byte indexing/slicing and std.string later"
+  ],
+  "evidence": [
+    "Owned UTF-8 strings with runtime new/drop/clone/concat/len helpers, equality/print, explicit destruction and exact allocation counters",
+    "fixtures/phase-2/valid/strings.yom and owned_heap.yom; runtime string C probe; driver UTF-8/empty/escaped/concat/counter tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

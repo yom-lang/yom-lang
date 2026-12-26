@@ -88,6 +88,21 @@ pub fn render_expr(expr: &Expr) -> String {
         ExprKind::Index { object, index } => {
             format!("Index({}, {})", render_expr(object), render_expr(index))
         }
+        ExprKind::StructLit { type_name, fields } => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|field| format!("{}: {}", field.name.name, render_expr(&field.value)))
+                .collect();
+            format!("Struct({}, {{{}}})", type_name.name, fields.join(", "))
+        }
+        ExprKind::ArrayLit(elements) => {
+            let elements: Vec<String> = elements.iter().map(render_expr).collect();
+            format!("Array([{}])", elements.join(", "))
+        }
+        ExprKind::ArrayRepeat { value, count } => {
+            format!("ArrayRepeat({}, {count})", render_expr(value))
+        }
+        ExprKind::Old(inner) => format!("Old({})", render_expr(inner)),
     }
 }
 
@@ -111,13 +126,16 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
             let keyword = if *mutable { "var" } else { "let" };
             let ty = ty
                 .as_ref()
-                .map(|ty| format!(": {}", ty.name.name))
+                .map(|ty| format!(": {}", render_type(ty)))
                 .unwrap_or_default();
-            output.push_str(&format!(
-                "{pad}{keyword} {}{ty} = {}\n",
-                name.name,
-                render_expr(value)
-            ));
+            match value {
+                Some(value) => output.push_str(&format!(
+                    "{pad}{keyword} {}{ty} = {}\n",
+                    name.name,
+                    render_expr(value)
+                )),
+                None => output.push_str(&format!("{pad}{keyword} {}{ty}\n", name.name)),
+            }
         }
         StmtKind::Assign { target, op, value } => {
             let op = match op {
@@ -127,7 +145,7 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
             };
             output.push_str(&format!(
                 "{pad}assign {} {op} {}\n",
-                target.name,
+                render_expr(target),
                 render_expr(value)
             ));
         }
@@ -153,8 +171,15 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
                 render_block(else_block, indent + 2, output);
             }
         }
-        StmtKind::While { condition, body } => {
+        StmtKind::While {
+            condition,
+            invariants,
+            body,
+        } => {
             output.push_str(&format!("{pad}while {}\n", render_expr(condition)));
+            for clause in invariants {
+                output.push_str(&format!("{pad}  invariant {}\n", render_expr(&clause.expr)));
+            }
             render_block(body, indent + 2, output);
         }
         StmtKind::Break => output.push_str(&format!("{pad}break\n")),
@@ -162,17 +187,32 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
     }
 }
 
+fn render_type(ty: &yom_ast::TypeExpr) -> String {
+    match &ty.array {
+        Some(array) => format!("[{}; {}]", render_type(&array.element), array.length),
+        None => ty.name.name.clone(),
+    }
+}
+
 fn render_function(function: &Function, output: &mut String) {
     let visibility = if function.is_pub { "pub " } else { "" };
-    let params: Vec<String> = function
-        .params
-        .iter()
-        .map(|param| format!("{}: {}", param.name.name, param.ty.name.name))
-        .collect();
+    let mut params: Vec<String> = Vec::new();
+    if let Some(receiver) = &function.receiver {
+        params.push(match receiver.mode {
+            yom_ast::ReceiverMode::Value => "self".to_owned(),
+            yom_ast::ReceiverMode::Mut => "mut self".to_owned(),
+        });
+    }
+    params.extend(
+        function
+            .params
+            .iter()
+            .map(|param| format!("{}: {}", param.name.name, render_type(&param.ty))),
+    );
     let returns = function
         .return_type
         .as_ref()
-        .map(|ty| format!(" -> {}", ty.name.name))
+        .map(|ty| format!(" -> {}", render_type(ty)))
         .unwrap_or_default();
     output.push_str(&format!(
         "{visibility}fn {}({}){returns}\n",
@@ -189,6 +229,29 @@ fn render_function(function: &Function, output: &mut String) {
     render_block(&function.body, 2, output);
 }
 
+fn render_struct(structure: &yom_ast::StructDecl, output: &mut String) {
+    let visibility = if structure.is_pub { "pub " } else { "" };
+    output.push_str(&format!("{visibility}struct {}\n", structure.name.name));
+    for field in &structure.fields {
+        let default = field
+            .default
+            .as_ref()
+            .map(|value| format!(" = {}", render_expr(value)))
+            .unwrap_or_default();
+        output.push_str(&format!(
+            "  {}: {}{default}\n",
+            field.name.name,
+            render_type(&field.ty)
+        ));
+    }
+    for clause in &structure.invariants {
+        output.push_str(&format!("  invariant {}\n", render_expr(&clause.expr)));
+    }
+    for method in &structure.methods {
+        render_function(method, output);
+    }
+}
+
 fn render_test(test: &Test, output: &mut String) {
     output.push_str(&format!("test {:?}\n", test.name));
     render_block(&test.body, 2, output);
@@ -199,6 +262,9 @@ pub fn render_module(module: &Module) -> String {
     for import in &module.imports {
         let path: Vec<&str> = import.path.iter().map(|part| part.name.as_str()).collect();
         output.push_str(&format!("import {}\n", path.join(".")));
+    }
+    for structure in &module.structs {
+        render_struct(structure, &mut output);
     }
     for function in &module.functions {
         render_function(function, &mut output);

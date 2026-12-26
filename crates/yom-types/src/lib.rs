@@ -12,7 +12,7 @@ mod literal;
 mod ops;
 mod primitive;
 
-pub use check::{TypeCheckResult, TypeInfo, check_module};
+pub use check::{MethodInfo, StructFieldInfo, StructInfo, TypeCheckResult, TypeInfo, check_module};
 pub use layout::{
     FieldLayout, LayoutError, align_up, array_layout, describe_struct, struct_layout,
 };
@@ -21,4 +21,4 @@ pub use ops::{
     ArithmeticError, ArithmeticOp, checked_binary, checked_neg, literal_as_i128,
     negative_literal_fits, unsigned_literal_fits,
 };
-pub use primitive::{Layout, OwnershipCategory, Primitive, Type};
+pub use primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};

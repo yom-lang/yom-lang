@@ -63,6 +63,11 @@
   "evidence": [
     "docs/phase-2/PLAN.md refined work order",
     "Three-layer layout implementation: crates/yom-types/src/layout.rs and crates/yom-types/tests/layout.rs",
-    "rbuild cargo test -p yom-types -p yom-runtime --locked (job 20261225T230718Z-1bfa7634e666) and rbuild --profile check (job 20261225T230818Z-a37845a2c92f) passed; release job 20261225T230900Z-735ab7ad4be3; docs job 20261225T230953Z-66b9c26d4fe0"
+    "rbuild cargo test -p yom-types -p yom-runtime --locked (job 20261225T230718Z-1bfa7634e666) and rbuild --profile check (job 20261225T230818Z-a37845a2c92f) passed; release job 20261225T230900Z-735ab7ad4be3; docs job 20261225T230953Z-66b9c26d4fe0",
+    "crates/yom-types/tests/layout.rs integration tests cover align_up, System V struct offsets/size, nested struct/array layout, empty/overflow/invalid-alignment errors",
+    "Type checker struct/array layout metadata integration tested in crates/yom-types/tests/phase2.rs",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

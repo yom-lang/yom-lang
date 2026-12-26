@@ -1,0 +1,1419 @@
+//! Phase 2 owned-memory, aggregate, invariant and instrumentation tests.
+//!
+//! Every executable case compares the reference interpreter with the native
+//! Cranelift pipeline and asserts leak-free instrumentation on normal exits.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use yom_driver::{build_file, check_file};
+use yom_hir::lower_module as lower_hir;
+use yom_lexer::lex;
+use yom_mir::{
+    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module,
+    verify_module,
+};
+use yom_ownership::validate_module;
+use yom_parser::parse;
+use yom_resolve::resolve_module;
+use yom_source::{SourceMap, SourceSpan};
+use yom_types::check_module;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn fixtures_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("fixtures")
+        .join("phase-2")
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "yom-phase2-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("temp dir creates");
+        Self { path }
+    }
+
+    fn write(&self, name: &str, source: &str) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, source).expect("source writes");
+        path
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
+    let mut sources = SourceMap::new();
+    let id = sources.add_file("phase2.yom", source);
+    let file = sources.file(id).expect("file").clone();
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let checked = check_module(&parsed.module, &resolved.resolution);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    let mir = lower_module(&hir).expect("MIR lowers");
+    let ownership = validate_module(&mir);
+    assert!(ownership.is_empty(), "ownership: {:?}", ownership);
+    let verified = verify_module(&mir).expect("MIR verifies");
+    (sources, verified)
+}
+
+fn codes_from_check(source: &str, label: &str) -> (Vec<String>, bool) {
+    let temp = TempDir::new(label);
+    let path = temp.write("program.yom", source);
+    let outcome = check_file(&path);
+    let codes = outcome
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect();
+    (codes, outcome.internal)
+}
+
+fn assert_user_code(source: &str, label: &str, expected: &str) {
+    let (codes, internal) = codes_from_check(source, label);
+    assert!(
+        codes.contains(&expected.to_owned()),
+        "{label}: expected {expected} in {codes:?}"
+    );
+    assert!(!internal, "{label}: diagnostic must not be internal");
+}
+
+fn run_source(label: &str, source: &str) -> ExecutionResult {
+    let temp = TempDir::new(label);
+    let path = temp.write("program.yom", source);
+    let (_sources, verified) = verified_module(source);
+    let interpreted = Interpreter::new().run_main(&verified);
+    let executable = temp.join("program-bin");
+    let outcome = build_file(&path, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "{label}: build failed: {:?}",
+        outcome.diagnostics
+    );
+    let native = Command::new(&executable).output().expect("binary runs");
+    let native_stdout = String::from_utf8_lossy(&native.stdout).into_owned();
+    assert_eq!(
+        interpreted.stdout, native_stdout,
+        "{label}: interpreter/native stdout differ"
+    );
+    let native_stderr = String::from_utf8_lossy(&native.stderr).into_owned();
+    match &interpreted.outcome {
+        ExecutionOutcome::Exited { code } => {
+            assert_eq!(
+                native.status.code(),
+                Some(i32::from(*code)),
+                "{label}: exit status differs (stderr: {native_stderr})"
+            );
+            assert!(
+                native_stderr.is_empty(),
+                "{label}: normal run wrote stderr: {native_stderr}"
+            );
+        }
+        ExecutionOutcome::Trapped { kind, .. } => {
+            assert!(
+                !native.status.success(),
+                "{label}: native run should fail on trap {kind:?}"
+            );
+            let expected = format!("fatal error: {}", kind.message());
+            assert!(
+                native_stderr.contains(&expected),
+                "{label}: expected {expected:?} in stderr, got {native_stderr:?}"
+            );
+        }
+        other => panic!("{label}: unexpected interpreter outcome {other:?}"),
+    }
+    interpreted
+}
+
+fn assert_stdout(label: &str, source: &str, expected: &str) {
+    let result = run_source(label, source);
+    assert_eq!(
+        result.outcome,
+        ExecutionOutcome::Exited { code: 0 },
+        "{label}: outcome"
+    );
+    assert_eq!(result.stdout, expected, "{label}: stdout");
+}
+
+fn assert_trap(label: &str, source: &str, expected: TrapKind, expected_stdout: &str) -> SourceSpan {
+    let (sources, verified) = verified_module(source);
+    let interpreted = Interpreter::new().run_main(&verified);
+    let path = TempDir::new(label);
+    let source_path = path.write("program.yom", source);
+    let executable = path.join("program-bin");
+    let outcome = build_file(&source_path, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "{label}: build failed: {:?}",
+        outcome.diagnostics
+    );
+    let native = Command::new(&executable).output().expect("binary runs");
+    assert!(!native.status.success(), "{label}: native must abort");
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        expected_stdout,
+        "{label}: native stdout"
+    );
+    let stderr = String::from_utf8_lossy(&native.stderr);
+    let expected_prefix = format!("fatal error: {}", expected.message());
+    assert!(
+        stderr.contains(&expected_prefix),
+        "{label}: expected {expected_prefix:?} in native stderr, got {stderr:?}"
+    );
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
+    match interpreted.outcome {
+        ExecutionOutcome::Trapped { kind, span } => {
+            assert_eq!(kind, expected, "{label}: trap kind");
+            let span = span.expect("trap span");
+            let file = sources.file(span.file()).expect("span file");
+            assert!(span.end() <= file.len());
+            span
+        }
+        other => panic!("{label}: expected trap, got {other:?}"),
+    }
+}
+
+fn fixture_path(relative: &str) -> PathBuf {
+    fixtures_dir().join(relative)
+}
+
+fn check_fixture_clean(relative: &str) {
+    let outcome = check_file(&fixture_path(relative));
+    assert!(
+        !outcome.has_errors(),
+        "{relative} should check cleanly: {:?}",
+        outcome.diagnostics
+    );
+    assert!(!outcome.internal, "{relative} must not be internal");
+}
+
+fn fixture_codes(relative: &str) -> Vec<String> {
+    let outcome = check_file(&fixture_path(relative));
+    assert!(!outcome.internal, "{relative} must be a user diagnostic");
+    outcome
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn structs_methods_defaults_and_fields_execute() {
+    assert_stdout(
+        "structs",
+        concat!(
+            "struct Point:\n",
+            "    x: int\n",
+            "    y: int\n",
+            "    fn sum(self) -> int:\n",
+            "        return self.x + self.y\n",
+            "    fn shift(mut self, dx: int, dy: int):\n",
+            "        self.x += dx\n",
+            "        self.y += dy\n",
+            "\n",
+            "fn main():\n",
+            "    let p = Point { x: 1, y: 2 }\n",
+            "    print(p.sum())\n",
+            "    var q = Point { x: 3, y: 4 }\n",
+            "    q.shift(10, 20)\n",
+            "    print(q.x)\n",
+            "    print(q.y)\n",
+        ),
+        "3\n13\n24\n",
+    );
+}
+
+#[test]
+fn struct_defaults_are_evaluated_per_construction() {
+    assert_stdout(
+        "defaults",
+        concat!(
+            "fn bump() -> int:\n",
+            "    print(\"default\")\n",
+            "    return 9\n",
+            "\n",
+            "struct Boxed:\n",
+            "    value: int = bump()\n",
+            "    label: string = \"box\"\n",
+            "\n",
+            "fn main():\n",
+            "    let a = Boxed {}\n",
+            "    let b = Boxed {}\n",
+            "    print(a.value)\n",
+            "    print(b.label)\n",
+        ),
+        "default\ndefault\n9\nbox\n",
+    );
+}
+
+#[test]
+fn owned_struct_moves_clone_and_drop_counts() {
+    assert_stdout(
+        "owned-struct",
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let a = Holder { text: \"hi\", n: 1 }\n",
+            "    print(live_allocations() - base)\n",
+            "    let b = a\n",
+            "    print(b.text)\n",
+            "    let c = clone(b)\n",
+            "    print(c.text)\n",
+            "    print(c.n)\n",
+            "    print(live_allocations() - base)\n",
+            "    print(b.text)\n",
+        ),
+        "2\nhi\nhi\n1\n4\nhi\n",
+    );
+}
+
+#[test]
+fn copy_structs_and_copy_arrays_deep_copy() {
+    assert_stdout(
+        "copy-struct",
+        concat!(
+            "struct Vec2:\n",
+            "    x: int\n",
+            "    y: int\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let a = Vec2 { x: 1, y: 2 }\n",
+            "    let b = a\n",
+            "    var xs: [int; 3] = [1, 2, 3]\n",
+            "    let ys = xs\n",
+            "    xs[0] = 10\n",
+            "    print(a.x + b.y)\n",
+            "    print(ys[0])\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "3\n1\n4\n",
+    );
+}
+
+#[test]
+fn arrays_bounds_and_owned_elements() {
+    assert_stdout(
+        "arrays",
+        concat!(
+            "fn main():\n",
+            "    var xs: [int; 4] = [1, 2, 3, 4]\n",
+            "    print(xs[0] + xs[3])\n",
+            "    xs[1] = 20\n",
+            "    print(xs[1])\n",
+            "    let ys = [7; 3]\n",
+            "    print(ys[2])\n",
+            "    var names: [string; 2] = [\"a\", \"b\"]\n",
+            "    print(names[0])\n",
+            "    names[1] = \"c\"\n",
+            "    print(names[1])\n",
+        ),
+        "5\n20\n7\na\nc\n",
+    );
+}
+
+#[test]
+fn buffers_grow_and_match_allocation_counters() {
+    assert_stdout(
+        "buffers",
+        concat!(
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let b = buffer_new()\n",
+            "    var i: u8 = 0\n",
+            "    while i < 20:\n",
+            "        buffer_push(b, i)\n",
+            "        i += 1\n",
+            "    print(buffer_len(b))\n",
+            "    print(buffer_get(b, 0))\n",
+            "    print(buffer_get(b, 19))\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "20\n0\n19\n2\n",
+    );
+}
+
+#[test]
+fn owned_strings_concat_clone_len_and_utf8() {
+    assert_stdout(
+        "strings",
+        concat!(
+            "fn main():\n",
+            "    let s = \"héllo\"\n",
+            "    print(s)\n",
+            "    print(string_len(s))\n",
+            "    let t = s + \"!\"\n",
+            "    print(t)\n",
+            "    print(s == \"héllo\")\n",
+            "    let u = clone(s)\n",
+            "    print(u)\n",
+        ),
+        "héllo\n6\nhéllo!\ntrue\nhéllo\n",
+    );
+}
+
+#[test]
+fn struct_invariants_and_method_contracts_execute() {
+    assert_stdout(
+        "invariants",
+        concat!(
+            "struct Account:\n",
+            "    balance: int\n",
+            "    invariant self.balance >= 0\n",
+            "    fn deposit(mut self, amount: int):\n",
+            "        requires amount > 0\n",
+            "        self.balance += amount\n",
+            "    fn withdraw(mut self, amount: int):\n",
+            "        requires amount > 0\n",
+            "        requires amount <= self.balance\n",
+            "        self.balance -= amount\n",
+            "\n",
+            "fn main():\n",
+            "    var a = Account { balance: 5 }\n",
+            "    a.deposit(3)\n",
+            "    a.withdraw(2)\n",
+            "    print(a.balance)\n",
+        ),
+        "6\n",
+    );
+}
+
+#[test]
+fn construction_invariant_failure_traps() {
+    let source = concat!(
+        "struct Positive:\n",
+        "    x: int\n",
+        "    invariant self.x > 0\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    let p = Positive { x: -1 }\n",
+        "    print(p.x)\n",
+    );
+    let span = assert_trap(
+        "construct-invariant",
+        source,
+        TrapKind::InvariantFailed,
+        "before\n",
+    );
+    let text = &source[span.start()..span.end()];
+    assert!(text.starts_with("invariant self.x > 0"), "{text:?}");
+}
+
+#[test]
+fn method_entry_invariant_precedes_preconditions() {
+    let source = concat!(
+        "struct Guard:\n",
+        "    x: int\n",
+        "    invariant self.x > 0\n",
+        "    fn requires_false(self):\n",
+        "        requires false\n",
+        "        print(\"body\")\n",
+        "    fn poison(mut self):\n",
+        "        self.x = -1\n",
+        "        self.requires_false()\n",
+        "\n",
+        "fn main():\n",
+        "    var g = Guard { x: 1 }\n",
+        "    g.poison()\n",
+    );
+    assert_trap("entry-order", source, TrapKind::InvariantFailed, "");
+}
+
+#[test]
+fn method_exit_ensures_precede_invariants() {
+    let source = concat!(
+        "struct Guard:\n",
+        "    x: int\n",
+        "    invariant self.x > 0\n",
+        "    fn broken(mut self) -> int:\n",
+        "        ensures result == 99\n",
+        "        self.x = -1\n",
+        "        return 1\n",
+        "\n",
+        "fn main():\n",
+        "    var g = Guard { x: 1 }\n",
+        "    print(g.broken())\n",
+    );
+    assert_trap("exit-order", source, TrapKind::PostconditionFailed, "");
+}
+
+#[test]
+fn loop_invariants_check_entry_continue_break_and_exit() {
+    assert_stdout(
+        "loop-invariants",
+        concat!(
+            "fn main():\n",
+            "    var i = 0\n",
+            "    while i < 4:\n",
+            "        invariant i >= 0\n",
+            "        i += 1\n",
+            "        if i == 2:\n",
+            "            continue\n",
+            "        print(i)\n",
+        ),
+        "1\n3\n4\n",
+    );
+
+    let broken_exit = concat!(
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while true:\n",
+        "        invariant i < 3\n",
+        "        i += 1\n",
+        "        if i == 3:\n",
+        "            break\n",
+    );
+    assert_trap(
+        "loop-invariant-exit",
+        broken_exit,
+        TrapKind::InvariantFailed,
+        "",
+    );
+}
+
+#[test]
+fn invalid_phase2_constructs_report_user_codes() {
+    assert_user_code(
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "fn main():\n",
+            "    let a = Holder { text: \"x\" }\n",
+            "    let b = a\n",
+            "    print(a.text)\n",
+        ),
+        "use-after-move",
+        "E2001",
+    );
+    assert_user_code(
+        "fn main():\n    var x: int\n    print(x)\n",
+        "uninit-local",
+        "E2015",
+    );
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "fn main():\n",
+            "    var p: P\n",
+            "    print(p.x)\n",
+        ),
+        "uninit-field",
+        "E2015",
+    );
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    var xs: [int; 2]\n",
+            "    print(xs[1])\n",
+        ),
+        "uninit-element",
+        "E2015",
+    );
+    assert_user_code(
+        "fn main():\n    let xs = [\"a\"; 2]\n    print(xs[0])\n",
+        "repeat-copy",
+        "E2016",
+    );
+    assert_user_code(
+        concat!(
+            "struct Account:\n",
+            "    balance: int\n",
+            "    invariant self.balance >= 0\n",
+            "fn main():\n",
+            "    var a = Account { balance: 1 }\n",
+            "    a.balance = -5\n",
+        ),
+        "invariant-mutation",
+        "E2018",
+    );
+    assert_user_code(
+        concat!(
+            "struct Bad:\n",
+            "    x: int\n",
+            "    invariant print(self.x)\n",
+            "fn main():\n",
+            "    let b = Bad { x: 1 }\n",
+        ),
+        "invariant-purity",
+        "E2020",
+    );
+    assert_user_code(
+        concat!(
+            "struct Bad:\n",
+            "    x: int\n",
+            "    invariant self.x\n",
+            "fn main():\n",
+            "    let b = Bad { x: 1 }\n",
+        ),
+        "invariant-bool",
+        "E2020",
+    );
+}
+
+#[test]
+fn string_move_drop_and_counter_exactness() {
+    assert_stdout(
+        "string-counts",
+        concat!(
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let a = \"one\"\n",
+            "    let b = a\n",
+            "    let c = clone(b)\n",
+            "    print(live_allocations() - base)\n",
+            "    print(b)\n",
+            "    let d = b + c\n",
+            "    print(live_allocations() - base)\n",
+            "    print(alloc_count() - free_count())\n",
+            "    print(d)\n",
+        ),
+        "2\none\n3\n3\noneone\n",
+    );
+}
+
+#[test]
+fn buffer_clone_and_exact_allocator_counters() {
+    assert_stdout(
+        "buffer-counts",
+        concat!(
+            "fn main():\n",
+            "    let base_alloc = alloc_count()\n",
+            "    let base_free = free_count()\n",
+            "    let base_live = live_allocations()\n",
+            "    let b = buffer_new()\n",
+            "    var i: u8 = 0\n",
+            "    while i < 20:\n",
+            "        buffer_push(b, i)\n",
+            "        i += 1\n",
+            "    print(alloc_count() - base_alloc)\n",
+            "    print(free_count() - base_free)\n",
+            "    print(live_allocations() - base_live)\n",
+            "    let c = clone(b)\n",
+            "    buffer_push(c, 65)\n",
+            "    print(buffer_len(b))\n",
+            "    print(buffer_len(c))\n",
+            "    print(buffer_get(c, 20))\n",
+            "    print(live_allocations() - base_live)\n",
+        ),
+        "4\n2\n2\n20\n21\n65\n4\n",
+    );
+}
+
+#[test]
+fn partial_struct_and_array_drop_only_initialized_owned_parts() {
+    assert_stdout(
+        "partial-init",
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    var h: Holder\n",
+            "    h.text = \"first\"\n",
+            "    h.text = \"second\"\n",
+            "    print(live_allocations() - base)\n",
+            "    print(h.text)\n",
+            "    var xs: [string; 2]\n",
+            "    xs[0] = \"elem\"\n",
+            "    print(xs[0])\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "2\nsecond\nelem\n4\n",
+    );
+}
+
+#[test]
+fn early_return_and_nested_scopes_drop_exactly_once() {
+    assert_stdout(
+        "early-return",
+        concat!(
+            "fn make(tag: string, flag: bool) -> int:\n",
+            "    let first = tag + \"-first\"\n",
+            "    let second = tag + \"-second\"\n",
+            "    if flag:\n",
+            "        let inner = tag + \"-inner\"\n",
+            "        print(inner)\n",
+            "        return 1\n",
+            "    print(second)\n",
+            "    return 2\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    print(make(\"a\", true))\n",
+            "    print(live_allocations() - base)\n",
+            "    print(make(\"b\", false))\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "a-inner\n1\n0\nb-second\n2\n0\n",
+    );
+}
+
+#[test]
+fn branch_move_reassignment_uses_drop_flags() {
+    assert_stdout(
+        "branch-move",
+        concat!(
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    var kept = \"initial\"\n",
+            "    if true:\n",
+            "        let moved = kept\n",
+            "        kept = \"replaced\"\n",
+            "        print(moved)\n",
+            "    else:\n",
+            "        kept = \"other\"\n",
+            "    print(kept)\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "initial\nreplaced\n1\n",
+    );
+}
+
+#[test]
+fn loop_move_and_reassignment_drop_previous_values() {
+    assert_stdout(
+        "loop-move",
+        concat!(
+            "fn main():\n",
+            "    var s = \"x\"\n",
+            "    var i = 0\n",
+            "    while i < 2:\n",
+            "        let t = s\n",
+            "        s = \"y\"\n",
+            "        print(t)\n",
+            "        i += 1\n",
+            "    print(s)\n",
+            "    print(live_allocations())\n",
+        ),
+        "x\ny\ny\n1\n",
+    );
+}
+
+#[test]
+fn empty_arrays_and_bounds_traps_receive_exact_spans() {
+    let source = concat!(
+        "fn main():\n",
+        "    var xs: [int; 0] = []\n",
+        "    print(0)\n",
+        "    print(xs[0])\n",
+    );
+    let span = assert_trap("empty-array", source, TrapKind::BoundsCheck, "0\n");
+    assert_eq!(&source[span.start()..span.end()], "xs[0]");
+
+    let negative = concat!(
+        "fn main():\n",
+        "    let xs: [int; 2] = [1, 2]\n",
+        "    print(xs[-1])\n",
+    );
+    let span = assert_trap("negative-bounds", negative, TrapKind::BoundsCheck, "");
+    assert_eq!(&negative[span.start()..span.end()], "xs[-1]");
+
+    let assignment = concat!(
+        "fn main():\n",
+        "    var xs: [int; 2] = [1, 2]\n",
+        "    xs[2] = 3\n",
+    );
+    let span = assert_trap("assign-bounds", assignment, TrapKind::BoundsCheck, "");
+    assert_eq!(&assignment[span.start()..span.end()], "xs[2]");
+
+    let buffer = concat!(
+        "fn main():\n",
+        "    let b = buffer_new()\n",
+        "    buffer_push(b, 1)\n",
+        "    print(buffer_get(b, 1))\n",
+    );
+    let span = assert_trap("buffer-bounds", buffer, TrapKind::BoundsCheck, "");
+    assert_eq!(&buffer[span.start()..span.end()], "buffer_get(b, 1)");
+}
+
+#[test]
+fn ownership_branch_loop_and_borrow_rejections() {
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    let s = \"x\"\n",
+            "    if true:\n",
+            "        let t = s\n",
+            "        print(t)\n",
+            "    print(s)\n",
+        ),
+        "branch-move-after-join",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    let s = \"x\"\n",
+            "    var i = 0\n",
+            "    while i < 1:\n",
+            "        let t = s\n",
+            "        print(t)\n",
+            "        i += 1\n",
+        ),
+        "loop-move",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "fn main():\n",
+            "    let h = Holder { text: \"x\" }\n",
+            "    let t = h.text\n",
+            "    print(t)\n",
+        ),
+        "partial-move-field",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    let xs: [string; 2] = [\"a\", \"b\"]\n",
+            "    let t = xs[0]\n",
+            "    print(t)\n",
+        ),
+        "partial-move-element",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "fn identity(s: string) -> string:\n",
+            "    return s\n",
+            "fn main():\n",
+            "    print(identity(\"x\"))\n",
+        ),
+        "borrowed-return",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "fn steal(s: string):\n",
+            "    let t = s\n",
+            "    print(t)\n",
+            "fn main():\n",
+            "    steal(\"x\")\n",
+        ),
+        "borrowed-param-move",
+        "E2001",
+    );
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    var x: int\n",
+            "    if true:\n",
+            "        x = 1\n",
+            "    print(x)\n",
+        ),
+        "maybe-uninit-join",
+        "E2015",
+    );
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    var x: int\n",
+            "    while false:\n",
+            "        x = 1\n",
+            "    print(x)\n",
+        ),
+        "uninit-loop",
+        "E2015",
+    );
+}
+
+#[test]
+fn reinit_after_move_and_clone_return_are_allowed() {
+    assert_stdout(
+        "reinit",
+        concat!(
+            "struct Holder:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "fn make() -> Holder:\n",
+            "    let h = Holder { text: \"made\", n: 7 }\n",
+            "    return h\n",
+            "fn duplicate(h: Holder) -> Holder:\n",
+            "    return clone(h)\n",
+            "fn label(h: Holder) -> string:\n",
+            "    return clone(h.text)\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    var s = \"a\"\n",
+            "    let t = s\n",
+            "    s = \"b\"\n",
+            "    print(t)\n",
+            "    print(s)\n",
+            "    let h = make()\n",
+            "    let d = duplicate(h)\n",
+            "    print(d.text)\n",
+            "    print(label(h))\n",
+            "    print(h.n)\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "a\nb\nmade\nmade\n7\n6\n",
+    );
+}
+
+#[test]
+fn struct_validation_method_receiver_and_invariant_ripple() {
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "fn main():\n",
+            "    let p = P { }\n",
+        ),
+        "missing-field",
+        "E2017",
+    );
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "fn main():\n",
+            "    let p = P { x: 1, x: 2 }\n",
+        ),
+        "duplicate-field",
+        "E2017",
+    );
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "fn main():\n",
+            "    let p = P { x: 1, y: 2 }\n",
+        ),
+        "unknown-field",
+        "E2017",
+    );
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "    fn bad(self):\n",
+            "        self.x = 1\n",
+            "fn main():\n",
+            "    let p = P { x: 1 }\n",
+        ),
+        "immutable-self",
+        "E2004",
+    );
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    x: int\n",
+            "    fn bump(mut self):\n",
+            "        self.x += 1\n",
+            "fn main():\n",
+            "    let p = P { x: 1 }\n",
+            "    p.bump()\n",
+        ),
+        "mut-method-on-let",
+        "E2004",
+    );
+    assert_stdout(
+        "invariant-ripple",
+        concat!(
+            "struct Guard:\n",
+            "    x: int\n",
+            "    invariant self.x > 0\n",
+            "    fn ripple(mut self):\n",
+            "        self.x = -1\n",
+            "        self.x = 2\n",
+            "fn main():\n",
+            "    var g = Guard { x: 1 }\n",
+            "    g.ripple()\n",
+            "    print(g.x)\n",
+        ),
+        "2\n",
+    );
+}
+
+#[test]
+fn loop_invariant_in_test_declaration_and_failure_order() {
+    assert_stdout(
+        "test-invariant-ok",
+        concat!(
+            "test \"loop\":\n",
+            "    var i = 0\n",
+            "    while i < 2:\n",
+            "        invariant i >= 0\n",
+            "        i += 1\n",
+            "    assert i == 2\n",
+            "\n",
+            "fn main():\n",
+            "    print(\"ok\")\n",
+        ),
+        "ok\n",
+    );
+
+    let source = concat!(
+        "test \"loop-fail\":\n",
+        "    var i = 0\n",
+        "    while true:\n",
+        "        invariant i < 1\n",
+        "        i += 1\n",
+    );
+    let (sources, verified) = verified_module(source);
+    let result = Interpreter::new().run_test(&verified, 0);
+    match result.outcome {
+        ExecutionOutcome::Trapped {
+            kind: TrapKind::InvariantFailed,
+            span: Some(span),
+        } => {
+            assert_eq!(&source[span.start()..span.end()], "invariant i < 1");
+            let _ = &sources;
+        }
+        other => panic!("expected invariant trap, got {other:?}"),
+    }
+    let path = TempDir::new("test-invariant-native");
+    let source_path = path.write("program.yom", source);
+    let outcome = yom_driver::test_file(&source_path, None);
+    assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
+    let report = outcome.report.expect("test report");
+    assert_eq!(report.failed, 1);
+    assert!(
+        report.tests[0]
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("invariant failed")),
+        "{:?}",
+        report.tests[0].message
+    );
+
+    let loop_entry_fail = concat!(
+        "fn main():\n",
+        "    print(\"start\")\n",
+        "    var i = 0\n",
+        "    while i < 0:\n",
+        "        invariant i > 0\n",
+        "        print(\"body\")\n",
+        "    print(\"end\")\n",
+    );
+    let span = assert_trap(
+        "loop-entry-invariant",
+        loop_entry_fail,
+        TrapKind::InvariantFailed,
+        "start\n",
+    );
+    assert_eq!(
+        &loop_entry_fail[span.start()..span.end()],
+        "invariant i > 0"
+    );
+
+    let continue_fail = concat!(
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while i < 3:\n",
+        "        invariant i < 2\n",
+        "        i += 1\n",
+        "        if i == 2:\n",
+        "            continue\n",
+    );
+    let span = assert_trap(
+        "loop-continue-invariant",
+        continue_fail,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(&continue_fail[span.start()..span.end()], "invariant i < 2");
+
+    assert_user_code(
+        concat!(
+            "struct P:\n",
+            "    text: string\n",
+            "    x: int\n",
+            "fn main():\n",
+            "    let p = P { text: \"a\", x: 1 }\n",
+            "    let q = p\n",
+            "    var i = 0\n",
+            "    while i < 1:\n",
+            "        invariant p.x > 0\n",
+            "        i += 1\n",
+        ),
+        "invariant-moved",
+        "E2001",
+    );
+
+    assert_user_code(
+        concat!(
+            "fn main():\n",
+            "    var x: int\n",
+            "    while false:\n",
+            "        invariant x > 0\n",
+            "    print(0)\n",
+        ),
+        "invariant-uninit",
+        "E2015",
+    );
+}
+
+#[test]
+fn arrays_of_structs_and_strings_execute() {
+    assert_stdout(
+        "struct-arrays",
+        concat!(
+            "struct Vec2:\n",
+            "    x: int\n",
+            "    y: int\n",
+            "struct Named:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    let ps: [Vec2; 2] = [Vec2 { x: 1, y: 2 }, Vec2 { x: 3, y: 4 }]\n",
+            "    print(ps[0].x + ps[1].y)\n",
+            "    var once = [Vec2 { x: 5, y: 6 }; 2]\n",
+            "    print(once[1].x)\n",
+            "    var named: [Named; 2] = [Named { text: \"a\", n: 1 }, Named { text: \"b\", n: 2 }]\n",
+            "    named[1].text = \"c\"\n",
+            "    print(named[0].text)\n",
+            "    print(named[1].text)\n",
+            "    print(named[1].n)\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "5\n5\na\nc\n2\n11\n",
+    );
+}
+
+#[test]
+fn struct_default_evaluation_order_is_declaration_order() {
+    assert_stdout(
+        "default-order",
+        concat!(
+            "fn first() -> int:\n",
+            "    print(\"first\")\n",
+            "    return 1\n",
+            "fn second() -> int:\n",
+            "    print(\"second\")\n",
+            "    return 2\n",
+            "struct Ordered:\n",
+            "    a: int = first()\n",
+            "    b: int = second()\n",
+            "fn main():\n",
+            "    let x = Ordered { }\n",
+            "    print(x.a + x.b)\n",
+        ),
+        "first\nsecond\n3\n",
+    );
+}
+
+#[test]
+fn empty_and_escaped_strings_work() {
+    assert_stdout(
+        "strings-empty-escaped",
+        concat!(
+            "fn main():\n",
+            "    let empty = \"\"\n",
+            "    print(string_len(empty))\n",
+            "    print(empty == \"\")\n",
+            "    print(empty + \"x\")\n",
+            "    let escaped = \"a\\tb\\n\\\"c\\\\\"\n",
+            "    print(string_len(escaped))\n",
+            "    print(escaped == \"a\\tb\\n\\\"c\\\\\")\n",
+        ),
+        "0\ntrue\nx\n7\ntrue\n",
+    );
+}
+
+#[test]
+fn old_captures_scalar_projections_at_entry() {
+    assert_stdout(
+        "old-valid",
+        concat!(
+            "struct Account:\n",
+            "    balance: int\n",
+            "    fn deposit(mut self, amount: int):\n",
+            "        requires amount > 0\n",
+            "        ensures self.balance == old(self.balance) + amount\n",
+            "        self.balance += amount\n",
+            "    fn withdraw(mut self, amount: int):\n",
+            "        requires amount > 0\n",
+            "        requires amount <= self.balance\n",
+            "        ensures self.balance == old(self.balance) - amount\n",
+            "        self.balance -= amount\n",
+            "struct Inner:\n",
+            "    v: int\n",
+            "struct Outer:\n",
+            "    inner: Inner\n",
+            "fn add_one(x: int) -> int:\n",
+            "    ensures result == old(x) + 1\n",
+            "    return x + 1\n",
+            "fn void_check(x: int):\n",
+            "    ensures old(x) >= 0\n",
+            "    print(x)\n",
+            "fn inner_value(o: Outer) -> int:\n",
+            "    ensures result == old(o.inner.v)\n",
+            "    return o.inner.v\n",
+            "fn main():\n",
+            "    var a = Account { balance: 5 }\n",
+            "    a.deposit(3)\n",
+            "    a.withdraw(2)\n",
+            "    print(a.balance)\n",
+            "    print(add_one(4))\n",
+            "    void_check(7)\n",
+            "    let o = Outer { inner: Inner { v: 3 } }\n",
+            "    print(inner_value(o))\n",
+        ),
+        "6\n5\n7\n3\n",
+    );
+}
+
+#[test]
+fn old_postcondition_failures_trap_after_body_effects() {
+    let source = concat!(
+        "fn broken(x: int) -> int:\n",
+        "    ensures result == old(x) + 2\n",
+        "    return x + 1\n",
+        "fn main():\n",
+        "    print(broken(1))\n",
+    );
+    let span = assert_trap(
+        "old-postcondition",
+        source,
+        TrapKind::PostconditionFailed,
+        "",
+    );
+    assert!(source[span.start()..span.end()].starts_with("ensures result == old(x) + 2"));
+
+    let method = concat!(
+        "struct Account:\n",
+        "    balance: int\n",
+        "    fn bad(mut self, amount: int):\n",
+        "        ensures self.balance == old(self.balance) + amount + 1\n",
+        "        self.balance += amount\n",
+        "        print(self.balance)\n",
+        "fn main():\n",
+        "    var a = Account { balance: 5 }\n",
+        "    a.bad(3)\n",
+    );
+    assert_trap(
+        "old-method-postcondition",
+        method,
+        TrapKind::PostconditionFailed,
+        "8\n",
+    );
+}
+
+#[test]
+fn invalid_old_captures_report_e2019() {
+    let cases = [
+        (
+            "old-in-requires",
+            concat!(
+                "fn bad(x: int) -> bool:\n",
+                "    requires old(x) > 0\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-result",
+            concat!(
+                "fn bad(x: int) -> int:\n",
+                "    ensures result == old(result)\n",
+                "    return x\n",
+            ),
+        ),
+        (
+            "old-string-param",
+            concat!(
+                "fn bad(s: string) -> bool:\n",
+                "    ensures old(s) == \"\"\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-string-field",
+            concat!(
+                "struct Holder:\n",
+                "    text: string\n",
+                "    fn bad(self) -> bool:\n",
+                "        ensures old(self.text) == \"\"\n",
+                "        return true\n",
+                "fn main():\n",
+                "    let h = Holder { text: \"x\" }\n",
+                "    print(h.bad())\n",
+            ),
+        ),
+        (
+            "old-struct-param",
+            concat!(
+                "struct Point:\n",
+                "    x: int\n",
+                "fn bad(p: Point) -> int:\n",
+                "    ensures old(p) == p\n",
+                "    return p.x\n",
+                "fn main():\n",
+                "    print(bad(Point { x: 1 }))\n",
+            ),
+        ),
+        (
+            "old-literal",
+            concat!(
+                "fn bad(x: int) -> bool:\n",
+                "    ensures old(1) == x\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-expression",
+            concat!(
+                "fn bad(x: int) -> bool:\n",
+                "    ensures old(x + 1) == 2\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-nested",
+            concat!(
+                "fn bad(x: int) -> bool:\n",
+                "    ensures old(old(x)) == x\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-call",
+            concat!(
+                "fn helper(x: int) -> int:\n",
+                "    return x\n",
+                "fn bad(x: int) -> bool:\n",
+                "    ensures old(helper(x)) == x\n",
+                "    return true\n",
+            ),
+        ),
+        (
+            "old-in-body",
+            concat!(
+                "fn bad(x: int) -> int:\n",
+                "    let y = old(x)\n",
+                "    return y\n",
+            ),
+        ),
+        (
+            "old-in-invariant",
+            concat!(
+                "struct Bad:\n",
+                "    x: int\n",
+                "    invariant old(self.x) > 0\n",
+                "fn main():\n",
+                "    let b = Bad { x: 1 }\n",
+            ),
+        ),
+    ];
+    for (label, source) in cases {
+        assert_user_code(source, label, "E2019");
+    }
+}
+
+#[test]
+fn phase2_valid_fixtures_check_and_run_with_parity_and_expected_output() {
+    let expected = [
+        (
+            "valid/owned_heap.yom",
+            "alpha\nalpha\nalpha-alpha\n11\n3\n3\n",
+        ),
+        ("valid/struct_methods.yom", "5\n7\n7\ntag\n1\n3\n"),
+        ("valid/copyability.yom", "3\n9\n9\n1\n10\n"),
+        (
+            "valid/strings.yom",
+            "0\ntrue\nhéllo\n6\nhéllo!\ntrue\ntrue\n4\n",
+        ),
+        ("valid/arrays_bounds.yom", "149\n7\na\nc\nx\ny\n12\n10\n"),
+        ("valid/buffers.yom", "5\n65\n69\n5\n6\n33\n4\n0\n4\n"),
+        (
+            "valid/drop_elaboration.yom",
+            "b\none\n4\ninner\n1\nsecondfirst\n2\n4\n",
+        ),
+        ("valid/memory_instrumentation.yom", "9\n9\n9\n0\n"),
+        ("valid/invariants_loops.yom", "8\n8\n5\n"),
+        ("valid/old_captures.yom", "10\n11\n9\n"),
+        (
+            "valid/ownership_stress.yom",
+            "main\n7\nmain\nmain\nloop-b\nloop-c\nloop-b\n10\n4\n",
+        ),
+    ];
+    for (relative, output) in expected {
+        check_fixture_clean(relative);
+        let source = fs::read_to_string(fixture_path(relative)).expect("fixture readable");
+        let label = relative.replace('/', "-");
+        assert_stdout(&label, &source, output);
+    }
+}
+
+#[test]
+fn phase2_invalid_fixtures_report_expected_user_codes() {
+    let expected = [
+        ("invalid/use_after_move.yom", "E2001"),
+        ("invalid/partial_move.yom", "E2001"),
+        ("invalid/uninitialized_local.yom", "E2015"),
+        ("invalid/uninitialized_field.yom", "E2015"),
+        ("invalid/one_branch_init.yom", "E2015"),
+        ("invalid/implicit_copy.yom", "E2016"),
+        ("invalid/struct_errors.yom", "E2017"),
+        ("invalid/invariant_mutation.yom", "E2018"),
+        ("invalid/invalid_old_owned.yom", "E2019"),
+        ("invalid/invalid_old_call.yom", "E2019"),
+        ("invalid/invalid_invariant.yom", "E2020"),
+    ];
+    for (relative, code) in expected {
+        let codes = fixture_codes(relative);
+        assert_eq!(
+            codes,
+            vec![code.to_owned()],
+            "{relative} diagnostics mismatch"
+        );
+    }
+
+    let bounds = fs::read_to_string(fixture_path("invalid/bounds_trap.yom"))
+        .expect("bounds fixture readable");
+    assert_trap("bounds-fixture", &bounds, TrapKind::BoundsCheck, "1\n");
+
+    let invariant = fs::read_to_string(fixture_path("invalid/invariant_fail.yom"))
+        .expect("invariant fixture readable");
+    assert_trap(
+        "invariant-fixture",
+        &invariant,
+        TrapKind::InvariantFailed,
+        "before\n",
+    );
+}

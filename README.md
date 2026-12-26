@@ -8,8 +8,8 @@ syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
 **Status: Phase 0 approved; Phase 1 approved (all 30 tasks completed and gate
-approved); Phase 2 started (P2.01 target data layout and P2.02 allocator
-interface implemented and in review).** `planning/progress.json` reports `completed: 42` of 219 with
+approved); Phase 2 implemented (P2.01-P2.18 in review awaiting independent
+review; gate `pending`).** `planning/progress.json` reports `completed: 42` of 219 with
 `phase_gates.P0: "approved"` and `phase_gates.P1: "approved"`. P1.01-P1.30 are
 `completed` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
 implementation, validation and approval report and
@@ -41,9 +41,10 @@ Phase 1 (`E1107`).
 | `crates/yom-resolve` | Symbol tables, scopes, shadowing, name resolution, contract `result` scope |
 | `crates/yom-types` | Primitive layouts/ranges/checked arithmetic, inference/type checking, contract purity/bool rules |
 | `crates/yom-hir` | Typed HIR with resolved symbols, types, call targets, contract owner/ordinal/span metadata |
-| `crates/yom-mir` | CFG MIR, verifier -> opaque `VerifiedMir`, reference interpreter, contract pre/postcondition lowering |
+| `crates/yom-mir` | CFG MIR, ownership validation consumer, verifier -> opaque `VerifiedMir`, reference interpreter, contract/invariant/old lowering |
+| `crates/yom-ownership` | Path-sensitive move, initialization, aggregate-part and borrowed-escape validation over MIR CFGs (`E2001`/`E2015`/`E2016`) |
 | `crates/yom-codegen` | Cranelift x86-64 Linux object emission from `VerifiedMir` only |
-| `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, numeric trap, contract trap) |
+| `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, traps, allocator/counters/leak check, strings, buffers, descriptor clone/drop) |
 | `crates/yom-driver` | Pipeline orchestration, linking with system `cc`, test subprocess runner |
 | `crates/yom-cli` | `yom` binary and testable `yom_cli::run` library entry point |
 | `crates/yom-test-support` | Internal (`publish = false`) snapshot assertion helper for tests |
@@ -61,10 +62,16 @@ runtime C shim's C ABI invariants are documented in `src/runtime.c`.
   with exact expected diagnostic codes and README); consumed by P1.25-P1.27.
 - `fixtures/phase-1/` - semantic/native/runtime fixtures for arithmetic,
   factorial, hello, printing, tests, traps and runtime contracts.
+- `fixtures/phase-2/` - owned-memory fixtures for structs/methods, owned
+  strings, arrays/bounds, buffers, move/init/drop/instrumentation, invariants
+  and `old(...)` plus negative diagnostics/traps.
 - `docs/phase-0/` - specification audit, review reports, independent review and
   P0.12 contract review.
 - `docs/phase-1/PLAN.md` - refined P1.01-P1.30 work orders.
 - `docs/phase-1/REVIEW.md` - Phase 1 implementation and validation report.
+- `docs/phase-2/PLAN.md` - refined P2.01-P2.18 work orders and notes.
+- `docs/phase-2/REVIEW.md` - Phase 2 implementation and validation report
+  (pending independent review).
 - `docs/ADR-002.md` - Native Design by Contract decision (P0.12 approval).
 - `docs/ADR-003.md` - Phase 0 baseline JSON/diagnostic/newline decisions.
 - `docs/ADR-004.md` - Phase 1 compiler decisions (crate edges, diagnostic

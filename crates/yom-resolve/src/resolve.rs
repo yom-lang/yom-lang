@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use yom_ast::{
     Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind,
-    Test,
+    StructDecl, Test,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
 use yom_source::SourceSpan;
@@ -63,13 +63,40 @@ impl Resolver {
         // Module scope (depth 1) holds the builtin, all functions, and is the
         // outer scope seen from function/test scopes.
         self.scopes.push_scope();
-        let print_id =
-            self.resolution
-                .symbols_mut()
-                .insert("print", SymbolKind::Builtin, false, None, 1);
-        let _ = self.scopes.declare("print", print_id);
+        for name in [
+            "print",
+            "clone",
+            "buffer_new",
+            "buffer_push",
+            "buffer_get",
+            "buffer_len",
+            "string_len",
+            "alloc_count",
+            "free_count",
+            "live_allocations",
+        ] {
+            let builtin =
+                self.resolution
+                    .symbols_mut()
+                    .insert(name, SymbolKind::Builtin, false, None, 1);
+            let _ = self.scopes.declare(name, builtin);
+        }
 
-        // Predeclare all functions so calls can refer forward and recurse.
+        // Predeclare structs, their methods, and module functions so calls can
+        // refer forward and recurse.
+        for structure in &module.structs {
+            self.declare(&structure.name, SymbolKind::Struct, false, true);
+            for method in &structure.methods {
+                let symbol = self.resolution.symbols_mut().insert(
+                    format!("{}.{}", structure.name.name, method.name.name),
+                    SymbolKind::Method,
+                    false,
+                    Some(method.name.span),
+                    self.scopes.depth(),
+                );
+                self.resolution.record(method.name.span, symbol);
+            }
+        }
         for function in &module.functions {
             self.declare(&function.name, SymbolKind::Function, false, true);
         }
@@ -96,6 +123,9 @@ impl Resolver {
             }
         }
 
+        for structure in &module.structs {
+            self.resolve_struct(structure);
+        }
         for function in &module.functions {
             self.resolve_function(function);
         }
@@ -105,8 +135,46 @@ impl Resolver {
         self.scopes.pop_scope();
     }
 
+    fn resolve_struct(&mut self, structure: &StructDecl) {
+        for field in &structure.fields {
+            if let Some(default) = &field.default {
+                self.resolve_expr(default);
+            }
+        }
+        if !structure.invariants.is_empty() {
+            self.scopes.push_scope();
+            let self_symbol = self.resolution.symbols_mut().insert(
+                "self",
+                SymbolKind::Parameter,
+                false,
+                Some(structure.name.span),
+                self.scopes.depth(),
+            );
+            let _ = self.scopes.declare("self", self_symbol);
+            for invariant in &structure.invariants {
+                self.resolution.record(invariant.span, self_symbol);
+                self.resolve_expr(&invariant.expr);
+            }
+            self.scopes.pop_scope();
+        }
+        for method in &structure.methods {
+            self.resolve_function(method);
+        }
+    }
+
     fn resolve_function(&mut self, function: &Function) {
         self.scopes.push_scope();
+        if let Some(receiver) = function.receiver {
+            let self_symbol = self.resolution.symbols_mut().insert(
+                "self",
+                SymbolKind::Parameter,
+                receiver.mode == yom_ast::ReceiverMode::Mut,
+                Some(receiver.span),
+                self.scopes.depth(),
+            );
+            self.resolution.record(receiver.span, self_symbol);
+            let _ = self.scopes.declare("self", self_symbol);
+        }
         for param in &function.params {
             self.declare(&param.name, SymbolKind::Parameter, false, true);
         }
@@ -201,6 +269,22 @@ impl Resolver {
                 self.resolve_contract_expr(object, allow_result, result_symbol);
                 self.resolve_contract_expr(index, allow_result, result_symbol);
             }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.resolve_contract_expr(&field.value, allow_result, result_symbol);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.resolve_contract_expr(element, allow_result, result_symbol);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.resolve_contract_expr(value, allow_result, result_symbol);
+            }
+            ExprKind::Old(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
+            }
         }
     }
 
@@ -232,12 +316,14 @@ impl Resolver {
             } => {
                 // The initializer is resolved before the new binding is in
                 // scope, so `let x = x` cannot refer to itself.
-                self.resolve_expr(value);
+                if let Some(value) = value {
+                    self.resolve_expr(value);
+                }
                 self.declare(name, SymbolKind::Local, *mutable, true);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.resolve_expr(value);
-                self.resolve_name_use(target);
+                self.resolve_expr(target);
             }
             StmtKind::Expr(expr) => self.resolve_expr(expr),
             StmtKind::Return { value } => {
@@ -257,8 +343,15 @@ impl Resolver {
                     self.resolve_block(else_block, true);
                 }
             }
-            StmtKind::While { condition, body } => {
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
                 self.resolve_expr(condition);
+                for invariant in invariants {
+                    self.resolve_expr(&invariant.expr);
+                }
                 self.resolve_block(body, true);
             }
             StmtKind::Break | StmtKind::Continue => {}
@@ -288,6 +381,18 @@ impl Resolver {
                 self.resolve_expr(object);
                 self.resolve_expr(index);
             }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.resolve_expr(&field.value);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.resolve_expr(element);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.resolve_expr(value),
+            ExprKind::Old(inner) => self.resolve_expr(inner),
         }
     }
 
@@ -325,11 +430,27 @@ impl Resolver {
             self.resolution.record(ident.span, id);
         }
 
-        if ident.name == "print" && kind != SymbolKind::Builtin {
+        if matches!(
+            ident.name.as_str(),
+            "print"
+                | "clone"
+                | "buffer_new"
+                | "buffer_push"
+                | "buffer_get"
+                | "buffer_len"
+                | "string_len"
+                | "alloc_count"
+                | "free_count"
+                | "live_allocations"
+        ) && kind != SymbolKind::Builtin
+        {
             self.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::DUPLICATE_NAME,
-                    "`print` is a builtin and cannot be redefined or shadowed",
+                    format!(
+                        "`{}` is a builtin and cannot be redefined or shadowed",
+                        ident.name
+                    ),
                 )
                 .with_span(ident.span),
             );

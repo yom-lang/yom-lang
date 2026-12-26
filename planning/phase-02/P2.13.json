@@ -2,7 +2,7 @@
   "id": "P2.13",
   "phase": 2,
   "title": "Dynamic buffers",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.12"
   ],
@@ -62,5 +62,12 @@
   ],
   "unresolved_semantics": [
     "Generic collections/List later"
+  ],
+  "evidence": [
+    "Dynamic buffer builtin type and buffer_new/push/get/len/clone/drop runtime helpers with geometric growth, checked capacity arithmetic, bounds and allocation-failure traps",
+    "fixtures/phase-2/valid/buffers.yom; runtime buffer growth/bounds/overflow C probes; driver buffer clone/counter/bounds tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

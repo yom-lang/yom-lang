@@ -49,6 +49,7 @@ fn layouts_match_linux_x86_64_expectations() {
         (Primitive::F64, 8, 8),
         (Primitive::Float, 8, 8),
         (Primitive::String, 8, 8),
+        (Primitive::Buffer, 8, 8),
         (Primitive::Void, 0, 1),
     ];
     for (primitive, size, align) in expected {
@@ -60,6 +61,16 @@ fn layouts_match_linux_x86_64_expectations() {
         Type::Primitive(Primitive::U32).ownership_category(),
         OwnershipCategory::Copy
     );
+    assert_eq!(
+        Type::Primitive(Primitive::Buffer).ownership_category(),
+        OwnershipCategory::Owned
+    );
+    assert_eq!(
+        Type::Primitive(Primitive::String).ownership_category(),
+        OwnershipCategory::Owned
+    );
+    assert!(!Primitive::Buffer.is_printable());
+    assert_eq!(Primitive::Buffer.layout(), Layout { size: 8, align: 8 });
 }
 
 #[test]

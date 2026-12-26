@@ -179,6 +179,9 @@ pub(crate) const fn trap_code(kind: yom_mir::TrapKind) -> i64 {
         yom_mir::TrapKind::AssertionFailed => 3,
         yom_mir::TrapKind::PreconditionFailed => 5,
         yom_mir::TrapKind::PostconditionFailed => 6,
+        yom_mir::TrapKind::InvariantFailed => 7,
+        yom_mir::TrapKind::BoundsCheck => 5,
+        yom_mir::TrapKind::AllocationFailed => 6,
         yom_mir::TrapKind::Unreachable => 4,
     }
 }
@@ -191,16 +194,20 @@ pub(crate) const fn trap_user_code(kind: yom_mir::TrapKind) -> u8 {
         yom_mir::TrapKind::AssertionFailed => 3,
         yom_mir::TrapKind::PreconditionFailed => 5,
         yom_mir::TrapKind::PostconditionFailed => 6,
+        yom_mir::TrapKind::InvariantFailed => 7,
+        yom_mir::TrapKind::BoundsCheck => 8,
+        yom_mir::TrapKind::AllocationFailed => 9,
         yom_mir::TrapKind::Unreachable => 4,
     }
 }
 
 /// Maps a contract trap category to the runtime clause-kind code (0 requires,
-/// 1 ensures).
+/// 1 ensures, 2 invariant).
 pub(crate) const fn contract_clause_code(kind: yom_mir::TrapKind) -> Option<i64> {
     match kind {
         yom_mir::TrapKind::PreconditionFailed => Some(0),
         yom_mir::TrapKind::PostconditionFailed => Some(1),
+        yom_mir::TrapKind::InvariantFailed => Some(2),
         _ => None,
     }
 }

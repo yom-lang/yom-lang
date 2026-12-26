@@ -7,10 +7,10 @@
 
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-pub use yom_types::ConstValue;
 use yom_types::Type;
+pub use yom_types::{ConstValue, StructInfo};
 
-pub use yom_ast::{AssignOp, BinaryOp, ContractKind, UnaryOp};
+pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ReceiverMode, UnaryOp};
 
 mod lower;
 
@@ -30,11 +30,62 @@ pub struct HirImport {
 pub struct HirModule {
     /// Imports in source order.
     pub imports: Vec<HirImport>,
-    /// Functions in source order.
+    /// Struct definitions in source order.
+    pub structs: Vec<HirStruct>,
+    /// Functions and flattened struct methods in source order.
     pub functions: Vec<HirFunction>,
     /// Tests in source order.
     pub tests: Vec<HirTest>,
     /// The module span.
+    pub span: SourceSpan,
+}
+
+/// A typed struct definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirStruct {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Whether the struct is `pub`.
+    pub is_pub: bool,
+    /// Fields in declaration order.
+    pub fields: Vec<HirField>,
+    /// Structure invariants in source order.
+    pub invariants: Vec<HirInvariant>,
+    /// Method symbols in declaration order.
+    pub methods: Vec<SymbolId>,
+    /// Whether all fields are Copy.
+    pub copyable: bool,
+    /// Target layout.
+    pub layout: yom_types::Layout,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed struct field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirField {
+    /// Field name.
+    pub name: String,
+    /// Field type.
+    pub ty: Type,
+    /// Byte offset.
+    pub offset: usize,
+    /// Default expression, if any.
+    pub default: Option<HirExpr>,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed structure invariant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirInvariant {
+    /// Resolved synthetic `self` symbol for structure invariants.
+    pub self_symbol: Option<SymbolId>,
+    /// Typed predicate expression.
+    pub expr: HirExpr,
+    /// Invariant span from keyword through expression.
     pub span: SourceSpan,
 }
 
@@ -59,11 +110,15 @@ pub struct HirContractClause {
 pub struct HirFunction {
     /// The function's resolved symbol.
     pub symbol: SymbolId,
-    /// The function name.
+    /// The function name (mangled `Type.method` for methods).
     pub name: String,
     /// Whether the function is marked `pub`.
     pub is_pub: bool,
-    /// Parameters in source order.
+    /// Method receiver mode (`None` for module-level functions).
+    pub receiver: Option<ReceiverMode>,
+    /// Owning struct symbol for methods.
+    pub owner_struct: Option<SymbolId>,
+    /// Parameters in source order (receiver first for methods).
     pub params: Vec<HirParam>,
     /// Checked return type (`void` when omitted).
     pub return_type: Type,
@@ -132,13 +187,13 @@ pub enum HirStmtKind {
         mutable: bool,
         /// The checked binding type.
         ty: Type,
-        /// The typed initializer.
-        value: HirExpr,
+        /// The typed initializer (`None` for uninitialized `var`).
+        value: Option<HirExpr>,
     },
-    /// An assignment to an existing local.
+    /// An assignment to a local, field, or array element.
     Assign {
-        /// The resolved target symbol.
-        target: SymbolId,
+        /// Assignment target lvalue.
+        target: HirLValue,
         /// The target's checked type.
         target_ty: Type,
         /// The assignment operator.
@@ -171,6 +226,8 @@ pub enum HirStmtKind {
     While {
         /// The typed boolean condition.
         condition: HirExpr,
+        /// Loop invariants checked before entry, at back edges and on exit.
+        invariants: Vec<HirInvariant>,
         /// The loop body.
         body: HirBlock,
     },
@@ -178,6 +235,33 @@ pub enum HirStmtKind {
     Break,
     /// A continue statement.
     Continue,
+}
+
+/// A typed assignment target lvalue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HirLValue {
+    /// Direct local binding.
+    Local(SymbolId),
+    /// Field of a struct value.
+    Field {
+        /// Struct expression.
+        object: Box<HirExpr>,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index in declaration order.
+        field_index: usize,
+        /// Full lvalue expression span.
+        span: SourceSpan,
+    },
+    /// Fixed-size array element.
+    Index {
+        /// Array expression.
+        object: Box<HirExpr>,
+        /// Index expression.
+        index: Box<HirExpr>,
+        /// Full lvalue expression span.
+        span: SourceSpan,
+    },
 }
 
 /// A typed expression.
@@ -194,10 +278,28 @@ pub struct HirExpr {
 /// The direct call target of a HIR call expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallTarget {
-    /// A module function by resolved symbol.
+    /// A module function or flattened method by resolved symbol.
     Function(SymbolId),
     /// The `print` builtin.
     Print,
+    /// Deep-copy builtin `clone(x)`.
+    Clone,
+    /// `buffer_new()`.
+    BufferNew,
+    /// `buffer_push(buffer, byte)`.
+    BufferPush,
+    /// `buffer_get(buffer, index)`.
+    BufferGet,
+    /// `buffer_len(buffer)`.
+    BufferLen,
+    /// `string_len(string)`.
+    StringLen,
+    /// `alloc_count()` instrumentation builtin.
+    AllocCount,
+    /// `free_count()` instrumentation builtin.
+    FreeCount,
+    /// `live_allocations()` instrumentation builtin.
+    LiveAllocations,
 }
 
 /// Typed expression forms.
@@ -233,20 +335,40 @@ pub enum HirExprKind {
         /// Typed arguments in source order.
         args: Vec<HirExpr>,
     },
-    /// Member access (rejected by Phase 1 type checking; retained for
-    /// representation completeness).
+    /// Member access on a struct (field index resolved).
     Member {
         /// The object expression.
         object: Box<HirExpr>,
         /// The member name.
         field: String,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index in declaration order.
+        field_index: usize,
     },
-    /// Indexing (rejected by Phase 1 type checking; retained for
-    /// representation completeness).
+    /// Fixed-size array indexing with bounds checking.
     Index {
         /// The object expression.
         object: Box<HirExpr>,
         /// The index expression.
         index: Box<HirExpr>,
     },
+    /// Struct literal with fields in declaration order.
+    StructLit {
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field initializers in declaration order.
+        fields: Vec<(usize, HirExpr)>,
+    },
+    /// Fixed-size array literal.
+    ArrayLit(Vec<HirExpr>),
+    /// Repeat array literal `[value; count]`.
+    ArrayRepeat {
+        /// Repeated value.
+        value: Box<HirExpr>,
+        /// Count.
+        count: usize,
+    },
+    /// Old-value capture `old(expr)` (valid only in `ensures`).
+    Old(Box<HirExpr>),
 }

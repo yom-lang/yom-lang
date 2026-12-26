@@ -7,6 +7,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
+use yom_ownership::validate_module as validate_ownership;
 use yom_parser::parse;
 use yom_resolve::resolve_module;
 use yom_source::{SourceId, SourceMap};
@@ -191,6 +192,15 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
             };
         }
     };
+    let ownership_diagnostics = validate_ownership(&mir);
+    if !ownership_diagnostics.is_empty() {
+        return Analysis {
+            sources,
+            verified: None,
+            diagnostics: ownership_diagnostics,
+            internal: false,
+        };
+    }
     match verify_module(&mir) {
         Ok(verified) => Analysis {
             sources,

@@ -36,7 +36,11 @@ pub enum SymbolKind {
     Builtin,
     /// A module-level function.
     Function,
-    /// A function parameter.
+    /// A nominal struct type declaration.
+    Struct,
+    /// A method declared inside a struct.
+    Method,
+    /// A function parameter or method receiver.
     Parameter,
     /// A `let`/`var` local binding.
     Local,

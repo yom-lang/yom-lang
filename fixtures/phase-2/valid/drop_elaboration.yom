@@ -1,0 +1,27 @@
+struct Holder:
+    text: string
+    n: int = 0
+
+fn helper(flag: bool) -> int:
+    let first = "first"
+    let second = "second" + first
+    if flag:
+        let inner = "inner"
+        print(inner)
+        return 1
+    print(second)
+    return 2
+
+fn main():
+    let base = live_allocations()
+    var h: Holder
+    h.text = "a"
+    h.text = "b"
+    print(h.text)
+    var xs: [string; 2]
+    xs[0] = "one"
+    print(xs[0])
+    print(live_allocations() - base)
+    print(helper(true))
+    print(helper(false))
+    print(live_allocations() - base)

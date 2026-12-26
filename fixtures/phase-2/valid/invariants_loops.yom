@@ -1,0 +1,31 @@
+struct Account:
+    balance: int
+    invariant self.balance >= 0
+    fn deposit(mut self, amount: int):
+        requires amount > 0
+        ensures self.balance == old(self.balance) + amount
+        self.balance += amount
+    fn withdraw(mut self, amount: int):
+        requires amount > 0
+        requires amount <= self.balance
+        ensures self.balance == old(self.balance) - amount
+        self.balance -= amount
+
+fn main():
+    var a = Account { balance: 10 }
+    a.deposit(5)
+    a.withdraw(7)
+    print(a.balance)
+    var i = 0
+    var total = 0
+    while i < 5:
+        invariant i >= 0
+        invariant i <= 5
+        i += 1
+        if i == 2:
+            continue
+        if i == 5:
+            break
+        total += i
+    print(total)
+    print(i)

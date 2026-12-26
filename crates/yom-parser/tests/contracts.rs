@@ -141,7 +141,6 @@ fn parser_stage_invalid_fixtures_report_exact_expected_codes() {
         "invalid_ensures_in_test",
         "invalid_clause_in_nested_block",
         "invalid_requires_at_top_level",
-        "invalid_old_capture_p1",
         "invalid_invariant_p1",
         "invalid_malformed_clause_missing_expr",
     ];
@@ -169,6 +168,7 @@ fn remaining_invalid_contract_fixtures_parse_cleanly_for_later_stages() {
         "invalid_print_in_ensures",
         "invalid_member_access_in_contract",
         "invalid_local_in_requires",
+        "invalid_old_capture_p1",
     ];
     let fixtures = manifest();
     for id in later_stage {
@@ -208,24 +208,13 @@ fn misplaced_contract_clauses_are_rejected_with_e1106() {
 }
 
 #[test]
-fn reserved_contract_keywords_are_rejected_with_e1107() {
+fn invariant_keyword_remains_rejected_with_e1107_and_old_parses() {
     let old_call = codes("fn f(x: int) -> int:\n    ensures result == old(x)\n    return x\n");
-    assert_eq!(
-        old_call,
-        vec![
-            DiagnosticCode::RESERVED_CONTRACT_KEYWORD
-                .as_str()
-                .to_owned()
-        ]
-    );
+    assert!(old_call.is_empty(), "old(...) should parse: {old_call:?}");
     let old_expr = codes("fn f(x: int) -> bool:\n    requires old(x) > 0\n    return true\n");
-    assert_eq!(
-        old_expr,
-        vec![
-            DiagnosticCode::RESERVED_CONTRACT_KEYWORD
-                .as_str()
-                .to_owned()
-        ]
+    assert!(
+        old_expr.is_empty(),
+        "old(...) placement is a type-stage diagnostic: {old_expr:?}"
     );
     let invariant = codes("fn f(x: int):\n    invariant x > 0\n    return\n");
     assert_eq!(

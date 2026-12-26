@@ -2,7 +2,7 @@
   "id": "P2.07",
   "phase": 2,
   "title": "Drop elaboration",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.06"
   ],
@@ -59,5 +59,12 @@
   ],
   "unresolved_semantics": [
     "Abort does not guarantee cleanup; resource close hooks P3"
+  ],
+  "evidence": [
+    "Lexical-scope drop elaboration with hidden drop flags, conditional drop branches and full-expression temporary cleanup in MIR lowering/codegen/interpreter",
+    "fixtures/phase-2/valid/drop_elaboration.yom and ownership_stress.yom; driver early-return/branch/loop drop tests; native yom_check_leaks confirms balance",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

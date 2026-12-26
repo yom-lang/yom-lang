@@ -1,0 +1,14 @@
+fn main():
+    let base = live_allocations()
+    let empty = ""
+    print(string_len(empty))
+    print(empty == "")
+    let s = "héllo"
+    print(s)
+    print(string_len(s))
+    let t = s + "!"
+    print(t)
+    print(t == "héllo!")
+    let u = clone(s)
+    print(u == s)
+    print(live_allocations() - base)

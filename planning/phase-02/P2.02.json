@@ -64,6 +64,11 @@
   "evidence": [
     "docs/phase-2/PLAN.md refined work order",
     "Allocator interface: crates/yom-runtime/src/runtime.c allocator/counters and crates/yom-runtime/tests/allocator.rs C probe tests",
-    "C allocator probe tests in crates/yom-runtime/tests/allocator.rs passed (job 20261225T230718Z-1bfa7634e666); full check 20261225T230818Z-a37845a2c92f, release 20261225T230900Z-735ab7ad4be3, docs 20261225T230953Z-66b9c26d4fe0"
+    "C allocator probe tests in crates/yom-runtime/tests/allocator.rs passed (job 20261225T230718Z-1bfa7634e666); full check 20261225T230818Z-a37845a2c92f, release 20261225T230900Z-735ab7ad4be3, docs 20261225T230953Z-66b9c26d4fe0",
+    "C allocator probes in crates/yom-runtime/tests/allocator.rs passed (alignment/zeroing/counters/oversized-allocation trap)",
+    "Phase 2 C probes in crates/yom-runtime/tests/phase2.rs passed (string/buffer helpers, buffer bounds/overflow traps, yom_check_leaks trap)",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

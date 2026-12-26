@@ -2,7 +2,7 @@
   "id": "P2.18",
   "phase": 2,
   "title": "Old-value capture and ownership semantics",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.17"
   ],
@@ -63,5 +63,12 @@
   ],
   "unresolved_semantics": [
     "Invariant old-state/trait/async contracts P3+"
+  ],
+  "evidence": [
+    "old(...) parsing/typing/AST/HIR/MIR entry capture after preconditions before body effects, scalar parameter/field projection restrictions, E2019 rejections, and contract corpus old fixture updated to out-of-ensures E2019",
+    "fixtures/phase-2/valid/old_captures.yom and invalid/invalid_old_owned.yom, invalid_old_call.yom; driver old capture/postcondition/E2019 tests; parser/type tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

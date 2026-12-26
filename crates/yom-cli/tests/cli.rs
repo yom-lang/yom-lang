@@ -730,7 +730,7 @@ fn check_accepts_valid_contract_fixtures_and_reports_contract_codes() {
     }
 
     for (relative, code) in [
-        ("invalid/old_capture_p1.yom", "E1107"),
+        ("invalid/old_capture_p1.yom", "E2019"),
         ("invalid/result_in_requires.yom", "E2014"),
         ("invalid/non_bool_requires.yom", "E2012"),
         ("invalid/print_in_ensures.yom", "E2013"),

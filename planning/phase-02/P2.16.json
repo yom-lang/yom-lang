@@ -2,7 +2,7 @@
   "id": "P2.16",
   "phase": 2,
   "title": "Ownership conformance",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.15"
   ],
@@ -56,5 +56,12 @@
   ],
   "unresolved_semantics": [
     "Borrow aliasing/resource cleanup P3"
+  ],
+  "evidence": [
+    "Ownership conformance stress fixture and driver tests across branches, loops, early returns, nested scopes, moves/clones, method receivers and exact stdout/counter/trap parity in debug and release",
+    "fixtures/phase-2/valid/ownership_stress.yom; docs/phase-2/REVIEW.md; 388 workspace tests passed in both debug and release gates",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

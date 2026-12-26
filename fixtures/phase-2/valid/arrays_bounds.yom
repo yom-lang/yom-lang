@@ -1,0 +1,21 @@
+struct Slot:
+    label: string
+    value: int
+
+fn main():
+    let base = live_allocations()
+    var xs: [int; 4] = [10, 20, 30, 40]
+    xs[2] = 99
+    print(xs[0] + xs[2] + xs[3])
+    let repeated = [7; 3]
+    print(repeated[1])
+    var names: [string; 2] = ["a", "b"]
+    names[1] = "c"
+    print(names[0])
+    print(names[1])
+    var slots: [Slot; 2] = [Slot { label: "x", value: 1 }, Slot { label: "y", value: 2 }]
+    slots[1].value += 10
+    print(slots[0].label)
+    print(slots[1].label)
+    print(slots[1].value)
+    print(live_allocations() - base)

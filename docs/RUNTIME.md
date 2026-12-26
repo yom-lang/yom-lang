@@ -2,4 +2,34 @@
 
 Small Rust runtime linked as static archive where possible. Expose versioned internal C ABI for allocation, RC, weak upgrade, strings, panic, IO and scheduler. Allocator uses platform allocator initially; alignment and overflow checked. No hidden tracing GC. Runtime metadata records payload layout and drop function. Panic prints span and aborts initially. Debug instrumentation tracks allocation counts and leaks; release checks retain memory safety. Async runtime may wrap proven Rust libraries rather than custom reactor; evaluate Tokio versus smaller executor at phase gate. Runtime ABI internal, compiler/runtime versions must match.
 
-Contract failure reports clause metadata and aborts initially; no cleanup guarantee on abort.
+Contract failure reports clause metadata and aborts initially; no cleanup guarantee on abort. Structure and loop invariant failures use the `invariant failed` category with the invariant clause span.
+
+## Phase 2 runtime implementation
+
+The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
+
+- Checked allocation (`yom_alloc`/`yom_free`) with zeroing, alignment/size
+  validation, allocation-failure traps and allocation/deallocation/live
+  counters (`yom_alloc_count`, `yom_free_count`, `yom_live_allocations`).
+- `yom_check_leaks`, invoked by generated `main`/test entry wrappers before a
+  normal exit; any live allocation prints `fatal error: memory leak: N
+  allocation(s) still live` to stderr and aborts.
+- Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
+  `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
+  NUL-terminated heap allocations owned uniquely by one runtime handle.
+- Dynamic byte buffers (`yom_buffer_new`, `yom_buffer_push`, `yom_buffer_get`,
+  `yom_buffer_len`, `yom_buffer_clone`, `yom_buffer_drop`, `yom_buffer_reserve`)
+  with geometric capacity growth, checked capacity arithmetic, bounds-checked
+  `get`, matching deallocation and allocation-failure traps.
+- Self-contained type descriptors emitted by codegen for recursive
+  `yom_clone_value` and `yom_drop_value`. Struct fields and array elements are
+  cloned/dropped recursively in reverse declaration/element order; zeroed
+  uninitialized owned slots are skipped, supporting partial initialization and
+  partial drops. Copies of Copy-typed structs/arrays deep-copy their payloads
+  through these descriptors.
+
+The MIR interpreter models the same allocation events (including buffer
+capacity storage allocations/frees) so allocation counters agree between
+interpreter and native runs, and performs the same normal-exit leak check.
+Bounds checks, allocation-failure checks and invariant checks remain enabled in
+debug and release builds; no option disables them.

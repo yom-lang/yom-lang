@@ -22,10 +22,10 @@ Design by Contract profile in [`docs/CONTRACTS.md`](../../docs/CONTRACTS.md) and
   malformed clause missing its expression. `invalid_invariant_p1.yom` checks
   reserved-keyword rejection only; valid P2.17 invariant placement is outside
   the Phase 1 core grammar.
-- `invariant` and `old` are reserved in Phase 1 and rejected with `E1107`;
-  their semantics belong to P2.17 and P2.18. Resource/error/trait/async
-  contracts and proof status belong to later phases and are intentionally not
-  in this corpus.
+- `invariant` remains reserved outside structure/loop invariant positions
+  (`E1107`); `old(...)` is valid only in `ensures` and invalid captures report
+  `E2019` (P2.18). Resource/error/trait/async contracts and proof status belong
+  to later phases and are intentionally not in this corpus.
 - The corpus covers compile-time acceptance/rejection only; it does not carry
   runtime inputs/outputs. P1.28-P1.30 add runtime/order/differential/release
   parity tests and their own fixtures or inline cases.

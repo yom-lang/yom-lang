@@ -2,7 +2,7 @@
   "id": "P2.05",
   "phase": 2,
   "title": "Move semantics",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.04"
   ],
@@ -58,5 +58,12 @@
   ],
   "unresolved_semantics": [
     "Borrow-based parameter modes P3.01-P3.02"
+  ],
+  "evidence": [
+    "New crates/yom-ownership crate provides path-sensitive MIR move-state dataflow (joins/loops), partial-move and borrowed-escape/return rejection, E2001 user diagnostics, wired in yom-driver pipeline before verify_module",
+    "fixtures/phase-2/invalid/use_after_move.yom and partial_move.yom; driver ownership branch/loop/borrow rejection tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

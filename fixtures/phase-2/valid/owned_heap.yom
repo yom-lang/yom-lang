@@ -1,0 +1,12 @@
+fn main():
+    let base = live_allocations()
+    let a = "alpha"
+    let b = a
+    let c = clone(b)
+    let d = b + "-" + c
+    print(b)
+    print(c)
+    print(d)
+    print(string_len(d))
+    print(live_allocations() - base)
+    print(alloc_count() - free_count())

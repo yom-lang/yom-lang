@@ -213,6 +213,7 @@ code legend for the corpus.
 | `E2012` | Contract expression does not have type `bool` |
 | `E2013` | Contract expression is not pure / calls are not allowed in Phase 1 contracts |
 | `E2014` | `result` used outside `ensures` of a non-void function |
+| `E2019` | Invalid `old(...)` capture placement or expression (Phase 2 P2.18; the Phase 1 corpus fixture now exercises out-of-`ensures` rejection) |
 
 The Phase 1 contract codes are added to the `yom-diagnostics` catalog in
 P1.25/P1.27 and to `docs/ADR-004.md` D2 alongside the existing codes listed

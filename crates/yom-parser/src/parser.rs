@@ -1,8 +1,9 @@
 //! Module, declaration, statement and block parsing plus recovery.
 
 use yom_ast::{
-    AssignOp, Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident, Import, Module,
-    Param, Stmt, StmtKind, Test, TypeExpr,
+    AssignOp, Block, ContractClause, ContractKind, Expr, ExprKind, Field, Function, Ident, Import,
+    InvariantClause, Module, Param, Receiver, ReceiverMode, Stmt, StmtKind, StructDecl, Test,
+    TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -302,6 +303,7 @@ impl<'a> Parser<'a> {
     fn parse_module(&mut self) -> Module {
         let module_start = self.current().span;
         let mut imports = Vec::new();
+        let mut structs = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
 
@@ -319,8 +321,15 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::Keyword(Keyword::Pub) => {
-                    let is_pub = true;
-                    functions.push(self.parse_function(is_pub));
+                    if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Struct)) {
+                        let pub_span = self.bump().span;
+                        structs.push(self.parse_struct(true, pub_span));
+                    } else {
+                        functions.push(self.parse_function(true));
+                    }
+                }
+                TokenKind::Keyword(Keyword::Struct) => {
+                    structs.push(self.parse_struct(false, self.current().span));
                 }
                 TokenKind::Keyword(Keyword::Fn) => {
                     functions.push(self.parse_function(false));
@@ -370,6 +379,7 @@ impl<'a> Parser<'a> {
         );
         Module {
             imports,
+            structs,
             functions,
             tests,
             span: module_end,
@@ -394,6 +404,191 @@ impl<'a> Parser<'a> {
             span: self.join(start, end),
             path,
         })
+    }
+
+    fn parse_struct(&mut self, is_pub: bool, start: SourceSpan) -> StructDecl {
+        self.expect_keyword(Keyword::Struct);
+        let name = self.expect_identifier("a struct name");
+        self.expect_kind(&TokenKind::Colon, "`:` before struct body");
+        let mut fields = Vec::new();
+        let mut invariants = Vec::new();
+        let mut methods = Vec::new();
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented struct body after `:`",
+                span,
+            );
+            return StructDecl {
+                is_pub,
+                name: name.clone(),
+                fields,
+                invariants,
+                methods,
+                span: self.join(start, name.span),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented struct body after `:`",
+                span,
+            );
+            return StructDecl {
+                is_pub,
+                name: name.clone(),
+                fields,
+                invariants,
+                methods,
+                span: self.join(start, name.span),
+            };
+        };
+        let mut end = indent.span;
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            let kind = self.current().kind.clone();
+            match kind {
+                TokenKind::Keyword(Keyword::Invariant) => {
+                    let clause = self.parse_invariant_clause();
+                    end = clause.span;
+                    invariants.push(clause);
+                }
+                TokenKind::Keyword(Keyword::Fn) => {
+                    let method = self.parse_method(false, self.current().span);
+                    end = method.span;
+                    methods.push(method);
+                }
+                TokenKind::Keyword(Keyword::Pub)
+                    if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Fn)) =>
+                {
+                    let pub_span = self.bump().span;
+                    let method = self.parse_method(true, pub_span);
+                    end = method.span;
+                    methods.push(method);
+                }
+                TokenKind::Identifier(_) => {
+                    let field_name = self.expect_identifier("a field name");
+                    self.expect_kind(&TokenKind::Colon, "`:` after field name");
+                    let ty = self.parse_type_expr();
+                    let default = if self.eat(&TokenKind::Eq).is_some() {
+                        Some(self.parse_expr())
+                    } else {
+                        None
+                    };
+                    let span = self.join(field_name.span, ty.span);
+                    self.expect_statement_newline("after struct field");
+                    fields.push(Field {
+                        name: field_name,
+                        ty,
+                        default,
+                        span,
+                    });
+                    end = span;
+                }
+                _ => {
+                    let span = self.current().span;
+                    self.error_here(
+                        DiagnosticCode::SYNTAX_ERROR,
+                        "expected a struct field, invariant or method",
+                    );
+                    self.sync_to_line_end();
+                    end = span;
+                }
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        StructDecl {
+            is_pub,
+            name: name.clone(),
+            fields,
+            invariants,
+            methods,
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_invariant_clause(&mut self) -> InvariantClause {
+        self.suppress_cascades = false;
+        let start = self.bump().span;
+        let expr =
+            if self.check(&TokenKind::Newline) || self.check(&TokenKind::Dedent) || self.at_eof() {
+                let span = self.current().span;
+                self.diagnostic(
+                    DiagnosticCode::EXPECTED_EXPRESSION,
+                    "expected an invariant predicate expression",
+                    span,
+                );
+                let empty = self.make_span(span.start(), span.start());
+                self.error_expression(empty)
+            } else {
+                self.parse_expr()
+            };
+        let span = self.join(start, expr.span);
+        self.expect_statement_newline("after invariant clause");
+        InvariantClause { expr, span }
+    }
+
+    fn parse_method(&mut self, is_pub: bool, start: SourceSpan) -> Function {
+        self.expect_keyword(Keyword::Fn);
+        let name = self.expect_identifier("a method name");
+        self.expect_kind(&TokenKind::LParen, "`(` after method name");
+        let receiver = if self.check_keyword(Keyword::SelfParam) {
+            let span = self.bump().span;
+            Some(Receiver {
+                mode: ReceiverMode::Value,
+                span,
+            })
+        } else if self.check_keyword(Keyword::Mut)
+            && matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::SelfParam))
+        {
+            let mut_span = self.bump().span;
+            let self_span = self.bump().span;
+            Some(Receiver {
+                mode: ReceiverMode::Mut,
+                span: self.join(mut_span, self_span),
+            })
+        } else {
+            None
+        };
+        let mut params = Vec::new();
+        if receiver.is_some() {
+            if self.eat(&TokenKind::Comma).is_some() {
+                self.parse_params_tail(&mut params);
+            } else {
+                self.expect_kind(&TokenKind::RParen, "`)` after receiver");
+            }
+        } else {
+            self.parse_params_tail(&mut params);
+        }
+        let return_type = if self.eat(&TokenKind::Arrow).is_some() {
+            Some(self.parse_type_expr())
+        } else {
+            None
+        };
+        self.expect_kind(&TokenKind::Colon, "`:` before method body");
+        let (contracts, body) = self.parse_function_body();
+        let end = body.span;
+        Function {
+            is_pub,
+            name,
+            params,
+            return_type,
+            receiver,
+            contracts,
+            body,
+            span: self.join(start, end),
+        }
     }
 
     fn parse_function(&mut self, is_pub: bool) -> Function {
@@ -424,6 +619,7 @@ impl<'a> Parser<'a> {
             name,
             params,
             return_type,
+            receiver: None,
             contracts,
             body,
             span: self.join(start, end),
@@ -435,8 +631,13 @@ impl<'a> Parser<'a> {
         let Some(_open) = self.expect_kind(&TokenKind::LParen, "`(` after function name") else {
             return params;
         };
+        self.parse_params_tail(&mut params);
+        params
+    }
+
+    fn parse_params_tail(&mut self, params: &mut Vec<Param>) {
         if self.eat(&TokenKind::RParen).is_some() {
-            return params;
+            return;
         }
         loop {
             if self.at_eof()
@@ -460,7 +661,7 @@ impl<'a> Parser<'a> {
                         span,
                     );
                     self.bump();
-                    return params;
+                    return;
                 }
                 if self.pos == before {
                     self.bump();
@@ -468,13 +669,13 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.eat(&TokenKind::RParen).is_some() {
-                return params;
+                return;
             }
             if self.at_eof()
                 || matches!(self.current().kind, TokenKind::Newline | TokenKind::Dedent)
             {
                 self.unexpected("`)` after parameters");
-                return params;
+                return;
             }
             self.unexpected("`,` or `)` after parameter");
             if self.pos == before {
@@ -487,12 +688,48 @@ impl<'a> Parser<'a> {
         {
             self.sync_to_line_end();
         }
-        params
     }
 
     fn parse_type_expr(&mut self) -> TypeExpr {
+        if let Some(open) = self.eat(&TokenKind::LBracket) {
+            let element = self.parse_type_expr();
+            self.expect_kind(
+                &TokenKind::Semicolon,
+                "`;` between array element type and length",
+            );
+            let length = self.expect_array_length();
+            let close = self.expect_kind(&TokenKind::RBracket, "`]` after array type");
+            let end = close.map(|token| token.span).unwrap_or(element.span);
+            let span = self.join(open.span, end);
+            let name = Ident::new("[]", span);
+            return TypeExpr::array(name, element, length, span);
+        }
         let ident = self.expect_identifier("a type name");
         TypeExpr::new(ident)
+    }
+
+    fn expect_array_length(&mut self) -> usize {
+        let token = self.current().clone();
+        match token.kind {
+            TokenKind::Int(value) => {
+                self.bump();
+                match usize::try_from(value) {
+                    Ok(length) => length,
+                    Err(_) => {
+                        self.diagnostic(
+                            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                            "array length is too large for this target",
+                            token.span,
+                        );
+                        1
+                    }
+                }
+            }
+            _ => {
+                self.unexpected("a non-negative integer array length");
+                1
+            }
+        }
     }
 
     fn parse_test(&mut self) -> Test {
@@ -762,7 +999,8 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Import)
             | TokenKind::Keyword(Keyword::Pub)
             | TokenKind::Keyword(Keyword::Fn)
-            | TokenKind::Keyword(Keyword::Test) => {
+            | TokenKind::Keyword(Keyword::Test)
+            | TokenKind::Keyword(Keyword::Struct) => {
                 let span = self.current().span;
                 self.error_here(
                     DiagnosticCode::SYNTAX_ERROR,
@@ -793,18 +1031,11 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
-            TokenKind::Keyword(Keyword::Invariant) | TokenKind::Keyword(Keyword::Old) => {
+            TokenKind::Keyword(Keyword::Invariant) => {
                 let span = self.current().span;
-                let word = if kind.is_keyword(Keyword::Invariant) {
-                    "invariant"
-                } else {
-                    "old"
-                };
                 self.diagnostic(
                     DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    format!(
-                        "`{word}` is reserved for Phase 2 contracts and is not supported in Phase 1"
-                    ),
+                    "`invariant` is reserved for Phase 2 contracts and is not supported in Phase 1",
                     span,
                 );
                 self.sync_to_line_end();
@@ -816,12 +1047,10 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
-            TokenKind::Identifier(_)
-                if matches!(
-                    self.peek(1).kind,
-                    TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq
-                ) =>
-            {
+            TokenKind::Identifier(_) if self.statement_has_top_level_assignment() => {
+                self.parse_assignment()
+            }
+            TokenKind::Keyword(Keyword::SelfParam) if self.statement_has_top_level_assignment() => {
                 self.parse_assignment()
             }
             TokenKind::Dedent | TokenKind::Eof => {
@@ -849,14 +1078,16 @@ impl<'a> Parser<'a> {
         let value = if self.eat(&TokenKind::Eq).is_some() {
             let value = self.parse_expr();
             end = value.span;
-            value
+            Some(value)
+        } else if mutable && ty.is_some() {
+            None
         } else {
             self.unexpected("`=` and an initializer expression");
             self.sync_to_line_end();
-            Expr::new(
+            Some(Expr::new(
                 ExprKind::BoolLit(false),
                 self.make_span(end.end(), end.end()),
-            )
+            ))
         };
         self.expect_statement_newline("after binding");
         Stmt {
@@ -870,8 +1101,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn statement_has_top_level_assignment(&self) -> bool {
+        let mut depth = 0i32;
+        for token in self.tokens.iter().skip(self.pos) {
+            match token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => depth -= 1,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof if depth == 0 => {
+                    return false;
+                }
+                TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq if depth == 0 => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_assignment(&mut self) -> Stmt {
-        let target = self.expect_identifier("an assignment target");
+        let target = self.parse_lvalue_expr();
         let op_token = self.bump();
         let op = match op_token.kind {
             TokenKind::Eq => AssignOp::Assign,
@@ -953,12 +1202,92 @@ impl<'a> Parser<'a> {
         let start = self.bump().span;
         let condition = self.parse_expr();
         self.expect_kind(&TokenKind::Colon, "`:` after `while` condition");
-        let body = self.parse_block();
+        let (invariants, body) = self.parse_loop_block();
         let span = self.join(start, body.span);
         Stmt {
-            kind: StmtKind::While { condition, body },
+            kind: StmtKind::While {
+                condition,
+                invariants,
+                body,
+            },
             span,
         }
+    }
+
+    fn parse_loop_block(&mut self) -> (Vec<InvariantClause>, Block) {
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented block after `:`",
+                span,
+            );
+            let empty = self.make_span(span.start(), span.start());
+            return (
+                Vec::new(),
+                Block {
+                    statements: Vec::new(),
+                    span: empty,
+                },
+            );
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented block after `:` (use four spaces per indentation level)",
+                span,
+            );
+            let empty = self.make_span(span.start(), span.start());
+            return (
+                Vec::new(),
+                Block {
+                    statements: Vec::new(),
+                    span: empty,
+                },
+            );
+        };
+        let mut invariants = Vec::new();
+        let mut statements = Vec::new();
+        let mut end = indent.span;
+        let mut seen_statement = false;
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            if self.check_keyword(Keyword::Invariant) {
+                if seen_statement {
+                    let span = self.current().span;
+                    self.diagnostic(
+                        DiagnosticCode::INVALID_INVARIANT,
+                        "loop invariants must appear before loop body statements",
+                        span,
+                    );
+                }
+                let clause = self.parse_invariant_clause();
+                end = clause.span;
+                invariants.push(clause);
+            } else {
+                let statement = self.parse_statement();
+                end = statement.span;
+                statements.push(statement);
+                seen_statement = true;
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        let span = if invariants.is_empty() && statements.is_empty() {
+            indent.span
+        } else {
+            self.make_span(indent.span.start(), end.end())
+        };
+        (invariants, Block { statements, span })
     }
 
     pub(crate) fn expect_statement_newline(&mut self, context: &str) {
@@ -995,7 +1324,8 @@ impl<'a> Parser<'a> {
                 TokenKind::Keyword(Keyword::Import)
                 | TokenKind::Keyword(Keyword::Pub)
                 | TokenKind::Keyword(Keyword::Fn)
-                | TokenKind::Keyword(Keyword::Test) => return,
+                | TokenKind::Keyword(Keyword::Test)
+                | TokenKind::Keyword(Keyword::Struct) => return,
                 TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent => {
                     self.bump();
                 }

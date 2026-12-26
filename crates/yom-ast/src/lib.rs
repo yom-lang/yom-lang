@@ -25,20 +25,47 @@ impl Ident {
     }
 }
 
-/// A type annotation. The foundation grammar allows only a single identifier.
+/// A type annotation (named type or fixed-size array `[T; N]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
-    /// The type name.
+    /// The type name (`[]` for array annotations).
     pub name: Ident,
+    /// Fixed-size array element/length details.
+    pub array: Option<ArrayTypeExpr>,
     /// The full annotation span.
     pub span: SourceSpan,
 }
 
+/// Fixed-size array type details for `[T; N]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrayTypeExpr {
+    /// Element type.
+    pub element: Box<TypeExpr>,
+    /// Constant length.
+    pub length: usize,
+}
+
 impl TypeExpr {
-    /// Creates a type annotation from an identifier.
+    /// Creates a named type annotation from an identifier.
     pub fn new(name: Ident) -> Self {
         let span = name.span;
-        Self { name, span }
+        Self {
+            name,
+            array: None,
+            span,
+        }
+    }
+
+    /// Creates a fixed-size array type annotation.
+    pub fn array(name: Ident, element: TypeExpr, length: usize, span: SourceSpan) -> Self {
+        Self {
+            name,
+            array: Some(ArrayTypeExpr {
+                element: Box::new(element),
+                length,
+            }),
+            span,
+        }
     }
 }
 
@@ -47,6 +74,8 @@ impl TypeExpr {
 pub struct Module {
     /// Import declarations in source order.
     pub imports: Vec<Import>,
+    /// Struct declarations in source order.
+    pub structs: Vec<StructDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -58,8 +87,68 @@ pub struct Module {
 impl Module {
     /// Returns whether the module has no declarations.
     pub fn is_empty(&self) -> bool {
-        self.imports.is_empty() && self.functions.is_empty() && self.tests.is_empty()
+        self.imports.is_empty()
+            && self.structs.is_empty()
+            && self.functions.is_empty()
+            && self.tests.is_empty()
     }
+}
+
+/// A nominal struct declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructDecl {
+    /// Whether the struct is marked `pub`.
+    pub is_pub: bool,
+    /// The struct name.
+    pub name: Ident,
+    /// Fields in declaration order.
+    pub fields: Vec<Field>,
+    /// Structure invariants in source order.
+    pub invariants: Vec<InvariantClause>,
+    /// Methods in declaration order.
+    pub methods: Vec<Function>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// A struct field declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Field name.
+    pub name: Ident,
+    /// Field type.
+    pub ty: TypeExpr,
+    /// Optional default expression evaluated per construction.
+    pub default: Option<Expr>,
+    /// The full field span.
+    pub span: SourceSpan,
+}
+
+/// An invariant clause (`invariant expr`) on a struct or loop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InvariantClause {
+    /// The invariant predicate expression.
+    pub expr: Expr,
+    /// The span from the `invariant` keyword through the expression end.
+    pub span: SourceSpan,
+}
+
+/// A method receiver mode (`self` or `mut self`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReceiverMode {
+    /// Read-only receiver (`self`).
+    Value,
+    /// Mutable exclusive receiver (`mut self`).
+    Mut,
+}
+
+/// A method receiver declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receiver {
+    /// Receiver mode.
+    pub mode: ReceiverMode,
+    /// Receiver source span.
+    pub span: SourceSpan,
 }
 
 /// An `import path.to.module` declaration.
@@ -103,6 +192,8 @@ pub struct Function {
     pub params: Vec<Param>,
     /// The declared return type; `None` means `void`.
     pub return_type: Option<TypeExpr>,
+    /// Method receiver (`None` for module-level functions).
+    pub receiver: Option<Receiver>,
     /// Contract clauses in source order (requires before ensures).
     pub contracts: Vec<ContractClause>,
     /// The function body block.
@@ -156,7 +247,7 @@ pub struct Stmt {
 /// The statement forms of the foundation grammar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
-    /// `let name [: type] = value` or `var name [: type] = value`.
+    /// `let name [: type] = value` or uninitialized `var name: type`.
     Let {
         /// Whether the binding is mutable (`var`) or immutable (`let`).
         mutable: bool,
@@ -164,14 +255,14 @@ pub enum StmtKind {
         name: Ident,
         /// Optional type annotation.
         ty: Option<TypeExpr>,
-        /// The initializer expression.
-        value: Expr,
+        /// Initializer expression (`None` for uninitialized `var`).
+        value: Option<Expr>,
     },
-    /// `name = value`, `name += value` or `name -= value`.
+    /// Assignment to a name, field, or index lvalue.
     Assign {
-        /// The assigned identifier.
-        target: Ident,
-        /// The assignment operator.
+        /// Assignment target expression.
+        target: Expr,
+        /// Assignment operator.
         op: AssignOp,
         /// The right-hand expression.
         value: Expr,
@@ -197,10 +288,12 @@ pub enum StmtKind {
         /// The optional `else` body.
         else_block: Option<Block>,
     },
-    /// `while condition: block`.
+    /// `while condition: invariant* body`.
     While {
         /// The loop condition.
         condition: Expr,
+        /// Loop invariants at the start of the loop body.
+        invariants: Vec<InvariantClause>,
         /// The loop body.
         body: Block,
     },
@@ -287,6 +380,35 @@ pub enum ExprKind {
         /// The index expression.
         index: Box<Expr>,
     },
+    /// Struct literal `Name { field: value, ... }`.
+    StructLit {
+        /// The struct type name.
+        type_name: Ident,
+        /// Named field initializers in source order.
+        fields: Vec<FieldInit>,
+    },
+    /// Fixed-size array literal `[a, b, c]`.
+    ArrayLit(Vec<Expr>),
+    /// Repeat array literal `[value; count]`.
+    ArrayRepeat {
+        /// Repeated value expression.
+        value: Box<Expr>,
+        /// Constant element count.
+        count: usize,
+    },
+    /// Old-value capture `old(expr)` (valid only in `ensures`).
+    Old(Box<Expr>),
+}
+
+/// A named field initializer in a struct literal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldInit {
+    /// Field name.
+    pub name: Ident,
+    /// Initializer expression.
+    pub value: Expr,
+    /// The field initializer span.
+    pub span: SourceSpan,
 }
 
 /// A prefix unary operator.
@@ -396,19 +518,19 @@ mod tests {
                 mutable: false,
                 name: ident("x", 8, 9),
                 ty: Some(TypeExpr::new(ident("i8", 11, 13))),
-                value: Expr::new(
+                value: Some(Expr::new(
                     ExprKind::Unary {
                         op: UnaryOp::Neg,
                         operand: Box::new(init),
                     },
                     span(39, 41),
-                ),
+                )),
             },
             span: span(4, 41),
         };
         let assign_stmt = Stmt {
             kind: StmtKind::Assign {
-                target: ident("x", 4, 5),
+                target: Expr::new(ExprKind::Name(ident("x", 4, 5)), span(4, 5)),
                 op: AssignOp::AddAssign,
                 value: Expr::new(
                     ExprKind::Binary {
@@ -450,6 +572,7 @@ mod tests {
             name,
             params: vec![param],
             return_type: Some(ret),
+            receiver: None,
             contracts: vec![super::ContractClause {
                 kind: super::ContractKind::Requires,
                 expr: Expr::new(ExprKind::BoolLit(true), span(24, 24)),
@@ -473,6 +596,7 @@ mod tests {
         };
         let module = Module {
             imports: vec![import],
+            structs: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -507,6 +631,7 @@ mod tests {
     fn empty_module_reports_empty() {
         let module = Module {
             imports: Vec::new(),
+            structs: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),

@@ -1,0 +1,7 @@
+struct Holder:
+    text: string
+
+fn main():
+    let h = Holder { text: "x" }
+    let t = h.text
+    print(t)

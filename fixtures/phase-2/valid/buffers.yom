@@ -1,0 +1,20 @@
+fn main():
+    let base_alloc = alloc_count()
+    let base_free = free_count()
+    let base_live = live_allocations()
+    let b = buffer_new()
+    var i: u8 = 65
+    while i < 70:
+        buffer_push(b, i)
+        i += 1
+    print(buffer_len(b))
+    print(buffer_get(b, 0))
+    print(buffer_get(b, 4))
+    let c = clone(b)
+    buffer_push(c, 33)
+    print(buffer_len(b))
+    print(buffer_len(c))
+    print(buffer_get(c, 5))
+    print(alloc_count() - base_alloc)
+    print(free_count() - base_free)
+    print(live_allocations() - base_live)

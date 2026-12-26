@@ -1,17 +1,64 @@
 //! Type inference and checking for the Phase 1 foundation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
-    AssignOp, BinaryOp, Block, ContractClause, Expr, ExprKind, Function, Ident, Module, Stmt,
-    StmtKind, TypeExpr, UnaryOp,
+    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident,
+    Module, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
-use crate::primitive::{Primitive, Type};
+use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
+
+/// Checked metadata for one struct field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructFieldInfo {
+    /// Field name.
+    pub name: String,
+    /// Checked field type.
+    pub ty: Type,
+    /// Byte offset in the struct layout.
+    pub offset: usize,
+    /// Whether the field declares a default expression.
+    pub has_default: bool,
+    /// Field declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for a struct method.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodInfo {
+    /// Method symbol.
+    pub symbol: SymbolId,
+    /// Receiver mode.
+    pub receiver: Option<yom_ast::ReceiverMode>,
+    /// Parameter types excluding the receiver.
+    pub params: Vec<Type>,
+    /// Return type.
+    pub return_type: Type,
+}
+
+/// Checked metadata for one nominal struct.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructInfo {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Fields in declaration order.
+    pub fields: Vec<StructFieldInfo>,
+    /// Methods by name.
+    pub methods: HashMap<String, MethodInfo>,
+    /// Whether the struct declares invariants.
+    pub has_invariants: bool,
+    /// Whether all fields are Copy.
+    pub copyable: bool,
+    /// Target layout.
+    pub layout: Layout,
+}
 
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
@@ -19,6 +66,8 @@ pub struct TypeInfo {
     expr_types: Vec<(SourceSpan, Type)>,
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
+    structs: Vec<StructInfo>,
+    method_targets: Vec<(SourceSpan, SymbolId)>,
 }
 
 impl TypeInfo {
@@ -49,6 +98,65 @@ impl TypeInfo {
             .map(|(_, ty)| *ty)
     }
 
+    /// Returns checked metadata for all nominal structs in source order.
+    pub fn structs(&self) -> &[StructInfo] {
+        &self.structs
+    }
+
+    /// Looks up struct metadata by symbol.
+    pub fn struct_by_symbol(&self, symbol: SymbolId) -> Option<&StructInfo> {
+        self.structs.iter().find(|info| info.symbol == symbol)
+    }
+
+    /// Looks up struct metadata by name.
+    pub fn struct_by_name(&self, name: &str) -> Option<&StructInfo> {
+        self.structs.iter().find(|info| info.name == name)
+    }
+
+    /// Returns the resolved method target for a method call expression span.
+    pub fn method_target(&self, call_span: SourceSpan) -> Option<SymbolId> {
+        self.method_targets
+            .iter()
+            .rev()
+            .find(|(span, _)| *span == call_span)
+            .map(|(_, symbol)| *symbol)
+    }
+
+    /// Returns whether values of `ty` are trivially Copy in this module.
+    pub fn is_copy_type(&self, ty: Type) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer) => false,
+            Type::Primitive(Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => self
+                .struct_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
+            Type::Array { element, .. } => match element {
+                ArrayElement::Primitive(Primitive::String | Primitive::Buffer) => false,
+                ArrayElement::Primitive(Primitive::Void) => false,
+                ArrayElement::Primitive(_) => true,
+                ArrayElement::Struct(symbol) => self
+                    .struct_by_symbol(symbol)
+                    .is_some_and(|info| info.copyable),
+            },
+            Type::Error => true,
+        }
+    }
+
+    /// Returns target layout for a type using checked struct layouts.
+    pub fn layout_of(&self, ty: Type) -> Option<Layout> {
+        ty.layout_with(&|symbol| self.struct_by_symbol(symbol).map(|info| info.layout))
+    }
+
+    /// Returns ownership category using module copyability.
+    pub fn ownership_of(&self, ty: Type) -> OwnershipCategory {
+        if self.is_copy_type(ty) {
+            OwnershipCategory::Copy
+        } else {
+            OwnershipCategory::Owned
+        }
+    }
+
     fn record_expr(&mut self, span: SourceSpan, ty: Type) {
         self.expr_types.push((span, ty));
     }
@@ -59,6 +167,10 @@ impl TypeInfo {
 
     fn record_function_return(&mut self, symbol: SymbolId, ty: Type) {
         self.function_returns.push((symbol, ty));
+    }
+
+    fn record_method_target(&mut self, span: SourceSpan, symbol: SymbolId) {
+        self.method_targets.push((span, symbol));
     }
 }
 
@@ -103,9 +215,12 @@ struct TypeChecker<'a> {
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
     signatures: HashMap<SymbolId, FunctionSig>,
+    struct_symbols: HashMap<String, SymbolId>,
     local_types: HashMap<SymbolId, Type>,
     current_return: Type,
     loop_depth: usize,
+    current_self_struct: Option<SymbolId>,
+    in_ensures: bool,
 }
 
 impl<'a> TypeChecker<'a> {
@@ -115,9 +230,12 @@ impl<'a> TypeChecker<'a> {
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
+            struct_symbols: HashMap::new(),
             local_types: HashMap::new(),
             current_return: Type::void(),
             loop_depth: 0,
+            current_self_struct: None,
+            in_ensures: false,
         }
     }
 
@@ -127,48 +245,207 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_module(&mut self, module: &Module) {
-        // First pass: resolve signatures, parameter/local symbol types and the
-        // entry point contract.
+        for structure in &module.structs {
+            if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
+                self.struct_symbols
+                    .insert(structure.name.name.clone(), symbol);
+            }
+        }
+        let mut field_types_by_symbol = HashMap::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let mut seen_fields = HashSet::new();
+            let mut field_types = Vec::with_capacity(structure.fields.len());
+            for field in &structure.fields {
+                if !seen_fields.insert(field.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "duplicate field `{}` in struct `{}`",
+                            field.name.name, structure.name.name
+                        ),
+                        field.name.span,
+                    );
+                }
+                let ty = self.resolve_type(&field.ty, false);
+                field_types.push(ty);
+            }
+            field_types_by_symbol.insert(symbol, field_types);
+        }
+        let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
+        let mut struct_infos = Vec::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let (_, copyable) = match type_layout_and_copy(
+                Type::Struct(symbol),
+                &field_types_by_symbol,
+                &self.struct_symbols,
+                &mut Vec::new(),
+                &mut layout_cache,
+            ) {
+                Ok(result) => result,
+                Err(cycle) => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has a recursive by-value field cycle involving `{}`",
+                            structure.name.name, cycle.1
+                        ),
+                        structure.name.span,
+                    );
+                    (Layout { size: 0, align: 1 }, false)
+                }
+            };
+            let field_types = field_types_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let mut offset = 0usize;
+            let mut align = 1usize;
+            let mut fields = Vec::new();
+            for (index, field) in structure.fields.iter().enumerate() {
+                let ty = field_types.get(index).copied().unwrap_or(Type::Error);
+                let field_layout = type_layout_and_copy(
+                    ty,
+                    &field_types_by_symbol,
+                    &self.struct_symbols,
+                    &mut Vec::new(),
+                    &mut layout_cache,
+                )
+                .map(|(layout, _)| layout)
+                .unwrap_or(Layout { size: 8, align: 8 });
+                offset = align_up(offset, field_layout.align.max(1));
+                fields.push(StructFieldInfo {
+                    name: field.name.name.clone(),
+                    ty,
+                    offset,
+                    has_default: field.default.is_some(),
+                    span: field.span,
+                });
+                offset += field_layout.size;
+                align = align.max(field_layout.align.max(1));
+            }
+            let size = align_up(offset, align);
+            struct_infos.push(StructInfo {
+                symbol,
+                name: structure.name.name.clone(),
+                fields,
+                methods: HashMap::new(),
+                has_invariants: !structure.invariants.is_empty(),
+                copyable,
+                layout: Layout { size, align },
+            });
+        }
+        self.info.structs = struct_infos;
+
         for function in &module.functions {
             self.declare_function_signature(function);
         }
-
-        // Second pass: check function bodies.
-        for function in &module.functions {
-            let signature = self
-                .resolution
-                .symbol_at(function.name.span)
-                .and_then(|symbol| self.signatures.get(&symbol).cloned());
-            let (return_type, has_signature) = match signature {
-                Some(signature) => (signature.return_type, true),
-                None => (Type::Error, false),
+        for structure in &module.structs {
+            let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
             };
-            self.current_return = return_type;
-            self.local_types.clear();
-            self.loop_depth = 0;
-            for clause in &function.contracts {
-                self.check_contract_clause(clause);
-            }
-            self.check_block(&function.body);
-            if has_signature
-                && !return_type.is_error()
-                && !return_type.is_void()
-                && !block_always_returns(&function.body)
-            {
-                self.error(
-                    DiagnosticCode::MISSING_RETURN,
-                    format!("not all paths return a value of type `{return_type}`"),
-                    function.name.span,
-                );
+            let mut seen_methods = HashSet::new();
+            for method in &structure.methods {
+                if !seen_methods.insert(method.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "duplicate method `{}` on struct `{}`",
+                            method.name.name, structure.name.name
+                        ),
+                        method.name.span,
+                    );
+                }
+                self.declare_method_signature(struct_symbol, method);
             }
         }
 
-        // Test bodies behave like void functions with their own local scope.
+        for structure in &module.structs {
+            let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let struct_ty = Type::Struct(struct_symbol);
+            for field in &structure.fields {
+                let Some(default) = &field.default else {
+                    continue;
+                };
+                let field_ty = self
+                    .info
+                    .struct_by_symbol(struct_symbol)
+                    .and_then(|info| {
+                        info.fields
+                            .iter()
+                            .find(|entry| entry.name == field.name.name)
+                            .map(|entry| entry.ty)
+                    })
+                    .unwrap_or(Type::Error);
+                self.begin_context(Type::void(), None);
+                let _ = self.infer_expr(default, Some(field_ty));
+            }
+            for invariant in &structure.invariants {
+                self.begin_context(Type::void(), Some(struct_symbol));
+                if let Some(self_symbol) = self.resolution.symbol_at(invariant.span) {
+                    self.local_types.insert(self_symbol, struct_ty);
+                    self.info.record_symbol(self_symbol, struct_ty);
+                }
+                self.check_predicate(&invariant.expr, "invariant");
+            }
+            for method in &structure.methods {
+                self.check_function_body(method, Some(struct_symbol));
+            }
+        }
+        for function in &module.functions {
+            self.check_function_body(function, None);
+        }
+
         for test in &module.tests {
-            self.current_return = Type::void();
-            self.local_types.clear();
-            self.loop_depth = 0;
+            self.begin_context(Type::void(), None);
             self.check_block(&test.body);
+        }
+    }
+
+    fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
+        self.current_return = return_type;
+        self.local_types.clear();
+        self.loop_depth = 0;
+        self.current_self_struct = self_struct;
+        self.in_ensures = false;
+    }
+
+    fn check_function_body(&mut self, function: &Function, self_struct: Option<SymbolId>) {
+        let symbol = self.resolution.symbol_at(function.name.span);
+        let signature = symbol.and_then(|symbol| self.signatures.get(&symbol).cloned());
+        let (return_type, has_signature) = match signature {
+            Some(signature) => (signature.return_type, true),
+            None => (Type::Error, false),
+        };
+        self.begin_context(return_type, self_struct);
+        if let Some(receiver) = function.receiver
+            && let Some(self_symbol) = self.resolution.symbol_at(receiver.span)
+            && let Some(struct_symbol) = self_struct
+        {
+            self.local_types
+                .insert(self_symbol, Type::Struct(struct_symbol));
+        }
+        for clause in &function.contracts {
+            self.check_contract_clause(clause);
+        }
+        self.check_block(&function.body);
+        if has_signature
+            && !return_type.is_error()
+            && !return_type.is_void()
+            && !block_always_returns(&function.body)
+        {
+            self.error(
+                DiagnosticCode::MISSING_RETURN,
+                format!("not all paths return a value of type `{return_type}`"),
+                function.name.span,
+            );
         }
     }
 
@@ -189,7 +466,6 @@ impl<'a> TypeChecker<'a> {
             None => Type::void(),
         };
         self.info.record_function_return(symbol, return_type);
-
         if function.name.name == "main"
             && (!params.is_empty() || !(return_type.is_void() || return_type == Type::int()))
         {
@@ -199,7 +475,6 @@ impl<'a> TypeChecker<'a> {
                 function.name.span,
             );
         }
-
         self.signatures.insert(
             symbol,
             FunctionSig {
@@ -209,7 +484,90 @@ impl<'a> TypeChecker<'a> {
         );
     }
 
+    fn declare_method_signature(&mut self, struct_symbol: SymbolId, method: &Function) {
+        let Some(method_symbol) = self.resolution.symbol_at(method.name.span) else {
+            return;
+        };
+        let struct_ty = Type::Struct(struct_symbol);
+        let Some(receiver) = method.receiver else {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "method `{}` must declare a `self` or `mut self` receiver",
+                    method.name.name
+                ),
+                method.name.span,
+            );
+            return;
+        };
+        if let Some(receiver_symbol) = self.resolution.symbol_at(receiver.span) {
+            self.info.record_symbol(receiver_symbol, struct_ty);
+        }
+        let mut method_params = Vec::with_capacity(method.params.len());
+        let mut all_params = vec![struct_ty];
+        for param in &method.params {
+            let ty = self.resolve_type(&param.ty, false);
+            method_params.push(ty);
+            all_params.push(ty);
+            if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                self.info.record_symbol(param_symbol, ty);
+            }
+        }
+        let return_type = match &method.return_type {
+            Some(ty) => self.resolve_type(ty, true),
+            None => Type::void(),
+        };
+        self.info.record_function_return(method_symbol, return_type);
+        self.signatures.insert(
+            method_symbol,
+            FunctionSig {
+                params: all_params,
+                return_type,
+            },
+        );
+        if let Some(info) = self
+            .info
+            .structs
+            .iter_mut()
+            .find(|info| info.symbol == struct_symbol)
+        {
+            info.methods.insert(
+                method.name.name.clone(),
+                MethodInfo {
+                    symbol: method_symbol,
+                    receiver: Some(receiver.mode),
+                    params: method_params,
+                    return_type,
+                },
+            );
+        }
+    }
+
     fn resolve_type(&mut self, ty: &TypeExpr, allow_void: bool) -> Type {
+        if let Some(array) = &ty.array {
+            let element = self.resolve_type(&array.element, false);
+            if element.is_error() {
+                return Type::Error;
+            }
+            let array_element = match element {
+                Type::Primitive(primitive) if primitive != Primitive::Void => {
+                    ArrayElement::Primitive(primitive)
+                }
+                Type::Struct(symbol) => ArrayElement::Struct(symbol),
+                _ => {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        "array element type must be a primitive or struct type",
+                        array.element.span,
+                    );
+                    return Type::Error;
+                }
+            };
+            return Type::Array {
+                element: array_element,
+                length: array.length,
+            };
+        }
         match Primitive::from_name(&ty.name.name) {
             Some(Primitive::Void) if !allow_void => {
                 self.error(
@@ -221,6 +579,9 @@ impl<'a> TypeChecker<'a> {
             }
             Some(primitive) => Type::Primitive(primitive),
             None => {
+                if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+                    return Type::Struct(symbol);
+                }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     format!("unknown type `{}`", ty.name.name),
@@ -232,24 +593,42 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn check_contract_clause(&mut self, clause: &ContractClause) {
+        let previous = self.in_ensures;
+        self.in_ensures = clause.kind == ContractKind::Ensures;
+        self.check_predicate(&clause.expr, "contract");
+        self.in_ensures = previous;
+    }
+
+    fn check_predicate(&mut self, expr: &Expr, label: &str) {
+        let is_invariant = label != "contract";
+        let purity_code = if is_invariant {
+            DiagnosticCode::INVALID_INVARIANT
+        } else {
+            DiagnosticCode::CONTRACT_NOT_PURE
+        };
+        let bool_code = if is_invariant {
+            DiagnosticCode::INVALID_INVARIANT
+        } else {
+            DiagnosticCode::CONTRACT_NOT_BOOL
+        };
         let mut call_spans = Vec::new();
-        collect_contract_calls(&clause.expr, &mut call_spans);
+        collect_contract_calls(expr, &mut call_spans);
         if !call_spans.is_empty() {
             for span in call_spans {
                 self.error(
-                    DiagnosticCode::CONTRACT_NOT_PURE,
-                    "contract expressions must be pure; calls are not allowed in Phase 1 contracts",
+                    purity_code,
+                    format!("{label} expressions must be pure; calls are not allowed in {label}s"),
                     span,
                 );
             }
             return;
         }
-        let actual = self.infer_expr(&clause.expr, None);
+        let actual = self.infer_expr(expr, None);
         if !actual.is_error() && actual != Type::bool() {
             self.error(
-                DiagnosticCode::CONTRACT_NOT_BOOL,
-                format!("contract expression must have type `bool`, found `{actual}`"),
-                clause.expr.span,
+                bool_code,
+                format!("{label} expression must have type `bool`, found `{actual}`"),
+                expr.span,
             );
         }
     }
@@ -263,91 +642,53 @@ impl<'a> TypeChecker<'a> {
     fn check_statement(&mut self, statement: &Stmt) {
         match &statement.kind {
             StmtKind::Let {
-                name, ty, value, ..
+                mutable,
+                name,
+                ty,
+                value,
             } => {
                 let annotation = ty
                     .as_ref()
                     .map(|type_expr| self.resolve_type(type_expr, false));
-                let value_ty = self.infer_expr(value, annotation);
+                let value_ty = value
+                    .as_ref()
+                    .map(|value| self.infer_expr(value, annotation));
                 let binding_ty = match annotation {
                     Some(annotation) if annotation.is_error() => Type::Error,
-                    Some(_) if value_ty.is_error() => Type::Error,
+                    Some(_) if value_ty.is_some_and(|ty| ty.is_error()) => Type::Error,
                     Some(annotation) => annotation,
-                    None if value_ty.is_void() => {
+                    None if value_ty.is_none() => {
                         self.error(
                             DiagnosticCode::TYPE_MISMATCH,
-                            "cannot bind a value of type `void`",
-                            value.span,
+                            "uninitialized bindings require a type annotation",
+                            statement.span,
                         );
                         Type::Error
                     }
-                    None => value_ty,
+                    None if value_ty == Some(Type::void()) => {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            "cannot bind a value of type `void`",
+                            value.as_ref().map(|v| v.span).unwrap_or(statement.span),
+                        );
+                        Type::Error
+                    }
+                    None => value_ty.unwrap_or(Type::Error),
                 };
+                if !mutable && value.is_none() {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "immutable bindings require an initializer",
+                        name.span,
+                    );
+                }
                 if let Some(symbol) = self.resolution.symbol_at(name.span) {
                     self.local_types.insert(symbol, binding_ty);
                     self.info.record_symbol(symbol, binding_ty);
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let symbol = self.resolution.symbol_at(target.span);
-                let mut target_ty = Type::Error;
-                let mut mutable = false;
-                let mut found_symbol = false;
-                if let Some(symbol_id) = symbol {
-                    if let Some(info) = self.resolution.symbols().get(symbol_id) {
-                        found_symbol = true;
-                        mutable = info.mutable && info.kind == SymbolKind::Local;
-                    }
-                    target_ty = self
-                        .local_types
-                        .get(&symbol_id)
-                        .copied()
-                        .or_else(|| self.info.symbol_type(symbol_id))
-                        .unwrap_or(Type::Error);
-                }
-                if !found_symbol {
-                    self.error(
-                        DiagnosticCode::UNDEFINED_NAME,
-                        format!("undefined name `{}`", target.name),
-                        target.span,
-                    );
-                } else if !mutable {
-                    self.error(
-                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
-                        format!("cannot assign to immutable binding `{}`", target.name),
-                        target.span,
-                    );
-                }
-
-                match op {
-                    AssignOp::Assign => {
-                        let expected = if target_ty.is_error() {
-                            None
-                        } else {
-                            Some(target_ty)
-                        };
-                        let _ = self.infer_expr(value, expected);
-                    }
-                    AssignOp::AddAssign | AssignOp::SubAssign => {
-                        if !target_ty.is_error() && !target_ty.is_numeric() {
-                            self.error(
-                                DiagnosticCode::INVALID_OPERATION,
-                                format!(
-                                    "compound assignment requires a numeric binding, found `{target_ty}`"
-                                ),
-                                statement.span,
-                            );
-                            let _ = self.infer_expr(value, None);
-                        } else {
-                            let expected = if target_ty.is_error() {
-                                None
-                            } else {
-                                Some(target_ty)
-                            };
-                            let _ = self.infer_expr(value, expected);
-                        }
-                    }
-                }
+                self.check_assignment(target, *op, value, statement.span);
             }
             StmtKind::Expr(expr) => {
                 let _ = self.infer_expr(expr, None);
@@ -394,8 +735,15 @@ impl<'a> TypeChecker<'a> {
                     self.check_block(else_block);
                 }
             }
-            StmtKind::While { condition, body } => {
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
                 let _ = self.infer_expr(condition, Some(Type::bool()));
+                for invariant in invariants {
+                    self.check_predicate(&invariant.expr, "loop invariant");
+                }
                 self.loop_depth += 1;
                 self.check_block(body);
                 self.loop_depth -= 1;
@@ -418,6 +766,199 @@ impl<'a> TypeChecker<'a> {
                     );
                 }
             }
+        }
+    }
+
+    fn check_assignment(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        statement_span: SourceSpan,
+    ) {
+        let target_ty = self.infer_assignment_target(target);
+        self.info.record_expr(target.span, target_ty);
+        match op {
+            AssignOp::Assign => {
+                let expected = if target_ty.is_error() {
+                    None
+                } else {
+                    Some(target_ty)
+                };
+                let _ = self.infer_expr(value, expected);
+            }
+            AssignOp::AddAssign | AssignOp::SubAssign => {
+                if !target_ty.is_error() && !target_ty.is_numeric() {
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!(
+                            "compound assignment requires a numeric binding, found `{target_ty}`"
+                        ),
+                        statement_span,
+                    );
+                    let _ = self.infer_expr(value, None);
+                } else {
+                    let expected = if target_ty.is_error() {
+                        None
+                    } else {
+                        Some(target_ty)
+                    };
+                    let _ = self.infer_expr(value, expected);
+                }
+            }
+        }
+    }
+
+    fn infer_assignment_target(&mut self, target: &Expr) -> Type {
+        match &target.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.resolution.symbol_at(ident.span);
+                let mut target_ty = Type::Error;
+                let mut mutable = false;
+                let mut is_self = false;
+                if let Some(symbol_id) = symbol {
+                    if let Some(info) = self.resolution.symbols().get(symbol_id) {
+                        mutable = info.mutable && info.kind == SymbolKind::Local;
+                        is_self = info.name == "self" && info.kind == SymbolKind::Parameter;
+                    }
+                    target_ty = self
+                        .local_types
+                        .get(&symbol_id)
+                        .copied()
+                        .or_else(|| self.info.symbol_type(symbol_id))
+                        .unwrap_or(Type::Error);
+                }
+                if symbol.is_none() {
+                    self.error(
+                        DiagnosticCode::UNDEFINED_NAME,
+                        format!("undefined name `{}`", ident.name),
+                        ident.span,
+                    );
+                } else if is_self {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "cannot reassign the receiver `self`; assign to a field instead",
+                        ident.span,
+                    );
+                } else if !mutable {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        format!("cannot assign to immutable binding `{}`", ident.name),
+                        ident.span,
+                    );
+                }
+                target_ty
+            }
+            ExprKind::Member { object, field } => {
+                let object_ty = self.infer_expr(object, None);
+                match object_ty {
+                    Type::Struct(symbol) => {
+                        let field_info = self
+                            .info
+                            .struct_by_symbol(symbol)
+                            .and_then(|info| info.fields.iter().find(|f| f.name == field.name))
+                            .cloned();
+                        let Some(field_info) = field_info else {
+                            self.error(
+                                DiagnosticCode::STRUCT_ERROR,
+                                format!("struct has no field `{}`", field.name),
+                                field.span,
+                            );
+                            return Type::Error;
+                        };
+                        let has_invariants = self
+                            .info
+                            .struct_by_symbol(symbol)
+                            .is_some_and(|info| info.has_invariants);
+                        if has_invariants && self.current_self_struct != Some(symbol) {
+                            self.error(
+                                DiagnosticCode::INVARIANT_MUTATION,
+                                format!(
+                                    "field `{}` belongs to an invariant-bearing struct and cannot be mutated outside its methods",
+                                    field.name
+                                ),
+                                target.span,
+                            );
+                        } else if !self.is_mutable_lvalue(object) {
+                            self.error(
+                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                format!(
+                                    "cannot assign to field `{}` of an immutable value",
+                                    field.name
+                                ),
+                                target.span,
+                            );
+                        }
+                        field_info.ty
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("cannot assign to a field of `{other}`"),
+                            target.span,
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::Index { object, index } => {
+                let object_ty = self.infer_expr(object, None);
+                let index_ty = self.infer_expr(index, Some(Type::int()));
+                if !index_ty.is_error() && !index_ty.is_integer() {
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("array index must be an integer, found `{index_ty}`"),
+                        index.span,
+                    );
+                }
+                match object_ty {
+                    Type::Array { element, .. } => {
+                        if !self.is_mutable_lvalue(object) {
+                            self.error(
+                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                "cannot assign to an element of an immutable array",
+                                target.span,
+                            );
+                        }
+                        element.to_type()
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("index assignment is not supported for `{other}`"),
+                            target.span,
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::INVALID_OPERATION,
+                    "invalid assignment target; expected a name, field, or array element",
+                    target.span,
+                );
+                Type::Error
+            }
+        }
+    }
+
+    fn is_mutable_lvalue(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Name(ident) => self
+                .resolution
+                .symbol_at(ident.span)
+                .and_then(|symbol| self.resolution.symbols().get(symbol))
+                .is_some_and(|symbol| {
+                    symbol.mutable
+                        && matches!(symbol.kind, SymbolKind::Local | SymbolKind::Parameter)
+                }),
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.is_mutable_lvalue(object)
+            }
+            _ => false,
         }
     }
 
@@ -454,30 +995,399 @@ impl<'a> TypeChecker<'a> {
             ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
             ExprKind::Member { object, field } => {
                 let object_ty = self.infer_expr(object, None);
-                if !object_ty.is_error() {
-                    self.error(
-                        DiagnosticCode::INVALID_OPERATION,
-                        format!(
-                            "member access `.{}` is not supported for `{object_ty}` in Phase 1",
-                            field.name
-                        ),
-                        expr.span,
-                    );
+                match object_ty {
+                    Type::Struct(symbol) => {
+                        let field_ty = self
+                            .info
+                            .struct_by_symbol(symbol)
+                            .and_then(|info| info.fields.iter().find(|f| f.name == field.name))
+                            .map(|f| f.ty);
+                        match field_ty {
+                            Some(ty) => ty,
+                            None => {
+                                self.error(
+                                    DiagnosticCode::STRUCT_ERROR,
+                                    format!("struct has no field `{}`", field.name),
+                                    field.span,
+                                );
+                                Type::Error
+                            }
+                        }
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!(
+                                "member access `.{}` is not supported for `{other}`",
+                                field.name
+                            ),
+                            expr.span,
+                        );
+                        Type::Error
+                    }
                 }
-                Type::Error
             }
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer_expr(object, None);
-                let _ = self.infer_expr(index, None);
-                if !object_ty.is_error() {
+                let index_ty = self.infer_expr(index, Some(Type::int()));
+                if !index_ty.is_error() && !index_ty.is_integer() {
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("indexing is not supported for `{object_ty}` in Phase 1"),
-                        expr.span,
+                        format!("array index must be an integer, found `{index_ty}`"),
+                        index.span,
                     );
                 }
-                Type::Error
+                match object_ty {
+                    Type::Array { element, .. } => element.to_type(),
+                    Type::Error => Type::Error,
+                    other => {
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("indexing is not supported for `{other}`"),
+                            expr.span,
+                        );
+                        Type::Error
+                    }
+                }
             }
+            ExprKind::StructLit { type_name, fields } => {
+                self.infer_struct_literal(type_name, fields, expected, expr.span)
+            }
+            ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
+            ExprKind::ArrayRepeat { value, count } => {
+                self.infer_array_repeat(value, *count, expected, expr.span)
+            }
+            ExprKind::Old(inner) => self.infer_old(inner, expr.span),
+        }
+    }
+
+    fn infer_old(&mut self, inner: &Expr, span: SourceSpan) -> Type {
+        if !self.in_ensures {
+            self.error(
+                DiagnosticCode::INVALID_OLD_CAPTURE,
+                "`old(...)` is only allowed in `ensures` clauses",
+                span,
+            );
+            return Type::Error;
+        }
+        let Some(ty) = self.resolve_old_projection(inner) else {
+            return Type::Error;
+        };
+        if !is_old_capture_scalar(ty) {
+            self.error(
+                DiagnosticCode::INVALID_OLD_CAPTURE,
+                format!("`old(...)` may only capture copyable scalar projections, found `{ty}`"),
+                span,
+            );
+            return Type::Error;
+        }
+        ty
+    }
+
+    fn resolve_old_projection(&mut self, expr: &Expr) -> Option<Type> {
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                let symbol_id = self.resolution.symbol_at(ident.span)?;
+                let entry = self.resolution.symbols().get(symbol_id)?;
+                if entry.kind == SymbolKind::Result {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        "`result` is not available inside `old(...)`; capture entry state instead",
+                        expr.span,
+                    );
+                    return None;
+                }
+                if entry.kind != SymbolKind::Parameter {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` must reference a parameter or scalar field projection, found `{}`",
+                            ident.name
+                        ),
+                        expr.span,
+                    );
+                    return None;
+                }
+                let ty = self
+                    .local_types
+                    .get(&symbol_id)
+                    .copied()
+                    .or_else(|| self.info.symbol_type(symbol_id));
+                let Some(ty) = ty else {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!("cannot determine type of old capture `{}`", ident.name),
+                        expr.span,
+                    );
+                    return None;
+                };
+                self.info.record_expr(expr.span, ty);
+                Some(ty)
+            }
+            ExprKind::Member { object, field } => {
+                let object_ty = self.resolve_old_projection(object)?;
+                let Type::Struct(struct_symbol) = object_ty else {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` field projection requires a struct parameter, found `{object_ty}`"
+                        ),
+                        expr.span,
+                    );
+                    return None;
+                };
+                let field_ty = self
+                    .info
+                    .struct_by_symbol(struct_symbol)
+                    .and_then(|info| info.fields.iter().find(|entry| entry.name == field.name))
+                    .map(|entry| entry.ty);
+                let Some(ty) = field_ty else {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` references unknown field `{}` of `{object_ty}`",
+                            field.name
+                        ),
+                        field.span,
+                    );
+                    return None;
+                };
+                self.info.record_expr(expr.span, ty);
+                Some(ty)
+            }
+            ExprKind::Old(_) => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "nested `old(...)` is not allowed",
+                    expr.span,
+                );
+                None
+            }
+            ExprKind::Call { .. } => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "calls are not allowed inside `old(...)`",
+                    expr.span,
+                );
+                None
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "`old(...)` only supports copyable scalar parameter or field projections",
+                    expr.span,
+                );
+                None
+            }
+        }
+    }
+
+    fn infer_struct_literal(
+        &mut self,
+        type_name: &Ident,
+        fields: &[yom_ast::FieldInit],
+        expected: Option<Type>,
+        span: SourceSpan,
+    ) -> Type {
+        let Some(struct_symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!("unknown struct `{}`", type_name.name),
+                type_name.span,
+            );
+            for field in fields {
+                let _ = self.infer_expr(&field.value, None);
+            }
+            return Type::Error;
+        };
+        let struct_ty = Type::Struct(struct_symbol);
+        if let Some(expected) = expected
+            && !expected.is_error()
+            && expected != struct_ty
+        {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!("expected `{expected}`, found `{struct_ty}`"),
+                span,
+            );
+        }
+        let info = self.info.struct_by_symbol(struct_symbol).cloned();
+        let mut seen = HashSet::new();
+        for field in fields {
+            if !seen.insert(field.name.name.clone()) {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!("duplicate field `{}` in struct literal", field.name.name),
+                    field.name.span,
+                );
+            }
+            let field_ty = info
+                .as_ref()
+                .and_then(|info| info.fields.iter().find(|f| f.name == field.name.name))
+                .map(|f| f.ty);
+            match field_ty {
+                Some(ty) => {
+                    let _ = self.infer_expr(&field.value, Some(ty));
+                }
+                None => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            type_name.name, field.name.name
+                        ),
+                        field.name.span,
+                    );
+                    let _ = self.infer_expr(&field.value, None);
+                }
+            }
+        }
+        if let Some(info) = &info {
+            for field in &info.fields {
+                if !seen.contains(&field.name) && !field.has_default {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "missing field `{}` in construction of `{}`",
+                            field.name, type_name.name
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+        struct_ty
+    }
+
+    fn infer_array_literal(
+        &mut self,
+        elements: &[Expr],
+        expected: Option<Type>,
+        span: SourceSpan,
+    ) -> Type {
+        let expected_array = expected.and_then(|ty| match ty {
+            Type::Array { element, length } => Some((element, length)),
+            _ => None,
+        });
+        if elements.is_empty() {
+            if let Some((element, length)) = expected_array
+                && length == 0
+            {
+                return Type::Array { element, length };
+            }
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "cannot infer the element type of an empty array literal",
+                span,
+            );
+            return Type::Error;
+        }
+        let mut inferred: Option<Type> = expected_array.map(|(element, _)| element.to_type());
+        for element in elements {
+            let ty = if let Some(expected_ty) = inferred {
+                self.infer_expr(element, Some(expected_ty))
+            } else {
+                let ty = self.infer_expr(element, None);
+                if !ty.is_error() {
+                    inferred = Some(ty);
+                }
+                ty
+            };
+            if let Some(current) = inferred
+                && !ty.is_error()
+                && !current.is_error()
+                && current != ty
+            {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("array elements must have the same type, found `{current}` and `{ty}`"),
+                    element.span,
+                );
+                inferred = Some(Type::Error);
+            }
+        }
+        let element_ty = inferred.unwrap_or(Type::Error);
+        let array_element = match element_ty {
+            Type::Error => return Type::Error,
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            _ => {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    "array element type must be a primitive or struct type",
+                    span,
+                );
+                return Type::Error;
+            }
+        };
+        if let Some((expected_element, expected_length)) = expected_array
+            && (expected_element != array_element || expected_length != elements.len())
+        {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!(
+                    "expected array of length {expected_length}, found length {}",
+                    elements.len()
+                ),
+                span,
+            );
+        }
+        Type::Array {
+            element: array_element,
+            length: elements.len(),
+        }
+    }
+
+    fn infer_array_repeat(
+        &mut self,
+        value: &Expr,
+        count: usize,
+        expected: Option<Type>,
+        span: SourceSpan,
+    ) -> Type {
+        let expected_element = expected.and_then(|ty| match ty {
+            Type::Array { element, length } => {
+                if length != count {
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!("expected array of length {length}, found length {count}"),
+                        span,
+                    );
+                }
+                Some(element.to_type())
+            }
+            _ => None,
+        });
+        let value_ty = self.infer_expr(value, expected_element);
+        if !value_ty.is_error() && !self.info.is_copy_type(value_ty) {
+            self.error(
+                DiagnosticCode::IMPLICIT_COPY,
+                format!("array repeat requires a Copy element type; `{value_ty}` is non-Copy"),
+                value.span,
+            );
+            return Type::Error;
+        }
+        let array_element = match value_ty {
+            Type::Error => return Type::Error,
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            _ => {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    "array element type must be a primitive or struct type",
+                    value.span,
+                );
+                return Type::Error;
+            }
+        };
+        Type::Array {
+            element: array_element,
+            length: count,
         }
     }
 
@@ -548,11 +1458,14 @@ impl<'a> TypeChecker<'a> {
                 }
                 ty
             }
-            SymbolKind::Builtin | SymbolKind::Function => {
+            SymbolKind::Builtin
+            | SymbolKind::Function
+            | SymbolKind::Struct
+            | SymbolKind::Method => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!(
-                        "`{}` is a function and cannot be used as a value; call it with `(...)`",
+                        "`{}` is not a value; call it with `(...)` where applicable",
                         ident.name
                     ),
                     ident.span,
@@ -668,9 +1581,13 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
-                let forced = expected.filter(|ty| ty.is_numeric());
-                let (left_ty, right_ty) =
-                    self.infer_operand_pair(left, right, forced, |ty| ty.is_numeric());
+                let string_ty = Type::Primitive(Primitive::String);
+                let allow_string = op == BinaryOp::Add;
+                let forced =
+                    expected.filter(|ty| ty.is_numeric() || (allow_string && *ty == string_ty));
+                let (left_ty, right_ty) = self.infer_operand_pair(left, right, forced, |ty| {
+                    ty.is_numeric() || (allow_string && ty == string_ty)
+                });
                 if left_ty.is_error() || right_ty.is_error() {
                     return Type::Error;
                 }
@@ -684,6 +1601,9 @@ impl<'a> TypeChecker<'a> {
                         span,
                     );
                     return Type::Error;
+                }
+                if allow_string && left_ty == string_ty {
+                    return string_ty;
                 }
                 if !left_ty.is_numeric() {
                     self.error(
@@ -708,7 +1628,7 @@ impl<'a> TypeChecker<'a> {
             }
             BinaryOp::Eq | BinaryOp::Ne => {
                 let (left_ty, right_ty) =
-                    self.infer_operand_pair(left, right, None, |ty| ty.is_value_type());
+                    self.infer_operand_pair(left, right, None, is_equality_comparable);
                 self.check_comparison_result(left_ty, right_ty, op, span, true)
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
@@ -742,7 +1662,7 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         }
         let valid = if equality {
-            left_ty.is_value_type()
+            is_equality_comparable(left_ty)
         } else {
             left_ty.is_numeric()
         };
@@ -796,99 +1716,282 @@ impl<'a> TypeChecker<'a> {
     }
 
     fn infer_call(&mut self, callee: &Expr, args: &[Expr], span: SourceSpan) -> Type {
-        if let ExprKind::Name(ident) = &callee.kind {
-            // Function and builtin names have no first-class value type.
-            self.info.record_expr(callee.span, Type::Error);
-            let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
-                for arg in args {
-                    let _ = self.infer_expr(arg, None);
-                }
-                return Type::Error;
-            };
-            let Some((kind, name)) = self
-                .resolution
-                .symbols()
-                .get(symbol_id)
-                .map(|symbol| (symbol.kind, symbol.name.clone()))
-            else {
-                for arg in args {
-                    let _ = self.infer_expr(arg, None);
-                }
-                return Type::Error;
-            };
-            match kind {
-                SymbolKind::Builtin => {
-                    if args.len() != 1 {
-                        self.error(
-                            DiagnosticCode::INVALID_CALL,
-                            format!("`print` expects exactly 1 argument, found {}", args.len()),
-                            span,
-                        );
-                    }
-                    for arg in args {
-                        let arg_ty = self.infer_expr(arg, None);
-                        if !arg_ty.is_error() && !arg_ty.is_printable() {
+        match &callee.kind {
+            ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
+            ExprKind::Member { object, field } => {
+                self.info.record_expr(callee.span, Type::Error);
+                let object_ty = self.infer_expr(object, None);
+                match object_ty {
+                    Type::Struct(struct_symbol) => {
+                        let method = self
+                            .info
+                            .struct_by_symbol(struct_symbol)
+                            .and_then(|info| info.methods.get(&field.name))
+                            .cloned();
+                        let Some(method) = method else {
                             self.error(
                                 DiagnosticCode::INVALID_CALL,
-                                format!("`print` cannot print a value of type `{arg_ty}`"),
-                                arg.span,
+                                format!("struct has no method `{}`", field.name),
+                                field.span,
                             );
-                        }
-                    }
-                    Type::void()
-                }
-                SymbolKind::Function => {
-                    let signature = self.signatures.get(&symbol_id).cloned();
-                    match signature {
-                        Some(signature) => {
-                            if args.len() != signature.params.len() {
-                                self.error(
-                                    DiagnosticCode::INVALID_CALL,
-                                    format!(
-                                        "function `{name}` expects {} argument(s), found {}",
-                                        signature.params.len(),
-                                        args.len()
-                                    ),
-                                    span,
-                                );
-                            }
-                            for (index, arg) in args.iter().enumerate() {
-                                let expected = signature.params.get(index).copied();
-                                let _ = self.infer_expr(arg, expected);
-                            }
-                            signature.return_type
-                        }
-                        None => {
                             for arg in args {
                                 let _ = self.infer_expr(arg, None);
                             }
-                            Type::Error
+                            return Type::Error;
+                        };
+                        if method.receiver == Some(yom_ast::ReceiverMode::Mut)
+                            && !self.is_mutable_lvalue(object)
+                        {
+                            self.error(
+                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                format!(
+                                    "cannot call mutating method `{}` on an immutable receiver",
+                                    field.name
+                                ),
+                                span,
+                            );
                         }
+                        if args.len() != method.params.len() {
+                            self.error(
+                                DiagnosticCode::INVALID_CALL,
+                                format!(
+                                    "method `{}` expects {} argument(s), found {}",
+                                    field.name,
+                                    method.params.len(),
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        }
+                        for (index, arg) in args.iter().enumerate() {
+                            let expected = method.params.get(index).copied();
+                            let _ = self.infer_expr(arg, expected);
+                        }
+                        self.info.record_method_target(span, method.symbol);
+                        method.return_type
                     }
-                }
-                SymbolKind::Local | SymbolKind::Parameter | SymbolKind::Result => {
-                    self.error(
-                        DiagnosticCode::INVALID_CALL,
-                        format!("`{name}` is not callable"),
-                        callee.span,
-                    );
-                    for arg in args {
-                        let _ = self.infer_expr(arg, None);
+                    Type::Error => {
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
                     }
-                    Type::Error
+                    other => {
+                        self.error(
+                            DiagnosticCode::INVALID_CALL,
+                            format!(
+                                "method call `.{}` is not supported for `{other}`",
+                                field.name
+                            ),
+                            span,
+                        );
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
+                    }
                 }
             }
-        } else {
-            let _ = self.infer_expr(callee, None);
-            self.error(
-                DiagnosticCode::INVALID_CALL,
-                "expression is not callable in Phase 1; call a named function or `print`",
-                callee.span,
-            );
+            _ => {
+                let _ = self.infer_expr(callee, None);
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "expression is not callable; call a named function, builtin, or method",
+                    callee.span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Error
+            }
+        }
+    }
+
+    fn infer_named_call(
+        &mut self,
+        ident: &Ident,
+        callee_span: SourceSpan,
+        args: &[Expr],
+        span: SourceSpan,
+    ) -> Type {
+        self.info.record_expr(callee_span, Type::Error);
+        let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
             for arg in args {
                 let _ = self.infer_expr(arg, None);
             }
-            Type::Error
+            return Type::Error;
+        };
+        let Some((kind, name)) = self
+            .resolution
+            .symbols()
+            .get(symbol_id)
+            .map(|symbol| (symbol.kind, symbol.name.clone()))
+        else {
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        match kind {
+            SymbolKind::Builtin => self.infer_builtin_call(&name, args, span),
+            SymbolKind::Function => {
+                let signature = self.signatures.get(&symbol_id).cloned();
+                match signature {
+                    Some(signature) => {
+                        if args.len() != signature.params.len() {
+                            self.error(
+                                DiagnosticCode::INVALID_CALL,
+                                format!(
+                                    "function `{name}` expects {} argument(s), found {}",
+                                    signature.params.len(),
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        }
+                        for (index, arg) in args.iter().enumerate() {
+                            let expected = signature.params.get(index).copied();
+                            let _ = self.infer_expr(arg, expected);
+                        }
+                        signature.return_type
+                    }
+                    None => {
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
+                    }
+                }
+            }
+            SymbolKind::Local
+            | SymbolKind::Parameter
+            | SymbolKind::Result
+            | SymbolKind::Struct
+            | SymbolKind::Method => {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!("`{name}` is not callable"),
+                    callee_span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Error
+            }
+        }
+    }
+
+    fn infer_builtin_call(&mut self, name: &str, args: &[Expr], span: SourceSpan) -> Type {
+        let check_arity = |this: &mut Self, expected: usize| {
+            if args.len() != expected {
+                this.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{name}` expects {expected} argument(s), found {}",
+                        args.len()
+                    ),
+                    span,
+                );
+            }
+        };
+        match name {
+            "print" => {
+                check_arity(self, 1);
+                for arg in args {
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !arg_ty.is_printable() {
+                        self.error(
+                            DiagnosticCode::INVALID_CALL,
+                            format!("`print` cannot print a value of type `{arg_ty}`"),
+                            arg.span,
+                        );
+                    }
+                }
+                Type::void()
+            }
+            "clone" => {
+                check_arity(self, 1);
+                let Some(arg) = args.first() else {
+                    return Type::Error;
+                };
+                let arg_ty = self.infer_expr(arg, None);
+                if arg_ty.is_void() || arg_ty.is_error() {
+                    Type::Error
+                } else {
+                    arg_ty
+                }
+            }
+            "buffer_new" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::Buffer)
+            }
+            "buffer_push" => {
+                check_arity(self, 2);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::U8)));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::void()
+            }
+            "buffer_get" => {
+                check_arity(self, 2);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::U8)
+            }
+            "buffer_len" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "string_len" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "alloc_count" | "free_count" | "live_allocations" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            _ => {
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!("unknown builtin `{name}`"),
+                    span,
+                );
+                Type::Error
+            }
         }
     }
 }
@@ -917,6 +2020,115 @@ fn collect_contract_calls(expr: &Expr, spans: &mut Vec<SourceSpan>) {
             collect_contract_calls(object, spans);
             collect_contract_calls(index, spans);
         }
+        ExprKind::StructLit { fields, .. } => {
+            for field in fields {
+                collect_contract_calls(&field.value, spans);
+            }
+        }
+        ExprKind::ArrayLit(elements) => {
+            for element in elements {
+                collect_contract_calls(element, spans);
+            }
+        }
+        ExprKind::ArrayRepeat { value, .. } => collect_contract_calls(value, spans),
+        ExprKind::Old(_) => {
+            // Calls inside `old(...)` are validated by the old-capture checker
+            // and reported as `E2019` rather than generic purity `E2013`.
+        }
+    }
+}
+
+fn is_old_capture_scalar(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(primitive)
+            if primitive == Primitive::Bool || primitive.is_numeric()
+    )
+}
+
+fn is_equality_comparable(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(primitive)
+            if primitive != Primitive::Void && primitive != Primitive::Buffer
+    )
+}
+
+fn align_up(value: usize, align: usize) -> usize {
+    if align <= 1 {
+        value
+    } else {
+        (value + align - 1) & !(align - 1)
+    }
+}
+
+fn type_layout_and_copy(
+    ty: Type,
+    field_types: &HashMap<SymbolId, Vec<Type>>,
+    struct_symbols: &HashMap<String, SymbolId>,
+    visiting: &mut Vec<SymbolId>,
+    cache: &mut HashMap<SymbolId, (Layout, bool)>,
+) -> Result<(Layout, bool), (SymbolId, String)> {
+    match ty {
+        Type::Primitive(Primitive::Void) => Err((SymbolId::from_index(0), "void".to_owned())),
+        Type::Primitive(Primitive::String | Primitive::Buffer) => {
+            Ok((Layout { size: 8, align: 8 }, false))
+        }
+        Type::Primitive(primitive) => Ok((primitive.layout(), true)),
+        Type::Struct(symbol) => {
+            if let Some(found) = cache.get(&symbol) {
+                return Ok(*found);
+            }
+            if let Some(position) = visiting.iter().position(|entry| *entry == symbol) {
+                let cycle_name = struct_symbols
+                    .iter()
+                    .find(|(_, candidate)| **candidate == visiting[position])
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| format!("struct#{symbol}"));
+                return Err((symbol, cycle_name));
+            }
+            visiting.push(symbol);
+            let types = field_types.get(&symbol).cloned().unwrap_or_default();
+            let mut offset = 0usize;
+            let mut align = 1usize;
+            let mut copyable = true;
+            for field_ty in types {
+                let (field_layout, field_copy) =
+                    type_layout_and_copy(field_ty, field_types, struct_symbols, visiting, cache)?;
+                offset = align_up(offset, field_layout.align.max(1));
+                offset += field_layout.size;
+                align = align.max(field_layout.align.max(1));
+                copyable = copyable && field_copy;
+            }
+            visiting.pop();
+            let layout = Layout {
+                size: align_up(offset, align),
+                align,
+            };
+            cache.insert(symbol, (layout, copyable));
+            Ok((layout, copyable))
+        }
+        Type::Array { element, length } => {
+            let (element_layout, element_copy) = type_layout_and_copy(
+                element.to_type(),
+                field_types,
+                struct_symbols,
+                visiting,
+                cache,
+            )?;
+            let size = element_layout
+                .size
+                .checked_mul(length)
+                .ok_or_else(|| (SymbolId::from_index(0), "array size overflow".to_owned()))?;
+            Ok((
+                Layout {
+                    size,
+                    align: element_layout.align,
+                },
+                element_copy,
+            ))
+        }
+        Type::Error => Ok((Layout { size: 8, align: 8 }, true)),
     }
 }
 

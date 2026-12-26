@@ -2,7 +2,7 @@
   "id": "P2.08",
   "phase": 2,
   "title": "Partial initialization",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.07"
   ],
@@ -58,5 +58,12 @@
   ],
   "unresolved_semantics": [
     "Partial moves rejected; syntax via P2.09"
+  ],
+  "evidence": [
+    "Partial struct/array initialization and zeroed-slot descriptor drop metadata drop only initialized owned fields/elements; initialized field overwrite drops old once",
+    "fixtures/phase-2/valid/drop_elaboration.yom and driver partial_struct_and_array_drop_only_initialized_owned_parts test",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

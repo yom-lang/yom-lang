@@ -1,0 +1,35 @@
+struct Payload:
+    tag: string
+    amount: int
+
+fn make_payload(tag: string, amount: int) -> Payload:
+    let p = Payload { tag: clone(tag), amount: amount }
+    return p
+
+fn step(tag: string, flag: bool) -> int:
+    let a = Payload { tag: tag + "-a", amount: 1 }
+    let b = Payload { tag: tag + "-b", amount: 2 }
+    if flag:
+        let c = Payload { tag: tag + "-c", amount: 3 }
+        print(c.tag)
+        return a.amount + c.amount
+    print(b.tag)
+    return a.amount + b.amount
+
+fn main():
+    let base = live_allocations()
+    var p = make_payload("main", 7)
+    print(p.tag)
+    let q = p
+    print(q.amount)
+    let cloned = clone(q)
+    let moved = q
+    print(moved.tag)
+    print(cloned.tag)
+    var acc = 0
+    var i = 0
+    while i < 3:
+        acc += step("loop", i == 1)
+        i += 1
+    print(acc)
+    print(live_allocations() - base)

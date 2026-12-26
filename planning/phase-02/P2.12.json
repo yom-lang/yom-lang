@@ -2,7 +2,7 @@
   "id": "P2.12",
   "phase": 2,
   "title": "Fixed-size arrays",
-  "status": "pending",
+  "status": "review",
   "dependencies": [
     "P2.11"
   ],
@@ -65,5 +65,12 @@
   ],
   "unresolved_semantics": [
     "Multidimensional arrays/slices later"
+  ],
+  "evidence": [
+    "Fixed-size [T; N] arrays with checked layout, literals/repeat, indexing/assignment, empty arrays, Copy deep copy and owned element drops",
+    "fixtures/phase-2/valid/arrays_bounds.yom and copyability.yom; parser/type/driver array tests; layout tests",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)"
   ]
 }

@@ -1,0 +1,23 @@
+struct Node:
+    label: string
+    next_value: int
+
+fn allocate_all() -> int:
+    let base = live_allocations()
+    let s = "one"
+    let t = clone(s)
+    let node = Node { label: "node", next_value: 5 }
+    let arr: [string; 2] = ["x", "y"]
+    let b = buffer_new()
+    let byte: u8 = 1
+    buffer_push(b, byte)
+    return live_allocations() - base
+
+fn main():
+    let base_alloc = alloc_count()
+    let base_free = free_count()
+    let base_live = live_allocations()
+    print(allocate_all())
+    print(alloc_count() - base_alloc)
+    print(free_count() - base_free)
+    print(live_allocations() - base_live)

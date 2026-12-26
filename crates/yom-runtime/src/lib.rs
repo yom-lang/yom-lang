@@ -5,9 +5,11 @@
 //! driver materializes the archive and links it into native executables.
 //! The shim exports printing helpers (`yom_print_bool`, `yom_print_int`,
 //! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`), fatal helpers
-//! (`yom_trap`, `yom_contract_trap`) and the Phase 2 allocator interface
-//! (`yom_alloc`, `yom_free`, `yom_alloc_count`, `yom_free_count`,
-//! `yom_live_allocations`) with a versioned internal C ABI.
+//! (`yom_trap`, `yom_contract_trap`), the Phase 2 allocator and leak-check
+//! interface (`yom_alloc`, `yom_free`, `yom_alloc_count`, `yom_free_count`,
+//! `yom_live_allocations`, `yom_check_leaks`), owned string helpers, dynamic
+//! buffer helpers and descriptor-driven aggregate clone/drop helpers with a
+//! versioned internal C ABI.
 //!
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
 //! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
@@ -47,6 +49,12 @@ pub enum TrapCategory {
     AssertionFailed,
     /// Control reached an unreachable block.
     Unreachable,
+    /// Array or buffer index was out of bounds.
+    BoundsCheck,
+    /// Heap allocation or size arithmetic failed.
+    AllocationFailed,
+    /// A structure or loop invariant predicate failed.
+    InvariantFailed,
 }
 
 impl TrapCategory {
@@ -57,6 +65,9 @@ impl TrapCategory {
             2 => Some(Self::DivideByZero),
             3 => Some(Self::AssertionFailed),
             4 => Some(Self::Unreachable),
+            5 => Some(Self::BoundsCheck),
+            6 => Some(Self::AllocationFailed),
+            7 => Some(Self::InvariantFailed),
             _ => None,
         }
     }
@@ -68,6 +79,9 @@ impl TrapCategory {
             Self::DivideByZero => "division by zero",
             Self::AssertionFailed => "assertion failed",
             Self::Unreachable => "unreachable code reached",
+            Self::BoundsCheck => "index out of bounds",
+            Self::AllocationFailed => "allocation failed",
+            Self::InvariantFailed => "invariant failed",
         }
     }
 }
@@ -112,6 +126,7 @@ pub fn contract_message(kind: i64, function: &str, line: i64, column: i64) -> St
     let clause = match kind {
         0 => "precondition",
         1 => "postcondition",
+        2 => "invariant",
         _ => "contract clause",
     };
     let mut output = String::new();
@@ -153,8 +168,23 @@ mod tests {
             Some(TrapCategory::AssertionFailed)
         );
         assert_eq!(TrapCategory::from_code(4), Some(TrapCategory::Unreachable));
+        assert_eq!(TrapCategory::from_code(5), Some(TrapCategory::BoundsCheck));
+        assert_eq!(
+            TrapCategory::from_code(6),
+            Some(TrapCategory::AllocationFailed)
+        );
+        assert_eq!(
+            TrapCategory::from_code(7),
+            Some(TrapCategory::InvariantFailed)
+        );
         assert_eq!(TrapCategory::from_code(99), None);
         assert_eq!(TrapCategory::Overflow.message(), "integer overflow");
+        assert_eq!(TrapCategory::BoundsCheck.message(), "index out of bounds");
+        assert_eq!(
+            TrapCategory::AllocationFailed.message(),
+            "allocation failed"
+        );
+        assert_eq!(TrapCategory::InvariantFailed.message(), "invariant failed");
     }
 
     #[test]
@@ -188,6 +218,10 @@ mod tests {
             contract_message(9, "", 1, 1),
             "fatal error: contract clause failed at line 1, column 1"
         );
+        assert_eq!(
+            contract_message(2, "Guard.bump", 3, 5),
+            "fatal error: invariant failed in function `Guard.bump` at line 3, column 5"
+        );
     }
 
     #[test]
@@ -209,6 +243,13 @@ mod tests {
             b"yom_alloc_count".as_slice(),
             b"yom_free_count".as_slice(),
             b"yom_live_allocations".as_slice(),
+            b"yom_check_leaks".as_slice(),
+            b"yom_string_new".as_slice(),
+            b"yom_string_concat".as_slice(),
+            b"yom_buffer_new".as_slice(),
+            b"yom_buffer_push".as_slice(),
+            b"yom_drop_value".as_slice(),
+            b"yom_clone_value".as_slice(),
         ] {
             assert!(
                 archive.windows(symbol.len()).any(|window| window == symbol),

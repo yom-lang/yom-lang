@@ -1,0 +1,21 @@
+struct Counter:
+    value: int
+    fn bump(mut self, by: int):
+        requires by > 0
+        ensures self.value == old(self.value) + by
+        self.value += by
+
+fn scale_add(x: int) -> int:
+    ensures result == old(x) * 2 + 1
+    return x * 2 + 1
+
+fn ensure_positive(x: int):
+    ensures old(x) > 0
+    print(x)
+
+fn main():
+    var c = Counter { value: 4 }
+    c.bump(6)
+    print(c.value)
+    print(scale_add(5))
+    ensure_positive(9)
