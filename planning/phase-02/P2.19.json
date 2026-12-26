@@ -1,0 +1,17 @@
+{
+  "id": "P2.19", "phase": 2, "title": "Protect build inputs", "status": "review",
+  "evidence": ["Initial probe 20261226T053557Z-9b7eec1a4193 exposed unwanted directory creation; corrected and added combined alias regressions. Initial fmt failure corrected.", "Targeted rbuild passed 20261226T054038Z-c1d4623a3e99; rbuild --profile check passed 20261226T054111Z-198d9f6fdba4."],
+  "dependencies": ["P1.22", "P1.30"], "required_phase_gate": "P1",
+  "specifications": ["docs/TOOLCHAIN.md", "docs/ADR-004.md", "docs/PHASES.md"],
+  "scope": ["Reject output identifying the loaded source before link or output directory creation, in the driver for all build clients."],
+  "out_of_scope": ["Changing language semantics, CLI parsing or output policy for unrelated files"],
+  "allowed_files": ["crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/linker.rs", "crates/yom-driver/tests/driver.rs", "crates/yom-cli/tests/cli.rs", "crates/yom-diagnostics/src/code.rs", "docs/TOOLCHAIN.md", "docs/ADR-004.md"],
+  "inputs": ["build_file(source, output) and yom build source -o output [--json]"],
+  "outputs": ["E0104 user error, no artifact, CLI exit 1; unchanged successful builds"],
+  "fixtures": ["fn main():\\n    print(1)\\n in temporary sample.yom; same path, ./ alias, symlink, hard link, missing/../sample.yom and distinct existing output"],
+  "acceptance_criteria": ["Original bytes and links survive; human stderr and JSON stdout; regular distinct build executes; no false rejection of distinct same basename."],
+  "deliverables": ["Driver guard, diagnostics, regression tests and documentation"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver -p yom-cli -p yom-diagnostics", "rbuild --profile check"],
+  "unresolved_semantics": ["Linux x86-64 target. Check file identity, not only spelling. Preserve existing missing-source precedence. No language change."],
+  "review_required": true
+}

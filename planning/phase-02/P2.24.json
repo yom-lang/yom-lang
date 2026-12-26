@@ -1,0 +1,15 @@
+{
+  "id": "P2.24", "phase": 2, "title": "Bounded frontend recursion", "status": "pending",
+  "dependencies": ["P2.23"], "required_phase_gate": "P1",
+  "specifications": ["docs/ADR-004.md", "docs/GRAMMAR.md"],
+  "scope": ["Guard nested loops and array types; diagnose cyclic default expansion."],
+  "out_of_scope": ["New recursive types"],
+  "deliverables": ["Recursion guards, diagnostics, fixtures and docs"],
+  "acceptance_criteria": ["Reject excessive depth and direct or indirect recursive defaults without compiler failure; preserve valid nesting."],
+  "allowed_files": ["crates/yom-parser/src/parser.rs", "crates/yom-parser/tests/recovery.rs", "crates/yom-types/src/check.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/driver.rs", "docs/GRAMMAR.md"],
+  "inputs": ["Nested block/type tokens and struct field initializer graph"],
+  "outputs": ["E1108 on excessive nesting and user-facing E2017 for default cycles before HIR"],
+  "fixtures": ["100 and 150 nested while blocks with break; mixed if/while depth 150; 150 nested [T; 1] type levels; S.x: int = S{}.x; A.x = B{}.x and B.x = A{}.x; explicit terminating S{x:1}.x"],
+  "unresolved_semantics": ["Use existing 128-depth guard; distinguish expression expansion from recursive field types and ordinary runtime calls."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-parser -p yom-types -p yom-driver", "rbuild --profile check"], "review_required": true
+}

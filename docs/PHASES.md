@@ -87,6 +87,18 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P2.16 | Ownership conformance | Stress moves branches and destruction |
 | P2.17 | Structure and loop invariants | Test construction, allowed mutation boundaries, loop entry/back edges and exits |
 | P2.18 | Old-value capture and ownership semantics | Capture scalar projections once; reject owned snapshots and moved reads |
+| P2.19 | Protect build inputs | Reject aliased outputs without changing source bytes |
+| P2.20 | Aggregate storage consistency | Validate handle slots, offsets, strides, clone and drop across backends |
+| P2.21 | Effective predicate purity | Reject implicit effects in defaults used by contracts and invariants |
+| P2.22 | Protected mutation paths | Enforce invariants through nested fields, indices and mutating calls |
+| P2.23 | Read-only buffer parameters | Reject mutation through ordinary borrowed parameters |
+| P2.24 | Bounded frontend recursion | Guard block/type recursion and recursive default expansion |
+| P2.25 | Evaluation order and frontend conformance | Preserve explicit initializer order, spans and independent parser budgets; reject raw NUL in comments |
+
+The owner-authorized stabilization track P2.19–P2.25 starts from completed
+P1.30 and the approved P1 gate, not from acceptance of P2.01–P2.18.
+It corrects the existing checkout so those reviews can finish; it does not
+unlock dependents of unaccepted work. Require both tracks before P2 approval.
 
 **Exit gate:** Owned strings and structs; use-after-move rejected; no double drops in instrumented tests. Contract gate: Capture scalar projections once; reject owned snapshots and moved reads.
 

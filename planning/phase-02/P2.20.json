@@ -1,0 +1,16 @@
+{
+  "id": "P2.20", "phase": 2, "title": "Aggregate storage consistency", "status": "pending",
+  "dependencies": ["P2.19"], "required_phase_gate": "P1",
+  "specifications": ["docs/ADR-004.md", "docs/ADR-005.md", "docs/IR.md", "docs/phase-2/PLAN.md", "docs/RUNTIME.md"],
+  "scope": ["Separate physical handle slots from logical layouts; share checked storage metadata across MIR, verifier, code generation and clone/drop descriptors."],
+  "out_of_scope": ["New ABI, language semantics, relaxing logical size limits, changing ownership or removing checks"],
+  "allowed_files": ["crates/yom-types/src/layout.rs", "crates/yom-types/src/lib.rs", "crates/yom-types/tests/layout.rs", "crates/yom-mir/src/lower.rs", "crates/yom-mir/src/ir.rs", "crates/yom-mir/src/verify.rs", "crates/yom-mir/tests/phase2.rs", "crates/yom-codegen/src/emit.rs", "crates/yom-codegen/src/abi.rs", "crates/yom-driver/tests/phase2.rs", "crates/yom-driver/tests/aggregate_sanitizers.sh", "docs/IR.md", "docs/RUNTIME.md"],
+  "inputs": ["Typed aggregate fields and array elements on Linux x86-64; existing logical size limits and heap handle ABI"],
+  "outputs": ["One checked physical slot layout API, consistent payload offsets/strides, verified metadata and descriptors"],
+  "fixtures": ["Tiny {x:u8}; mixed {a:u8, child:Tiny, tail:u8} offsets 0/8/16 size 24; [Tiny;3] stride 8; [u8;3] stride 1; [u8;0] field occupies a handle; wide struct element stride 8", "Copy and clone tiny nested values and arrays, mutate independently, check output parity and balanced normal-exit cleanup; reject overlapping and undersized MIR"],
+  "acceptance_criteria": ["Preserve logical aggregate limit, cycle, copyability and alignment checks; native/interpreter parity and malformed MIR rejection; debug/release regression tests."],
+  "deliverables": ["Shared storage rules, corrected lowering and validation, regression tests and docs"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-types -p yom-mir -p yom-driver --test phase2", "rbuild --profile check", "rbuild cargo test --locked --workspace --release", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"],
+  "unresolved_semantics": ["Keep target logical layout API and type/HIR logical size checks; MIR payload slots use existing handle ABI. Runtime C sanitizer coverage does not instrument Cranelift instructions."],
+  "review_required": true
+}

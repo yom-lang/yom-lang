@@ -106,4 +106,4 @@ how commands run.
 
 Native Design by Contract is specified in `docs/CONTRACTS.md` and
 `docs/ADR-002.md`. Agents MUST preserve contracts and never remove unproven
-checks or claim proof from tests. Roadmap: 219 work packages.
+checks or claim proof from tests. See `planning/roadmap.json` for the current work package count.

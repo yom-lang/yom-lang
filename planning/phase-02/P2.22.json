@@ -1,0 +1,15 @@
+{
+  "id": "P2.22", "phase": 2, "title": "Protected mutation paths", "status": "pending",
+  "dependencies": ["P2.21"], "required_phase_gate": "P1",
+  "specifications": ["docs/CONTRACTS.md", "docs/ADR-004.md"],
+  "scope": ["Check nested field, index and mutating call paths through protected fields."],
+  "out_of_scope": ["Phase 3 alias analysis"],
+  "deliverables": ["Mutation checks, regression fixtures and docs"],
+  "acceptance_criteria": ["Reject external outer.inner.value = -1 and protected array writes with E2018; preserve checked methods."],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/phase2.rs", "docs/CONTRACTS.md"],
+  "inputs": ["Resolved assignment targets, mut self call receivers and buffer_push first arguments"],
+  "outputs": ["E2018 on protected traversal; ordinary binding diagnostics otherwise"],
+  "fixtures": ["Outer invariant self.inner.value >= 0; outer.inner.value = -1, -= 2, outer.inner.set(-1), outer.values[0] = -1 and buffer_push(outer.bytes, 9); valid outer.checked_method() and unprotected nested assignment"],
+  "unresolved_semantics": ["Preserve checked outer methods and existing permissions on self. Do not change alias rules."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-types -p yom-driver --test phase2", "rbuild --profile check"], "review_required": true
+}

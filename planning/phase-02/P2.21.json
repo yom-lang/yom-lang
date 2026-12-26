@@ -1,0 +1,15 @@
+{
+  "id": "P2.21", "phase": 2, "title": "Effective predicate purity", "status": "pending",
+  "dependencies": ["P2.20"], "required_phase_gate": "P1",
+  "specifications": ["docs/CONTRACTS.md", "docs/ADR-004.md"],
+  "scope": ["Check implicit defaults in predicates including nested defaults without unbounded recursion."],
+  "out_of_scope": ["Permitting new calls"],
+  "deliverables": ["Predicate checker, fixtures and documentation"],
+  "acceptance_criteria": ["Flag{}.ok with effectful omitted default fails E2013 in clauses and E2020 in invariants; ordinary defaults still run."],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-types/tests/contracts.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/phase2.rs", "docs/CONTRACTS.md"],
+  "inputs": ["Resolved predicate AST and field default declarations, including forward references"],
+  "outputs": ["E2013 or E2020 before lowering on effective calls; preserve existing E2019 precedence"],
+  "fixtures": ["fn effect() -> bool prints 42 and returns true; struct Flag with ok: bool = effect(); requires Flag {}.ok, ensures Flag {}.ok, loop and structure invariant Flag {}.ok; nested wrapper default; explicit Flag { ok: true } must not evaluate the overridden default"],
+  "unresolved_semantics": ["Only inspect defaults actually selected. Keep direct call spans and purity precedence. Use bounded traversal; general default cycle diagnostics belong to P2.24."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-types -p yom-driver", "rbuild --profile check"], "review_required": true
+}

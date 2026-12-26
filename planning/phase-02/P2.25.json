@@ -1,0 +1,15 @@
+{
+  "id": "P2.25", "phase": 2, "title": "Evaluation order and frontend conformance", "status": "pending",
+  "dependencies": ["P2.24"], "required_phase_gate": "P1",
+  "specifications": ["docs/LANGUAGE.md", "docs/ADR-004.md", "docs/CONTRACTS.md"],
+  "scope": ["Explicit initializer evaluation order, comment NUL checks, expression budgets and full clause spans."],
+  "out_of_scope": ["New syntax or changing default evaluation policy without ADR"],
+  "deliverables": ["Frontend corrections, fixtures and conformance evidence"],
+  "acceptance_criteria": ["Pair{second:mark(2), first:mark(1)} prints 2 then 1; E1001 for comment NUL; assignment after 128-node initializer accepted; complete requires (false) span."],
+  "allowed_files": ["crates/yom-hir/src/lower.rs", "crates/yom-lexer/src/lexer.rs", "crates/yom-parser/src/parser.rs", "crates/yom-parser/src/expr.rs", "crates/yom-lexer/tests/lexer.rs", "crates/yom-parser/tests/contracts.rs", "crates/yom-parser/tests/recovery.rs", "crates/yom-driver/tests/phase2.rs", "docs/LANGUAGE.md"],
+  "inputs": ["Source bytes, clause tokens, assignment targets and resolved struct literals"],
+  "outputs": ["Correct diagnostics, full spans and left-to-right explicit field effects in both backends"],
+  "fixtures": ["Pair declared first then second; mark prints and returns its argument; reversed explicit fields then print(p.first) => 2,1,1; raw NUL in full and trailing comments; -1 plus 63 additions then x = 2; requires ((false))"],
+  "unresolved_semantics": ["Preserve omitted-default declaration order. Resolve ordering relative to mixed explicit fields by ADR proposal before changing unspecified behavior."],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked"], "review_required": true
+}

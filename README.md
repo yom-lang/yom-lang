@@ -8,8 +8,8 @@ syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
 **Status: Phase 0 approved; Phase 1 approved (all 30 tasks completed and gate
-approved); Phase 2 implemented (P2.01-P2.18 in review; independent review
-re-review PASS; gate `pending` owner approval).** `planning/progress.json` reports `completed: 42` of 219 with
+approved); Phase 2 in stabilization (P2.01–P2.18 in review; corrective
+track P2.19–P2.25; gate pending).** See `planning/progress.json` for current counts, with
 `phase_gates.P0: "approved"` and `phase_gates.P1: "approved"`. P1.01-P1.30 are
 `completed` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
 implementation, validation and approval report and
