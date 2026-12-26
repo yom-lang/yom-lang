@@ -53,7 +53,9 @@ separate owner approval.
 
 Use GitHub repositories to distribute Yom libraries. Start with local
 dependencies (P5.18), then pinned Git dependencies (P5.19) and reproducible
-locks (P5.20). No Yom registry is required. See the
+locks (P5.20). Normal builds reuse verified local dependencies and fetch
+only missing ones automatically. Refresh explicitly without upgrading.
+No separate offline flag or Yom registry is required. See the
 [proposed workflow](ADR-010.md#library-distribution-via-github).
 
 Give ownership properties, builtin
