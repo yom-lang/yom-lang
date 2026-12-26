@@ -1,6 +1,10 @@
 # Yom implementation roadmap
 
-Status: proposed execution baseline. No dates promised. All tasks start pending. ODARC and confirmed language features remain unchanged.
+For priorities, use the [working plan](WORKING_PLAN.md) and
+[current work](../planning/CURRENT.md). This detailed roadmap defines phase
+requirements; the [ledger](../planning/roadmap.json) and
+[progress record](../planning/progress.json) hold task and gate information.
+No dates promised. ODARC and confirmed language features remain unchanged.
 
 ## Governance
 Every task requires applicable positive and negative tests, green CI, examples, updated specifications and independent review. Lead resolves contradictions through ADRs before implementation. No placeholder success. Advanced optimizations follow correctness. Dependencies below are conservative sequential defaults; Lead may parallelize independent work after documenting interface and dependency changes. Phase gates require explicit approval.

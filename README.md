@@ -2,15 +2,18 @@
 
 Yom is a statically typed, native-compiled programming language: Python-like
 readability, Rust-inspired safety, Go-like build and deployment. The design
-baseline lives in [`docs/`](docs/README.md); `docs/ADR-001.md` defines the ODARC
+baseline lives in [`docs/`](docs/); `docs/ADR-001.md` defines the ODARC
 memory architecture, `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
-**Status: Phase 0 approved; Phase 1 approved (all 30 tasks completed and gate
-approved); Phase 2 in stabilization (P2.01–P2.18 in review; corrective
-track P2.19–P2.25; gate pending).** See `planning/progress.json` for current counts, with
-`phase_gates.P0: "approved"` and `phase_gates.P1: "approved"`. P1.01-P1.30 are
+## Start here
+
+- [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
+- [Working plan](docs/WORKING_PLAN.md) — our six milestones and release priorities.
+- [Current work](planning/CURRENT.md) — active tasks, blockers and gates.
+
+For historical context, P1.01-P1.30 are
 `completed` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
 implementation, validation and approval report and
 `docs/phase-1/REVIEW-INDEPENDENT.md` / `docs/phase-1/REVIEW-RECHECK.md` for the

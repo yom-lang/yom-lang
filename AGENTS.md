@@ -81,6 +81,12 @@ Notes:
 
 ## Planning and task workflow
 
+Start each assignment with [current work](planning/CURRENT.md). Use the
+[Core guide](docs/CORE.md) for product scope and the
+[working plan](docs/WORKING_PLAN.md) for priorities. The Lead keeps the
+current-work summary aligned with the ledger. These entry points do not
+override specifications, task dependencies, review or approval requirements.
+
 `docs/AGENTS.md` defines role and governance rules; `docs/PHASES.md` is the
 phase roadmap and `planning/` is the task ledger (`roadmap.json`,
 `progress.json`, `task.schema.json`, `phase-NN/Px.yy.json`).
