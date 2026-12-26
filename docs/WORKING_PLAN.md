@@ -21,7 +21,32 @@ are accepted and the owner approves the Phase 2 gate.
 
 ## 2. Simplify the compiler
 
-Start where duplication has caused defects. Give ownership properties, builtin
+**Owner-approved direction: write small programs before designing the
+standard library.** After Phase 2 approval, prepare these three work orders
+in sequence. These are planning labels, not new ledger IDs.
+
+1. **Core Applications 01.** Write seven single-file Yom programs using only
+   existing features and fixed inputs: calculator, bank account simulator,
+   student grading, inventory tracker, shopping cart, sorting and searching,
+   and loan repayment calculator. Record expected output, representative
+   failure cases and any workarounds. Check interpreter and native behavior.
+2. **Core Library 01.** Use those examples to identify the smallest useful
+   standard library. For each operation, name the program that needs it and
+   show the intended call and failure behavior. Consider console I/O, text,
+   conversions, math, collections, files, paths, OS arguments, time and JSON.
+   These are candidates, not promised modules or APIs.
+3. **Core Simplicity 01.** Audit the language and compiler using the examples.
+   Show where a human or coding agent could misunderstand ownership, need
+   boilerplate or struggle to correct an error. Prioritize safe simplifications
+   that address those cases and duplicated rules that have caused defects.
+
+Scope the library here; implement it in Milestone 4 as prerequisites permit.
+Prefer Yom for library logic and a small native interface for low-level
+operations. Review whether P5.09–P5.10 (modules and library loading) need
+all preceding interoperability tasks. Any change to dependencies requires
+separate owner approval.
+
+Give ownership properties, builtin
 signatures and access rules, predicate checks and diagnostic codes one authority
 each. Reuse fixture and temporary-file helpers. Keep independent execution
 and verification checks. Split a module only when doing so clarifies responsibility.
@@ -29,7 +54,8 @@ and verification checks. Split a module only when doing so clarifies responsibil
 Think in five areas: foundation, frontend, semantic checks, execution and
 developer tools. This does not require a crate merger or a rewrite.
 
-**Done when:** each selected refactor removes a documented source of duplication,
+**Done when:** the seven programs, minimum library scope and simplicity audit
+are documented, and each selected refactor removes a documented source of duplication,
 preserves behavior and passes its regression suite. Measure before changing
 test compilation; keep test processes isolated.
 
