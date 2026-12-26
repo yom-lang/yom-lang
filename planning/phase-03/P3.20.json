@@ -1,12 +1,14 @@
 {
-  "id": "P8.04",
-  "phase": 8,
+  "id": "P3.20",
+  "phase": 3,
   "title": "Target abstraction",
-  "status": "pending",
+  "status": "blocked",
+  "blocked_reason": "P2 gate pending; P2.18 and P2.26 not yet accepted.",
   "dependencies": [
-    "P8.03"
+    "P2.18",
+    "P2.26"
   ],
-  "required_phase_gate": "P7",
+  "required_phase_gate": "P2",
   "specifications": [
     "docs/RUNTIME.md",
     "docs/COMPILER.md",
@@ -14,7 +16,7 @@
     "docs/INTEROP.md"
   ],
   "scope": [
-    "Target abstraction",
+    "Share target selection for Linux and Windows x86-64 across code generation, runtime, linking and output naming. Preserve the Linux baseline.",
     "Separate target layouts and ABI"
   ],
   "out_of_scope": [
@@ -33,10 +35,8 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
   ],
   "review_required": true
 }

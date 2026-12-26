@@ -1,0 +1,43 @@
+{
+  "id": "P3.21",
+  "phase": 3,
+  "title": "Windows x86-64",
+  "status": "blocked",
+  "blocked_reason": "P2 gate pending; P3.19 and P3.20 incomplete. Confirm a native Windows rbuild route before dispatch.",
+  "dependencies": [
+    "P3.19",
+    "P3.20"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/RUNTIME.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md",
+    "docs/INTEROP.md"
+  ],
+  "scope": [
+    "Native Windows x86-64 CLI, COFF emission, runtime and linking to a Windows executable without WSL",
+    "Run Windows conformance"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Working native Windows toolchain and documented installation and test commands",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Run check, run, test and build natively on Windows and Linux x86-64. Execute the resulting .exe and ELF binaries on their respective hosts.",
+    "Compare seven Core examples and negative fixtures on both hosts in debug and release, including interpreter/native output, exit behavior, ownership and contract checks, diagnostic codes and spans.",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
+  ],
+  "review_required": true
+}

@@ -11,7 +11,7 @@ bring the smallest proposed scope to the owner first. Never skip a gate.
 
 ## 1. Stabilize the compiler
 
-Finish both Phase 2 tracks: review P2.01–P2.18 and correct P2.19–P2.25.
+Finish both Phase 2 tracks: review P2.01–P2.18 and correct P2.19–P2.26.
 Fix source protection, aggregate storage, contract purity, nested mutation,
 read-only borrowing, recursion and frontend conformance before adding features.
 
@@ -41,6 +41,10 @@ in sequence. These are planning labels, not new ledger IDs.
    that address those cases and duplicated rules that have caused defects.
 
 Scope the library here; implement it in Milestone 4 as prerequisites permit.
+After the application-first sequence, use [P3.20](../planning/phase-03/P3.20.json)
+to isolate target layout, ABI, linking and executable naming. Keep language
+rules, safety checks and the CLI shared.
+
 Prefer Yom for library logic and a small native interface for low-level
 operations. Review whether P5.09–P5.10 (modules and library loading) need
 all preceding interoperability tasks. Any change to dependencies requires
@@ -71,6 +75,10 @@ Recoverable errors remain distinct from contract failures.
 
 ## 4. Make Yom practical
 
+Start with [P3.21](../planning/phase-03/P3.21.json) after core safety and
+target abstraction. Build and run native Windows x86-64 executables before
+Phase 4 shared memory work. Linux ARM64 and macOS remain in Phase 8.
+
 Use small applications to decide which library features to build:
 
 | Application | What it should demonstrate |
@@ -99,6 +107,13 @@ an example and correct a representative mistake without reading compiler code.
 
 ## 6. Validate and release
 
+**Release requires both Linux x86-64 and native Windows x86-64.** Run the
+same seven programs and negative fixtures on each OS in debug and release.
+Compare interpreter and native output, exit behavior, diagnostic codes and
+source spans. Verify that each host builds and runs its own executables.
+Record remote validation evidence for each OS; WSL and cross-compilation
+alone do not establish Windows support.
+
 Run conformance, ownership, contracts, negative cases, differential execution
 and applicable sanitizer checks. Record toolchains, workloads and limitations.
 Compare equivalent examples against Go, Rust and Python where meaningful:
@@ -109,14 +124,38 @@ Track whether agents can complete the same tasks correctly.
 independent review support an explicit owner release decision. Tests are
 evidence, not proof of memory safety or performance superiority.
 
+## Phase 6 direction: stackless structured concurrency
+
+Teach `parallel` first for independent work and `async`/`await` for explicit
+suspension. Use one built-in scheduler for both, with compiler-generated
+state machines rather than a growing stack per task. Preserve the
+[concurrency rules](CONCURRENCY.md) for ownership, scoped joining,
+cooperative cancellation and cleanup.
+
+Treat CPU-bound and I/O-bound work as equal design priorities under the
+same `parallel` construct. Start with an event loop for asynchronous I/O.
+Use a bounded worker pool for multicore computation and a separate pool
+for blocking foreign calls. A single event loop does not provide CPU
+parallelism. Keep thread management out of ordinary application code.
+
+Measure CPU speedup against sequential execution as core counts increase.
+Under mixed loads, check that long computations do not starve I/O or delay
+cancellation excessively. Use those results to decide whether scheduling
+optimizations such as work stealing are needed.
+
+Compare equivalent workloads with Go goroutines and Rust async on Linux
+and Windows. Measure suspended-task memory, peak process memory, task
+creation, cancellation and throughput. Do not assume a fixed task size or
+a memory advantage. This direction does not advance the Phase 6 gate.
+
 ## What waits
 
 - **Memory:** shared and weak handles, atomic reference counting, arenas,
   generational handles and advanced ownership optimizations.
 - **Language and runtime:** advanced generics and traits, complex concurrency,
   async networking and distributed execution.
-- **Ecosystem:** solver-based verification, advanced optimizations, additional
-  platforms, a package registry and self-hosting.
+- **Ecosystem:** solver-based verification, advanced optimizations, platforms
+  beyond Linux and Windows x86-64, a package registry and self-hosting.
 
 Deferral changes priority, not the language specification or the ledger.
 Before adding complexity, answer five questions:

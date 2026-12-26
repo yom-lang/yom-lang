@@ -2,8 +2,8 @@
   "id": "P2.13",
   "phase": 2,
   "title": "Dynamic buffers",
-  "status": "changes_requested",
-  "review_findings": "R1 in docs/phase-2/REVIEW-CONSOLIDATED.md. P2.12 not completed.",
+  "status": "completed",
+  "final_review": "Independent ACCEPT after P2.26 corrections; Lead accepted in dependency order after P2.12. Original R1 finding resolved. See docs/phase-2/REVIEW-CONSOLIDATED.md and planning/phase-02/P2.26.json. rbuild focused 248 passed 20261226T142241Z-2f5eaadd8316; check 469 passed 20261226T142318Z-18b5b2f0a2de; release 469 passed 20261226T142401Z-a9674203c229; fresh reviewer re-ran focused 248 20261226T143802Z-02d347419ab5, check 469 20261226T144041Z-cb2791aba62e, release 469 20261226T144425Z-ceea18c2fc09.",
   "dependencies": [
     "P2.12"
   ],

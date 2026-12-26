@@ -4,7 +4,8 @@
   "title": "Linux ARM64",
   "status": "pending",
   "dependencies": [
-    "P8.04"
+    "P8.03",
+    "P3.21"
   ],
   "required_phase_gate": "P7",
   "specifications": [

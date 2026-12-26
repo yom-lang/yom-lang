@@ -4,7 +4,7 @@
   "title": "macOS ARM64",
   "status": "pending",
   "dependencies": [
-    "P8.06"
+    "P8.05"
   ],
   "required_phase_gate": "P7",
   "specifications": [

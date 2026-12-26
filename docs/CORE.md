@@ -57,6 +57,12 @@ No manual frees, reference counting or lifetime annotations are required.
 
 ## Release scope
 
+**Linux x86-64 and native Windows x86-64 are both required for Core v0.1.**
+Today the compiler emits Linux executables only. For release, the same Yom
+source and `yom check`, `yom run`, `yom test` and `yom build` commands must
+work on both systems. A native Windows build produces an `.exe` and runs
+without WSL. Neither platform gets weaker ownership or contract checks.
+
 | Area | Foundation being stabilized | Further v0.1 targets, subject to gates |
 |---|---|---|
 | Language | Indentation, functions, `let`/`var`, local inference, branches, loops, `int`, `float`, `bool`, `string` | Keep common code independent of specialized numeric types |

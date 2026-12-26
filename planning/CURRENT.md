@@ -1,8 +1,10 @@
 # Yom: start here
 
-**Current priority: stabilize Phase 2.** Fix existing behavior before
-expanding the language. Phase 3 is on hold pending explicit owner approval
-of the Phase 2 gate.
+**Current priority: Phase 2 gate approval.** Phase 2 tasks P2.01-P2.26 are completed after independent review. Phase 3 is on hold pending explicit owner approval of the Phase 2 gate.
+
+After approval, keep the application-first sequence. The owner moved
+[shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
+into Phase 3, before advanced memory work. Both are currently blocked.
 
 1. [Core guide](../docs/CORE.md) — what people and coding agents should learn.
 2. [Working plan](../docs/WORKING_PLAN.md) — six milestones and what waits.
@@ -20,12 +22,13 @@ of the Phase 2 gate.
 | [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Completed |
 | [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Completed ([ADR-007](../docs/ADR-007.md)) |
 | [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Completed ([ADR-008](../docs/ADR-008.md)) |
+| [P2.26](phase-02/P2.26.json) | Close borrow overlap and verifier gaps | Completed |
 
-**Changes requested: [consolidated review](../docs/phase-2/REVIEW-CONSOLIDATED.md).**
-P2.01–P2.02 accepted. P2.03 is the first unresolved dependency. Address
-overlapping borrows, moved-from MIR values and unsafe string constants
-together before re-review. Later passes do not bypass the dependency chain.
-Completing the corrections does not approve the phase.
+**Phase 2 gate: pending explicit owner approval.** The
+[consolidated review](../docs/phase-2/REVIEW-CONSOLIDATED.md) initially
+requested changes R1-R3; [P2.26](phase-02/P2.26.json) resolved them and a
+fresh independent re-review returned **ACCEPT**. P2.01-P2.18 were then accepted
+in dependency order. Completing the tasks does not approve the phase gate.
 [ADR-006](../docs/ADR-006.md) remains a proposal, not an approved decision.
 
 ## Before starting work

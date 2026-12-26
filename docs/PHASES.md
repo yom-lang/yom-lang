@@ -98,8 +98,9 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P2.23 | Read-only buffer parameters | Reject mutation through ordinary borrowed parameters |
 | P2.24 | Bounded frontend recursion | Guard block/type recursion and recursive default expansion |
 | P2.25 | Evaluation order and frontend conformance | Preserve explicit initializer order, spans and independent parser budgets; reject raw NUL in comments |
+| P2.26 | Close borrow overlap and verifier gaps | Reject overlapping root mutation and invalid Move/Drop/string-constant MIR |
 
-The owner-authorized stabilization track P2.19–P2.25 starts from completed
+The owner-authorized stabilization track P2.19–P2.26 starts from completed
 P1.30 and the approved P1 gate, not from acceptance of P2.01–P2.18.
 It corrects the existing checkout so those reviews can finish; it does not
 unlock dependents of unaccepted work. Require both tracks before P2 approval.
@@ -129,6 +130,11 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.17 | Resource contracts | Check resource boundaries without double drop or invalid access |
 | P3.18 | Contracts during error propagation | Check Err returns and verify normal cleanup; distinguish abort |
 | P3.19 | Contract expression purity enforcement | Reject effects, unsafe calls, suspension and unknown termination |
+| P3.20 | Target abstraction (formerly P8.04) | Separate layout and ABI selection; preserve Linux x86-64 behavior |
+| P3.21 | Windows x86-64 (formerly P8.06) | Build and run native Windows executables; compare conformance with Linux x86-64 |
+
+After P2 approval, P3.20 can proceed independently of the borrowing work.
+P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.
 
 **Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.
 
@@ -265,9 +271,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P8.01 | Arena allocator | Release arena storage safely |
 | P8.02 | Generational handles | Reject stale and wrong-arena handles |
 | P8.03 | Graph collections | Test graph traversal and deletion |
-| P8.04 | Target abstraction | Separate target layouts and ABI |
 | P8.05 | Linux ARM64 | Run ARM64 conformance |
-| P8.06 | Windows x86-64 | Run Windows conformance |
 | P8.07 | macOS ARM64 | Run macOS conformance |
 | P8.08 | Cross-compilation | Validate target linker and sysroot |
 | P8.09 | Runtime portability | Test platform runtime services |

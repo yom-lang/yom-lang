@@ -2,8 +2,8 @@
   "id": "P2.18",
   "phase": 2,
   "title": "Old-value capture and ownership semantics",
-  "status": "blocked",
-  "blocker": "Independent PASS; pending P2.17. See docs/phase-2/REVIEW-CONSOLIDATED.md.",
+  "status": "completed",
+  "final_review": "Independent PASS; now unblocked by completed P2.17 and accepted by Lead in dependency order. See docs/phase-2/REVIEW-CONSOLIDATED.md. rbuild focused 248 passed 20261226T142241Z-2f5eaadd8316; check 469 passed 20261226T142318Z-18b5b2f0a2de; release 469 passed 20261226T142401Z-a9674203c229; fresh reviewer re-ran focused 248 20261226T143802Z-02d347419ab5, check 469 20261226T144041Z-cb2791aba62e, release 469 20261226T144425Z-ceea18c2fc09.",
   "dependencies": [
     "P2.17"
   ],
