@@ -43,16 +43,15 @@ in sequence. These are planning labels, not new ledger IDs.
 All [21 standard modules](STDLIB.md#required-for-core-v01) are required
 for Core v0.1. Start each as soon as its dependencies and gates permit.
 Prepare examples and failure cases now. The two approved early packages
-are scheduled below; see the [early delivery proposal](../planning/milestone-2/LIBRARY-01.md#early-delivery-proposal)
-for the separate decision needed to enable imports sooner.
+are scheduled below. The owner approved [early bundled imports](ADR-015.md)
+as P3.26 after P3.07 and P3.25, before P3.08.
 After the application-first sequence, use [P3.20](../planning/phase-03/P3.20.json)
 to isolate target layout, ABI, linking and executable naming. Keep language
 rules, safety checks and the CLI shared.
 
 Prefer Yom for library logic and a small native interface for low-level
-operations. Review whether P5.09–P5.10 (modules and library loading) need
-all preceding interoperability tasks. Any change to dependencies requires
-separate owner approval.
+operations. P5.09–P5.10 extend P3.26 to general module graphs and keep
+their existing prerequisites.
 
 Start with [local folder dependencies](ADR-010.md#local-development-p518)
 (P5.18). Build directly from working files so edits are visible on the

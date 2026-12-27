@@ -5,13 +5,12 @@ are mandatory for Core v0.1. Deliver useful subsets as early as possible.
 The original seven-program audit below is historical evidence; its deferrals
 do not remove modules from the release scope.
 
-## Early delivery proposal
+## Early delivery plan
 
-The current ledger requires P4 approval and P5.08 before P5.09 (modules),
-then P5.10 (library loading). The `import` keyword alone cannot load a library.
-The following split needs owner approval before changing the task graph:
+The owner approved early bundled imports before P3.08. General imports
+still require P4 approval and P5.08 before P5.09, then P5.10.
 
-1. **P3.26 (proposed): bundled standard imports.** After P3.07 and P3.25,
+1. **[P3.26: bundled standard imports](../phase-03/P3.26.json).** After P3.07 and P3.25,
    resolve `import std.math` against a versioned bundled source list. Reuse
    normal Yom checking, `pub` visibility, contracts and qualified calls.
    Verify a public call, hidden helper rejection, missing module, duplicate
@@ -23,6 +22,10 @@ The following split needs owner approval before changing the task graph:
    `std.testing` helpers to exercise this path without waiting for generics
    or OS access. Prepare `std.string` and `std.bytes` fixtures in parallel;
    identify the smallest checked byte/text primitives they require.
+   Plan string utilities, conversions and basic math alongside the P3.23
+   interactive examples. Pure helpers can be developed as single-file
+   examples before imports land. Keep fallible parsing behind `Result`
+   and reuse P3.23 rather than creating another parsing implementation.
 3. **Keep the safety sequence moving:** P3.08 → P3.09 → P3.10, then P3.23
    with P3.22. Expose `std.option`, `std.result`, `std.io` and `std.convert`
    as their language and runtime prerequisites land. Start `std.fmt`,
@@ -34,8 +37,9 @@ The following split needs owner approval before changing the task graph:
    for networking. Separate pure parsing from filesystem access.
 
 Use separate reviewed work orders for module implementations. Parallelize
-only independent file sets with agreed interfaces. No proposed ID is active
-and no phase gate or existing dependency changes with this proposal.
+only independent file sets with agreed interfaces. P3.26 includes the
+first `std.math` calls as loader conformance examples. Later modules need
+their own work orders.
 
 ## Original application audit
 

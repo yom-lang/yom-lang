@@ -36,7 +36,7 @@ positive and negative conformance fixtures, applicable interpreter/native
 checks, and independent acceptance. A compiler builtin or empty module
 does not by itself satisfy the release requirement. Reuse language-level
 `Option`, `Result`, `test` and `assert`; avoid duplicate type identities
-or a second test runner. See the [early delivery proposal](../planning/milestone-2/LIBRARY-01.md#early-delivery-proposal).
+or a second test runner. See the [early delivery plan](../planning/milestone-2/LIBRARY-01.md#early-delivery-plan).
 
 ## Common rules
 

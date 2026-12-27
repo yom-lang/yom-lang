@@ -121,6 +121,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.06 | Enum foundation | Validate discriminants and payload layout |
 | P3.07 | Pattern matching | Check exhaustive matching and safe extraction |
 | P3.25 | Built-in name protection | Reject primitive type redefinitions and warn on function shadowing; parallel worktree after P3.06, combined review with P3.07 before integration |
+| P3.26 | Bundled standard module imports and loading | After P3.07 and P3.25, load bundled Yom source deterministically, enforce visibility and verify qualified calls before proceeding to P3.08 |
 | P3.08 | Option type | Test Some and None |
 | P3.09 | Result type | Test Ok and Err payload ownership |
 | P3.10 | Error propagation | Propagate errors with cleanup |
@@ -181,8 +182,8 @@ P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.
 | P5.06 | Foreign function calls | Call C fixtures with correct ABI |
 | P5.07 | Foreign callbacks | Test callback lifetime and thread contracts |
 | P5.08 | Foreign resource wrappers | Match foreign allocator and release functions |
-| P5.09 | Module system | Resolve imports visibility and cycles |
-| P5.10 | Standard library loading | Load standard modules deterministically |
+| P5.09 | Module system | Extend P3.26 resolution to general imports, visibility and cycles |
+| P5.10 | Standard library loading | Extend P3.26 to deterministic loading across the module graph |
 | P5.11 | Filesystem | Test file errors and cleanup |
 | P5.12 | Paths | Test path handling |
 | P5.13 | Environment and arguments | Read args and environment safely |

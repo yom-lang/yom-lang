@@ -1,8 +1,10 @@
 # Yom: start here
 
 **Core v0.1 requirement:** [21 standard modules](../docs/STDLIB.md#required-for-core-v01)
-as early as prerequisites permit. [Early bundled imports](milestone-2/LIBRARY-01.md#early-delivery-proposal)
-await a scheduling decision.
+as early as prerequisites permit.
+
+**In progress:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
+under [ADR-015](../docs/ADR-015.md), owner-prioritized ahead of P3.08.
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
@@ -26,9 +28,7 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.07 Pattern matching](phase-03/P3.07.json) — the fix for incomplete payload state at control-flow joins passed all five validation gates and fresh independent review.
 
-**Parallel:** [P3.25 Built-in name protection](phase-03/P3.25.json) on
-`phase-3/p3.25-builtins` passed isolated review at `632b144`. Validate both tracks
-together, including match bindings, before integration.
+**Completed:** [P3.25 Built-in name protection](phase-03/P3.25.json) passed isolated and integrated reviews, including match bindings.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
