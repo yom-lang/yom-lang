@@ -760,7 +760,14 @@ impl Resolver {
             // `Option` (predeclared before bodies resolve) — reaches the
             // `Some(symbol)` arm above and keeps its ordinary meaning, so
             // user members are never reinterpreted as options.
-            None if ident.name == "Option" => {}
+            //
+            // Compiler-known `Result` fallback (ADR-016, P3.09): the
+            // same true-absence rule for the `Result[T, E]`
+            // constructor. A visible binding named `Result` (local,
+            // parameter, match binding or module declaration) shadows
+            // it identically, and lowercase contract `result` resolves
+            // to its own symbol kind above and is unaffected.
+            None if ident.name == "Option" || ident.name == "Result" => {}
             None if FALLBACK_BUILTINS.contains(&ident.name.as_str()) => {
                 let symbol = match self.fallback_builtins.get(&ident.name) {
                     Some(symbol) => *symbol,

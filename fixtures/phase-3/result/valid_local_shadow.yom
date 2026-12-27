@@ -1,0 +1,10 @@
+struct Box:
+    value: int
+
+    fn doubled(self) -> int:
+        return self.value * 2
+
+fn main():
+    let Result = Box { value: 21 }
+    print(Result.doubled())
+    print(Result.value)

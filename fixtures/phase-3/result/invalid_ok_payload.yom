@@ -1,0 +1,3 @@
+fn main():
+    let value: Result[int, string] = Result.Ok("bad")
+    print(1)

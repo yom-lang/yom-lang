@@ -156,7 +156,7 @@ identifiers. The bracket application is a *type* form only; the checker
 accepts exactly one payload type for the compiler-known name `Option`
 (`Option[int]`, `Option[Option[string]]`, `Option[[int; 2]]`) and rejects
 every other application (`Option`, `Option[]`, `Option[int, string]`,
-`Result[int, string]`, `Shape[int]`) with `E2006`, without treating the
+`Shape[int]`; `Result[T, E]` is the P3.09 form below) with `E2006`, without treating the
 brackets as general generics. Bracket applications share the existing
 128-level type-nesting budget with array types: exceeding it reports
 `E1108` once and recovers at the matching `]`. A trailing comma in the
@@ -169,6 +169,33 @@ named `Option` shadows the fallback in expression position, and neither
 is reinterpreted. Enum array elements stay rejected: `[Option[int]; 2]`
 is `E2006`. Pattern arms reuse the P3.07 spelling with the `Option`
 qualifier resolving to the matched specialization.
+
+## Phase 3 syntax additions (P3.09 concrete `Result`, ADR-016)
+
+No new syntax form and no new keyword are introduced: `Result`, `Ok` and
+`Err` are ordinary identifiers, and the bracket application and qualified
+construction/pattern forms are the ones above. The checker accepts
+exactly two payload types for the compiler-known name `Result`
+(`Result[int, string]`, `Result[void, string]`,
+`Result[Option[int], string]`), of which only the first may be `void`;
+bare `Result`, `Result[]`, any other argument count, a `void` error
+payload and applications of any other name are `E2006`, and bracket
+applications share the 128-level nesting budget (`E1108`). Construction
+is `Result.Ok(...)`/`Result.Err(...)` (a `void` success also writes bare
+`Result.Ok` or `Result.Ok()`, exactly like a unit enum variant); with a
+concrete expected `Result[T, E]` the arity must be one for `Ok` (zero
+when `T` is `void`) and one for `Err` (`E2010` otherwise, including
+explicit `mut`/`move` payload arguments), payload types must match
+(`E2005`) and unknown variants are `E2022`. Neither constructor infers
+the other payload side: without an expected type from an annotated
+binding, assignment, return, call argument, field initializer or nested
+constructor the construction is `E2006`. An existing declaration named
+`Result` keeps its ordinary meaning in type, expression and pattern
+positions (a decorated `Result[...]` beside a user `Result` type is
+`E2006`), a local or parameter named `Result` shadows the fallback
+lexically, and lowercase contract `result` is unaffected. Enum array
+elements stay rejected: `[Result[int, int]; 2]` is `E2006`. There is no
+`?` operator.
 
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
 in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may

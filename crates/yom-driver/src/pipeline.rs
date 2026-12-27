@@ -305,11 +305,12 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     // after the entry module is checked, to its merged global symbol
     // (for HIR/MIR). Offsets follow the same order
     // `merge_hir_modules` applies: entry table first, then each bundled
-    // table in load order. Interned `Option[T]` specializations
-    // (ADR-016) allocate synthetic symbols past each module's
-    // resolution table, so each module's merged range is its resolution
-    // size plus its synthetic count; otherwise an entry-module option
-    // symbol could collide with the first bundled module's symbols.
+    // table in load order. Interned `Option[T]`/`Result[T, E]`
+    // specializations (ADR-016) allocate synthetic symbols past each
+    // module's resolution table, so each module's merged range is its
+    // resolution size plus its synthetic count; otherwise an
+    // entry-module specialization symbol could collide with the
+    // first bundled module's symbols.
     let entry_symbol_count = resolved.resolution.symbols().len();
     let mut external_signatures: HashMap<SymbolId, yom_types::FunctionInfo> = HashMap::new();
     for external in resolved.resolution.external_functions() {
@@ -360,7 +361,8 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     }
     warnings.extend(checked.diagnostics);
     // Merged-global targets for qualified calls, now that the entry
-    // module's synthetic `Option[T]` symbols are known (see above).
+    // module's synthetic `Option[T]`/`Result[T, E]` symbols are known
+    // (see above).
     let entry_total = entry_symbol_count + checked.info.synthetic_symbol_count();
     let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
     let mut next_base = entry_total;

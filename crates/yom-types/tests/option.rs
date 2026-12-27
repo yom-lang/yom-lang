@@ -176,6 +176,15 @@ fn type_application_diagnostics_are_e2006() {
     expect_codes("fn main():\n    var x: Option[void]\n", &["E2006"]);
     expect_codes("fn main():\n    var x: Option[Missing]\n", &["E2006"]);
     expect_codes("fn main():\n    var x: [Option[int]; 2]\n", &["E2006"]);
+    // Unsupported generic applications stay rejected (P3.09 replaced
+    // the obsolete `Result[...]` negative here with this case): no
+    // general generics were added for `Result`.
+    expect_codes("fn main():\n    var x: Sequence[int]\n", &["E2006"]);
+    expect_message(
+        "fn main():\n    var x: Sequence[int]\n",
+        "E2006",
+        "does not take type arguments",
+    );
     expect_message(
         "fn main():\n    var x: Option[void]\n",
         "E2006",

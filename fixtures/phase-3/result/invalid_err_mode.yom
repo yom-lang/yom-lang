@@ -1,0 +1,4 @@
+fn main():
+    var reason = "bad"
+    let value: Result[int, string] = Result.Err(move reason)
+    print(1)

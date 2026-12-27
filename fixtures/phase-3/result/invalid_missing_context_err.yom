@@ -1,0 +1,3 @@
+fn main():
+    let value = Result.Err("bad")
+    print(1)

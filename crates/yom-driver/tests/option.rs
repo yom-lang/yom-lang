@@ -267,7 +267,10 @@ fn negative_fixtures_keep_stable_codes_and_no_artifact() {
     assert_fixture_codes("invalid_nested_none.yom", &["E2006"]);
     assert_fixture_codes("invalid_shadow_type_args.yom", &["E2006"]);
     assert_fixture_codes("invalid_unknown_variant.yom", &["E2022"]);
-    assert_fixture_codes("invalid_result_type.yom", &["E2006"]);
+    // Unsupported generic application (`Sequence[int]` is not a
+    // compiler-known constructor); `Result[int, string]` is valid
+    // since P3.09 and covered by the result fixtures instead.
+    assert_fixture_codes("invalid_unsupported_application.yom", &["E2006"]);
     // Round-1 regression: a parameter/local named `Option` lexically
     // shadows the fallback in pattern position. The qualifier resolves
     // to a non-enum symbol, which must not be conflated with true

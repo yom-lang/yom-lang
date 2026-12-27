@@ -1,0 +1,11 @@
+fn unwrap_code(take value: Result[int, string]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(reason):
+            return 0
+
+fn main():
+    var value: Result[int, string] = Result.Ok(7)
+    print(unwrap_code(move value))
+    print(unwrap_code(move value))

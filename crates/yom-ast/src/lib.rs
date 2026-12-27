@@ -26,17 +26,19 @@ impl Ident {
 }
 
 /// A type annotation (named type, fixed-size array `[T; N]`, or a
-/// compiler-known type application such as `Option[T]`, P3.08).
+/// compiler-known type application such as `Option[T]`/`Result[T, E]`,
+/// P3.08/P3.09).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
     /// The type name (`[]` for array annotations).
     pub name: Ident,
     /// Fixed-size array element/length details.
     pub array: Option<ArrayTypeExpr>,
-    /// Type arguments of a bracket application (`Option[int]`) when the
-    /// annotation is written with square brackets; `None` for an ordinary
-    /// named or array type. An empty list means the brackets were written
-    /// but contain no arguments (`Option[]`), which the checker rejects.
+    /// Type arguments of a bracket application (`Option[int]`,
+    /// `Result[int, string]`) when the annotation is written with
+    /// square brackets; `None` for an ordinary named or array type.
+    /// An empty list means the brackets were written but contain no
+    /// arguments (`Option[]`), which the checker rejects.
     pub type_args: Option<Vec<TypeExpr>>,
     /// The full annotation span.
     pub span: SourceSpan,
@@ -76,9 +78,10 @@ impl TypeExpr {
         }
     }
 
-    /// Creates a bracket type application such as `Option[T]` (P3.08,
-    /// ADR-016). Only the compiler-known `Option` constructor accepts
-    /// arguments; the checker diagnoses every other application.
+    /// Creates a bracket type application such as `Option[T]` or
+    /// `Result[T, E]` (P3.08/P3.09, ADR-016). Only the compiler-known
+    /// `Option`/`Result` constructors accept arguments; the checker
+    /// diagnoses every other application.
     pub fn application(name: Ident, args: Vec<TypeExpr>, span: SourceSpan) -> Self {
         Self {
             name,

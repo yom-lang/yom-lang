@@ -1,0 +1,51 @@
+fn show_success_string(take value: Result[string, int]) -> string:
+    match value:
+        case Result.Ok(text):
+            return text
+        case Result.Err(code):
+            return to_string(code)
+
+fn show_error_string(take value: Result[int, string]) -> string:
+    match value:
+        case Result.Ok(code):
+            return to_string(code)
+        case Result.Err(reason):
+            return reason
+
+fn show_both_strings(take value: Result[string, string]) -> string:
+    match value:
+        case Result.Ok(text):
+            return text
+        case Result.Err(reason):
+            return reason
+
+fn exercise():
+    var success: Result[string, int] = Result.Ok("ok-text")
+    print(show_success_string(move success))
+    var success_err: Result[string, int] = Result.Err(9)
+    print(show_success_string(move success_err))
+    var failure: Result[int, string] = Result.Err("err-text")
+    print(show_error_string(move failure))
+    var failure_ok: Result[int, string] = Result.Ok(4)
+    print(show_error_string(move failure_ok))
+    var both_ok: Result[string, string] = Result.Ok("both-ok")
+    print(show_both_strings(move both_ok))
+    var both_err: Result[string, string] = Result.Err("both-err")
+    print(show_both_strings(move both_err))
+    var original: Result[string, string] = Result.Ok("cloned")
+    var copied = clone(original)
+    match copied:
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(reason):
+            print(reason)
+    match original:
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(reason):
+            print(reason)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

@@ -939,8 +939,9 @@ impl<'a> Parser<'a> {
         }
         let ident = self.expect_identifier("a type name");
         if self.check(&TokenKind::LBracket) {
-            // Bracket type application `Option[T]` (P3.08, ADR-016): a
-            // named type followed by `[` can only be an application here.
+            // Bracket type application `Option[T]`/`Result[T, E]`
+            // (P3.08/P3.09, ADR-016): a named type followed by `[` can
+            // only be an application here.
             // It shares the array-type nesting budget, so deeply nested
             // applications report `E1108` once and recover at the matching
             // `]` instead of recursing without bound.

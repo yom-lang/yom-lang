@@ -1,3 +1,7 @@
+enum Result:
+    Ok(string)
+    Failed
+
 fn main():
     var x: Result[int, string]
     print(1)

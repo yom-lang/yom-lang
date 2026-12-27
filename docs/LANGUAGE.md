@@ -248,8 +248,70 @@ ones already learned for enums, plus the bracket payload spelling:
   struct or function) or a local/parameter named `Option` takes lexical
   precedence and keeps its meaning — its members are never reinterpreted
   as options, and `Option[int]` next to a user `Option` type is `E2006`.
-  `Result`, `?` and user-written generic declarations are not part of
-  this step (P3.09/P3.10 build on the same machinery later).
+  `?` and user-written generic declarations are not part of this step.
+
+## Result: success or reason as a value (P3.09)
+
+Before `Result`, a failed calculation had to return a dummy number or a
+separate success flag, and the reason for failure was lost. With
+`Result` (ADR-016) both outcomes are variants of one value, and `match`
+forces the caller to handle each:
+
+```yom
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+fn main():
+    match quantity(-1):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(reason):
+            print(reason)
+```
+
+This prints `negative quantity`. The rules extend the enum/`Option`
+ones with one payload-order fact:
+
+- `Result[T, E]` is a compiler-known concrete type, not general
+  generics: write the success type first and the error type second,
+  exactly two payload types (`Result[int, string]` versus
+  `Result[string, int]` are different types). Only the success side may
+  be `void` — `Result[void, string]` has a unit `Result.Ok()` success —
+  while a `void` error, any other argument count and bare `Result` are
+  `E2006`. Recursive layouts are rejected like other layout cycles, and
+  `[Result[int, int]; 2]` keeps the enum-array-element rejection.
+  Nothing is converted implicitly between the sides or into any other
+  type: there is no `?` yet, and an explicit `Result.Err(...)` return
+  is an ordinary return with the usual cleanup and postconditions.
+- Both payload types must be known, so neither constructor works
+  alone: `Result.Ok(7)` and `Result.Err("bad")` each need a concrete
+  expected `Result[T, E]` from an annotated binding, an assignment, a
+  return, an ordinary call argument, a struct field initializer or a
+  nested constructor. The compiler never guesses the other side, never
+  assumes an error type and never infers from later uses; missing
+  context is `E2006` and shows the annotated spelling as the fix. With
+  a context, a payload of the wrong type is `E2005`, the wrong number
+  of constructor arguments (including `Ok(expr)` for a `void` success
+  or `Ok()` for a payload success) is `E2010`, and an unknown variant
+  is `E2022`.
+- Ownership follows both payloads: a result is Copy exactly when every
+  actual payload is Copy, regardless of which variant is active — a
+  `Result[int, string]` holding `Ok(7)` is still non-Copy, matching it
+  consumes the whole owned value, and reusing it afterwards is
+  `E2001`. `Result[void, int]` is Copy and stays reusable. Matching a
+  result through a borrowed read/`mut` parameter or a field projection
+  of a non-Copy result is `E2001`; take ownership or match
+  `clone(...)` instead. Only the active payload is cloned or dropped.
+  Patterns name the matched specialization (`case Result.Ok(n):` /
+  `case Result.Err(reason):`), and a missing arm is the usual
+  exhaustive-match `E2022`.
+- Nothing is reserved: an existing declaration named `Result` or a
+  local/parameter named `Result` takes lexical precedence and keeps
+  its meaning in type, expression and pattern positions (its members
+  are never reinterpreted), and lowercase contract `result` is a
+  different name and is unaffected.
 
 ## Everyday operations (P3.22)
 

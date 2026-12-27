@@ -1,0 +1,7 @@
+fn show(value: Result[int, int]):
+    match value:
+        case Result.Ok(n):
+            print(n)
+
+fn main():
+    show(Result.Ok(1))

@@ -792,6 +792,65 @@ mod tests {
     }
 
     #[test]
+    fn bundled_module_combines_with_result_specializations() {
+        // P3.09 (ADR-016): entry-module `Result[T, E]` symbols are
+        // interned past the entry resolution table exactly like
+        // `Option[T]` ones, so merging offsets the bundled module
+        // past them rather than colliding. The merged module runs in
+        // the interpreter with both shapes agreeing.
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-modules-result-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("main.yom");
+        std::fs::write(
+            &source_path,
+            concat!(
+                "import std.math\n\n",
+                "fn show(value: Result[int, int]) -> int:\n",
+                "    match value:\n",
+                "        case Result.Ok(n):\n",
+                "            return n\n",
+                "        case Result.Err(n):\n",
+                "            return -n\n\n",
+                "fn exercise():\n",
+                "    let found: Result[int, int] = Result.Ok(math.min(7, 3))\n",
+                "    print(show(found))\n",
+                "    print(math.max(2, 9))\n",
+                "    print(show(Result.Err(4)))\n\n",
+                "fn main():\n",
+                "    let base = live_allocations()\n",
+                "    exercise()\n",
+                "    print(live_allocations() - base)\n",
+            ),
+        )
+        .expect("source writes");
+
+        let analysis = analyze_path(&source_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let module = verified.module();
+        let mut symbols: Vec<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        symbols.extend(module.enums.iter().map(|enumeration| enumeration.symbol));
+        let unique: std::collections::HashSet<_> = symbols.iter().copied().collect();
+        assert_eq!(unique.len(), symbols.len(), "merged symbols collide");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.stdout, "3\n9\n-4\n0\n");
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+    }
+
+    #[test]
     fn testing_helpers_run_in_the_interpreter_with_unique_identities() {
         use std::collections::HashSet;
 

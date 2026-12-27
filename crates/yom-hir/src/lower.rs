@@ -48,11 +48,12 @@ pub fn lower_module(
     for enumeration in &module.enums {
         enums.push(lowerer.lower_enum_decl(enumeration)?);
     }
-    // Interned `Option[T]` specializations (ADR-016, P3.08) have no AST
-    // declaration; carry every checked enum without a declaration into
-    // HIR after the declared ones, in interning order. Their checked
-    // metadata (variants, discriminants, offsets, copyability, layout)
-    // is already exactly the ADR-012 enum shape downstream expects.
+    // Interned `Option[T]`/`Result[T, E]` specializations (ADR-016,
+    // P3.08/P3.09) have no AST declaration; carry every checked enum
+    // without a declaration into HIR after the declared ones, in
+    // interning order. Their checked metadata (variants,
+    // discriminants, offsets, copyability, layout) is already exactly
+    // the ADR-012 enum shape downstream expects.
     let declared: std::collections::HashSet<SymbolId> =
         enums.iter().map(|enumeration| enumeration.symbol).collect();
     for info in type_info.enums() {
@@ -310,10 +311,11 @@ impl Lowerer<'_> {
 
     /// Returns `(enum symbol, variant index)` when `object.field` is an
     /// enum construction (`Enum.Variant`), else `None`. Fallback
-    /// `Option.Some`/`Option.None` constructions (ADR-016) carry no
-    /// resolved symbol for the `Option` name; their specialization is
-    /// the checked type of the whole construction expression (`ty`),
-    /// which the checker interned from the payload/expected type.
+    /// `Option.Some`/`Option.None` and `Result.Ok`/`Result.Err`
+    /// constructions (ADR-016) carry no resolved symbol for the
+    /// qualifier name; their specialization is the checked type of
+    /// the whole construction expression (`ty`), which the checker
+    /// interned from the payload/expected type.
     fn enum_construction(
         &self,
         object: &Expr,
@@ -336,11 +338,27 @@ impl Lowerer<'_> {
                 symbol
             }
             None => {
-                if ident.name != "Option" {
-                    return None;
-                }
+                // Only the matching interned specialization may be
+                // adopted from `ty`: an `Option[...]` type behind a
+                // `Result` qualifier (or vice versa) is inconsistent
+                // checked input and must fail closed below as an
+                // internal error, never silently lower as the wrong
+                // enum. Checker-accepted fallback constructions always
+                // carry their own specialization name.
+                let prefix = match ident.name.as_str() {
+                    "Option" => "Option[",
+                    "Result" => "Result[",
+                    _ => return None,
+                };
                 match ty {
-                    Type::Enum(symbol) => symbol,
+                    Type::Enum(symbol)
+                        if self
+                            .type_info
+                            .enum_by_symbol(symbol)
+                            .is_some_and(|info| info.name.starts_with(prefix)) =>
+                    {
+                        symbol
+                    }
                     _ => return None,
                 }
             }
@@ -599,9 +617,10 @@ impl Lowerer<'_> {
                 let scrutinee = self.lower_expr(scrutinee)?;
                 let mut lowered_arms = Vec::with_capacity(arms.len());
                 for arm in arms {
-                    // Fallback `Option` qualifiers carry no resolved
-                    // symbol at all (ADR-016); the matched specialization
-                    // is the scrutinee's checked enum type. A resolved
+                    // Fallback `Option`/`Result` qualifiers carry no
+                    // resolved symbol at all (ADR-016); the matched
+                    // specialization is the scrutinee's checked enum
+                    // type. A resolved
                     // symbol is taken only when it is an enum: a
                     // non-enum shadow (parameter/local named like the
                     // enum) is checker-rejected `E2022` before lowering,

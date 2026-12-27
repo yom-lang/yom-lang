@@ -1,0 +1,27 @@
+# `quantity` carries its own postcondition: both explicit returns
+# (the `Err` in the branch and the `Ok` after it) pass through it,
+# and `magnitude` adds a second postcondition on the int result.
+fn quantity(n: int) -> Result[int, string]:
+    requires n >= -1
+    ensures n >= -1
+    if n < 0:
+        return Result.Err("negative")
+    return Result.Ok(n)
+
+fn magnitude(n: int) -> int:
+    ensures result >= 0
+    match quantity(n):
+        case Result.Ok(value):
+            return value
+        case Result.Err(reason):
+            print(reason)
+            return 0
+
+fn exercise():
+    print(magnitude(-1))
+    print(magnitude(7))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

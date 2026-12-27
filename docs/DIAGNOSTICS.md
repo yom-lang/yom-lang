@@ -28,8 +28,8 @@ user file; `E2024` fails the command like other errors (no artifact).
 Codes reused by P3.08 (ADR-016; no new code is allocated): `E2006`
 (unknown/invalid type) — `Option` used alone or with the wrong number
 of type arguments, a `void` or unresolved payload, a type application
-of any other name (including `Result[...]` spellings, not yet
-implemented), a user type named `Option` given type arguments, an
+of any other name except `Result[T, E]` (P3.09, below), a user type
+named `Option` given type arguments, an
 enum/option array element, and `Option.None` without a concrete
 expected `Option[T]` (the message shows the annotated spelling);
 `E2010` (invalid call) — `Option.Some` with other than one argument,
@@ -44,5 +44,27 @@ recursive payloads through user structs/enums. Excessively nested
 type applications share the parser `E1108` nesting bound. Rejected
 programs produce no artifact and both backends agree that the program
 does not check.
+
+Codes reused by P3.09 (ADR-016; still no new code): `E2006` —
+`Result` used alone or with other than two type arguments, a `void`
+error payload (only the success side may be `void`), an unresolved
+payload, a result array element, a user type named `Result` given
+type arguments, and `Result.Ok`/`Result.Err` without a concrete
+expected `Result[T, E]` (either constructor alone leaves the other
+side unknown; the message shows the annotated spelling); `E2010` —
+`Result.Ok`/`Result.Err` with the wrong number of arguments (`Ok`
+takes zero exactly for a `void` success) or an explicit `mut`/`move`
+payload argument, and a bare `Result` used as a value or call;
+`E2005` — an `Ok` or `Err` payload that does not match the expected
+specialization; `E2022` — an unknown result variant in construction
+or pattern position, a non-exhaustive or wrong-enum result match,
+and a shadowed non-enum `Result` pattern qualifier; `E2001` —
+matching/consuming a non-Copy result through a borrowed parameter or
+projection, and reusing a moved result (including when only the
+inactive variant's payload is non-Copy); `E2013` — a result
+construction call inside a contract; `E2017`/`E2022` layout codes
+keep their meanings for recursive payloads through user
+structs/enums, and excessively nested applications share `E1108`.
+Rejected programs produce no artifact and both backends agree.
 
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

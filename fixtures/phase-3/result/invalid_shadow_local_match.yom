@@ -1,0 +1,8 @@
+fn main():
+    let value: Result[int, int] = Result.Ok(7)
+    let Result = 0
+    match value:
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(n):
+            print(n)
