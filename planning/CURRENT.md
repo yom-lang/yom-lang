@@ -6,8 +6,10 @@ as early as prerequisites permit.
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
 
-**Next:** [P3.08 Option](phase-03/P3.08.json). Resolve the shared Option/Result
-representation before implementation.
+**Active:** [P3.08 Option](phase-03/P3.08.json) under [ADR-016](../docs/ADR-016.md).
+Parallel isolated modules under [ADR-017](../docs/ADR-017.md):
+[P3.27 math](phase-03/P3.27.json), [P3.28 testing](phase-03/P3.28.json),
+[P3.29 string](phase-03/P3.29.json). Review each and validate combined imports.
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 

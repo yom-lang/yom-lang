@@ -1,0 +1,15 @@
+{
+  "id":"P3.29", "phase":3, "title":"std.string basic UTF-8 helpers", "status":"in_progress",
+  "dependencies":["P3.26"], "required_phase_gate":"P2",
+  "specifications":["docs/ADR-017.md","docs/ADR-015.md","docs/CONTRACTS.md","docs/STDLIB.md"],
+  "scope":["Bundled byte_len, is_empty and concat."],
+  "allowed_files":["stdlib/std/string.yom","crates/yom-driver/src/modules.rs (isolated string registration and catalog expectation only)","crates/yom-driver/tests/std_string.rs","fixtures/phase-3/std_string/**","docs/stdlib/string.md"],
+  "inputs":["Borrowed UTF-8 strings."], "outputs":["Byte count, emptiness flag and owned concatenation."],
+  "unresolved_semantics":["ADR-017; primitive string remains valid in type annotations. Report blockers outside scope."],
+  "fixtures":["valid.yom: byte_len(\"é\"), is_empty(\"\"), concat(\"é\",\"!\") and leak delta after helper exits -> 2\\ntrue\\né!\\n0\\n. Include same input twice, input reuse, emoji, empty and nonempty. Wrong type E2005. Include simultaneous math and string imports."],
+  "out_of_scope":["Other modules, search, trimming, new runtime or compiler behavior."],
+  "deliverables":["Yom implementation, conformance tests and example reference."],
+  "acceptance_criteria":["Interpreter/native parity, zero leak delta, caller retains both inputs, primitive annotations work and independent acceptance."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test std_string","rbuild --profile check","rbuild cargo test --release --locked -p yom-driver --test std_string"],
+  "review_required":true
+}

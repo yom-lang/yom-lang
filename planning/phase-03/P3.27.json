@@ -1,0 +1,15 @@
+{
+  "id":"P3.27", "phase":3, "title":"std.math integer clamp", "status":"in_progress",
+  "dependencies":["P3.26"], "required_phase_gate":"P2",
+  "specifications":["docs/ADR-017.md","docs/ADR-015.md","docs/CONTRACTS.md","docs/STDLIB.md"],
+  "scope":["Inclusive integer clamp in bundled Yom."],
+  "allowed_files":["stdlib/std/math.yom","crates/yom-driver/src/modules.rs (math export assertion only)","crates/yom-driver/tests/std_math.rs","fixtures/phase-3/std_math/**","docs/stdlib/math.md"],
+  "inputs":["Three int values and ordered bounds."], "outputs":["Bounded int or precondition failure."],
+  "unresolved_semantics":["ADR-017; invalid bounds fail in release too."],
+  "fixtures":["valid.yom: clamp -1,5,12 to [0,10] and 4 to [3,3]; stdout 0\\n5\\n10\\n3\\n. Include int extremes. reversed.yom: clamp(1,3,2) -> precondition failure. Wrong type E2005."],
+  "out_of_scope":["Other modules, compiler changes, new intrinsics."],
+  "deliverables":["Yom implementation, conformance tests and example reference."],
+  "acceptance_criteria":["Interpreter/native parity, enforced contracts, existing min/max behavior and independent acceptance."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test std_math","rbuild --profile check","rbuild cargo test --release --locked -p yom-driver --test std_math"],
+  "review_required":true
+}

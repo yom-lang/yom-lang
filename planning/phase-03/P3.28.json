@@ -1,0 +1,15 @@
+{
+  "id":"P3.28", "phase":3, "title":"std.testing integer assertions", "status":"in_progress",
+  "dependencies":["P3.26"], "required_phase_gate":"P2",
+  "specifications":["docs/ADR-017.md","docs/ADR-015.md","docs/CONTRACTS.md","docs/STDLIB.md"],
+  "scope":["Bundled assertion helpers using existing test machinery."],
+  "allowed_files":["stdlib/std/testing.yom","crates/yom-driver/src/modules.rs (isolated testing registration and catalog expectation only)","crates/yom-{driver,cli}/tests/std_testing.rs","fixtures/phase-3/std_testing/**","docs/stdlib/testing.md"],
+  "inputs":["Integer actual and expected values."], "outputs":["Void success or ordinary assertion failure."],
+  "unresolved_semantics":["ADR-017; preserve runner status and source identity. Report blockers outside scope."],
+  "fixtures":["valid.yom: assert_eq_int(3,3), assert_ne_int(3,4) -> one passing test. Separate failures eq(3,4) and ne(3,3) -> test failure with assertion location. Wrong arity E2010. Include import std.math with testing.assert_eq_int(math.min(3,4),3) on both backends."],
+  "out_of_scope":["Other modules, runner changes or new compiler behavior."],
+  "deliverables":["Yom implementation, conformance tests and example reference."],
+  "acceptance_criteria":["Both helpers pass and fail appropriately in debug/release. Multi-import parity, CLI report checks and independent acceptance."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test std_testing","rbuild --profile check","rbuild cargo test --release --locked -p yom-driver --test std_testing"],
+  "review_required":true
+}

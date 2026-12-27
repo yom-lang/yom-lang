@@ -122,6 +122,9 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.07 | Pattern matching | Check exhaustive matching and safe extraction |
 | P3.25 | Built-in name protection | Reject primitive type redefinitions and warn on function shadowing; parallel worktree after P3.06, combined review with P3.07 before integration |
 | P3.26 | Bundled standard module imports and loading | After P3.07 and P3.25, load bundled Yom source deterministically, enforce visibility and verify qualified calls before proceeding to P3.08 |
+| P3.27 | std.math integer clamp | Inclusive bounds and contracts in debug and release |
+| P3.28 | std.testing assertions | Integer equality and inequality through native test runner |
+| P3.29 | std.string basics | UTF-8 byte count, emptiness and owned concatenation |
 | P3.08 | Option type | Test Some and None |
 | P3.09 | Result type | Test Ok and Err payload ownership |
 | P3.10 | Error propagation | Propagate errors with cleanup |

@@ -2,7 +2,22 @@
   "id": "P3.08",
   "phase": 3,
   "title": "Option type",
-  "status": "pending",
+  "status": "in_progress",
+  "allowed_files": [
+    "crates/yom-{ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen}/src/**/*.rs",
+    "crates/yom-driver/src/{pipeline,modules}.rs (Option type handling only; no catalog changes)",
+    "crates/yom-*/tests/**/*.rs (Option and required AST compatibility only)",
+    "fixtures/phase-3/option/**",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,DIAGNOSTICS}.md"
+  ],
+  "inputs": ["ADR-016 Option types, constructors and patterns in Yom source."],
+  "outputs": ["Canonical checked enum specializations, ordinary verified MIR or stable user diagnostics without artifacts."],
+  "unresolved_semantics": ["Follow ADR-016; report conflicts. No new keyword, implicit wrapping, sentinel, general generics or Result implementation."],
+  "fixtures": [
+    "fixtures/phase-3/option/valid.yom: ADR-016 example plus repeat show(found) and leak delta after helper exits. Exact stdout 7\\n0\\n7\\n0\\n, both backends exit 0.",
+    "Owned string extraction, non-Copy empty moves, clone and nested options, struct fields, assignment, calls and returns, same/different specialization identities, user Option shadow, existing std.math and contracts.",
+    "E2006 invalid payload/type arity or absent None context, E2010 constructor arity, E2005 payload mismatch, E2022 non-exhaustive match, E2001 borrowed consumption or moved reuse. Reject recursive layouts, excessive nesting and enum array elements without internal errors."
+  ],
   "fixture_proposals": [
     "Compare Some(7) and typed None via exhaustive matching; print 7 and 0. Reuse the Copy option and print 7 again. Expected lines: 7, 0, 7.",
     "Move Some(string) through an owned parameter, extract once and return the string. Repeat with None, check both backends and zero live-allocation delta. Reject reuse of the moved option and consumption through a read parameter (E2001).",
@@ -13,6 +28,12 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-016.md",
+    "docs/ADR-012.md",
+    "docs/ADR-013.md",
+    "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
+    "docs/GRAMMAR.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -39,10 +60,11 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }
