@@ -44,7 +44,10 @@ impl VerifiedMir {
 /// markers (P3.02) are checked structurally against the resolved signature
 /// in every block, including unreachable ones. Reachable uses of expired
 /// handle projections loaded by `FieldLoad`/`IndexLoad` are rejected by
-/// the borrow-lifetime analysis (P3.03; see `borrow_lifetimes`). Malformed
+/// the borrow-lifetime analysis (P3.03; see `borrow_lifetimes`), as are
+/// reachable calls whose distinct local operands alias the same root
+/// while at least one operand is exclusive (`mut`, a mutable receiver,
+/// `take`, or `buffer_push` argument 0; P3.04). Malformed
 /// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.

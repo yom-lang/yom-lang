@@ -1,4 +1,5 @@
-//! Reachable borrow-lifetime analysis for handle projections (P3.03).
+//! Reachable borrow-lifetime analysis for handle projections (P3.03)
+//! plus the same-call exclusive-alias check (P3.04).
 //!
 //! A `FieldLoad`/`IndexLoad` whose destination type is a handle
 //! (string, buffer, struct or array — including a Copy aggregate,
@@ -50,6 +51,23 @@
 //! never replaces the receiver slot, so projected receivers stay
 //! valid — and owned handles (empty roots: owners, moves of
 //! owners, copies and clones) pass and store freely.
+//!
+//! Exclusive mutation (P3.04) reuses the same reachable states: for
+//! each local `l` its alias set is `A(l) = {l} union roots(l)`. Two
+//! distinct local operands of one reachable `Call` are rejected with
+//! `E9000` at the call when their alias sets intersect and at least
+//! one operand is exclusive (`Mut`, `MutReceiver` or `Take` in the
+//! resolved signature, or argument 0 of `buffer_push`). A view that
+//! merely exists but is not an operand of the call is not a
+//! conflict, read/read pairs and disjoint roots stay valid, and
+//! unknown signatures, operands beyond the signature and invalid
+//! local ids are skipped (the structural verifier reports those).
+//! This is verifier-only: the source checker keeps reporting
+//! `E2021` for user programs, and the P3.02 markers and P3.03
+//! expiry checks above are unchanged. A derived handle passed to
+//! an ordinary `mut`/`take` parameter is still rejected by the
+//! expiry rules, while a `MutReceiver` is exempt there but counts
+//! as exclusive for this same-call check.
 //!
 //! Reachability and guarded-drop pruning are shared with the
 //! definite-initialisation flow: the caller passes the successors
@@ -200,6 +218,102 @@ fn is_derived(state: &BorrowState, index: usize) -> bool {
     !state.roots_of(index).is_empty() || state.expired.get(index).copied().unwrap_or(false)
 }
 
+/// Alias set `A(l) = {l} union roots(l)` for the P3.04 same-call
+/// check: a local aliases itself, every owner it may be a view of,
+/// and (through those roots) sibling views of the same owners.
+fn alias_set(state: &BorrowState, index: usize) -> BTreeSet<usize> {
+    let mut aliases = state.roots_of(index).clone();
+    aliases.insert(index);
+    aliases
+}
+
+/// P3.04: rejects a reachable call whose distinct local operands
+/// alias the same root while at least one of them is exclusive.
+///
+/// Exclusive means a resolved `Mut`, `MutReceiver` or `Take`
+/// parameter (note `Take` counts here even though
+/// `ParamMode::is_exclusive` excludes it for slot copy-back), or
+/// argument 0 of `buffer_push`. Unknown callee signatures,
+/// operands beyond the signature, non-local operands and invalid
+/// local ids are skipped safely; the structural verifier reports
+/// those separately. At most one diagnostic is emitted per call,
+/// for the first conflicting pair in argument order.
+fn check_exclusive_aliases(
+    function: &MirFunction,
+    signatures: &HashMap<SymbolId, FunctionSig>,
+    kind: &InstructionKind,
+    state: &BorrowState,
+    span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let InstructionKind::Call { target, args, .. } = kind else {
+        return;
+    };
+    // (argument index, local index, exclusive)
+    let mut operands: Vec<(usize, usize, bool)> = Vec::new();
+    match target {
+        CallTarget::Function(symbol) => {
+            // Unknown signatures are already rejected structurally;
+            // never guess exclusivity for their operands.
+            let Some(signature) = signatures.get(symbol) else {
+                return;
+            };
+            for (index, arg) in args.iter().enumerate() {
+                let Some(mode) = signature.param_modes.get(index).copied() else {
+                    continue;
+                };
+                let exclusive = matches!(
+                    mode,
+                    ParamMode::Mut | ParamMode::MutReceiver | ParamMode::Take
+                );
+                if let Some(local_index) = operand_local_index(function, arg) {
+                    operands.push((index, local_index, exclusive));
+                }
+            }
+        }
+        CallTarget::BufferPush => {
+            for (index, arg) in args.iter().enumerate() {
+                if let Some(local_index) = operand_local_index(function, arg) {
+                    operands.push((index, local_index, index == 0));
+                }
+            }
+        }
+        _ => return,
+    }
+    for (position, operand) in operands.iter().enumerate() {
+        for other in operands.iter().skip(position + 1) {
+            // The same local repeated in one call is the existing
+            // duplicate-argument rule's business, not this check.
+            if operand.1 == other.1 {
+                continue;
+            }
+            if !operand.2 && !other.2 {
+                continue;
+            }
+            let shared: Vec<usize> = alias_set(state, operand.1)
+                .intersection(&alias_set(state, other.1))
+                .copied()
+                .collect();
+            if let Some(root) = shared.first() {
+                diagnostics.push(lifetime_error(
+                    span,
+                    format!(
+                        "conflicting exclusive call arguments: local {} in argument {} \
+                         and local {} in argument {} alias the same root {root} in one \
+                         call; an exclusive argument may not alias another argument \
+                         of the same call",
+                        LocalId::from_index(operand.1),
+                        operand.0,
+                        LocalId::from_index(other.1),
+                        other.0,
+                    ),
+                ));
+                return;
+            }
+        }
+    }
+}
+
 /// Reports every use of a possibly-expired projection in `kind`,
 /// plus consumption/replacement of a derived handle by a `take`
 /// or ordinary `mut` call argument or a handle-valued store.
@@ -303,6 +417,13 @@ pub(super) fn check_instruction(
         }
         _ => {}
     }
+
+    // P3.04 same-call exclusive aliasing, independent of the
+    // derived-handle rejection above (a `MutReceiver` view is
+    // exempt there but exclusive here). Reachable states only:
+    // `check_instruction` is called with no state for unreachable
+    // blocks, so conflicts there are not reported.
+    check_exclusive_aliases(function, signatures, kind, state, span, diagnostics);
 }
 
 /// Reports uses of expired projections by a terminator operand

@@ -14,6 +14,10 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.20 Target abstraction](phase-03/P3.20.json) accepted after round 2 on the P3.02 baseline. Linux x86-64 GNU remains the only enabled target; Windows is metadata only. Integrated with P3.03; combined validation passed.
 
+**Completed:** [P3.04 Exclusive mutation](phase-03/P3.04.json) — same-call exclusive/read alias rejection accepted after independent review.
+
+**Next:** [P3.05 Borrow escape analysis](phase-03/P3.05.json) — reject returning or storing restricted borrows while preserving valid owned returns and projections.
+
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
 into Phase 3, before advanced memory work. These are not part of P3.01.

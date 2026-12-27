@@ -456,6 +456,40 @@ fn source_holds_and_moved_use_stay_source_diagnostics() {
         "wrapped-read-vs-mut",
         &["E2021"],
     );
+    // The P3.04 source shape (`mutate_read(o.inner.text, mut o)`)
+    // stays exactly the user-facing E2021 from the source checker:
+    // the verifier-only MIR rule must never turn it into E9000, and
+    // a build attempt produces no artifact.
+    {
+        let temp = TempDir::new("source-exclusive-conflict");
+        let path = temp.write(
+            "program.yom",
+            concat!(
+                "struct Inner:\n",
+                "    text: string\n",
+                "struct Outer:\n",
+                "    inner: Inner\n",
+                "fn mutate_read(s: string, mut o: Outer):\n",
+                "    print(s)\n",
+                "    o.inner.text = \"changed\"\n",
+                "fn main():\n",
+                "    var o = Outer { inner: Inner { text: \"hi\" } }\n",
+                "    mutate_read(o.inner.text, mut o)\n",
+            ),
+        );
+        let executable = temp.join("program-bin");
+        let outcome = build_file(&path, &executable);
+        assert!(outcome.has_errors(), "source conflict must fail the build");
+        assert!(outcome.artifact.is_none(), "no artifact on E2021");
+        assert!(!executable.exists(), "no executable file on E2021");
+        let codes: Vec<String> = outcome
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code.as_str().to_owned())
+            .collect();
+        assert_eq!(codes, vec!["E2021".to_owned()], "source E2021 parity");
+        assert!(!outcome.internal, "source E2021 must not be internal E9000");
+    }
     // Use after a `take` transfer is still E2001 at source level.
     assert_codes(
         concat!(
@@ -468,5 +502,45 @@ fn source_holds_and_moved_use_stay_source_diagnostics() {
         ),
         "use-after-take",
         &["E2001"],
+    );
+}
+
+#[test]
+fn valid_projected_read_read_and_mut_calls_run_identically_on_both_backends() {
+    // P3.04 positive driver parity: a projected mutating receiver
+    // (`o.inner.bump()`, then a fresh read of `o.inner.n`), a
+    // projected read receiver (`read_it`), a Read/Read call over
+    // the same root (`show(o.inner.text, o)`), and an exclusive
+    // call with a scalar sibling (`add_outer(mut o, 4)`) are all
+    // valid lowering and must not trip the verifier-only
+    // exclusive-alias rule. Interpreter and native stdout agree.
+    assert_stdout(
+        "exclusive-positive-parity",
+        concat!(
+            "struct Inner:\n",
+            "    n: int\n",
+            "    text: string\n",
+            "    fn bump(mut self):\n",
+            "        self.n += 1\n",
+            "    fn read_it(self) -> int:\n",
+            "        return self.n\n",
+            "struct Outer:\n",
+            "    inner: Inner\n",
+            "fn show(s: string, o: Outer):\n",
+            "    print(s)\n",
+            "    print(o.inner.text)\n",
+            "fn add_outer(mut o: Outer, amount: int):\n",
+            "    o.inner.n += amount\n",
+            "fn main():\n",
+            "    var o = Outer { inner: Inner { n: 1, text: \"hi\" } }\n",
+            "    o.inner.bump()\n",
+            "    print(o.inner.n + 1)\n",
+            "    print(o.inner.read_it())\n",
+            "    show(o.inner.text, o)\n",
+            "    print(o.inner.n)\n",
+            "    add_outer(mut o, 4)\n",
+            "    print(o.inner.n)\n",
+        ),
+        "3\n2\nhi\nhi\n2\n6\n",
     );
 }
