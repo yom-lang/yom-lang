@@ -2,17 +2,42 @@
   "id": "P3.07",
   "phase": 3,
   "title": "Pattern matching",
-  "status": "pending",
+  "status": "in_progress",
+  "baseline": "8f7956a; P3.06 completed, P2 approved. P3.08–10 research only.",
   "dependencies": [
     "P3.06"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-013.md",
+    "docs/ADR-012.md",
+    "docs/ADR-005.md",
+    "docs/ADR-002.md",
+    "docs/CORE.md",
+    "docs/CONTRACTS.md",
+    "docs/GRAMMAR.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": [
+    "crates/yom-{lexer,ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen,runtime,driver}/src/**/*.rs",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-*/tests/**/*.rs",
+    "crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "fixtures/phase-3/match/**",
+    "docs/{ADR-004,GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,RUNTIME}.md"
+  ],
+  "inputs": ["ADR-012 enums, ADR-013 statements and malformed source or MIR."],
+  "outputs": ["Checked exhaustive control flow, owned bindings, interpreter/native parity or stable diagnostics."],
+  "unresolved_semantics": ["Follow ADR-013; report conflicts to Lead. No Option, Result, propagation, new ABI or dependency."],
+  "fixtures": [
+    "fixtures/phase-3/match/valid.yom: enum Message with Empty = 4294967295, Text(string) = 7 and Pair(int, int) = 0. Match in reverse order; print sum for Pair(3,4), text for Text(\"hello\"), 0 for Empty, then live_allocations delta after function exit. Exact stdout 7\\nhello\\n0\\n0\\n, exit 0 both backends.",
+    "Positive controls: single evaluation, Copy reuse, nested enum, multiple owned fields, returns with ensures, loop cleanup, unit parentheses, sparse tags and arm-local scope.",
+    "Negative source: missing/repeated/wrong/unknown variant E2022, wrong arity E2010, non-enum E2005, duplicate binding E2003, borrowed non-Copy, partial move and moved reuse E2001. Check malformed suites and parser limits, scope and joins. No internal errors or artifact.",
+    "Reject malformed MIR E9000: missing/duplicate targets by variant, wrong enum/variant/type/arity, uninitialized payload, invalid ownership, aliased or repeated extraction, wrong path. Never execute invalid MIR. Preserve existing borrow, contract and Core application controls."
   ],
   "scope": [
     "Pattern matching",
@@ -34,10 +59,11 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-lexer -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-runtime -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }
