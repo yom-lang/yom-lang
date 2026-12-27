@@ -517,6 +517,9 @@ fn remap_expr(expr: &mut HirExpr, map: &dyn Fn(SymbolId) -> SymbolId) {
 }
 
 #[cfg(test)]
+mod std_math;
+
+#[cfg(test)]
 mod tests {
     use super::{
         BUNDLED_MODULES, BundledModuleSource, LoadedModule, catalog_dotted_paths,
@@ -548,7 +551,7 @@ mod tests {
             .filter(|function| function.is_pub)
             .map(|function| function.name.name.as_str())
             .collect();
-        assert_eq!(public, ["min", "max"]);
+        assert_eq!(public, ["min", "max", "clamp"]);
         // Exactly one private helper, exercised internally by min/max.
         let private: Vec<&str> = parsed
             .module
