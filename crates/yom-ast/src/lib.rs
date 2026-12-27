@@ -371,10 +371,40 @@ pub enum StmtKind {
         /// The loop body.
         body: Block,
     },
+    /// `match scrutinee:` with one `case Enum.Variant(bindings):` arm per
+    /// variant (P3.07, ADR-013). Exhaustiveness and ownership are checked
+    /// in later passes; the AST preserves them in source order.
+    Match {
+        /// The value evaluated once and destructured by the arms.
+        scrutinee: Expr,
+        /// Arms in source order (any order is allowed semantically).
+        arms: Vec<MatchArm>,
+    },
     /// `break`.
     Break,
     /// `continue`.
     Continue,
+}
+
+/// One `case Enum.Variant(bindings): suite` arm of a `match` statement
+/// (P3.07, ADR-013).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    /// The enum qualifier as written (`Enum` in `Enum.Variant`).
+    pub enum_name: Ident,
+    /// The variant name as written.
+    pub variant: Ident,
+    /// Positional binding names in payload order (empty when the arm
+    /// writes no parentheses or empty parentheses). `_` is an ordinary
+    /// identifier here, with no special meaning.
+    pub bindings: Vec<Ident>,
+    /// The arm body block.
+    pub body: Block,
+    /// The span from the enum qualifier through the closing `)` of the
+    /// bindings (or the variant name when no parentheses are written).
+    pub pattern_span: SourceSpan,
+    /// The full arm span from `case` through the body block.
+    pub span: SourceSpan,
 }
 
 /// An assignment operator.

@@ -2,8 +2,8 @@
 
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
-    Function, Ident, Import, InvariantClause, Module, Param, ParamMode, Receiver, ReceiverMode,
-    Stmt, StmtKind, StructDecl, Test, TypeExpr,
+    Function, Ident, Import, InvariantClause, MatchArm, Module, Param, ParamMode, Receiver,
+    ReceiverMode, Stmt, StmtKind, StructDecl, Test, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -1240,6 +1240,7 @@ impl<'a> Parser<'a> {
             TokenKind::Keyword(Keyword::Return) => self.parse_return(),
             TokenKind::Keyword(Keyword::Assert) => self.parse_assert(),
             TokenKind::Keyword(Keyword::If) => self.parse_if(),
+            TokenKind::Keyword(Keyword::Match) => self.parse_match(),
             TokenKind::Keyword(Keyword::While) => self.parse_while(),
             TokenKind::Keyword(Keyword::Break) => {
                 let token = self.bump();
@@ -1298,6 +1299,22 @@ impl<'a> Parser<'a> {
                 self.diagnostic(
                     DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
                     "`invariant` is only allowed in struct declarations or at the start of a `while` body",
+                    span,
+                );
+                self.sync_to_line_end();
+                Stmt {
+                    kind: StmtKind::Expr(Expr::new(
+                        ExprKind::BoolLit(false),
+                        self.make_span(span.start(), span.start()),
+                    )),
+                    span,
+                }
+            }
+            TokenKind::Keyword(Keyword::Case) => {
+                let span = self.current().span;
+                self.diagnostic(
+                    DiagnosticCode::SYNTAX_ERROR,
+                    "`case` arms are only allowed directly inside a `match` statement",
                     span,
                 );
                 self.sync_to_line_end();
@@ -1481,6 +1498,166 @@ impl<'a> Parser<'a> {
                 else_block,
             },
             span: self.join(start, end),
+        }
+    }
+
+    /// Parses `match scrutinee:` followed by an indented list of `case`
+    /// arms (P3.07, ADR-013). The arm list is one block level and each
+    /// arm suite is a usual indented block, so both count toward the
+    /// shared 128-level block bound exactly like `if`/`while` bodies.
+    fn parse_match(&mut self) -> Stmt {
+        let start = self.bump().span;
+        let scrutinee = self.parse_expr();
+        self.expect_kind(&TokenKind::Colon, "`:` after `match` scrutinee");
+        if self.block_nesting >= MAX_NESTING_DEPTH {
+            let end = scrutinee.span;
+            let block = self.recover_from_block_nesting_limit();
+            let _ = block;
+            return Stmt {
+                kind: StmtKind::Match {
+                    scrutinee,
+                    arms: Vec::new(),
+                },
+                span: self.join(start, end),
+            };
+        }
+        self.block_nesting += 1;
+        let statement = self.parse_match_arms(start, scrutinee);
+        self.block_nesting -= 1;
+        statement
+    }
+
+    fn parse_match_arms(&mut self, start: SourceSpan, scrutinee: Expr) -> Stmt {
+        let scrutinee_end = scrutinee.span;
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented `case` arms after `:`",
+                span,
+            );
+            return Stmt {
+                kind: StmtKind::Match {
+                    scrutinee,
+                    arms: Vec::new(),
+                },
+                span: self.join(start, scrutinee_end),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented `case` arm after `:` (use four spaces per indentation level)",
+                span,
+            );
+            return Stmt {
+                kind: StmtKind::Match {
+                    scrutinee,
+                    arms: Vec::new(),
+                },
+                span: self.join(start, scrutinee_end),
+            };
+        };
+        let mut arms = Vec::new();
+        let mut end = indent.span;
+        let body_diagnostics = self.diagnostics.len();
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            if self.check_keyword(Keyword::Case) {
+                let arm = self.parse_match_arm();
+                end = arm.span;
+                arms.push(arm);
+            } else {
+                let span = self.current().span;
+                self.error_here(
+                    DiagnosticCode::SYNTAX_ERROR,
+                    "expected a `case` arm in a `match` statement",
+                );
+                self.sync_to_line_end();
+                end = span;
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if arms.is_empty() && self.diagnostics.len() == body_diagnostics {
+            let span = self.current().span;
+            self.error_here(
+                DiagnosticCode::SYNTAX_ERROR,
+                "expected a `case` arm in a `match` statement",
+            );
+            end = span;
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        Stmt {
+            kind: StmtKind::Match { scrutinee, arms },
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_match_arm(&mut self) -> MatchArm {
+        let start = self.bump().span;
+        let enum_name = self.expect_identifier("an enum name in a `case` arm");
+        self.expect_kind(
+            &TokenKind::Dot,
+            "`'.'` between the enum and variant names in a `case` arm",
+        );
+        let variant = self.expect_identifier("a variant name in a `case` arm");
+        let mut pattern_end = variant.span;
+        let mut bindings = Vec::new();
+        if self.eat(&TokenKind::LParen).is_some() {
+            if !self.check(&TokenKind::RParen) {
+                loop {
+                    if self.at_eof()
+                        || matches!(
+                            self.current().kind,
+                            TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent
+                        )
+                    {
+                        self.unexpected("a binding name or `)` in a `case` arm");
+                        break;
+                    }
+                    let binding = self.expect_identifier("a binding name in a `case` arm");
+                    pattern_end = binding.span;
+                    bindings.push(binding);
+                    if self.eat(&TokenKind::Comma).is_none() {
+                        break;
+                    }
+                    if self.check(&TokenKind::RParen) {
+                        let span = self.current().span;
+                        self.diagnostic(
+                            DiagnosticCode::SYNTAX_ERROR,
+                            "trailing comma in match arm bindings is not allowed",
+                            span,
+                        );
+                        break;
+                    }
+                }
+            }
+            if let Some(close) =
+                self.expect_kind(&TokenKind::RParen, "`)` after match arm bindings")
+            {
+                pattern_end = close.span;
+            }
+        }
+        let pattern_span = self.join(enum_name.span, pattern_end);
+        self.expect_kind(&TokenKind::Colon, "`:` after match arm pattern");
+        let body = self.parse_block();
+        let span = self.join(start, body.span);
+        MatchArm {
+            enum_name,
+            variant,
+            bindings,
+            body,
+            pattern_span,
+            span,
         }
     }
 

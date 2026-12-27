@@ -184,6 +184,23 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
             }
             render_block(body, indent + 2, output);
         }
+        StmtKind::Match { scrutinee, arms } => {
+            output.push_str(&format!("{pad}match {}\n", render_expr(scrutinee)));
+            for arm in arms {
+                let bindings: Vec<&str> = arm
+                    .bindings
+                    .iter()
+                    .map(|binding| binding.name.as_str())
+                    .collect();
+                output.push_str(&format!(
+                    "{pad}  case {}.{}({})\n",
+                    arm.enum_name.name,
+                    arm.variant.name,
+                    bindings.join(", ")
+                ));
+                render_block(&arm.body, indent + 4, output);
+            }
+        }
         StmtKind::Break => output.push_str(&format!("{pad}break\n")),
         StmtKind::Continue => output.push_str(&format!("{pad}continue\n")),
     }

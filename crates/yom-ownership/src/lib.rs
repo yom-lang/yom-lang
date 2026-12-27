@@ -170,7 +170,27 @@ fn join_aggregate(left: &Option<Vec<u8>>, right: &Option<Vec<u8>>) -> Option<Vec
                 .map(|(x, y)| join_status(*x, *y))
                 .collect(),
         ),
-        (Some(a), Some(b)) => Some(vec![UNINIT | MOVED | LIVE; a.len().max(b.len())]),
+        // Differing lengths arise from enum values whose payload
+        // length depends on the active variant (struct and array
+        // shapes are fixed by their local's type). The joined
+        // aggregate is possibly incomplete exactly when either side
+        // is: statuses combine by union per position, with a missing
+        // position counting as complete (`LIVE`), so any `UNINIT` or
+        // `MOVED` bit on either path survives the join (F1) while
+        // two complete values of different variants stay complete.
+        (Some(a), Some(b)) => {
+            let len = a.len().max(b.len());
+            Some(
+                (0..len)
+                    .map(|index| {
+                        join_status(
+                            a.get(index).copied().unwrap_or(LIVE),
+                            b.get(index).copied().unwrap_or(LIVE),
+                        )
+                    })
+                    .collect(),
+            )
+        }
         // `None` represents an aggregate whose parts are all assumed LIVE on
         // that path (parameters, call results). Joining with a tracked
         // aggregate preserves every UNINIT/MOVED bit from the other path.
@@ -346,6 +366,9 @@ fn successors(
                 Some(false) => vec![else_block.index()],
                 None => vec![then_block.index(), else_block.index()],
             }
+        }
+        TerminatorKind::EnumDispatch { edges, .. } => {
+            edges.iter().map(|edge| edge.target.index()).collect()
         }
         TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
     }
@@ -587,6 +610,7 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
+        | InstructionKind::EnumUnpack { .. }
         | InstructionKind::IndexStore { .. } => None,
     }
 }
@@ -805,11 +829,24 @@ fn apply_instruction(
                 entry.aggregate = Some(vec![UNINIT; field_count]);
             }
         }
-        InstructionKind::EnumAlloc { dest, .. } => {
-            // The whole enum handle is live from allocation; payload
-            // fields are not individually tracked (there is no payload
-            // load in P3.06), so no aggregate state is recorded.
-            set_live(function, state, *dest, None);
+        InstructionKind::EnumAlloc {
+            dest,
+            enum_symbol,
+            variant_index,
+        } => {
+            // The whole enum handle is live from allocation, and its
+            // payload fields are tracked like struct fields (P3.07):
+            // whole-value reads (dispatch, unpack, transfers) require
+            // every field of the active variant to be stored first.
+            let payload_len = enums
+                .get(enum_symbol)
+                .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                .map(|variant| variant.payload.len());
+            if let Some(entry) = state.locals.get_mut(dest.index()) {
+                entry.status = LIVE;
+                entry.bool_value = None;
+                entry.aggregate = payload_len.map(|len| vec![UNINIT; len]);
+            }
         }
         InstructionKind::EnumFieldStore {
             object,
@@ -817,7 +854,6 @@ fn apply_instruction(
             value,
             ..
         } => {
-            let _ = field_index;
             check_readable(
                 function,
                 state,
@@ -842,6 +878,83 @@ fn apply_instruction(
                 span,
                 "enum field",
             );
+            if let Some(entry) = state.locals.get_mut(object.index())
+                && let Some(aggregate) = &mut entry.aggregate
+                && let Some(slot) = aggregate.get_mut(*field_index)
+            {
+                *slot = LIVE;
+            }
+        }
+        InstructionKind::EnumUnpack { object, dests, .. } => {
+            // Atomic transfer (P3.07): the shell is consumed exactly
+            // like a move source (borrowed shells are rejected), and
+            // every destination becomes a fresh live owner. The
+            // verifier additionally checks the refined variant and
+            // destination types; this pass owns the user-facing
+            // move/initialization diagnostics.
+            let name = local_name(function, *object);
+            let source_meta = function.locals.get(object.index()).cloned();
+            let mut borrowed_source = false;
+            if let Some(meta) = &source_meta {
+                borrowed_source =
+                    meta.is_borrowed || (meta.is_param && meta.param_mode != ParamMode::Take);
+                if meta.is_borrowed {
+                    diag(
+                        diagnostics.as_deref_mut(),
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot unpack borrowed field or array element `{name}` in `match`; partial moves are rejected"
+                        ),
+                        span,
+                    );
+                } else if meta.is_param && meta.param_mode != ParamMode::Take {
+                    diag(
+                        diagnostics.as_deref_mut(),
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!("cannot unpack borrowed parameter `{name}` in `match`"),
+                        span,
+                    );
+                }
+            }
+            check_readable(
+                function,
+                state,
+                *object,
+                diagnostics.as_deref_mut(),
+                span,
+                "enum unpack",
+            );
+            check_whole_aggregate_read(
+                function,
+                state,
+                *object,
+                diagnostics.as_deref_mut(),
+                span,
+                "enum unpack",
+            );
+            if let Some(entry) = state.locals.get_mut(object.index())
+                && !borrowed_source
+                && entry.status & LIVE != 0
+            {
+                entry.status = MOVED;
+                entry.aggregate = None;
+                entry.bool_value = None;
+            }
+            for dest in dests {
+                if function
+                    .locals
+                    .get(dest.index())
+                    .is_some_and(|entry| entry.param_mode == ParamMode::MutReceiver)
+                {
+                    diag(
+                        diagnostics.as_deref_mut(),
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "cannot replace the receiver `self`; assign to a field instead",
+                        span,
+                    );
+                }
+                set_live(function, state, *dest, None);
+            }
         }
         InstructionKind::FieldLoad {
             dest,
@@ -1465,6 +1578,26 @@ fn check_terminator(
                         }
                     }
                 }
+            }
+        }
+        TerminatorKind::EnumDispatch { object, .. } => {
+            read_operand(
+                function,
+                state,
+                object,
+                Some(diagnostics),
+                span,
+                "enum dispatch",
+            );
+            if let Operand::Local(local) = object {
+                check_whole_aggregate_read(
+                    function,
+                    state,
+                    *local,
+                    Some(diagnostics),
+                    span,
+                    "enum dispatch",
+                );
             }
         }
         TerminatorKind::Trap { .. } => {}

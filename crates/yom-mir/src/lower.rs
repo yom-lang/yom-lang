@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
     AssignOp, BinaryOp as HirBinaryOp, CallTarget, ConstValue, ContractKind, HirBlock,
-    HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirModule,
-    HirStmt, HirStmtKind, HirTest, ParamMode,
+    HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirMatchArm,
+    HirModule, HirStmt, HirStmtKind, HirTest, ParamMode,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -16,9 +16,9 @@ use yom_types::{
 
 use crate::borrow::borrow_marker;
 use crate::ir::{
-    BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
-    MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant, Operand,
-    Terminator, TerminatorKind, TrapKind,
+    BasicBlock, BinaryOp, BlockId, EnumEdge, Instruction, InstructionKind, LocalId, MirEnum,
+    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant,
+    Operand, Terminator, TerminatorKind, TrapKind,
 };
 
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
@@ -1154,6 +1154,9 @@ impl<'a> FunctionLowerer<'a> {
                 self.terminate(TerminatorKind::Goto { target: exit_id }, statement.span);
                 self.set_current(exit_id);
             }
+            HirStmtKind::Match { scrutinee, arms } => {
+                self.lower_match(scrutinee, arms, statement.span)?;
+            }
             HirStmtKind::Break => {
                 let Some(target) = self.loops.last().copied() else {
                     return Err(self.internal(statement.span, "`break` outside loop in HIR"));
@@ -1220,6 +1223,138 @@ impl<'a> FunctionLowerer<'a> {
                 span,
             );
         }
+        Ok(())
+    }
+
+    /// Lowers a `match` statement (P3.07, ADR-013): the scrutinee is
+    /// evaluated exactly once into a fresh shell temporary, exactly
+    /// as for `let tmp = expr` (Copy types copy into the shell, owned
+    /// non-Copy values move into it). An `EnumDispatch` terminator
+    /// then branches per variant; each arm first atomically unpacks
+    /// the whole shell into its immutable binding locals (retiring
+    /// the shell and clearing its drop flag) and then runs its body
+    /// in a scope holding those bindings, so early returns, breaks
+    /// and continues drop the bindings through the usual scope
+    /// machinery while the retired shell is never dropped again.
+    fn lower_match(
+        &mut self,
+        scrutinee: &HirExpr,
+        arms: &[HirMatchArm],
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        self.ensure_open(span);
+        let Type::Enum(enum_symbol) = scrutinee.ty else {
+            return Err(self.internal(span, "match scrutinee is not an enum in HIR"));
+        };
+        let shell = self.temp_local(scrutinee.ty, span, "$match_shell");
+        if self.is_copy_type(scrutinee.ty) {
+            let Some(operand) = self.lower_expr(scrutinee)? else {
+                return Err(self.internal(span, "void match scrutinee"));
+            };
+            self.emit(
+                InstructionKind::Copy {
+                    dest: shell,
+                    source: operand,
+                },
+                span,
+            );
+            self.set_flag(shell, true, span);
+        } else {
+            let source = self.lower_owned(scrutinee, scrutinee.ty)?;
+            self.emit_move(shell, source, span);
+        }
+        // The shell lives across the dispatch into every arm, where
+        // its unpack retires it; it is not a statement temporary.
+        if let Some(position) = self.pending_temps.iter().position(|temp| *temp == shell) {
+            self.pending_temps.remove(position);
+        }
+        self.emit_drop_temps(span);
+        let join_id = self.new_block(span);
+        let mut edges = Vec::with_capacity(arms.len());
+        let mut arm_blocks = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let block = self.new_block(arm.span);
+            arm_blocks.push(block);
+            edges.push(EnumEdge {
+                variant_index: arm.variant_index,
+                target: block,
+            });
+        }
+        self.terminate(
+            TerminatorKind::EnumDispatch {
+                object: Operand::Local(shell),
+                enum_symbol,
+                edges,
+            },
+            span,
+        );
+        for (arm, block) in arms.iter().zip(arm_blocks.iter()) {
+            self.set_current(*block);
+            let mut binding_locals = Vec::with_capacity(arm.bindings.len());
+            let mut dests = Vec::with_capacity(arm.bindings.len());
+            for binding in &arm.bindings {
+                if self.symbols.contains_key(&binding.symbol) {
+                    return Err(self.internal(
+                        binding.span,
+                        format!("duplicate local symbol for `{}`", binding.name),
+                    ));
+                }
+                if binding.ty.is_error() || binding.ty.is_void() {
+                    return Err(self.internal(
+                        binding.span,
+                        format!("invalid match binding type `{}`", binding.ty),
+                    ));
+                }
+                let local = self.add_local(
+                    binding.ty,
+                    &binding.name,
+                    Some(binding.span),
+                    LocalFlags::local(false),
+                );
+                self.symbols.insert(binding.symbol, local);
+                dests.push(local);
+                if needs_drop_type(binding.ty) {
+                    binding_locals.push(local);
+                }
+            }
+            self.scopes.push(binding_locals);
+            self.emit(
+                InstructionKind::EnumUnpack {
+                    object: shell,
+                    enum_symbol: arm.enum_symbol,
+                    variant_index: arm.variant_index,
+                    dests,
+                },
+                arm.pattern_span,
+            );
+            self.consume_local(shell, arm.pattern_span);
+            for binding in &arm.bindings {
+                if needs_drop_type(binding.ty)
+                    && let Some(local) = self.symbols.get(&binding.symbol).copied()
+                {
+                    self.set_flag(local, true, arm.pattern_span);
+                }
+            }
+            for statement in &arm.body.statements {
+                self.ensure_open(statement.span);
+                self.lower_statement(statement)?;
+                if self.current_terminated() {
+                    self.pending_temps.clear();
+                } else {
+                    self.emit_drop_temps(statement.span);
+                }
+            }
+            if self.current_terminated() {
+                self.scopes.pop();
+            } else {
+                let scope = self.scopes.pop().unwrap_or_default();
+                self.emit_drop_list(&scope, arm.body.span);
+                if !self.current_terminated() {
+                    self.terminate(TerminatorKind::Goto { target: join_id }, span);
+                }
+            }
+        }
+        self.set_current(join_id);
         Ok(())
     }
 

@@ -600,6 +600,59 @@ impl<'a> CodegenContext<'a> {
                     .store(MemFlagsData::new(), new_value, object_ptr, offset);
                 Ok(())
             }
+            InstructionKind::EnumUnpack {
+                object,
+                enum_symbol,
+                variant_index,
+                dests,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let variant = enumeration.variants.get(*variant_index).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "enum unpack has unknown variant index {variant_index}"
+                    ))
+                })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                // Transfer every payload field at its checked offset
+                // (the shell's storage is freed without dropping the
+                // transferred values, so handles move, never clone).
+                for (dest, field) in dests.iter().zip(variant.payload.iter()) {
+                    let machine =
+                        machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "unsupported enum payload type `{}`",
+                                field.ty
+                            ))
+                        })?;
+                    let offset = field_offset(field.offset)?;
+                    let value =
+                        builder
+                            .ins()
+                            .load(machine, MemFlagsData::new(), object_ptr, offset);
+                    store_local(builder, *dest, slots, value)?;
+                }
+                let free_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.free, builder.func);
+                builder.ins().call(free_fn, &[object_ptr]);
+                Ok(())
+            }
             InstructionKind::ArrayAlloc {
                 dest,
                 element,
@@ -798,6 +851,62 @@ impl<'a> CodegenContext<'a> {
                     }
                     None => {
                         builder.ins().return_(&[]);
+                    }
+                }
+                Ok(())
+            }
+            TerminatorKind::EnumDispatch {
+                object,
+                enum_symbol,
+                edges,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                // The tag is the actual u32 discriminant at offset 0,
+                // never a declaration index.
+                let tag = builder
+                    .ins()
+                    .load(types::I32, MemFlagsData::new(), object_ptr, 0);
+                if edges.is_empty() {
+                    self.emit_runtime_trap(builder, terminator.span, TrapKind::Unreachable)?;
+                    return Ok(());
+                }
+                let last = edges.len() - 1;
+                for (index, edge) in edges.iter().enumerate() {
+                    let discriminant = enumeration
+                        .variants
+                        .get(edge.variant_index)
+                        .map(|variant| variant.discriminant)
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "enum dispatch has unknown variant index {}",
+                                edge.variant_index
+                            ))
+                        })?;
+                    let target = block_at(block_map, edge.target)?;
+                    let equal =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::Equal, tag, i64::from(discriminant));
+                    if index == last {
+                        let trap_block = builder.create_block();
+                        builder.ins().brif(equal, target, &[], trap_block, &[]);
+                        builder.switch_to_block(trap_block);
+                        self.emit_runtime_trap(builder, terminator.span, TrapKind::Unreachable)?;
+                    } else {
+                        let next = builder.create_block();
+                        builder.ins().brif(equal, target, &[], next, &[]);
+                        builder.switch_to_block(next);
                     }
                 }
                 Ok(())
@@ -1982,6 +2091,7 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     | InstructionKind::EndBorrow { .. }
                     | InstructionKind::StructAlloc { .. }
                     | InstructionKind::EnumAlloc { .. }
+                    | InstructionKind::EnumUnpack { .. }
                     | InstructionKind::ArrayAlloc { .. } => {}
                 }
             }

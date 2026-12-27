@@ -52,6 +52,13 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   handled inside the existing `yom_drop_value`/`yom_clone_value` entry
   points, and allocation counting is unchanged (one allocation per enum
   value, plus one per deep-cloned heap child).
+- Pattern matching (P3.07) needs no new runtime entry point either: native
+  dispatch loads the `u32` tag at offset 0 and compares it against each
+  edge's discriminant in generated code, and `EnumUnpack` loads each
+  active payload field at its checked offset, then retires the shell with
+  the existing `yom_free` (one deallocation, fields transferred without
+  dropping or cloning). The interpreter models the same events, so
+  allocation counters and leak checks agree on both backends.
 - `crates/yom-driver/tests/aggregate_sanitizers.sh` runs a reproducible Linux
   ASan+UBSan smoke against `target/debug/yom`. It sets `YOM_CC` to a temporary
   wrapper that links the current `crates/yom-runtime/src/runtime.c` with

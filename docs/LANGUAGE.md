@@ -143,6 +143,50 @@ payload in source, and no `match`, equality, printing or casts for
 enums: pattern matching arrives in P3.07, and `Option`/`Result` build
 on this foundation in P3.08–P3.09.
 
+## Pattern matching (P3.07)
+
+Before P3.07 a `Shape` could be constructed but its dimensions could
+not be read: there was no source spelling that inspected a tag or
+extracted a payload, and `if` cannot do either safely. `match` is that
+one spelling (ADR-013):
+
+```yom
+fn area(s: Shape) -> float:
+    match s:
+        case Shape.Rect(w, h):
+            return w * h
+        case Shape.Circle(r):
+            return 3.14 * r * r
+        case Shape.Empty:
+            return 0.0
+```
+
+`match` and `case` are reserved keywords. The scrutinee is evaluated
+exactly once into a fresh value, as for `let tmp = expression`: a Copy
+scrutinee leaves the source binding usable, while an owned non-Copy
+value (a `var`/`let` local, an arm binding, or a `take` parameter)
+moves — including when the selected variant is empty. A non-Copy
+borrowed (read/`mut`) parameter or a field/element projection cannot
+be consumed (`E2001`); take ownership (`take` parameter, passed with
+`move` by the caller) or match `clone(...)` instead. There are no
+partial moves and no implicit deep copies of non-Copy data: the whole
+temporary is destructured into immutable, arm-local bindings in
+payload order, with the ordinary scope and cleanup rules (bindings
+drop on early returns, `break`/`continue` and loop exits; a `var`
+scrutinee may be reinitialised after the match). Unit parentheses are
+optional. `_` is an ordinary identifier, not a wildcard.
+
+Every arm must name its variant with the exact enum qualifier, in any
+order, exactly once: a missing, repeated, wrong-enum or unknown
+variant is `E2022`, a wrong binding count is `E2010`, and matching a
+non-enum value is `E2005`. A `match` definitely returns when every arm
+does. There are no guards, wildcards, fallthrough, nested patterns,
+expression forms or contract extensions. The one new rule a beginner
+must learn is the exhaustiveness list itself — the compiler names the
+missing variant so the fix stays local — and the constructor spelling
+`Enum.Variant` is reused deliberately so no second variant vocabulary
+is needed.
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new

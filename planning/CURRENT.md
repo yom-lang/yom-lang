@@ -1,5 +1,9 @@
 # Yom: start here
 
+**Core v0.1 requirement:** [21 standard modules](../docs/STDLIB.md#required-for-core-v01)
+as early as prerequisites permit. [Early bundled imports](milestone-2/LIBRARY-01.md#early-delivery-proposal)
+await a scheduling decision.
+
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
 **Completed:** [P3.22](phase-03/P3.22.json) — fixed-array `len`, integer `to_string`
@@ -20,10 +24,10 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.06 Enum foundation](phase-03/P3.06.json) — enum declarations, discriminants, payload layout and runtime descriptors accepted after round 2 under [ADR-012](../docs/ADR-012.md).
 
-**In progress:** [P3.07 Pattern matching](phase-03/P3.07.json) — exhaustive matching and safe enum payload extraction under [ADR-013](../docs/ADR-013.md).
+**Completed:** [P3.07 Pattern matching](phase-03/P3.07.json) — the fix for incomplete payload state at control-flow joins passed all five validation gates and fresh independent review.
 
 **Parallel:** [P3.25 Built-in name protection](phase-03/P3.25.json) on
-`phase-3/p3.25-builtins` in a separate worktree. Validate both tracks
+`phase-3/p3.25-builtins` passed isolated review at `632b144`. Validate both tracks
 together, including match bindings, before integration.
 
 The owner moved

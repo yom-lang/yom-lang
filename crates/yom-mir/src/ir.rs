@@ -366,6 +366,25 @@ pub enum InstructionKind {
         /// New value operand.
         value: Operand,
     },
+    /// Atomically transfer every payload field of the active variant
+    /// out of an owned enum temporary into distinct destination locals
+    /// and retire the enum shell exactly once (P3.07, ADR-013). The
+    /// destinations are in payload order, one per field; the shell
+    /// allocation is freed without dropping the transferred fields.
+    /// There is no partial or repeated extraction: the object is
+    /// consumed, fields move without implicit copying, and the
+    /// verifier requires the object's known active variant to be this
+    /// variant with complete construction.
+    EnumUnpack {
+        /// Owned enum shell local, consumed by the unpack.
+        object: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Destination locals, one per payload field in order.
+        dests: Vec<LocalId>,
+    },
     /// Allocate a zero-initialized array payload.
     ArrayAlloc {
         /// Destination handle local.
@@ -448,6 +467,15 @@ pub struct Terminator {
     pub span: SourceSpan,
 }
 
+/// One variant edge of an [`TerminatorKind::EnumDispatch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnumEdge {
+    /// Variant index in declaration order.
+    pub variant_index: usize,
+    /// Successor block entered when the tag names this variant.
+    pub target: BlockId,
+}
+
 /// Block terminator forms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminatorKind {
@@ -464,6 +492,20 @@ pub enum TerminatorKind {
         then_block: BlockId,
         /// Taken when the condition is false.
         else_block: BlockId,
+    },
+    /// Checked dispatch on an enum value's stored `u32` discriminant
+    /// tag (P3.07, ADR-013): exactly one edge per variant, in any
+    /// order. The verifier refines the object's known active variant
+    /// to the edge's variant along that edge only; an unmatched tag
+    /// traps as unreachable at runtime. The object is read, not
+    /// consumed — `EnumUnpack` on the taken edge retires it.
+    EnumDispatch {
+        /// Enum value operand (a local).
+        object: Operand,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// One edge per variant.
+        edges: Vec<EnumEdge>,
     },
     /// Return from the function with an optional value.
     Return {

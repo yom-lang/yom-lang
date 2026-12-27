@@ -111,8 +111,29 @@ arguments; `match` is not reserved and pattern matching is not part of
 P3.06. Enum array element types (`[Color; 2]`) are not added by the
 grammar change and remain `E2006` in checking.
 
+## Phase 3 syntax additions (P3.07 exhaustive matching, ADR-013)
+
+```ebnf
+match_stmt = "match" expression ":" NEWLINE INDENT arm { arm } DEDENT ;
+arm = "case" IDENT "." IDENT [ "(" [ IDENT { "," IDENT } ] ")" ] ":" suite ;
+```
+
+`match` and `case` are reserved keywords (exactly like `enum` in P3.06).
+A suite is the usual indented block. The arm list counts as one block
+level and each arm suite as another toward the shared 128-level block
+bound, so deeply nested matches report `E1108` once and recover at EOF.
+Unit parentheses are optional (`case Shape.Empty:` and
+`case Shape.Empty():` are the same arm; the checker still requires the
+binding count to match the variant's payload arity, `E2010`). There are
+no guards, wildcards, fallthrough, nested patterns or expression forms:
+anything else after a pattern (such as `if`) is `E1101`, a stray `case`
+outside a `match` is `E1101`, and a trailing comma in the bindings is
+`E1101` like other lists. `_` is an ordinary identifier with no special
+meaning. Missing or repeated variants, a wrong enum qualifier and
+unknown variants are semantic `E2022` diagnostics, not parser rules.
+
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
-in P3.06; see the enum section above). Structure invariants may
+in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements
 (late loop invariants report `E2020`). `old(expr)` is valid only in `ensures`
 and initially captures only copyable scalar parameter/field projections;

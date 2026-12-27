@@ -213,6 +213,9 @@ fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
             uses.extend(operand_uses(value, "enum field store value"));
             uses
         }
+        InstructionKind::EnumUnpack { object, .. } => {
+            vec![(*object, "enum unpack object")]
+        }
         InstructionKind::IndexLoad { object, index, .. } => {
             let mut uses = operand_uses(object, "index load object");
             uses.extend(operand_uses(index, "index"));
@@ -461,6 +464,15 @@ pub(super) fn check_instruction(
                 derived_rejection(value_index, "enum field store value", diagnostics);
             }
         }
+        InstructionKind::EnumUnpack { object, .. } => {
+            // Unpacking transfers the shell's fields, so a derived
+            // shell (a view of a container field) may not be unpacked:
+            // the destinations would alias the owner's payload. Owned
+            // shells (empty roots) transfer freely.
+            if let Some(object_index) = valid_local(function, *object) {
+                derived_rejection(object_index, "enum unpack object", diagnostics);
+            }
+        }
         InstructionKind::Call {
             target: CallTarget::Function(symbol),
             args,
@@ -581,6 +593,26 @@ pub(super) fn check_terminator(
                 }
             }
         }
+        TerminatorKind::EnumDispatch { object, .. } => {
+            // Reading the tag of a still-live view is a plain read;
+            // only an already-expired projection is rejected here.
+            // Consuming transfer is policed at the `EnumUnpack`.
+            for (local, context) in operand_uses(object, "enum dispatch object") {
+                if state
+                    .expired
+                    .get(local.index())
+                    .is_some_and(|expired| *expired)
+                {
+                    diagnostics.push(lifetime_error(
+                        terminator.span,
+                        format!(
+                            "use of expired borrowed projection {local} in {context}; \
+                             its owner was dropped, moved or replaced"
+                        ),
+                    ));
+                }
+            }
+        }
         TerminatorKind::Goto { .. } | TerminatorKind::Trap { .. } => {}
     }
 }
@@ -637,6 +669,54 @@ pub(super) fn apply_transition(
     state: &mut BorrowState,
     kind: &InstructionKind,
 ) {
+    // Atomic unpack (P3.07): consuming the shell expires views loaded
+    // from it (and from its own roots), and each handle destination
+    // inherits the shell's provenance — an owned shell (empty roots)
+    // transfers as fresh owners, a derived shell was already rejected
+    // at the unpack use, and scalar destinations are snapshots.
+    if let InstructionKind::EnumUnpack { object, dests, .. } = kind {
+        let mut kill: BTreeSet<usize> = BTreeSet::new();
+        let object_index = valid_local(function, *object);
+        if let Some(index) = object_index {
+            kill_local(state, &mut kill, index);
+        }
+        for dest in dests {
+            if let Some(index) = valid_local(function, *dest) {
+                kill.insert(index);
+            }
+        }
+        let object_roots = object_index
+            .map(|index| state.roots_of(index).clone())
+            .unwrap_or_default();
+        let object_expired = object_index
+            .and_then(|index| state.expired.get(index).copied())
+            .unwrap_or(false);
+        let dest_set: BTreeSet<usize> = dests
+            .iter()
+            .filter_map(|dest| valid_local(function, *dest))
+            .collect();
+        for index in 0..state.roots.len() {
+            if dest_set.contains(&index) {
+                continue;
+            }
+            if !state.roots[index].is_disjoint(&kill) {
+                state.expired[index] = true;
+            }
+        }
+        for dest in dests {
+            let Some(index) = valid_local(function, *dest) else {
+                continue;
+            };
+            if dest_is_handle(function, *dest, None) {
+                state.roots[index] = object_roots.clone();
+                state.expired[index] = object_expired;
+            } else {
+                state.roots[index].clear();
+                state.expired[index] = false;
+            }
+        }
+        return;
+    }
     let dest = instruction_dest(kind).filter(|dest| valid_local(function, *dest).is_some());
     let dest_index = dest.map(LocalId::index);
 

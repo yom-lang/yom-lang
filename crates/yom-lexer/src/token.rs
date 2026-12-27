@@ -59,6 +59,10 @@ pub enum Keyword {
     Mut,
     /// `self` (method receiver and receiver expression)
     SelfParam,
+    /// `match` (exhaustive enum statement; P3.07)
+    Match,
+    /// `case` (one match arm; P3.07)
+    Case,
 }
 
 impl Keyword {
@@ -91,6 +95,8 @@ impl Keyword {
             "enum" => Some(Self::Enum),
             "mut" => Some(Self::Mut),
             "self" => Some(Self::SelfParam),
+            "match" => Some(Self::Match),
+            "case" => Some(Self::Case),
             _ => None,
         }
     }
@@ -124,6 +130,8 @@ impl Keyword {
             Self::Enum => "enum",
             Self::Mut => "mut",
             Self::SelfParam => "self",
+            Self::Match => "match",
+            Self::Case => "case",
         }
     }
 }

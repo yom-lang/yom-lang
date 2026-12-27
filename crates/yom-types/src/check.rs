@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, Module, ParamMode, Stmt, StmtKind, TypeExpr, UnaryOp,
+    Ident, MatchArm, Module, ParamMode, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -1906,6 +1906,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                     self.collect_block_roots(body, roots);
                 }
+                StmtKind::Match { scrutinee, arms } => {
+                    roots.push(scrutinee);
+                    for arm in arms {
+                        self.collect_block_roots(&arm.body, roots);
+                    }
+                }
                 StmtKind::Let { .. }
                 | StmtKind::Return { .. }
                 | StmtKind::Break
@@ -2050,6 +2056,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                     if let Some(span) = self.count_expansion_in_block(body, costs, total) {
                         return Some(span);
+                    }
+                }
+                StmtKind::Match { scrutinee, arms } => {
+                    if let Some(span) = self.count_expansion_in_expr(scrutinee, costs, total) {
+                        return Some(span);
+                    }
+                    for arm in arms {
+                        if let Some(span) = self.count_expansion_in_block(&arm.body, costs, total) {
+                            return Some(span);
+                        }
                     }
                 }
                 StmtKind::Let { .. }
@@ -2274,6 +2290,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_block(body);
                 self.loop_depth -= 1;
             }
+            StmtKind::Match { scrutinee, arms } => {
+                self.check_match(scrutinee, arms, statement.span);
+            }
             StmtKind::Break => {
                 if self.loop_depth == 0 {
                     self.error(
@@ -2292,6 +2311,219 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                 }
             }
+        }
+    }
+
+    /// Checks a `match` statement (P3.07, ADR-013): the scrutinee is
+    /// evaluated once and must be an enum value (`E2005` otherwise);
+    /// a non-Copy scrutinee is consumed exactly like `let tmp = expr`
+    /// (borrowed parameters and projections are `E2001`); arms must
+    /// cover every variant of that enum exactly once under its own
+    /// qualifier (missing, repeated, wrong-enum and unknown variants
+    /// are `E2022`), with positional bindings matching the payload
+    /// arity (`E2010`). Arm bindings are immutable locals typed from
+    /// the payload, scoped to their arm by resolution.
+    fn check_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], statement_span: SourceSpan) {
+        let scrutinee_ty = self.infer_expr(scrutinee, None);
+        let enum_symbol = match scrutinee_ty {
+            Type::Enum(symbol) => Some(symbol),
+            Type::Error => None,
+            other => {
+                let display = self.display_type(other);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("`match` requires an enum value, found `{display}`"),
+                    scrutinee.span,
+                );
+                None
+            }
+        };
+        if enum_symbol.is_some() && !self.info.is_copy_type(scrutinee_ty) {
+            self.check_match_consumption(scrutinee);
+        }
+        let mut seen: HashMap<usize, SourceSpan> = HashMap::new();
+        for arm in arms {
+            let qualifier = self
+                .resolution
+                .symbol_at(arm.enum_name.span)
+                .filter(|symbol| {
+                    self.resolution
+                        .symbols()
+                        .get(*symbol)
+                        .is_some_and(|info| info.kind == SymbolKind::Enum)
+                });
+            // Payload types from the qualifier's own variant when it
+            // names one, so bindings keep their types even when the
+            // qualifier is the wrong enum for this scrutinee.
+            let mut payload_tys: Vec<Type> = Vec::new();
+            if let Some(qualifier_symbol) = qualifier
+                && let Some(info) = self.info.enum_by_symbol(qualifier_symbol)
+                && let Some(variant) = info.variants.iter().find(|v| v.name == arm.variant.name)
+            {
+                payload_tys = variant
+                    .payload
+                    .iter()
+                    .map(|field| field.ty)
+                    .collect::<Vec<_>>();
+            }
+            match (enum_symbol, qualifier) {
+                (Some(expected), Some(actual)) if actual != expected => {
+                    let expected_name = self.enum_display_name(expected);
+                    let actual_name = self.enum_display_name(actual);
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "match on `{expected_name}` cannot use variant `{}` of enum `{actual_name}`",
+                            arm.variant.name
+                        ),
+                        arm.pattern_span,
+                    );
+                }
+                (Some(expected), Some(_)) => {
+                    let expected_name = self.enum_display_name(expected);
+                    let variant_index = self.info.enum_by_symbol(expected).and_then(|info| {
+                        info.variants
+                            .iter()
+                            .position(|v| v.name == arm.variant.name)
+                    });
+                    match variant_index {
+                        Some(index) => {
+                            if let Some(previous) = seen.get(&index).copied() {
+                                let diagnostic = Diagnostic::error(
+                                    DiagnosticCode::ENUM_ERROR,
+                                    format!(
+                                        "duplicate variant `{}` in match on enum `{expected_name}`",
+                                        arm.variant.name
+                                    ),
+                                )
+                                .with_span(arm.variant.span)
+                                .with_related(
+                                    RelatedDiagnostic::new(
+                                        format!(
+                                            "previous `case` for variant `{}` here",
+                                            arm.variant.name
+                                        ),
+                                        Some(previous),
+                                    ),
+                                );
+                                self.diagnostics.push(diagnostic);
+                            } else {
+                                seen.insert(index, arm.variant.span);
+                            }
+                        }
+                        None => {
+                            self.error(
+                                DiagnosticCode::ENUM_ERROR,
+                                format!(
+                                    "enum `{expected_name}` has no variant `{}`",
+                                    arm.variant.name
+                                ),
+                                arm.variant.span,
+                            );
+                        }
+                    }
+                }
+                (Some(_), None) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "`{}` is not an enum type; `match` arms must name a variant of the matched enum",
+                            arm.enum_name.name
+                        ),
+                        arm.enum_name.span,
+                    );
+                }
+                (None, _) => {}
+            }
+            // Arity is judged against the qualifier's variant: the
+            // bindings must name every payload field positionally.
+            let qualifier_has_variant = qualifier.is_some_and(|symbol| {
+                self.info
+                    .enum_by_symbol(symbol)
+                    .is_some_and(|info| info.variants.iter().any(|v| v.name == arm.variant.name))
+            });
+            if qualifier_has_variant && arm.bindings.len() != payload_tys.len() {
+                let qualifier_name = qualifier
+                    .map(|symbol| self.enum_display_name(symbol))
+                    .unwrap_or_default();
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "variant `{}` of enum `{qualifier_name}` expects {} binding(s), found {}",
+                        arm.variant.name,
+                        payload_tys.len(),
+                        arm.bindings.len()
+                    ),
+                    arm.pattern_span,
+                );
+            }
+            for (index, binding) in arm.bindings.iter().enumerate() {
+                let binding_ty = payload_tys.get(index).copied().unwrap_or(Type::Error);
+                if let Some(symbol) = self.resolution.symbol_at(binding.span) {
+                    self.local_types.insert(symbol, binding_ty);
+                    self.info.record_symbol(symbol, binding_ty);
+                }
+            }
+            self.check_block(&arm.body);
+        }
+        if let Some(expected) = enum_symbol
+            && let Some(info) = self.info.enum_by_symbol(expected).cloned()
+        {
+            for (index, variant) in info.variants.iter().enumerate() {
+                if !seen.contains_key(&index) {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "non-exhaustive match on enum `{}`: missing variant `{}`",
+                            info.name, variant.name
+                        ),
+                        statement_span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Rejects consuming a non-Copy scrutinee that `let tmp = expr`
+    /// would refuse to move from: a borrowed (read/`mut`/receiver)
+    /// parameter name is `E2001`, and a field/element projection is a
+    /// partial move (`E2001`). Owned locals, arm bindings, `take`
+    /// parameters and freshly produced temporaries (calls,
+    /// constructions, `clone(...)`) consume normally, exactly as a
+    /// `let` initializer would (ADR-013).
+    fn check_match_consumption(&mut self, scrutinee: &Expr) {
+        match &scrutinee.kind {
+            ExprKind::Name(ident) => {
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let Some(info) = self.resolution.symbols().get(symbol) else {
+                    return;
+                };
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol) != ParamMode::Take
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot consume borrowed parameter `{}` in `match`; matching a non-Copy enum moves it, so take ownership with a `take` parameter or match `clone({})`",
+                            ident.name, ident.name
+                        ),
+                        scrutinee.span,
+                    );
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "matching a non-Copy enum consumes the whole value; a field or element projection cannot be partially moved — clone it first",
+                    scrutinee.span,
+                );
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_match_consumption(inner);
+            }
+            _ => {}
         }
     }
 
@@ -2674,6 +2906,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             } => {
                 self.check_borrow_overlaps_expr(condition);
                 self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                self.check_borrow_overlaps_expr(scrutinee);
+                for arm in arms {
+                    self.check_borrow_overlaps_block(&arm.body);
+                }
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
@@ -5138,6 +5376,11 @@ fn statement_always_returns(statement: &Stmt) -> bool {
             else_block: Some(else_block),
             ..
         } => block_always_returns(then_block) && block_always_returns(else_block),
+        // A `match` definitely returns when every arm does (ADR-013);
+        // an empty arm list never counts.
+        StmtKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|arm| block_always_returns(&arm.body))
+        }
         _ => false,
     }
 }

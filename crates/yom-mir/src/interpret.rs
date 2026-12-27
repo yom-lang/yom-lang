@@ -661,6 +661,35 @@ impl<'a> Runner<'a> {
                         else_block.index()
                     };
                 }
+                crate::ir::TerminatorKind::EnumDispatch {
+                    object,
+                    enum_symbol,
+                    edges,
+                } => {
+                    let value = self.read_operand(&locals, object)?;
+                    let Value::Enum { id, ty } = value else {
+                        return Err(RunError::Internal(
+                            "enum dispatch object is not an enum handle".to_owned(),
+                        ));
+                    };
+                    if ty != *enum_symbol {
+                        return Err(RunError::Internal(
+                            "enum dispatch enum type mismatch".to_owned(),
+                        ));
+                    }
+                    let Some(HeapObject::Enum { variant_index, .. }) = self.heap.get(&id) else {
+                        return Err(RunError::Internal(format!("invalid enum handle {id}")));
+                    };
+                    let edge = edges
+                        .iter()
+                        .find(|edge| edge.variant_index == *variant_index)
+                        .ok_or_else(|| {
+                            RunError::Internal(
+                                "enum dispatch tag has no matching variant edge".to_owned(),
+                            )
+                        })?;
+                    current_block = edge.target.index();
+                }
                 crate::ir::TerminatorKind::Return { value } => {
                     let result = match value {
                         Some(operand) => Some(self.read_operand(&locals, operand)?),
@@ -924,6 +953,52 @@ impl<'a> Runner<'a> {
                     }
                 };
                 self.drop_value(old)?;
+            }
+            InstructionKind::EnumUnpack {
+                object,
+                enum_symbol,
+                variant_index,
+                dests,
+            } => {
+                let value = locals
+                    .get_mut(object.index())
+                    .and_then(|slot| slot.take())
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("enum unpack from uninitialized local {object}"))
+                    })?;
+                let Value::Enum { id, ty } = value else {
+                    return Err(RunError::Internal(
+                        "enum unpack object is not an enum handle".to_owned(),
+                    ));
+                };
+                if ty != *enum_symbol {
+                    return Err(RunError::Internal(
+                        "enum unpack enum type mismatch".to_owned(),
+                    ));
+                }
+                let Some(HeapObject::Enum {
+                    variant_index: active,
+                    fields,
+                }) = self.heap.remove(&id)
+                else {
+                    return Err(RunError::Internal(format!("invalid enum handle {id}")));
+                };
+                if active != *variant_index {
+                    return Err(RunError::Internal(
+                        "enum unpack variant does not match the active variant".to_owned(),
+                    ));
+                }
+                if fields.len() != dests.len() {
+                    return Err(RunError::Internal(
+                        "enum unpack destination count does not match the payload".to_owned(),
+                    ));
+                }
+                // Retire the shell exactly once; the transferred fields
+                // keep their own allocations and are not dropped here.
+                self.deallocations += 1;
+                for (dest, field_value) in dests.iter().zip(fields) {
+                    Self::write_local(locals, *dest, field_value)?;
+                }
             }
             InstructionKind::ArrayAlloc {
                 dest,

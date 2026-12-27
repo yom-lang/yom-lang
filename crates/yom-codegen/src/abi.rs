@@ -51,6 +51,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) puts: FuncId,
     pub(crate) strcmp: FuncId,
     pub(crate) alloc: FuncId,
+    pub(crate) free: FuncId,
     pub(crate) alloc_count: FuncId,
     pub(crate) free_count: FuncId,
     pub(crate) live_allocations: FuncId,
@@ -125,6 +126,7 @@ impl RuntimeSymbols {
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
+            free: declare_import(module, target, "yom_free", &[types::I64], None)?,
             alloc_count: declare_import(module, target, "yom_alloc_count", &[], Some(types::I64))?,
             free_count: declare_import(module, target, "yom_free_count", &[], Some(types::I64))?,
             live_allocations: declare_import(

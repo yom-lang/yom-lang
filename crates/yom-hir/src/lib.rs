@@ -281,10 +281,50 @@ pub enum HirStmtKind {
         /// The loop body.
         body: HirBlock,
     },
+    /// An exhaustive enum match (P3.07, ADR-013): the typed scrutinee
+    /// (evaluated once into a fresh value) and one arm per variant.
+    Match {
+        /// The typed scrutinee expression.
+        scrutinee: HirExpr,
+        /// Arms in source order.
+        arms: Vec<HirMatchArm>,
+    },
     /// A break statement.
     Break,
     /// A continue statement.
     Continue,
+}
+
+/// One typed `case Enum.Variant(bindings):` arm of a `match` (P3.07).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirMatchArm {
+    /// Resolved enum symbol (the arm qualifier).
+    pub enum_symbol: SymbolId,
+    /// Active variant index in declaration order.
+    pub variant_index: usize,
+    /// The variant name as written.
+    pub variant_name: String,
+    /// Immutable positional bindings in payload order.
+    pub bindings: Vec<HirBinding>,
+    /// The typed arm body.
+    pub body: HirBlock,
+    /// The pattern span (qualifier through bindings).
+    pub pattern_span: SourceSpan,
+    /// The full arm span.
+    pub span: SourceSpan,
+}
+
+/// One typed match-arm binding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirBinding {
+    /// The binding's resolved symbol.
+    pub symbol: SymbolId,
+    /// The binding name.
+    pub name: String,
+    /// The checked payload type.
+    pub ty: Type,
+    /// The binding identifier span.
+    pub span: SourceSpan,
 }
 
 /// A typed assignment target lvalue.

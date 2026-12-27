@@ -7,9 +7,9 @@ mod common;
 use common::lower_source;
 use yom_diagnostics::DiagnosticCode;
 use yom_mir::{
-    BasicBlock, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirEnum,
-    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirVariant, Operand,
-    ParamMode, Terminator, TerminatorKind, verify_module,
+    BasicBlock, BlockId, CallTarget, ConstValue, EnumEdge, Instruction, InstructionKind, LocalId,
+    MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirVariant,
+    Operand, ParamMode, Terminator, TerminatorKind, verify_module,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -20,6 +20,9 @@ fn sp() -> SourceSpan {
 }
 fn lid(index: usize) -> LocalId {
     LocalId::from_index(index)
+}
+fn bid(index: usize) -> BlockId {
+    BlockId::from_index(index)
 }
 fn sym(index: usize) -> SymbolId {
     SymbolId::from_index(index)
@@ -1250,5 +1253,125 @@ fn enum_borrow_escapes_are_rejected_p305() {
         verify_module(&module).is_ok(),
         "{:?}",
         verify_module(&module).err()
+    );
+}
+
+#[test]
+fn stale_refinement_after_join_is_rejected() {
+    // F1: Text and Blank arms join (known variant becomes unknown),
+    // the dispatch refines the Text edge, and then replacing the
+    // shell slot with a Blank value on that edge must clear the
+    // refinement before the Text unpack — the unpack is rejected
+    // against the replacement's known variant, not the stale one.
+    let label_ty = Type::Enum(sym(2));
+    let string_ty = Type::primitive(Primitive::String);
+    let function = func(
+        "joined",
+        65,
+        vec![],
+        vec![
+            local(label_ty, false),
+            local(string_ty, false),
+            local(label_ty, false),
+            local(string_ty, false),
+        ],
+        vec![
+            block_with(
+                vec![],
+                TerminatorKind::Branch {
+                    condition: Operand::Const(ConstValue::Bool(true)),
+                    then_block: bid(1),
+                    else_block: bid(2),
+                },
+            ),
+            block_with(
+                vec![
+                    instruction(InstructionKind::EnumAlloc {
+                        dest: lid(0),
+                        enum_symbol: sym(2),
+                        variant_index: 0,
+                    }),
+                    instruction(InstructionKind::MakeString {
+                        dest: lid(1),
+                        value: "hi".to_owned(),
+                    }),
+                    instruction(InstructionKind::EnumFieldStore {
+                        object: lid(0),
+                        enum_symbol: sym(2),
+                        variant_index: 0,
+                        field_index: 0,
+                        value: Operand::Local(lid(1)),
+                    }),
+                    instruction(InstructionKind::EnumAlloc {
+                        dest: lid(2),
+                        enum_symbol: sym(2),
+                        variant_index: 1,
+                    }),
+                ],
+                TerminatorKind::Goto { target: bid(3) },
+            ),
+            block_with(
+                vec![
+                    instruction(InstructionKind::EnumAlloc {
+                        dest: lid(0),
+                        enum_symbol: sym(2),
+                        variant_index: 1,
+                    }),
+                    instruction(InstructionKind::EnumAlloc {
+                        dest: lid(2),
+                        enum_symbol: sym(2),
+                        variant_index: 1,
+                    }),
+                ],
+                TerminatorKind::Goto { target: bid(3) },
+            ),
+            block_with(
+                vec![],
+                TerminatorKind::EnumDispatch {
+                    object: Operand::Local(lid(0)),
+                    enum_symbol: sym(2),
+                    edges: vec![
+                        EnumEdge {
+                            variant_index: 0,
+                            target: bid(4),
+                        },
+                        EnumEdge {
+                            variant_index: 1,
+                            target: bid(5),
+                        },
+                    ],
+                },
+            ),
+            block_with(
+                vec![
+                    instruction(InstructionKind::Move {
+                        dest: lid(0),
+                        source: lid(2),
+                    }),
+                    instruction(InstructionKind::EnumUnpack {
+                        object: lid(0),
+                        enum_symbol: sym(2),
+                        variant_index: 0,
+                        dests: vec![lid(3)],
+                    }),
+                ],
+                TerminatorKind::Goto { target: bid(6) },
+            ),
+            block_with(
+                vec![instruction(InstructionKind::EnumUnpack {
+                    object: lid(0),
+                    enum_symbol: sym(2),
+                    variant_index: 1,
+                    dests: vec![],
+                })],
+                TerminatorKind::Goto { target: bid(6) },
+            ),
+            block_with(vec![], TerminatorKind::Return { value: None }),
+        ],
+        Type::void(),
+    );
+    expect_invalid(
+        &module(vec![label_enum()], vec![], function),
+        "does not match active variant 1",
     );
 }

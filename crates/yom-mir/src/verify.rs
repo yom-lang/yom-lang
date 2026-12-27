@@ -1210,6 +1210,60 @@ impl Verifier {
         }
     }
 
+    /// Rejects using a tracked, possibly-incompletely constructed
+    /// enum local (P3.07/F1): when `flow` carries stored-field flags
+    /// from a local `EnumAlloc` construction, every payload field of
+    /// every variant must be tracked complete (a variant reachable
+    /// on some joined path with a missing store is possibly
+    /// incomplete and is preserved by joins) before the value is
+    /// dispatched, stored, cloned, passed or returned. Untracked
+    /// values (`None`) contribute all-complete at joins because
+    /// their producing boundary enforced completeness when they
+    /// were tracked there (see `LocalFlow::enum_stored`).
+    fn check_enum_complete(
+        &mut self,
+        local: LocalId,
+        flow: &LocalFlow,
+        span: SourceSpan,
+        context: &str,
+    ) {
+        if let Some(stored) = &flow.enum_stored
+            && !enum_flags_complete(stored)
+        {
+            self.error(
+                span,
+                format!(
+                    "incompletely constructed enum local {local} in {context}; every payload field of its active variant must be stored before use"
+                ),
+            );
+        }
+    }
+
+    /// Completeness check for an enum-typed operand value (see
+    /// [`Self::check_enum_complete`]); non-enum and constant operands
+    /// never carry tracked construction state.
+    fn check_value_complete(
+        &mut self,
+        function: &MirFunction,
+        value: &Operand,
+        initialized: Option<&[LocalFlow]>,
+        span: SourceSpan,
+        context: &str,
+    ) {
+        let Operand::Local(local) = value else {
+            return;
+        };
+        if !matches!(
+            function.locals.get(local.index()).map(|entry| entry.ty),
+            Some(Type::Enum(_))
+        ) {
+            return;
+        }
+        if let Some(flow) = initialized.and_then(|state| state.get(local.index())) {
+            self.check_enum_complete(*local, flow, span, context);
+        }
+    }
+
     fn verify_instruction(
         &mut self,
         function: &MirFunction,
@@ -1231,6 +1285,20 @@ impl Verifier {
                 span,
                 format!("cannot replace receiver parameter local {dest}"),
             );
+        }
+        if let InstructionKind::EnumUnpack { dests, .. } = &instruction.kind {
+            for dest in dests {
+                if function
+                    .locals
+                    .get(dest.index())
+                    .is_some_and(|entry| entry.param_mode == ParamMode::MutReceiver)
+                {
+                    self.error(
+                        span,
+                        format!("cannot replace receiver parameter local {dest}"),
+                    );
+                }
+            }
         }
         match &instruction.kind {
             InstructionKind::Const { dest, value } => {
@@ -1436,6 +1504,7 @@ impl Verifier {
                     "field store value",
                 );
                 self.check_store_transfer(function, value, field_ty, span, "field store");
+                self.check_value_complete(function, value, initialized, span, "field store value");
             }
             InstructionKind::EnumAlloc {
                 dest,
@@ -1511,6 +1580,13 @@ impl Verifier {
                     "enum field store value",
                 );
                 self.check_store_transfer(function, value, field_ty, span, "enum field store");
+                self.check_value_complete(
+                    function,
+                    value,
+                    initialized,
+                    span,
+                    "enum field store value",
+                );
                 // The stored variant must be the object's known active
                 // variant (set by `EnumAlloc`, propagated by
                 // `Move`/`Copy`/`Clone`); an unknown or different active
@@ -1534,6 +1610,142 @@ impl Verifier {
                                 ),
                             );
                         }
+                    }
+                }
+            }
+            InstructionKind::EnumUnpack {
+                object,
+                enum_symbol,
+                variant_index,
+                dests,
+            } => {
+                let Some(enumeration) = self.enums.get(enum_symbol).cloned() else {
+                    self.error(
+                        span,
+                        format!("enum unpack has unknown symbol {enum_symbol}"),
+                    );
+                    return;
+                };
+                let Some(variant) = enumeration.variants.get(*variant_index) else {
+                    self.error(
+                        span,
+                        format!(
+                            "enum unpack has unknown variant index {variant_index} for enum `{}`",
+                            enumeration.name
+                        ),
+                    );
+                    return;
+                };
+                if let Some(object_ty) = self.local_type(function, *object, span)
+                    && object_ty != Type::Enum(*enum_symbol)
+                {
+                    self.error(span, format!("enum unpack object has type `{object_ty}`"));
+                }
+                self.check_operand(
+                    function,
+                    &Operand::Local(*object),
+                    Type::Enum(*enum_symbol),
+                    initialized,
+                    span,
+                    "enum unpack object",
+                );
+                // Atomic transfer consumes the shell, so the shell must
+                // be an owned local: never a borrowed parameter view
+                // (the caller's payload would be stolen) or a borrowed
+                // projection temporary. Valid lowering unpacks only the
+                // fresh match shell.
+                if let Some(entry) = function.locals.get(object.index()) {
+                    if entry.is_param && entry.param_mode != ParamMode::Take {
+                        self.error(
+                            span,
+                            format!(
+                                "cannot unpack borrowed parameter local {object}; unpacking consumes the enum shell"
+                            ),
+                        );
+                    } else if entry.is_borrowed {
+                        self.error(
+                            span,
+                            format!(
+                                "cannot unpack borrowed local {object}; unpacking consumes the enum shell"
+                            ),
+                        );
+                    }
+                }
+                if dests.len() != variant.payload.len() {
+                    self.error(
+                        span,
+                        format!(
+                            "enum unpack has {} destination(s) for variant `{}` of enum `{}` with {} payload field(s); all fields transfer together",
+                            dests.len(),
+                            variant.name,
+                            enumeration.name,
+                            variant.payload.len()
+                        ),
+                    );
+                }
+                let mut seen_dests: HashSet<LocalId> = HashSet::new();
+                for (dest, field) in dests.iter().zip(variant.payload.iter()) {
+                    if !seen_dests.insert(*dest) {
+                        self.error(span, format!("enum unpack destination {dest} is repeated"));
+                    }
+                    if dest == object {
+                        self.error(
+                            span,
+                            format!(
+                                "enum unpack destination {dest} aliases its object; unpacking consumes the shell"
+                            ),
+                        );
+                    }
+                    if let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != field.ty
+                    {
+                        self.error(
+                            span,
+                            format!(
+                                "enum unpack destination {dest} has type `{dest_ty}`, expected payload type `{}`",
+                                field.ty
+                            ),
+                        );
+                    }
+                }
+                // Reachable-flow requirements: the object must be live,
+                // refined to exactly this variant by the dispatch edge
+                // that reached this block (never a stale refinement —
+                // any slot replacement clears it), and completely
+                // constructed when its construction is tracked.
+                if let Some(flow) = initialized.and_then(|state| state.get(object.index())) {
+                    match flow.enum_variant {
+                        Some(active) if active == *variant_index => {}
+                        Some(active) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum unpack variant {variant_index} does not match active variant {active} of local {object}"
+                                ),
+                            );
+                        }
+                        None => {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum unpack variant {variant_index} has no known active variant for local {object}; unpacking requires a preceding enum dispatch refinement"
+                                ),
+                            );
+                        }
+                    }
+                    if let Some(stored) = &flow.enum_stored
+                        && !stored.get(*variant_index).is_some_and(|flags| {
+                            flags.len() == variant.payload.len()
+                                && flags.iter().all(|stored_field| *stored_field)
+                        })
+                    {
+                        self.error(
+                            span,
+                            format!(
+                                "enum unpack of incompletely constructed enum local {object}; every payload field of variant `{}` must be stored before unpacking",
+                                variant.name
+                            ),
+                        );
                     }
                 }
             }
@@ -1638,6 +1850,7 @@ impl Verifier {
                     "index store value",
                 );
                 self.check_store_transfer(function, value, element.to_type(), span, "index store");
+                self.check_value_complete(function, value, initialized, span, "index store value");
             }
             InstructionKind::Clone { dest, source } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -1647,6 +1860,7 @@ impl Verifier {
                     self.error(span, "clone destination cannot be void");
                 }
                 self.check_operand(function, source, dest_ty, initialized, span, "clone");
+                self.check_value_complete(function, source, initialized, span, "clone source");
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
@@ -1810,14 +2024,23 @@ impl Verifier {
                     }
                     for (index, arg) in args.iter().enumerate() {
                         match signature.params.get(index) {
-                            Some(expected) => self.check_operand(
-                                function,
-                                arg,
-                                *expected,
-                                initialized,
-                                span,
-                                "call argument",
-                            ),
+                            Some(expected) => {
+                                self.check_operand(
+                                    function,
+                                    arg,
+                                    *expected,
+                                    initialized,
+                                    span,
+                                    "call argument",
+                                );
+                                self.check_value_complete(
+                                    function,
+                                    arg,
+                                    initialized,
+                                    span,
+                                    "call argument",
+                                );
+                            }
                             None => self.check_operand_exists(
                                 function,
                                 arg,
@@ -2504,14 +2727,112 @@ impl Verifier {
                                 format!("non-void function `{name}` returns without a value"),
                             );
                         }
-                        Some(value) => self.check_operand(
+                        Some(value) => {
+                            self.check_operand(
+                                function,
+                                value,
+                                function.return_type,
+                                initialized,
+                                span,
+                                "return value",
+                            );
+                            self.check_value_complete(
+                                function,
+                                value,
+                                initialized,
+                                span,
+                                "return value",
+                            );
+                        }
+                    }
+                }
+            }
+            TerminatorKind::EnumDispatch {
+                object,
+                enum_symbol,
+                edges,
+            } => {
+                let enumeration = self.enums.get(enum_symbol).cloned();
+                if enumeration.is_none() {
+                    self.error(
+                        span,
+                        format!("enum dispatch has unknown symbol {enum_symbol}"),
+                    );
+                }
+                match object {
+                    Operand::Local(_) => {
+                        self.check_operand(
                             function,
-                            value,
-                            function.return_type,
+                            object,
+                            Type::Enum(*enum_symbol),
                             initialized,
                             span,
-                            "return value",
-                        ),
+                            "enum dispatch object",
+                        );
+                        self.check_value_complete(
+                            function,
+                            object,
+                            initialized,
+                            span,
+                            "enum dispatch object",
+                        );
+                    }
+                    Operand::Const(_) => {
+                        self.error(span, "enum dispatch object must be a local");
+                    }
+                }
+                if let Some(enumeration) = enumeration {
+                    if edges.len() != enumeration.variants.len() {
+                        self.error(
+                            span,
+                            format!(
+                                "enum dispatch has {} edge(s) for enum `{}` with {} variant(s); exactly one edge per variant is required",
+                                edges.len(),
+                                enumeration.name,
+                                enumeration.variants.len()
+                            ),
+                        );
+                    }
+                    let mut seen_variants: HashSet<usize> = HashSet::new();
+                    for edge in edges {
+                        if edge.variant_index >= enumeration.variants.len() {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum dispatch edge has unknown variant index {} for enum `{}`",
+                                    edge.variant_index, enumeration.name
+                                ),
+                            );
+                        } else if !seen_variants.insert(edge.variant_index) {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum dispatch has a duplicate edge for variant {} of enum `{}`",
+                                    edge.variant_index, enumeration.name
+                                ),
+                            );
+                        }
+                        if edge.target.index() >= block_count {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum dispatch target {} is not a defined block",
+                                    edge.target
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    for edge in edges {
+                        if edge.target.index() >= block_count {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum dispatch target {} is not a defined block",
+                                    edge.target
+                                ),
+                            );
+                        }
                     }
                 }
             }
@@ -2572,6 +2893,7 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::EnumFieldStore { .. }
+        | InstructionKind::EnumUnpack { .. }
         | InstructionKind::IndexStore { .. } => None,
     }
 }
@@ -2614,6 +2936,9 @@ fn terminator_successors(terminator: &Terminator) -> Vec<usize> {
             else_block,
             ..
         } => vec![then_block.index(), else_block.index()],
+        TerminatorKind::EnumDispatch { edges, .. } => {
+            edges.iter().map(|edge| edge.target.index()).collect()
+        }
         TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
     }
 }
@@ -2728,7 +3053,7 @@ fn guarded_drop_blocks(function: &MirFunction) -> HashMap<usize, GuardedDrop> {
 /// reads after joins. Joins take `live` by conjunction and `consumed` by
 /// disjunction, so a local consumed on one branch is rejected afterwards
 /// even though it remains live on the other branch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct LocalFlow {
     live: bool,
     consumed: bool,
@@ -2756,7 +3081,33 @@ struct LocalFlow {
     /// arguments whose callee may replace the slot. Joins keep the value
     /// only when both predecessors agree, else unknown (`None`).
     /// `EnumFieldStore` requires `Some(its variant_index)` here.
+    /// `EnumDispatch` (P3.07) refines this per edge: along the edge for
+    /// variant `v` the successor state carries `Some(v)` for the
+    /// dispatched local, so a stale refinement from before the dispatch
+    /// (or from any slot replacement, which clears it) can never be
+    /// observed by the `EnumUnpack` the refinement licenses.
     enum_variant: Option<usize>,
+    /// Tracked payload-field initialization for an enum local whose
+    /// construction is being built in this function (P3.07): `Some`
+    /// flags indexed by variant, one flag vector per variant of the
+    /// local's enum (a variant is complete when all its flags are
+    /// true), initialized by `EnumAlloc` (the allocated variant all
+    /// false, every other variant vacuously all true because this
+    /// value can never arrive wearing another variant until the slot
+    /// is replaced, which resets the flags), updated by matching
+    /// `EnumFieldStore`s, and propagated by `Move`/`Copy`/`Clone`.
+    /// `None` means untracked (parameters, call results,
+    /// field/element loads): such a value contributes all-complete
+    /// at a join. Joins (F1) conjoin the per-variant flags of two
+    /// tracked sides — regardless of whether the known variants
+    /// agree — and keep a tracked side's flags against an untracked
+    /// side, so a possibly-incomplete variant that reaches a join
+    /// on any path (branch, loop back edge, tracked/untracked merge)
+    /// stays possibly incomplete until a whole-value use rejects
+    /// it; refinement never clears the flags. Every transfer out
+    /// of a tracked local is completeness-checked, so an incomplete
+    /// value cannot be laundered into an untracked one either.
+    enum_stored: Option<Vec<Vec<bool>>>,
 }
 
 /// Returns the local a drop flag tracks: `%N` for a bool local named
@@ -2803,6 +3154,7 @@ fn consumed_local(
     kind: &InstructionKind,
 ) -> Option<LocalId> {
     match kind {
+        InstructionKind::EnumUnpack { object, .. } => Some(*object),
         InstructionKind::Move { source, .. } => Some(*source),
         InstructionKind::Drop { local } => Some(*local),
         InstructionKind::FieldStore {
@@ -2944,6 +3296,9 @@ fn apply_flow_transition(
         InstructionKind::Move { dest, source } => {
             let moved_bool = state.get(source.index()).and_then(|slot| slot.bool_value);
             let moved_variant = state.get(source.index()).and_then(|slot| slot.enum_variant);
+            let moved_stored = state
+                .get(source.index())
+                .and_then(|slot| slot.enum_stored.clone());
             let implication = flag_write_implication(
                 function,
                 state,
@@ -2958,6 +3313,7 @@ fn apply_flow_transition(
                     bool_value: None,
                     flag_implies_live: false,
                     enum_variant: None,
+                    enum_stored: None,
                 };
             }
             if let Some(slot) = state.get_mut(dest.index()) {
@@ -2967,6 +3323,7 @@ fn apply_flow_transition(
                     bool_value: flow_bool_value(function, *dest, moved_bool),
                     flag_implies_live: implication,
                     enum_variant: moved_variant,
+                    enum_stored: moved_stored,
                 };
             }
         }
@@ -2978,12 +3335,45 @@ fn apply_flow_transition(
                     bool_value: None,
                     flag_implies_live: false,
                     enum_variant: None,
+                    enum_stored: None,
                 };
             }
         }
-        InstructionKind::FieldStore { .. }
-        | InstructionKind::EnumFieldStore { .. }
-        | InstructionKind::IndexStore { .. } => {
+        InstructionKind::EnumUnpack { object, dests, .. } => {
+            // The unpack consumes the shell and initializes every
+            // destination as an untracked fresh value (its
+            // construction completeness is the shell's, already
+            // checked structurally by the unpack's own validation).
+            if let Some(slot) = state.get_mut(object.index()) {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
+                };
+            }
+            for dest in dests {
+                if let Some(slot) = state.get_mut(dest.index()) {
+                    *slot = LocalFlow {
+                        live: true,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: None,
+                        enum_stored: None,
+                    };
+                }
+            }
+        }
+        InstructionKind::EnumFieldStore {
+            object,
+            enum_symbol,
+            variant_index,
+            field_index,
+            ..
+        } => {
             if let Some(local) = consumed
                 && let Some(slot) = state.get_mut(local.index())
             {
@@ -2993,6 +3383,37 @@ fn apply_flow_transition(
                     bool_value: None,
                     flag_implies_live: false,
                     enum_variant: None,
+                    enum_stored: None,
+                };
+            }
+            // A matching store completes one tracked payload field
+            // of the stored variant's flag vector.
+            let payload_len = maps
+                .enums
+                .get(enum_symbol)
+                .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                .map(|variant| variant.payload.len());
+            if let (Some(slot), Some(payload_len)) = (state.get_mut(object.index()), payload_len)
+                && slot.enum_variant == Some(*variant_index)
+                && let Some(stored) = slot.enum_stored.as_mut()
+                && let Some(variant_flags) = stored.get_mut(*variant_index)
+                && variant_flags.len() == payload_len
+                && let Some(field) = variant_flags.get_mut(*field_index)
+            {
+                *field = true;
+            }
+        }
+        InstructionKind::FieldStore { .. } | InstructionKind::IndexStore { .. } => {
+            if let Some(local) = consumed
+                && let Some(slot) = state.get_mut(local.index())
+            {
+                *slot = LocalFlow {
+                    live: false,
+                    consumed: true,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
                 };
             }
         }
@@ -3009,6 +3430,7 @@ fn apply_flow_transition(
                     bool_value: flow_bool_value(function, *dest, known),
                     flag_implies_live: implication,
                     enum_variant: None,
+                    enum_stored: None,
                 };
             }
         }
@@ -3031,6 +3453,12 @@ fn apply_flow_transition(
                 }
                 Operand::Const(_) => None,
             };
+            let copied_stored = match source {
+                Operand::Local(source) => state
+                    .get(source.index())
+                    .and_then(|slot| slot.enum_stored.clone()),
+                Operand::Const(_) => None,
+            };
             if let Some(slot) = state.get_mut(dest.index()) {
                 *slot = LocalFlow {
                     live: true,
@@ -3038,6 +3466,7 @@ fn apply_flow_transition(
                     bool_value: flow_bool_value(function, *dest, known),
                     flag_implies_live: implication,
                     enum_variant: copied_variant,
+                    enum_stored: copied_stored,
                 };
             }
         }
@@ -3074,6 +3503,7 @@ fn apply_flow_transition(
                                     bool_value: None,
                                     flag_implies_live: false,
                                     enum_variant: None,
+                                    enum_stored: None,
                                 };
                             }
                             invalidate_flag_implications(function, state, *local, written);
@@ -3083,6 +3513,7 @@ fn apply_flow_transition(
                                 slot.bool_value = None;
                                 slot.flag_implies_live = false;
                                 slot.enum_variant = None;
+                                slot.enum_stored = None;
                             }
                         }
                         _ => {}
@@ -3098,20 +3529,45 @@ fn apply_flow_transition(
                     bool_value: None,
                     flag_implies_live: false,
                     enum_variant: None,
+                    enum_stored: None,
                 };
             }
         }
         _ => {
             if let Some(dest) = instruction_dest(kind) {
-                // `EnumAlloc` installs its variant; `Clone` preserves the
-                // source's active variant; every other write unknowns it.
-                let dest_variant = match kind {
-                    InstructionKind::EnumAlloc { variant_index, .. } => Some(*variant_index),
+                // `EnumAlloc` installs its variant with that variant's
+                // fields unstored and every other variant vacuously
+                // complete; `Clone` preserves the source's active
+                // variant and stored flags; every other write unknowns
+                // both.
+                let (dest_variant, dest_stored) = match kind {
+                    InstructionKind::EnumAlloc {
+                        enum_symbol,
+                        variant_index,
+                        ..
+                    } => {
+                        let dest_stored = maps.enums.get(enum_symbol).map(|enumeration| {
+                            enumeration
+                                .variants
+                                .iter()
+                                .enumerate()
+                                .map(|(index, variant)| {
+                                    vec![index != *variant_index; variant.payload.len()]
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        (Some(*variant_index), dest_stored)
+                    }
                     InstructionKind::Clone {
                         source: Operand::Local(source),
                         ..
-                    } => state.get(source.index()).and_then(|slot| slot.enum_variant),
-                    _ => None,
+                    } => (
+                        state.get(source.index()).and_then(|slot| slot.enum_variant),
+                        state
+                            .get(source.index())
+                            .and_then(|slot| slot.enum_stored.clone()),
+                    ),
+                    _ => (None, None),
                 };
                 if let Some(slot) = state.get_mut(dest.index()) {
                     *slot = LocalFlow {
@@ -3120,6 +3576,7 @@ fn apply_flow_transition(
                         bool_value: None,
                         flag_implies_live: false,
                         enum_variant: dest_variant,
+                        enum_stored: dest_stored,
                     };
                 }
             }
@@ -3161,6 +3618,75 @@ fn borrow_successors(
         .collect()
 }
 
+/// Whether tracked per-variant flags are complete for every
+/// variant (all fields stored on every path the flags summarize).
+fn enum_flags_complete(flags: &[Vec<bool>]) -> bool {
+    flags
+        .iter()
+        .all(|variant_flags| variant_flags.iter().all(|stored| *stored))
+}
+
+/// Joins two tracked-flag states at a CFG merge (F1): per-variant
+/// conjunction for same-shaped flags, so a variant that is possibly
+/// incomplete on either predecessor (different known variants, loop
+/// back edges) stays possibly incomplete; an untracked side
+/// contributes all-complete and therefore keeps the tracked side's
+/// flags. Mismatched shapes can only arise from type-punning
+/// malformed MIR (a local's enum type is fixed, and every flags
+/// vector is built from that enum's metadata); there the
+/// possibly-incomplete side is kept rather than dropped, and the
+/// module is already rejected for the punning moves themselves.
+fn join_enum_stored(
+    left: &Option<Vec<Vec<bool>>>,
+    right: &Option<Vec<Vec<bool>>>,
+) -> Option<Vec<Vec<bool>>> {
+    match (left, right) {
+        (Some(a), Some(b)) => {
+            let same_shape = a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(left_flags, right_flags)| left_flags.len() == right_flags.len());
+            if same_shape {
+                Some(
+                    a.iter()
+                        .zip(b.iter())
+                        .map(|(left_flags, right_flags)| {
+                            left_flags
+                                .iter()
+                                .zip(right_flags.iter())
+                                .map(|(l, r)| *l && *r)
+                                .collect()
+                        })
+                        .collect(),
+                )
+            } else if !enum_flags_complete(a) {
+                Some(a.clone())
+            } else if !enum_flags_complete(b) {
+                Some(b.clone())
+            } else {
+                None
+            }
+        }
+        (Some(a), None) => Some(a.clone()),
+        (None, Some(b)) => Some(b.clone()),
+        (None, None) => None,
+    }
+}
+
+/// Refines one `EnumDispatch` edge's incoming state for the
+/// dispatched local: the known active variant becomes the edge's
+/// variant. Tracked per-variant stored flags are carried unchanged
+/// (F1): refinement never clears possibly-incomplete tracking, so
+/// an unpack on this edge still sees every incompleteness the
+/// pre-dispatch value carried for the edge variant, and the
+/// dispatch's own whole-value completeness check has already run
+/// on the unrefined state.
+fn refine_enum_edge(state: &mut [LocalFlow], local: LocalId, variant_index: usize) {
+    if let Some(slot) = state.get_mut(local.index()) {
+        slot.enum_variant = Some(variant_index);
+    }
+}
+
 fn compute_flow_states(
     function: &MirFunction,
     maps: NominalMaps<'_>,
@@ -3181,6 +3707,7 @@ fn compute_flow_states(
                 bool_value: None,
                 flag_implies_live: false,
                 enum_variant: None,
+                enum_stored: None,
             })
             .collect(),
     );
@@ -3204,22 +3731,42 @@ fn compute_flow_states(
                 &instruction.kind,
             );
         }
-        for successor in flow_successors(
-            function,
-            &out_state,
-            &function.blocks[block_index].terminator,
-        ) {
+        // Successors with their incoming states: an `EnumDispatch`
+        // edge refines the dispatched local's known active variant to
+        // that edge's variant (and adjusts tracked stored flags) for
+        // that successor only, so the refinement can never leak to a
+        // sibling edge or survive a later slot replacement (which
+        // clears the variant again in `apply_flow_transition`).
+        let terminator = &function.blocks[block_index].terminator;
+        let mut incoming_edges: Vec<(usize, Vec<LocalFlow>)> = Vec::new();
+        if let TerminatorKind::EnumDispatch {
+            object: Operand::Local(local),
+            edges,
+            ..
+        } = &terminator.kind
+        {
+            for edge in edges {
+                let mut refined = out_state.clone();
+                refine_enum_edge(&mut refined, *local, edge.variant_index);
+                incoming_edges.push((edge.target.index(), refined));
+            }
+        } else {
+            for successor in flow_successors(function, &out_state, terminator) {
+                incoming_edges.push((successor, out_state.clone()));
+            }
+        }
+        for (successor, incoming_state) in incoming_edges {
             if successor >= block_count || successor == 0 {
                 continue;
             }
             let changed = match &mut states[successor] {
                 None => {
-                    states[successor] = Some(out_state.clone());
+                    states[successor] = Some(incoming_state.clone());
                     true
                 }
                 Some(existing) => {
                     let mut changed = false;
-                    for (slot, incoming) in existing.iter_mut().zip(out_state.iter()) {
+                    for (slot, incoming) in existing.iter_mut().zip(incoming_state.iter()) {
                         let joined = LocalFlow {
                             live: slot.live && incoming.live,
                             consumed: slot.consumed || incoming.consumed,
@@ -3233,6 +3780,7 @@ fn compute_flow_states(
                             } else {
                                 None
                             },
+                            enum_stored: join_enum_stored(&slot.enum_stored, &incoming.enum_stored),
                         };
                         if *slot != joined {
                             *slot = joined;

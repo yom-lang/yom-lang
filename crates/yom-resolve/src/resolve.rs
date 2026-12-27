@@ -387,6 +387,24 @@ impl Resolver {
                 }
                 self.resolve_block(body, true);
             }
+            StmtKind::Match { scrutinee, arms } => {
+                // The scrutinee is evaluated once before any arm scope
+                // opens (P3.07, ADR-013). Each arm then opens one scope
+                // holding its bindings and its body statements, so a
+                // body binding reusing a binding name is the usual
+                // same-scope duplicate (E2003), while nested blocks
+                // inside the arm may shadow the bindings.
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    self.resolve_name_use(&arm.enum_name);
+                    self.scopes.push_scope();
+                    for binding in &arm.bindings {
+                        self.declare(binding, SymbolKind::Local, false, true);
+                    }
+                    self.resolve_block(&arm.body, false);
+                    self.scopes.pop_scope();
+                }
+            }
             StmtKind::Break | StmtKind::Continue => {}
         }
     }

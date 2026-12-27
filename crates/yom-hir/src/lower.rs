@@ -496,6 +496,54 @@ impl Lowerer<'_> {
                     body: self.lower_block(body)?,
                 }
             }
+            StmtKind::Match { scrutinee, arms } => {
+                let scrutinee = self.lower_expr(scrutinee)?;
+                let mut lowered_arms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let enum_symbol = self.symbol_at(&arm.enum_name, "match arm enum")?;
+                    let variant_index = self
+                        .type_info
+                        .enum_by_symbol(enum_symbol)
+                        .and_then(|info| {
+                            info.variants
+                                .iter()
+                                .position(|variant| variant.name == arm.variant.name)
+                        })
+                        .ok_or_else(|| {
+                            self.internal(
+                                arm.variant.span,
+                                format!(
+                                    "match arm variant `{}` not found in enum {enum_symbol}",
+                                    arm.variant.name
+                                ),
+                            )
+                        })?;
+                    let mut bindings = Vec::with_capacity(arm.bindings.len());
+                    for binding in &arm.bindings {
+                        let symbol = self.symbol_at(binding, "match binding")?;
+                        let ty = self.symbol_type(symbol, binding.span)?;
+                        bindings.push(crate::HirBinding {
+                            symbol,
+                            name: binding.name.clone(),
+                            ty,
+                            span: binding.span,
+                        });
+                    }
+                    lowered_arms.push(crate::HirMatchArm {
+                        enum_symbol,
+                        variant_index,
+                        variant_name: arm.variant.name.clone(),
+                        bindings,
+                        body: self.lower_block(&arm.body)?,
+                        pattern_span: arm.pattern_span,
+                        span: arm.span,
+                    });
+                }
+                HirStmtKind::Match {
+                    scrutinee,
+                    arms: lowered_arms,
+                }
+            }
             StmtKind::Break => HirStmtKind::Break,
             StmtKind::Continue => HirStmtKind::Continue,
         };
