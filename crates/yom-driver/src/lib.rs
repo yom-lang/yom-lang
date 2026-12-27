@@ -5,12 +5,21 @@
 //! minimal runtime archive and built-in test subprocess orchestration. It
 //! returns structured outcomes and `Diagnostic` values; argument parsing,
 //! output stream selection and human/JSON rendering belong to `yom-cli`.
+//!
+//! Target selection lives in [`target`]: the pipeline still builds for the
+//! default Linux x86-64 target, while the linker, test runner and CLI derive
+//! emission, runtime-compatibility and naming decisions from the shared
+//! descriptors in `yom-codegen`.
 
 mod linker;
 mod pipeline;
+pub mod target;
 mod test_runner;
 
 pub use pipeline::{
     BuildOutcome, CheckOutcome, TestCaseResult, TestReport, TestRunOutcome, build_file, check_file,
     test_file,
+};
+pub use target::{
+    DEFAULT_TARGET, default_output_path, default_output_path_for_target, parse_target,
 };

@@ -12,7 +12,7 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.03 Borrow lifetime analysis](phase-03/P3.03.json) — verifier and ownership safety checks for borrowed projections accepted after round 4.
 
-**Awaiting integration:** P3.20 target abstraction accepted at `ad55fb3` on `phase-3/p3.20-target`. Its work order and validation evidence live on that branch until integration.
+**Completed:** [P3.20 Target abstraction](phase-03/P3.20.json) accepted after round 2 on the P3.02 baseline. Linux x86-64 GNU remains the only enabled target; Windows is metadata only. Integrated with P3.03; combined validation passed.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)

@@ -11,6 +11,9 @@
 //! buffer helpers and descriptor-driven aggregate clone/drop helpers with a
 //! versioned internal C ABI.
 //!
+//! The [`target`] module reports the triple this archive was built for so
+//! the driver can reject a mismatched selected target before linking.
+//!
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
 //! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
 //! function-name string pointer for contract diagnostics. Fatal helpers flush
@@ -21,6 +24,8 @@
 //! their messages. Canonical `%g` float formatting lives in the C shim and is
 //! implemented independently by the MIR interpreter; the native/interpreter
 //! differential tests keep the two in sync.
+
+pub mod target;
 
 use std::fmt::Write as _;
 

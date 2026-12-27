@@ -10,8 +10,9 @@ use yom_diagnostics::Diagnostic;
 use yom_mir::VerifiedMir;
 use yom_source::SourceMap;
 
-use crate::linker::link_entry;
+use crate::linker::link_entry_for_target;
 use crate::pipeline::{TestCaseResult, TestReport, internal_diagnostic};
+use crate::target::DEFAULT_TARGET;
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -60,8 +61,17 @@ pub(crate) fn run_tests(
         {
             continue;
         }
-        let executable = temp_dir.path().join(format!("test-{index}"));
-        link_entry(sources, verified, EntryPoint::Test(index), &executable)?;
+        let executable = temp_dir.path().join(format!(
+            "test-{index}{}",
+            DEFAULT_TARGET.executable_suffix()
+        ));
+        link_entry_for_target(
+            sources,
+            verified,
+            EntryPoint::Test(index),
+            &executable,
+            DEFAULT_TARGET,
+        )?;
         let output = Command::new(&executable).output().map_err(|error| {
             internal_diagnostic(format!("failed to run test `{}`: {error}", test.name))
         })?;
