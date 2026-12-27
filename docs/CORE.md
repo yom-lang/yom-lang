@@ -109,6 +109,7 @@ without WSL. Neither platform gets weaker ownership or contract checks.
 | Data and memory | Structs, methods, arrays, buffers, ownership and cleanup | Checked parameter modes, scoped borrowing, practical collections |
 | Correctness | `requires`, `ensures`, `assert`, invariants and restricted scalar `old` | `Option` for absence, `Result` and `?` for recoverable errors, resource scopes |
 | Applications | Single-file programs and tests on Linux x86-64 | Files, text, basic I/O, JSON and small command-line applications |
+| Standard library | Compiler-provided operations for single-file programs | All [21 required standard modules](STDLIB.md#required-for-core-v01), importable and tested on both release platforms |
 | Tools | `yom check`, `build`, `run`, `test` with a source path; human and JSON diagnostics | Project creation, formatting and project-level commands |
 
 Keep shared ownership, weak handles, atomic reference counting, arenas and

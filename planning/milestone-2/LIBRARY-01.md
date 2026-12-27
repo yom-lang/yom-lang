@@ -1,5 +1,44 @@
 # Core Library 01
 
+**Updated owner direction:** All [21 standard modules](../../docs/STDLIB.md#required-for-core-v01)
+are mandatory for Core v0.1. Deliver useful subsets as early as possible.
+The original seven-program audit below is historical evidence; its deferrals
+do not remove modules from the release scope.
+
+## Early delivery proposal
+
+The current ledger requires P4 approval and P5.08 before P5.09 (modules),
+then P5.10 (library loading). The `import` keyword alone cannot load a library.
+The following split needs owner approval before changing the task graph:
+
+1. **P3.26 (proposed): bundled standard imports.** After P3.07 and P3.25,
+   resolve `import std.math` against a versioned bundled source list. Reuse
+   normal Yom checking, `pub` visibility, contracts and qualified calls.
+   Verify a public call, hidden helper rejection, missing module, duplicate
+   import, deterministic resolution independent of the current directory,
+   and interpreter/native agreement. Keep general project imports, dependency
+   graphs and package discovery in P5.09–10. Those tasks must extend the
+   same resolver and loader. No per-module parser or compiler special cases.
+2. **First independent library work:** use integer `std.math` and scalar
+   `std.testing` helpers to exercise this path without waiting for generics
+   or OS access. Prepare `std.string` and `std.bytes` fixtures in parallel;
+   identify the smallest checked byte/text primitives they require.
+3. **Keep the safety sequence moving:** P3.08 → P3.09 → P3.10, then P3.23
+   with P3.22. Expose `std.option`, `std.result`, `std.io` and `std.convert`
+   as their language and runtime prerequisites land. Start `std.fmt`,
+   `std.decimal` and `std.random` with concrete types where practical.
+4. **As prerequisites land:** use P4.14–16 for `std.collections` and
+   generic `std.sort`. Map P5.11–16 to `std.fs`, `std.path`, `std.env`,
+   `std.process`, `std.json` and `std.time`. Start `std.log` with output
+   support and `std.csv` with text and record storage; neither needs to wait
+   for networking. Separate pure parsing from filesystem access.
+
+Use separate reviewed work orders for module implementations. Parallelize
+only independent file sets with agreed interfaces. No proposed ID is active
+and no phase gate or existing dependency changes with this proposal.
+
+## Original application audit
+
 Milestone 2 planning deliverable from `docs/WORKING_PLAN.md`. It derives the
 smallest useful standard-library scope from the seven programs in
 `examples/core/`. This is a scope proposal, not an API freeze or implementation.
@@ -34,7 +73,7 @@ each module before it ships.
 These four operations are enough to remove the most visible fixed-input
 workarounds without introducing a large collection or formatting framework.
 
-## Explicitly deferred
+## Deferred by the original seven-program audit
 
 | Candidate | Reason not in the minimum set now | Revisit when |
 |---|---|---|

@@ -40,8 +40,11 @@ in sequence. These are planning labels, not new ledger IDs.
    boilerplate or struggle to correct an error. Prioritize safe simplifications
    that address those cases and duplicated rules that have caused defects.
 
-Scope the library here. The two approved early packages are scheduled below;
-the remaining implementation waits for Milestone 4 and its prerequisites.
+All [21 standard modules](STDLIB.md#required-for-core-v01) are required
+for Core v0.1. Start each as soon as its dependencies and gates permit.
+Prepare examples and failure cases now. The two approved early packages
+are scheduled below; see the [early delivery proposal](../planning/milestone-2/LIBRARY-01.md#early-delivery-proposal)
+for the separate decision needed to enable imports sooner.
 After the application-first sequence, use [P3.20](../planning/phase-03/P3.20.json)
 to isolate target layout, ABI, linking and executable naming. Keep language
 rules, safety checks and the CLI shared.
@@ -130,9 +133,8 @@ Package 3 covers file persistence, arguments, text formatting, financial
 rounding, collections as needed, and JSON configuration. Keep existing
 task dependencies and gates.
 
-Add only the I/O, filesystem, text, math, collections, JSON, time and OS
-operations these examples need. Justify any generic or interoperability
-prerequisite separately.
+Use these applications to prioritize operations within the required modules.
+Justify any generic or interoperability prerequisite separately.
 
 **Done when:** the examples build and run from documented commands, with
 expected output and failure cases checked in.
@@ -160,6 +162,9 @@ output. Show what went wrong, where it happened and a safe next action.
 an example and correct a representative mistake without reading compiler code.
 
 ## 6. Validate and release
+
+Require conformance evidence for all 21 modules in [STDLIB.md](STDLIB.md),
+including working imports and examples on both release platforms.
 
 **Python-like readability is required for Core v0.1.** Apply the
 [Core readability criteria](CORE.md#python-like-readability) to all seven
