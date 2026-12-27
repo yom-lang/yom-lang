@@ -1,0 +1,5 @@
+import std.math
+
+fn main():
+    let len = 5
+    print(len + math.min(7, 3))

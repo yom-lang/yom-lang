@@ -13,6 +13,9 @@ mod resolve;
 mod scope;
 mod symbol;
 
-pub use resolve::{ResolveOutput, resolve_module};
+pub use resolve::{ResolveOutput, resolve_module, resolve_module_with_imports};
 pub use scope::ScopeStack;
-pub use symbol::{Resolution, ResolvedName, Symbol, SymbolId, SymbolKind, SymbolTable};
+pub use symbol::{
+    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, ResolvedName,
+    Symbol, SymbolId, SymbolKind, SymbolTable,
+};

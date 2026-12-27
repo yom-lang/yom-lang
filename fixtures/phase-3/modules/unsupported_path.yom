@@ -1,0 +1,4 @@
+import app.tools
+
+fn main():
+    print(1)

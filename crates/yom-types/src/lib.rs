@@ -13,8 +13,8 @@ mod ops;
 mod primitive;
 
 pub use check::{
-    EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, MethodInfo, StructFieldInfo, StructInfo,
-    TypeCheckResult, TypeInfo, check_module,
+    EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, FunctionInfo, MethodInfo, StructFieldInfo,
+    StructInfo, TypeCheckResult, TypeInfo, check_module, check_module_with_external,
 };
 pub use layout::{
     FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,

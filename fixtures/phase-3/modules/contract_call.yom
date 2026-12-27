@@ -1,0 +1,8 @@
+import std.math
+
+fn positive(x: int) -> bool:
+    requires math.min(x, 0) >= 0
+    return true
+
+fn main():
+    print(1)

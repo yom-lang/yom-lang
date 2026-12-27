@@ -3,8 +3,11 @@
 **Core v0.1 requirement:** [21 standard modules](../docs/STDLIB.md#required-for-core-v01)
 as early as prerequisites permit.
 
-**In progress:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
-under [ADR-015](../docs/ADR-015.md), owner-prioritized ahead of P3.08.
+**Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
+under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
+
+**Next:** [P3.08 Option](phase-03/P3.08.json). Resolve the shared Option/Result
+representation before implementation.
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 

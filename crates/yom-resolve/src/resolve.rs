@@ -10,7 +10,10 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_source::SourceSpan;
 
 use crate::scope::ScopeStack;
-use crate::symbol::{Resolution, SymbolId, SymbolKind};
+use crate::symbol::{
+    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, SymbolId,
+    SymbolKind,
+};
 
 /// Built-in functions predeclared in the module scope.
 ///
@@ -70,7 +73,12 @@ impl ResolveOutput {
 /// driver stops before type checking when [`ResolveOutput::has_errors`] is
 /// true.
 pub fn resolve_module(module: &Module) -> ResolveOutput {
-    let mut resolver = Resolver::new();
+    // Legacy single-module entry point: no import context is supplied,
+    // so `import` declarations are not bound or diagnosed here (their
+    // preserved HIR/AST shape is asserted by downstream tests). The
+    // driver always uses `resolve_module_with_imports`, which is
+    // fail-closed for unbound imports.
+    let mut resolver = Resolver::legacy();
     resolver.resolve_module(module);
     ResolveOutput {
         resolution: resolver.resolution,
@@ -78,10 +86,50 @@ pub fn resolve_module(module: &Module) -> ResolveOutput {
     }
 }
 
+/// Resolves `module` with the imported modules the driver made available
+/// (ADR-015): each `import` declaration binds its final path segment in
+/// module scope, and a qualified use `qualifier.export` records a
+/// placeholder [`ExternalFunction`] symbol for the exported declaration.
+/// An import with no matching [`ImportedModule`] is `E2024`; a missing or
+/// private export is `E2024` at the member span. Modules resolved this
+/// way keep their own symbol tables: placeholders are local identities,
+/// and the exporter-side symbol is carried on the placeholder record for
+/// the driver to bind after checking.
+pub fn resolve_module_with_imports(module: &Module, imports: &[ImportedModule]) -> ResolveOutput {
+    let mut resolver = Resolver::with_imports(imports);
+    resolver.resolve_module(module);
+    ResolveOutput {
+        resolution: resolver.resolution,
+        diagnostics: resolver.diagnostics,
+    }
+}
+
+/// Runtime view of one [`ImportedModule`] binding while resolving.
+struct ImportBinding {
+    /// Dotted path segments.
+    path: Vec<String>,
+    /// Public exports by name.
+    exports: Vec<ModuleExport>,
+}
+
 struct Resolver {
     resolution: Resolution,
     scopes: ScopeStack,
     diagnostics: Vec<Diagnostic>,
+    /// Imported modules available to this module, in caller order.
+    import_bindings: Vec<ImportBinding>,
+    /// Whether an import context was supplied at all. Legacy
+    /// single-module resolution (`resolve_module`) supplies none and
+    /// leaves `import` declarations unbound, exactly as before
+    /// ADR-015; an explicitly supplied (even empty) context is
+    /// fail-closed with `E2024` per unbound import.
+    import_context: bool,
+    /// Module-scope symbol -> index into `import_bindings`, for the
+    /// imports this module actually declared (in declaration order).
+    declared_imports: Vec<(SymbolId, usize)>,
+    /// Placeholder cache keyed by (module symbol, exporter-local symbol):
+    /// repeated qualified uses of one export share one placeholder.
+    external_placeholders: HashMap<(SymbolId, SymbolId), SymbolId>,
     /// Lazily created fallback builtin symbols for `len` and
     /// `to_string` (ADR-011). Unlike the older reserved builtins these
     /// names are not predeclared in the module scope: a use resolves
@@ -92,11 +140,30 @@ struct Resolver {
 }
 
 impl Resolver {
-    fn new() -> Self {
+    fn legacy() -> Self {
+        Self::from_context(None)
+    }
+
+    fn with_imports(imports: &[ImportedModule]) -> Self {
+        Self::from_context(Some(imports))
+    }
+
+    fn from_context(imports: Option<&[ImportedModule]>) -> Self {
         Self {
             resolution: Resolution::new(),
             scopes: ScopeStack::new(),
             diagnostics: Vec::new(),
+            import_context: imports.is_some(),
+            import_bindings: imports
+                .unwrap_or_default()
+                .iter()
+                .map(|import| ImportBinding {
+                    path: import.path.clone(),
+                    exports: import.exports.clone(),
+                })
+                .collect(),
+            declared_imports: Vec::new(),
+            external_placeholders: HashMap::new(),
             fallback_builtins: HashMap::new(),
         }
     }
@@ -111,6 +178,16 @@ impl Resolver {
                     .symbols_mut()
                     .insert(name, SymbolKind::Builtin, false, None, 1);
             let _ = self.scopes.declare(name, builtin);
+        }
+
+        // Imports occupy module-scope names (ADR-015) before any user
+        // declaration is predeclared, so a duplicate import or a
+        // top-level declaration colliding with a qualifier is `E2003`
+        // in either source order.
+        if self.import_context {
+            for import in &module.imports {
+                self.declare_import(import);
+            }
         }
 
         // Predeclare structs, their methods, and module functions so calls can
@@ -170,6 +247,186 @@ impl Resolver {
             self.resolve_test(test);
         }
         self.scopes.pop_scope();
+    }
+
+    /// Binds one `import path` declaration in module scope (ADR-015).
+    ///
+    /// The qualifier is the final path segment. An import whose path has
+    /// no [`ImportedModule`] binding is `E2024` (fail-closed for direct
+    /// callers; the driver reports unknown imports the same way before
+    /// resolution). A duplicate qualifier — a repeated import or a
+    /// predeclared built-in of the same name — is `E2003`; imports never
+    /// hide built-ins through the `W2001` path, because a module binding
+    /// is not a user declaration that could keep its own meaning there.
+    fn declare_import(&mut self, import: &yom_ast::Import) {
+        let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
+        let dotted = path.join(".");
+        let binding_index = self
+            .import_bindings
+            .iter()
+            .position(|binding| binding.path == path);
+        if binding_index.is_none() {
+            let available: Vec<String> = self
+                .import_bindings
+                .iter()
+                .map(|binding| binding.path.join("."))
+                .collect();
+            let guidance = if available.is_empty() {
+                "no bundled modules are available to this resolution".to_owned()
+            } else {
+                format!("available modules: {}", available.join(", "))
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!("unknown module `{dotted}`; {guidance}"),
+                )
+                .with_span(import.span),
+            );
+        }
+        let Some(qualifier) = import.path.last() else {
+            return;
+        };
+        let symbol = self.resolution.symbols_mut().insert(
+            qualifier.name.clone(),
+            SymbolKind::Module,
+            false,
+            Some(qualifier.span),
+            self.scopes.depth(),
+        );
+        self.resolution.record(qualifier.span, symbol);
+        self.resolution.record_import(ResolvedImport {
+            path: path.clone(),
+            symbol,
+            span: import.span,
+            qualifier_span: qualifier.span,
+        });
+        match self.scopes.declare(qualifier.name.clone(), symbol) {
+            Ok(()) => {
+                if let Some(index) = binding_index {
+                    self.declared_imports.push((symbol, index));
+                }
+            }
+            Err(existing) => {
+                let mut diagnostic = Diagnostic::error(
+                    DiagnosticCode::DUPLICATE_NAME,
+                    format!(
+                        "duplicate declaration of `{}` in the same scope",
+                        qualifier.name
+                    ),
+                )
+                .with_span(qualifier.span);
+                if let Some(previous) = self
+                    .resolution
+                    .symbols()
+                    .get(existing)
+                    .and_then(|symbol| symbol.span)
+                {
+                    diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
+                        format!("previous declaration of `{}` here", qualifier.name),
+                        Some(previous),
+                    ));
+                }
+                self.diagnostics.push(diagnostic);
+            }
+        }
+    }
+
+    /// Resolves `object.field` when `object` is exactly a name that
+    /// resolves (innermost binding first, so ordinary lexical bindings
+    /// shadow it) to an import qualifier (ADR-015). Returns whether the
+    /// member was handled as a module export reference.
+    ///
+    /// A found public export records a placeholder external-function
+    /// symbol at the member span; a missing or private export is `E2024`
+    /// at the member span. The object name itself records the module
+    /// symbol, exactly like any other resolved use.
+    fn resolve_module_member(&mut self, object: &Expr, field: &Ident) -> bool {
+        let ExprKind::Name(ident) = &object.kind else {
+            return false;
+        };
+        let Some(symbol) = self.scopes.lookup(&ident.name) else {
+            return false;
+        };
+        let is_module = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Module);
+        if !is_module {
+            return false;
+        }
+        let Some(binding_index) = self
+            .declared_imports
+            .iter()
+            .find(|(declared, _)| *declared == symbol)
+            .map(|(_, index)| *index)
+        else {
+            // The qualifier was declared but had no binding (already
+            // reported `E2024` at the import); record the use without
+            // cascading a second diagnostic per member.
+            self.resolution.record(ident.span, symbol);
+            return true;
+        };
+        self.resolution.record(ident.span, symbol);
+        let binding = &self.import_bindings[binding_index];
+        let export = binding
+            .exports
+            .iter()
+            .find(|export| export.name == field.name)
+            .cloned();
+        let dotted = binding.path.join(".");
+        let module_path = binding.path.clone();
+        match export {
+            Some(export) => {
+                let placeholder = self.external_placeholder(symbol, &module_path, &export, field);
+                self.resolution.record(field.span, placeholder);
+            }
+            None => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "module `{dotted}` has no public export `{}`; \
+                             private helpers are visible only inside their own module",
+                            field.name
+                        ),
+                    )
+                    .with_span(field.span),
+                );
+            }
+        }
+        true
+    }
+
+    /// Returns the placeholder symbol for one export, creating and
+    /// recording it on first use.
+    fn external_placeholder(
+        &mut self,
+        module_symbol: SymbolId,
+        module_path: &[String],
+        export: &ModuleExport,
+        field: &Ident,
+    ) -> SymbolId {
+        let key = (module_symbol, export.symbol);
+        if let Some(symbol) = self.external_placeholders.get(&key) {
+            return *symbol;
+        }
+        let symbol = self.resolution.symbols_mut().insert(
+            export.name.clone(),
+            SymbolKind::Function,
+            false,
+            Some(field.span),
+            1,
+        );
+        self.external_placeholders.insert(key, symbol);
+        self.resolution.record_external_function(ExternalFunction {
+            symbol,
+            name: export.name.clone(),
+            module_path: module_path.to_vec(),
+            export_symbol: export.symbol,
+        });
+        symbol
     }
 
     fn resolve_enum(&mut self, _enumeration: &EnumDecl) {
@@ -315,8 +572,13 @@ impl Resolver {
                     self.resolve_contract_expr(arg, allow_result, result_symbol);
                 }
             }
-            ExprKind::Member { object, .. } => {
-                self.resolve_contract_expr(object, allow_result, result_symbol);
+            ExprKind::Member { object, field } => {
+                // A qualified module call in a contract resolves its
+                // export exactly like an ordinary one, so the purity
+                // check (not resolution) reports it: `E2013`.
+                if !self.resolve_module_member(object, field) {
+                    self.resolve_contract_expr(object, allow_result, result_symbol);
+                }
             }
             ExprKind::Index { object, index } => {
                 self.resolve_contract_expr(object, allow_result, result_symbol);
@@ -450,7 +712,14 @@ impl Resolver {
                     self.resolve_expr(arg);
                 }
             }
-            ExprKind::Member { object, .. } => self.resolve_expr(object),
+            ExprKind::Member { object, field } => {
+                // Resolve the receiver first: only an unshadowed import
+                // qualifier denotes a module (ADR-015); anything else is
+                // an ordinary member access on a value.
+                if !self.resolve_module_member(object, field) {
+                    self.resolve_expr(object);
+                }
+            }
             ExprKind::Index { object, index } => {
                 self.resolve_expr(object);
                 self.resolve_expr(index);

@@ -296,6 +296,42 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Returns the placeholder symbol recorded for `qualifier.export`
+    /// when `object` resolved to an import qualifier (ADR-015), or
+    /// `None` for an ordinary member call.
+    fn module_call_target(
+        &self,
+        object: &Expr,
+        field: &Ident,
+    ) -> Option<Result<SymbolId, Box<Diagnostic>>> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        let is_module = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Module);
+        if !is_module {
+            return None;
+        }
+        let placeholder = self
+            .resolution
+            .symbol_at(field.span)
+            .filter(|target| self.resolution.external_function(*target).is_some());
+        Some(match placeholder {
+            Some(symbol) => Ok(symbol),
+            None => Err(self.internal(
+                field.span,
+                format!(
+                    "missing resolved export for module member `{}` in HIR lowering",
+                    field.name
+                ),
+            )),
+        })
+    }
+
     fn lower_function(
         &mut self,
         function: &Function,
@@ -578,7 +614,12 @@ impl Lowerer<'_> {
                     Some(SymbolKind::Function | SymbolKind::Builtin) => {
                         HirExprKind::FunctionRef(symbol)
                     }
-                    Some(SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Method) => {
+                    Some(
+                        SymbolKind::Struct
+                        | SymbolKind::Enum
+                        | SymbolKind::Method
+                        | SymbolKind::Module,
+                    ) => {
                         return Err(self.internal(
                             ident.span,
                             format!("`{}` is not a value in HIR lowering", ident.name),
@@ -622,6 +663,23 @@ impl Lowerer<'_> {
                     HirExprKind::EnumLit {
                         enum_symbol,
                         variant_index,
+                        args: lowered_args,
+                    }
+                } else if let ExprKind::Member { object, field } = &callee.kind
+                    && let Some(target) = self.module_call_target(object, field)
+                {
+                    let target = target?;
+                    // `qualifier.export(args...)` is an ordinary direct
+                    // call to the exported function (ADR-015): the module
+                    // qualifier is not a receiver and contributes no
+                    // argument, so evaluation order and ownership are
+                    // exactly those of the written arguments.
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target: CallTarget::Function(target),
                         args: lowered_args,
                     }
                 } else if let ExprKind::Member { object, .. } = &callee.kind {

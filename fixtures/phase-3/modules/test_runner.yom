@@ -1,0 +1,11 @@
+import std.math
+
+fn main():
+    print(math.min(7, 3))
+
+test "min picks the smaller":
+    assert math.min(2, 9) == 2
+    assert math.min(9, 2) == 2
+
+test "max handles extremes":
+    assert math.max(-9223372036854775808, 9223372036854775807) == 9223372036854775807

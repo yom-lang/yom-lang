@@ -132,6 +132,18 @@ outside a `match` is `E1101`, and a trailing comma in the bindings is
 meaning. Missing or repeated variants, a wrong enum qualifier and
 unknown variants are semantic `E2022` diagnostics, not parser rules.
 
+## Phase 3 syntax additions (P3.26 bundled imports, ADR-015)
+
+No grammar change: `import = "import" path NEWLINE` and member-call
+expressions are reused exactly as written before. What changes is
+resolution, not syntax — a direct `import std.NAME` binds its final
+segment as a module-scope qualifier, and `qualifier.export(args...)`
+is the existing member-call form resolving by symbol identity to the
+exported function (never a method call with a receiver, and never
+recognized by matching the `math.min` spelling). Parsing alone still
+accepts any dotted path; `check`/`build`/`run`/`test` report unknown
+modules and missing or private exports as `E2024`.
+
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
 in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements

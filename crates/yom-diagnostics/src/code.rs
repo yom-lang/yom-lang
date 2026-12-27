@@ -124,6 +124,9 @@ impl DiagnosticCode {
     /// This is a warning, not an error: the declaration keeps its
     /// user meaning and compilation succeeds.
     pub const SHADOWED_BUILTIN: Self = Self::new("W2001");
+    /// A module import cannot be resolved from the bundled catalog, or a
+    /// qualified name is not a public export of its module (ADR-015).
+    pub const UNKNOWN_MODULE: Self = Self::new("E2024");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -186,7 +189,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 43] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 44] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -229,6 +232,7 @@ mod tests {
         DiagnosticCode::ENUM_ERROR,
         DiagnosticCode::BUILTIN_TYPE_REDEFINED,
         DiagnosticCode::SHADOWED_BUILTIN,
+        DiagnosticCode::UNKNOWN_MODULE,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -264,6 +268,10 @@ mod tests {
         assert!(
             unique.contains("W2001"),
             "W2001 allocated for shadowed built-in"
+        );
+        assert!(
+            unique.contains("E2024"),
+            "E2024 allocated for unknown module or export"
         );
     }
 

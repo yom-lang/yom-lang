@@ -1,0 +1,12 @@
+import std.math
+
+fn mark(v: int) -> int:
+    print(v)
+    return v
+
+fn main():
+    print(math.min(mark(1), mark(2)))
+    print(smallest(9, 4))
+
+fn smallest(a: int, b: int) -> int:
+    return math.min(a, b)

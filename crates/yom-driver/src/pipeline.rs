@@ -1,6 +1,6 @@
 //! Compilation pipeline orchestration for the driver.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -12,9 +12,11 @@ use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
 use yom_ownership::validate_module as validate_ownership;
 use yom_parser::parse;
-use yom_resolve::resolve_module;
+use yom_resolve::{
+    ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
+};
 use yom_source::{SourceId, SourceMap};
-use yom_types::check_module;
+use yom_types::{check_module, check_module_with_external};
 
 /// Result of checking a source file through the frontend and MIR verifier.
 #[derive(Clone, Debug)]
@@ -136,7 +138,7 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
     }
 }
 
-fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
+fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,
@@ -166,13 +168,126 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
             internal: false,
         };
     }
+    // Bundled imports (ADR-015): load the distinct modules the entry
+    // requests from the explicit catalog into separate source-map
+    // entries. Unknown paths fail here with `E2024` and no fallback;
+    // each bundled source then goes through the ordinary pipeline in
+    // its own namespace before the entry is resolved against its
+    // public exports.
+    let bundled = match crate::modules::load_bundled_modules(
+        &mut sources,
+        &parsed,
+        crate::modules::BUNDLED_MODULES,
+    ) {
+        Ok(loaded) => loaded,
+        Err(diagnostics) => {
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+    };
+
     // Warning-severity diagnostics from an earlier stage (currently
     // the resolver's `W2001` shadow warnings) must not stop the
     // pipeline, must not suppress a later stage's real errors, and
     // must reach the final outcome even on success. Carry them
     // alongside every subsequent stage's diagnostics.
     let mut warnings: Vec<Diagnostic> = Vec::new();
-    let resolved = resolve_module(&parsed.module);
+
+    struct Prepared {
+        loaded: crate::modules::LoadedModule,
+        resolution: yom_resolve::Resolution,
+        info: yom_types::TypeInfo,
+    }
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(bundled.len());
+    for loaded in bundled {
+        let resolved = resolve_module(&loaded.parsed.module);
+        if resolved.has_errors() {
+            let mut diagnostics = warnings;
+            diagnostics.extend(resolved.diagnostics);
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+        warnings.extend(resolved.diagnostics);
+        let checked = check_module(&loaded.parsed.module, &resolved.resolution);
+        if checked.has_errors() {
+            let mut diagnostics = warnings;
+            diagnostics.extend(checked.diagnostics);
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+        warnings.extend(checked.diagnostics);
+        prepared.push(Prepared {
+            loaded,
+            resolution: resolved.resolution,
+            info: checked.info,
+        });
+    }
+
+    // Every bundled declaration span must carry that module's own
+    // source identity: separate files are never concatenated or mixed.
+    for prepared in &prepared {
+        let identity_ok = prepared
+            .loaded
+            .parsed
+            .module
+            .functions
+            .iter()
+            .all(|function| function.name.span.file() == prepared.loaded.source_id)
+            && prepared.loaded.parsed.module.span.file() == prepared.loaded.source_id;
+        if !identity_ok {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "bundled module `{}` lost its source identity",
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        }
+    }
+
+    // Public exports of each bundled module, by exporter-local symbol.
+    let bindings: Vec<ImportedModule> = prepared
+        .iter()
+        .map(|prepared| ImportedModule {
+            path: prepared.loaded.path.clone(),
+            exports: prepared
+                .loaded
+                .parsed
+                .module
+                .functions
+                .iter()
+                .filter(|function| function.is_pub)
+                .filter_map(|function| {
+                    prepared
+                        .resolution
+                        .symbol_at(function.name.span)
+                        .map(|symbol| ModuleExport {
+                            name: function.name.name.clone(),
+                            symbol,
+                            span: function.name.span,
+                        })
+                })
+                .collect(),
+        })
+        .collect();
+
+    let resolved = resolve_module_with_imports(&parsed.module, &bindings);
     if resolved.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(resolved.diagnostics);
@@ -184,7 +299,62 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
         };
     }
     warnings.extend(resolved.diagnostics);
-    let checked = check_module(&parsed.module, &resolved.resolution);
+
+    // Bind every external-function placeholder created for a qualified
+    // use to the exporter's checked signature (for type checking) and
+    // to its merged global symbol (for HIR/MIR). Offsets follow the
+    // same order `merge_hir_modules` applies: entry table first, then
+    // each bundled table in load order.
+    let entry_symbol_count = resolved.resolution.symbols().len();
+    let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut next_base = entry_symbol_count;
+    for prepared in &prepared {
+        bases.insert(prepared.loaded.path.clone(), next_base);
+        next_base += prepared.resolution.symbols().len();
+    }
+    let mut external_signatures: HashMap<SymbolId, yom_types::FunctionInfo> = HashMap::new();
+    let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+    for external in resolved.resolution.external_functions() {
+        let Some(prepared) = prepared
+            .iter()
+            .find(|prepared| prepared.loaded.path == external.module_path)
+        else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "placeholder for `{}` names an unloaded module",
+                external.name
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        let Some(info) = prepared.info.function_info(external.export_symbol) else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has no checked signature",
+                external.name,
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        external_signatures.insert(external.symbol, info.clone());
+        let base = bases[&external.module_path];
+        external_targets.insert(
+            external.symbol,
+            SymbolId::from_index(base + external.export_symbol.index()),
+        );
+    }
+
+    let checked =
+        check_module_with_external(&parsed.module, &resolved.resolution, &external_signatures);
     if checked.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(checked.diagnostics);
@@ -209,7 +379,33 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
             };
         }
     };
-    let mir = match lower_mir(&hir) {
+    let mut bundled_hirs = Vec::with_capacity(prepared.len());
+    for prepared in &prepared {
+        match lower_hir(
+            &prepared.loaded.parsed.module,
+            &prepared.resolution,
+            &prepared.info,
+        ) {
+            Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
+                path: prepared.loaded.path.clone(),
+                hir,
+                symbol_count: prepared.resolution.symbols().len(),
+            }),
+            Err(error) => {
+                let mut diagnostics = warnings;
+                diagnostics.push(*error);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    diagnostics,
+                    internal: true,
+                };
+            }
+        }
+    }
+    let merged_hir =
+        crate::modules::merge_hir_modules(hir, entry_symbol_count, &external_targets, bundled_hirs);
+    let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {
             let mut diagnostics = warnings;

@@ -1,0 +1,7 @@
+import std.math
+
+struct math:
+    v: int
+
+fn main():
+    print(1)

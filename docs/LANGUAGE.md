@@ -271,3 +271,53 @@ fn size() -> int:
   `test` still succeed with exit code 0, produce artifacts, and run
   both backends identically; the warning is rendered like any other
   diagnostic (human text, or JSON with `severity: "warning"`).
+
+## Bundled modules (P3.26)
+
+Before P3.26 the parser recorded `import` declarations but the
+compiler could not load a library, so every useful operation had to be
+written by hand in the user's own file. One bundled module now loads
+(ADR-015), written in Yom itself:
+
+```yom
+import std.math
+
+fn main():
+    print(math.min(7, 3))
+    print(math.max(-4, -2))
+```
+
+This prints `3`, then `-2`. The one new rule a beginner must learn is
+intentionally tiny: *import the module, then use its short name (the
+final path segment) to call a public function.* The alternative —
+writing your own `min`/`max` by comparison in every program, and
+re-deriving the extreme-value cases each time — teaches nothing and
+risks subtraction overflow the bundled versions avoid by construction.
+No new keyword or spelling is introduced: `min` stays available for
+the user's own function, and `math.min(...)` reuses the existing
+member-call syntax.
+
+The rules that keep this predictable:
+
+- `import std.math` binds the module-scope name `math`. A duplicate
+  import, or any top-level declaration named `math`, is `E2003` in
+  either source order. Imports never introduce unqualified names, so a
+  bare `min(...)` with no user `min` is still the ordinary undefined
+  name `E2002`, and your own `min` keeps its meaning next to
+  `math.min`.
+- Ordinary lexical bindings shadow the qualifier in their scope
+  (a parameter, local or match binding named `math` is a value there,
+  and `math.value()` on it is an ordinary method call); outside that
+  scope the qualifier denotes the module again. The receiver is
+  resolved before deciding, so no name is ever captured by spelling.
+- A module is not a value or callable: bare `math` or `math()` is
+  `E2010`. A missing module, unsupported path, or missing/private
+  export (`math.less`, the bundled private helper) is `E2024`.
+- A qualified call is an ordinary direct call to the exported
+  function through the usual pipeline: argument evaluation is
+  left-to-right exactly once, argument types are `E2005`, arity and
+  ownership modes are `E2010`, ownership/purity rules apply unchanged,
+  and a qualified call inside a contract predicate is still `E2013`.
+- Only direct `std.NAME` imports against the bundled catalog resolve
+  in this slice; there is no project, package or transitive loading
+  yet, and no working-directory fallback (see [stdlib](STDLIB.md)).

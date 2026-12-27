@@ -16,4 +16,13 @@ other errors (no artifact); `W2001` never fails it: the command exits
 `"warning"` in JSON and `warning[W2001]` in human text, alongside any
 later real diagnostics rather than instead of them. Query commands `yom inspect --symbols|--types|--callgraph|--dependencies|--ownership|--allocations --json`; output envelope schema_version, compiler_version, query, data, diagnostics. Symbol IDs stable within snapshot, not across arbitrary edits. Allocation query reports static sites, not measured counts; dynamic call graph marked incomplete. No execution of user code for inspection. Version breaking changes explicitly.
 
+Codes added by P3.26 (ADR-015): `E2024` (error) — an import cannot be
+resolved from the bundled catalog (unknown module or unsupported path,
+reported at the whole import), a qualified name is not a public export
+of its module (missing or private, reported at the member name), or a
+bundled source uses an unsupported shape. Each bundled file keeps its
+own source identity, so spans in bundled code render against the
+bundled file name (`std/math.yom`) and spans in user code against the
+user file; `E2024` fails the command like other errors (no artifact).
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

@@ -53,6 +53,22 @@ pub struct MethodInfo {
     pub return_type: Type,
 }
 
+/// Checked signature of one module-level function, exposed so an
+/// importing module can check qualified calls through the ordinary
+/// function-call rules (ADR-015) without re-deriving anything from
+/// source spelling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionInfo {
+    /// Parameter types in declaration order.
+    pub params: Vec<Type>,
+    /// Parameter ownership modes parallel to `params`.
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    pub param_names: Vec<String>,
+    /// Checked return type.
+    pub return_type: Type,
+}
+
 /// Checked metadata for one nominal struct.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructInfo {
@@ -120,6 +136,7 @@ pub struct TypeInfo {
     expr_types: Vec<(SourceSpan, Type)>,
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
+    function_infos: Vec<(SymbolId, FunctionInfo)>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
@@ -190,6 +207,17 @@ impl TypeInfo {
             .rev()
             .find(|(span, _)| *span == call_span)
             .map(|(_, symbol)| *symbol)
+    }
+
+    /// Returns the checked signature recorded for a module-level
+    /// function symbol, if any (methods keep their `MethodInfo` and are
+    /// not recorded here).
+    pub fn function_info(&self, symbol: SymbolId) -> Option<&FunctionInfo> {
+        self.function_infos
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == symbol)
+            .map(|(_, info)| info)
     }
 
     /// Returns whether values of `ty` are trivially Copy in this module.
@@ -277,7 +305,35 @@ impl TypeCheckResult {
 /// resilient to missing resolution entries for recovery tests. It never runs
 /// after resolution errors in the compiler pipeline.
 pub fn check_module(module: &Module, resolution: &Resolution) -> TypeCheckResult {
+    check_module_with_external(module, resolution, &HashMap::new())
+}
+
+/// Type-checks `module` like [`check_module`], additionally giving the
+/// checker the checked signatures of imported functions keyed by this
+/// module's placeholder symbols (ADR-015; see
+/// `yom_resolve::ExternalFunction`). Qualified calls are then checked as
+/// ordinary direct calls against those signatures, with the same arity,
+/// argument-mode and argument-type diagnostics.
+pub fn check_module_with_external(
+    module: &Module,
+    resolution: &Resolution,
+    external: &HashMap<SymbolId, FunctionInfo>,
+) -> TypeCheckResult {
     let mut checker = TypeChecker::new(resolution);
+    checker.external_signatures = external
+        .iter()
+        .map(|(symbol, info)| {
+            (
+                *symbol,
+                FunctionSig {
+                    params: info.params.clone(),
+                    param_modes: info.param_modes.clone(),
+                    param_names: info.param_names.clone(),
+                    return_type: info.return_type,
+                },
+            )
+        })
+        .collect();
     checker.check_module(module);
     TypeCheckResult {
         info: checker.info,
@@ -359,6 +415,9 @@ struct TypeChecker<'a, 'm> {
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
     signatures: HashMap<SymbolId, FunctionSig>,
+    /// Checked signatures of imported functions by this module's
+    /// placeholder symbol (ADR-015).
+    external_signatures: HashMap<SymbolId, FunctionSig>,
     struct_symbols: HashMap<String, SymbolId>,
     enum_symbols: HashMap<String, SymbolId>,
     /// Borrowed field default expressions by struct symbol, parallel to
@@ -393,6 +452,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
+            external_signatures: HashMap::new(),
             struct_symbols: HashMap::new(),
             enum_symbols: HashMap::new(),
             field_defaults: HashMap::new(),
@@ -923,6 +983,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             None => Type::void(),
         };
         self.info.record_function_return(symbol, return_type);
+        self.info.function_infos.push((
+            symbol,
+            FunctionInfo {
+                params: params.clone(),
+                param_modes: param_modes.clone(),
+                param_names: param_names.clone(),
+                return_type,
+            },
+        ));
         if function.name.name == "main"
             && (!params.is_empty() || !(return_type.is_void() || return_type == Type::int()))
         {
@@ -3662,6 +3731,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             .map(|variant| variant.payload.len())
                     });
                 }
+                // Qualified module calls truncate overlap operands by
+                // the exported signature's arity, like local functions.
+                if self.module_receiver_symbol(object).is_some() {
+                    let placeholder = self.resolution.symbol_at(field.span)?;
+                    return self
+                        .external_signatures
+                        .get(&placeholder)
+                        .map(|signature| signature.params.len());
+                }
                 let Type::Struct(symbol) = self.place_type(object)? else {
                     return None;
                 };
@@ -3941,6 +4019,103 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .get(symbol)
             .is_some_and(|info| info.kind == SymbolKind::Enum)
             .then_some(symbol)
+    }
+
+    /// Returns the import symbol when `object` is exactly a name that
+    /// resolved to an import qualifier (ADR-015), else `None`. Lexical
+    /// bindings shadow the qualifier in resolution, so a local receiver
+    /// of the same spelling never reaches this path.
+    fn module_receiver_symbol(&self, object: &Expr) -> Option<SymbolId> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|info| info.kind == SymbolKind::Module)
+            .then_some(symbol)
+    }
+
+    /// Checks a qualified module call `qualifier.export(args...)` as an
+    /// ordinary direct call (ADR-015): arity `E2010`, argument modes
+    /// `E2010`/`E2004`/`E2001` and argument types `E2005` exactly as for
+    /// a local function, through the export's checked signature keyed by
+    /// the resolver's placeholder symbol. Returns `None` when `object`
+    /// is not a module receiver.
+    fn infer_module_call(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+    ) -> Option<Type> {
+        let module_symbol = self.module_receiver_symbol(object)?;
+        let dotted = self
+            .resolution
+            .import_path(module_symbol)
+            .unwrap_or_else(|| field.name.clone());
+        let qualified = format!("{dotted}.{}", field.name);
+        // The qualifier itself is never inferred as a value (that would
+        // be `E2010`); record the recovery type for span-keyed lookups,
+        // exactly like a method callee's recorded error type.
+        self.info.record_expr(object.span, Type::Error);
+        let placeholder = self.resolution.symbol_at(field.span);
+        let signature = placeholder.and_then(|symbol| {
+            self.external_signatures
+                .get(&symbol)
+                .cloned()
+                .or_else(|| self.signatures.get(&symbol).cloned())
+        });
+        let Some(signature) = signature else {
+            // Resolution reports missing/private exports (`E2024`)
+            // before checking in the driver pipeline; standalone
+            // checkers without the external signature fail closed here.
+            self.error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "module `{dotted}` has no checked public export `{}`",
+                    field.name
+                ),
+                field.span,
+            );
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Some(Type::Error);
+        };
+        if args.len() != signature.params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "function `{qualified}` expects {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let Some(expected) = signature.params.get(index).copied() else {
+                let _ = self.infer_expr(arg, None);
+                continue;
+            };
+            let mode = signature
+                .param_modes
+                .get(index)
+                .copied()
+                .unwrap_or(ParamMode::Read);
+            let param_name = signature
+                .param_names
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or("argument");
+            self.check_call_argument(arg, mode, Some(expected), param_name, &qualified);
+        }
+        if let Some(symbol) = placeholder {
+            self.info.record_method_target(span, symbol);
+        }
+        Some(signature.return_type)
     }
 
     fn enum_display_name(&self, symbol: SymbolId) -> String {
@@ -4323,6 +4498,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_symbol(symbol_id, ty);
                 }
                 ty
+            }
+            SymbolKind::Module => {
+                // A module qualifier only qualifies exports (ADR-015);
+                // using it as a value is `E2010`, never a silent capture.
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` is a module, not a value; call a public function as \
+                         `{}.<function>(...)`",
+                        ident.name, ident.name
+                    ),
+                    ident.span,
+                );
+                Type::Error
             }
             SymbolKind::Builtin
             | SymbolKind::Function
@@ -4743,6 +4932,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, args, span, false);
                 }
+                // `qualifier.export(args...)` on an imported module is an
+                // ordinary direct call to the exported function, never a
+                // method call with the module as a receiver (ADR-015).
+                if let Some(return_type) = self.infer_module_call(object, field, args, span) {
+                    return return_type;
+                }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
                     Type::Struct(struct_symbol) => {
@@ -4930,7 +5125,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Result
             | SymbolKind::Struct
             | SymbolKind::Enum
-            | SymbolKind::Method => {
+            | SymbolKind::Method
+            | SymbolKind::Module => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!("`{name}` is not callable"),

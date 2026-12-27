@@ -38,6 +38,37 @@ does not by itself satisfy the release requirement. Reuse language-level
 `Option`, `Result`, `test` and `assert`; avoid duplicate type identities
 or a second test runner. See the [early delivery plan](../planning/milestone-2/LIBRARY-01.md#early-delivery-plan).
 
+## Early bundled slice (P3.26, ADR-015)
+
+The first importable module is `std.math`, delivered ahead of its
+Phase 5 schedule by owner decision. It is bundled Yom source
+(`stdlib/std/math.yom`, included in the compiler binary), not a
+compiler intrinsic: `pub fn min(a: int, b: int) -> int` and
+`pub fn max(a: int, b: int) -> int` are implemented in Yom by
+comparison only (never subtraction), so equal arguments and both
+`int` extremes behave correctly, and a private `less` helper is
+exercised inside the module without becoming an export. Usage is one
+rule — import the module, then call through its final path segment:
+
+```yom
+import std.math
+
+fn main():
+    print(math.min(7, 3))
+    print(math.max(-4, -2))
+```
+
+Selection is an explicit, versioned catalog inside the compiler:
+there is no current-directory, environment, network or package
+fallback, and a `std/math.yom` in the working directory is ignored.
+Only direct `import std.NAME` declarations resolve in this slice, and
+bundled sources may contain only top-level functions over primitive
+types (no transitive imports, nominal types or tests); unsupported
+shapes, unknown modules and missing or private exports are errors
+(`E2024`), never silent successes. The remaining twenty modules keep
+their own reviewed work orders; this slice establishes the loader and
+the namespace rules they will reuse.
+
 ## Common rules
 
 Fallible IO returns Result with typed errors. Collections own elements, checked indexing, explicit clone; iterators borrow only within scope. Map iteration order unspecified. File read returns owned bytes or validated string via explicit decode. Standard library implemented in Yom where feasible with narrow Rust runtime primitives. API signatures and error enums require separate conformance fixtures before each module ships.

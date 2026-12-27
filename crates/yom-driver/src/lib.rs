@@ -12,6 +12,7 @@
 //! descriptors in `yom-codegen`.
 
 mod linker;
+pub(crate) mod modules;
 mod pipeline;
 pub mod target;
 mod test_runner;
