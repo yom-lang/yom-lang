@@ -7,6 +7,12 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=src/runtime.c");
+    // Report the exact triple this runtime is being built for, so the driver
+    // can reject a selected target that does not match the embedded archive
+    // before emission or linking. See `src/target.rs`.
+    let target_triple = env::var("TARGET").expect("TARGET is set by cargo for build scripts");
+    println!("cargo:rustc-env=YOM_RUNTIME_TARGET_TRIPLE={target_triple}");
+    println!("cargo:rerun-if-env-changed=TARGET");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is set by cargo"));
     let object = out_dir.join("yom_runtime.o");
     let archive = out_dir.join("libyom_runtime.a");

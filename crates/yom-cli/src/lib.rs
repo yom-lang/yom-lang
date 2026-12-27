@@ -4,7 +4,9 @@
 //! arguments, selects output streams and process exit codes, renders
 //! diagnostics/results and delegates compilation/build/run/test orchestration
 //! to `yom-driver`. `new`, `fmt` and `inspect` are recognized but remain
-//! unimplemented and return `E0001` with exit code 2.
+//! unimplemented and return `E0001` with exit code 2. Default output naming
+//! comes from the driver's target selection (`yom_driver::default_output_path`);
+//! there is no target flag — an explicit `-o` path is used unchanged.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -15,7 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode, render_human, render_json};
 use yom_driver::{
-    BuildOutcome, CheckOutcome, TestReport, TestRunOutcome, build_file, check_file, test_file,
+    BuildOutcome, CheckOutcome, DEFAULT_TARGET, TestReport, TestRunOutcome, build_file, check_file,
+    default_output_path, test_file,
 };
 use yom_source::SourceMap;
 
@@ -456,7 +459,11 @@ fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
 
 fn run_run(source: &Path, json: bool) -> Outcome {
     let suffix = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let executable = std::env::temp_dir().join(format!("yom-run-{}-{suffix}", std::process::id()));
+    let executable = std::env::temp_dir().join(format!(
+        "yom-run-{}-{suffix}{}",
+        std::process::id(),
+        DEFAULT_TARGET.executable_suffix()
+    ));
     let build = build_file(source, &executable);
     if !build.diagnostics.is_empty() {
         return Outcome::Diagnostics {
@@ -603,18 +610,6 @@ fn render_test_report_human(report: &TestReport) -> (String, String) {
     (output, errors)
 }
 
-fn default_output_path(source: &Path) -> PathBuf {
-    let stem = source
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("program");
-    Path::new("target")
-        .join("x86_64-unknown-linux-gnu")
-        .join("debug")
-        .join(stem)
-}
-
 fn has_json_flag(args: &[String]) -> bool {
     args.iter()
         .take_while(|argument| argument.as_str() != "--")
@@ -671,10 +666,12 @@ fn command_help(command: Command) -> String {
     match command {
         Command::Check => {}
         Command::Build => {
-            options.push_str(
+            options.push_str(&format!(
                 "  -o <OUTPUT>  Write the executable to OUTPUT\n\
-                 \x20              (default: target/x86_64-unknown-linux-gnu/debug/<stem>)\n",
-            );
+                 \x20              (default: target/{}/debug/<stem>{})\n",
+                DEFAULT_TARGET.triple(),
+                DEFAULT_TARGET.executable_suffix()
+            ));
         }
         Command::Run => {}
         Command::Test => {

@@ -6,25 +6,36 @@ use cranelift_object::ObjectModule;
 use yom_types::{Primitive, Type};
 
 use crate::CodegenError;
+use crate::target::Target;
 
-/// Maps a Yom type to its Cranelift machine type (`None` for `void`/error).
-pub(crate) fn machine_type(ty: Type) -> Option<MachineType> {
+/// Maps a Yom type to its Cranelift machine type on `target`.
+///
+/// Fixed-width scalars keep their width on every described target. Types
+/// represented by a pointer-sized handle (`usize`, owned `string`/`buffer`
+/// handles and aggregate handles) instead follow the target's pointer
+/// width, which is how the layout/ABI separation stays in one place: both
+/// described x86-64 targets use 8-byte pointers, so they map to `i64` here.
+pub(crate) fn machine_type_for_target(target: Target, ty: Type) -> Option<MachineType> {
+    let pointer = pointer_machine_type(target);
     match ty {
         Type::Primitive(Primitive::Bool | Primitive::I8 | Primitive::U8) => Some(types::I8),
         Type::Primitive(Primitive::I16 | Primitive::U16) => Some(types::I16),
         Type::Primitive(Primitive::I32 | Primitive::U32) => Some(types::I32),
-        Type::Primitive(
-            Primitive::Int
-            | Primitive::I64
-            | Primitive::U64
-            | Primitive::Usize
-            | Primitive::String
-            | Primitive::Buffer,
-        ) => Some(types::I64),
+        Type::Primitive(Primitive::Int | Primitive::I64 | Primitive::U64) => Some(types::I64),
+        Type::Primitive(Primitive::Usize | Primitive::String | Primitive::Buffer) => pointer,
         Type::Primitive(Primitive::F32) => Some(types::F32),
         Type::Primitive(Primitive::F64 | Primitive::Float) => Some(types::F64),
         Type::Primitive(Primitive::Void) | Type::Error => None,
-        Type::Struct(_) | Type::Array { .. } => Some(types::I64),
+        Type::Struct(_) | Type::Array { .. } => pointer,
+    }
+}
+
+/// The Cranelift integer type used for a raw pointer on `target`, or `None`
+/// for a pointer width this codegen cannot represent (none today).
+pub(crate) fn pointer_machine_type(target: Target) -> Option<MachineType> {
+    match target.pointer_bytes() {
+        8 => Some(types::I64),
+        _ => None,
     }
 }
 
@@ -58,11 +69,13 @@ pub(crate) struct RuntimeSymbols {
 
 fn declare_import(
     module: &mut ObjectModule,
+    target: Target,
     name: &str,
     params: &[MachineType],
     returns: Option<MachineType>,
 ) -> Result<FuncId, CodegenError> {
     let mut signature = module.make_signature();
+    signature.call_conv = crate::call_conv_for_target(target);
     for param in params {
         signature.params.push(AbiParam::new(*param));
     }
@@ -76,88 +89,118 @@ fn declare_import(
 
 impl RuntimeSymbols {
     /// Declares the minimal runtime and libc helper imports.
-    pub(crate) fn declare(module: &mut ObjectModule) -> Result<Self, CodegenError> {
+    pub(crate) fn declare(module: &mut ObjectModule, target: Target) -> Result<Self, CodegenError> {
         Ok(Self {
-            print_bool: declare_import(module, "yom_print_bool", &[types::I64], None)?,
-            print_int: declare_import(module, "yom_print_int", &[types::I64], None)?,
-            print_uint: declare_import(module, "yom_print_uint", &[types::I64], None)?,
-            print_f32: declare_import(module, "yom_print_f32", &[types::F32], None)?,
-            print_f64: declare_import(module, "yom_print_f64", &[types::F64], None)?,
+            print_bool: declare_import(module, target, "yom_print_bool", &[types::I64], None)?,
+            print_int: declare_import(module, target, "yom_print_int", &[types::I64], None)?,
+            print_uint: declare_import(module, target, "yom_print_uint", &[types::I64], None)?,
+            print_f32: declare_import(module, target, "yom_print_f32", &[types::F32], None)?,
+            print_f64: declare_import(module, target, "yom_print_f64", &[types::F64], None)?,
             trap: declare_import(
                 module,
+                target,
                 "yom_trap",
                 &[types::I64, types::I64, types::I64],
                 None,
             )?,
             contract_trap: declare_import(
                 module,
+                target,
                 "yom_contract_trap",
                 &[types::I64, types::I64, types::I64, types::I64],
                 None,
             )?,
-            puts: declare_import(module, "puts", &[types::I64], Some(types::I32))?,
+            puts: declare_import(module, target, "puts", &[types::I64], Some(types::I32))?,
             strcmp: declare_import(
                 module,
+                target,
                 "strcmp",
                 &[types::I64, types::I64],
                 Some(types::I32),
             )?,
             alloc: declare_import(
                 module,
+                target,
                 "yom_alloc",
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
-            alloc_count: declare_import(module, "yom_alloc_count", &[], Some(types::I64))?,
-            free_count: declare_import(module, "yom_free_count", &[], Some(types::I64))?,
+            alloc_count: declare_import(module, target, "yom_alloc_count", &[], Some(types::I64))?,
+            free_count: declare_import(module, target, "yom_free_count", &[], Some(types::I64))?,
             live_allocations: declare_import(
                 module,
+                target,
                 "yom_live_allocations",
                 &[],
                 Some(types::I64),
             )?,
-            check_leaks: declare_import(module, "yom_check_leaks", &[], None)?,
+            check_leaks: declare_import(module, target, "yom_check_leaks", &[], None)?,
             string_new: declare_import(
                 module,
+                target,
                 "yom_string_new",
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
             string_concat: declare_import(
                 module,
+                target,
                 "yom_string_concat",
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
-            string_len: declare_import(module, "yom_string_len", &[types::I64], Some(types::I64))?,
+            string_len: declare_import(
+                module,
+                target,
+                "yom_string_len",
+                &[types::I64],
+                Some(types::I64),
+            )?,
             int_to_string: declare_import(
                 module,
+                target,
                 "yom_int_to_string",
                 &[types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
             buffer_new: declare_import(
                 module,
+                target,
                 "yom_buffer_new",
                 &[types::I64, types::I64],
                 Some(types::I64),
             )?,
             buffer_push: declare_import(
                 module,
+                target,
                 "yom_buffer_push",
                 &[types::I64, types::I64, types::I64, types::I64],
                 None,
             )?,
             buffer_get: declare_import(
                 module,
+                target,
                 "yom_buffer_get",
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
-            buffer_len: declare_import(module, "yom_buffer_len", &[types::I64], Some(types::I64))?,
-            drop_value: declare_import(module, "yom_drop_value", &[types::I64, types::I64], None)?,
+            buffer_len: declare_import(
+                module,
+                target,
+                "yom_buffer_len",
+                &[types::I64],
+                Some(types::I64),
+            )?,
+            drop_value: declare_import(
+                module,
+                target,
+                "yom_drop_value",
+                &[types::I64, types::I64],
+                None,
+            )?,
             clone_value: declare_import(
                 module,
+                target,
                 "yom_clone_value",
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),

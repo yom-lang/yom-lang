@@ -50,3 +50,20 @@ capacity storage allocations/frees) so allocation counters agree between
 interpreter and native runs, and performs the same normal-exit leak check.
 Bounds checks, allocation-failure checks and invariant checks remain enabled in
 debug and release builds; no option disables them.
+
+## Target reporting (P3.20)
+
+The runtime reports the triple its embedded archive was built for:
+`crates/yom-runtime/build.rs` exports Cargo's `TARGET` verbatim as
+`YOM_RUNTIME_TARGET_TRIPLE`, exposed as `yom_runtime::target::BUILD_TARGET_TRIPLE`.
+On the supported Linux GNU builder that value is `x86_64-unknown-linux-gnu`
+(archive `libyom_runtime.a`); "Linux" alone does not imply GNU — a runtime
+built for any other triple (for example a musl target) is reported as-is and
+the driver rejects it as unsupported until a descriptor for it exists. The
+driver parses that string through the shared codegen descriptors and compares
+it with the selected target through its single compatibility gate before
+emission or linking (production passes the real reported triple; tests inject
+triples through the same gate), so a wrong or unrecognised runtime archive is
+rejected with no object, executable or linker invocation. Descriptors also
+name the Windows archive suffix (`.lib`) as metadata only; no Windows runtime
+is built until P3.21 chooses a toolchain.

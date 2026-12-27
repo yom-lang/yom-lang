@@ -12,7 +12,7 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Next:** Refine [P3.03 Borrow lifetime analysis](phase-03/P3.03.json). P3.02 is complete and the owner approved the Phase 2 gate.
 
-**In parallel:** P3.20 target abstraction runs in the separate `yom-p3-20-target` worktree on `phase-3/p3.20-target`. Its active work order and validation evidence live on that branch until integration.
+**Completed:** [P3.20 Target abstraction](phase-03/P3.20.json) accepted after round 2 on the P3.02 baseline. Linux x86-64 GNU remains the only enabled target; Windows is metadata only.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)

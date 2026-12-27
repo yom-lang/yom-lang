@@ -18,9 +18,9 @@ use yom_mir::{
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
-use crate::abi::{RuntimeSymbols, machine_type};
+use crate::abi::{RuntimeSymbols, machine_type_for_target};
 use crate::{
-    CodegenError, EntryPoint, contract_clause_code, declare_main, is_entry_int_type,
+    CodegenError, EntryPoint, Target, contract_clause_code, declare_main, is_entry_int_type,
     main_signature, signature_for_function, trap_code, trap_location, trap_user_code,
 };
 
@@ -35,6 +35,7 @@ struct EmitTerminatorCtx<'a> {
 /// An emission context holding the Cranelift object module and shared symbols.
 pub(crate) struct CodegenContext<'a> {
     module: ObjectModule,
+    target: Target,
     mir: &'a MirModule,
     sources: &'a SourceMap,
     runtime: RuntimeSymbols,
@@ -51,13 +52,14 @@ impl<'a> CodegenContext<'a> {
         mut module: ObjectModule,
         mir: &'a MirModule,
         sources: &'a SourceMap,
+        target: Target,
     ) -> Result<Self, CodegenError> {
-        let runtime = RuntimeSymbols::declare(&mut module)?;
+        let runtime = RuntimeSymbols::declare(&mut module, target)?;
         let target_config = module.target_config();
 
         let mut function_ids = Vec::with_capacity(mir.functions.len());
         for function in &mir.functions {
-            let signature = signature_for_function(&module, function)?;
+            let signature = signature_for_function(target, &module, function)?;
             let name = format!("yom_fn_{}", function.name);
             let id = module
                 .declare_function(&name, Linkage::Local, &signature)
@@ -66,7 +68,7 @@ impl<'a> CodegenContext<'a> {
         }
         let mut test_ids = Vec::with_capacity(mir.tests.len());
         for (index, test) in mir.tests.iter().enumerate() {
-            let signature = signature_for_function(&module, &test.function)?;
+            let signature = signature_for_function(target, &module, &test.function)?;
             let name = format!("yom_test_{index}");
             let id = module
                 .declare_function(&name, Linkage::Local, &signature)
@@ -141,6 +143,7 @@ impl<'a> CodegenContext<'a> {
 
         Ok(Self {
             module,
+            target,
             mir,
             sources,
             runtime,
@@ -215,8 +218,8 @@ impl<'a> CodegenContext<'a> {
         callee_id: FuncId,
         callee_return: Option<Type>,
     ) -> Result<(), CodegenError> {
-        let main_id = declare_main(&mut self.module)?;
-        let signature = main_signature(&self.module);
+        let main_id = declare_main(&mut self.module, self.target)?;
+        let signature = main_signature(&self.module, self.target);
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -259,7 +262,7 @@ impl<'a> CodegenContext<'a> {
         func_id: FuncId,
         function_name_data: Option<DataId>,
     ) -> Result<(), CodegenError> {
-        let signature = signature_for_function(&self.module, function)?;
+        let signature = signature_for_function(self.target, &self.module, function)?;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -465,7 +468,7 @@ impl<'a> CodegenContext<'a> {
                     })?;
                 let object_ty = Type::Struct(*struct_symbol);
                 let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
-                let machine = machine_type(field.ty).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
                     CodegenError::Unsupported(format!("unsupported field load type `{}`", field.ty))
                 })?;
                 let offset = field_offset(field.offset)?;
@@ -507,7 +510,7 @@ impl<'a> CodegenContext<'a> {
                     self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
                 }
                 let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
-                let _machine = machine_type(field.ty).ok_or_else(|| {
+                let _machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
                     CodegenError::Unsupported(format!(
                         "unsupported field store type `{}`",
                         field.ty
@@ -550,7 +553,7 @@ impl<'a> CodegenContext<'a> {
                 let elem_size = builder.ins().iconst(types::I64, element_size as i64);
                 let offset = builder.ins().imul(index_i64, elem_size);
                 let address = builder.ins().iadd(object_ptr, offset);
-                let machine = machine_type(dest_ty).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, dest_ty).ok_or_else(|| {
                     CodegenError::Unsupported(format!("unsupported element type `{dest_ty}`"))
                 })?;
                 let value = builder.ins().load(machine, MemFlagsData::new(), address, 0);
@@ -748,7 +751,7 @@ impl<'a> CodegenContext<'a> {
                         function.name
                     ))
                 })?;
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().stack_load(types::I64, machine, *slot, 0))
@@ -773,13 +776,13 @@ impl<'a> CodegenContext<'a> {
                 Ok(builder.ins().iconst(types::I8, i64::from(*value)))
             }
             (ConstValue::Int(value), p) if p.is_signed_integer() => {
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().iconst(machine, *value))
             }
             (ConstValue::Uint(value), p) if p.is_unsigned_integer() => {
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().iconst(machine, *value as i64))

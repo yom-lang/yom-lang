@@ -3,14 +3,21 @@
 //! Codegen accepts only the opaque [`VerifiedMir`] token
 //! and emits an ELF object for `x86_64-unknown-linux-gnu`. It never accepts
 //! raw MIR and performs no linking; `yom-driver` links the object with the
-//! minimal runtime archive.
+//! minimal runtime archive. Target facts (layout, calling convention,
+//! object format and file naming) live in the [`target`] module; only the
+//! default Linux target can emit today, and other described targets are
+//! rejected before any object is produced.
 
 mod abi;
 mod emit;
+pub mod target;
+
+pub use target::{CallingConvention, Endianness, ObjectFormat, Target, TargetError};
 
 use std::fmt;
 
 use cranelift_codegen::isa;
+use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings;
 use cranelift_module::{Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
@@ -31,7 +38,8 @@ pub enum EntryPoint {
     None,
 }
 
-/// An emitted relocatable ELF object for Linux x86-64.
+/// An emitted relocatable object (ELF for Linux x86-64, the only target
+/// that can emit today).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectArtifact {
     /// The complete object file bytes.
@@ -85,20 +93,53 @@ impl std::error::Error for CodegenError {}
 
 /// Emits a Linux x86-64 ELF object from verified MIR.
 ///
-/// `entry` selects the optional C-ABI `main` wrapper; `sources` is used only to
-/// map trap spans to 1-based line/column locations for runtime fatal messages.
-/// The API accepts only [`VerifiedMir`], so unverified MIR cannot reach codegen.
+/// This is the original entry point and behaves exactly as before: it emits
+/// for [`Target::DEFAULT`]. `entry` selects the optional C-ABI `main`
+/// wrapper; `sources` is used only to map trap spans to 1-based line/column
+/// locations for runtime fatal messages. The API accepts only
+/// [`VerifiedMir`], so unverified MIR cannot reach codegen.
 pub fn emit_object(
     verified: &VerifiedMir,
     entry: EntryPoint,
     sources: &SourceMap,
 ) -> Result<ObjectArtifact, CodegenError> {
-    let isa_builder = isa::lookup_by_name("x86_64-unknown-linux-gnu")
+    emit_object_for_target(verified, entry, sources, Target::DEFAULT)
+}
+
+/// Emits an object from verified MIR for an explicitly selected `target`.
+///
+/// Targets whose native emission is not enabled (Windows x86-64 today) are
+/// rejected with [`CodegenError::UnsupportedTarget`] before Cranelift is
+/// asked for an ISA, so no artifact is produced for them. For enabled
+/// targets the Cranelift target name comes from the target descriptor
+/// instead of a hard-coded triple, and the finished ISA's actual facts
+/// (triple, pointer width, endianness and default calling convention) are
+/// verified against the descriptor before any object construction.
+pub fn emit_object_for_target(
+    verified: &VerifiedMir,
+    entry: EntryPoint,
+    sources: &SourceMap,
+    target: Target,
+) -> Result<ObjectArtifact, CodegenError> {
+    if !target.native_emission_supported() {
+        return Err(CodegenError::UnsupportedTarget(format!(
+            "target `{}` is described but native emission is not enabled",
+            target.triple()
+        )));
+    }
+    let isa_builder = isa::lookup_by_name(target.triple())
         .map_err(|error| CodegenError::UnsupportedTarget(error.to_string()))?;
     let flags = settings::Flags::new(settings::builder());
     let target_isa = isa_builder
         .finish(flags)
         .map_err(|error| CodegenError::UnsupportedTarget(error.to_string()))?;
+    verify_isa_matches_target(
+        target,
+        &target_isa.triple().to_string(),
+        target_isa.pointer_bytes(),
+        &format!("{:?}", target_isa.endianness()),
+        target_isa.default_call_conv(),
+    )?;
     let object_builder = ObjectBuilder::new(
         target_isa,
         "yom-object",
@@ -107,7 +148,7 @@ pub fn emit_object(
     .map_err(|error| CodegenError::Module(error.to_string()))?;
     let module = ObjectModule::new(object_builder);
     let mir = verified.module();
-    let mut context = emit::CodegenContext::new(module, mir, sources)?;
+    let mut context = emit::CodegenContext::new(module, mir, sources, target)?;
     context.emit_module(entry)?;
     let product = context.finish();
     let bytes = product
@@ -116,12 +157,79 @@ pub fn emit_object(
     Ok(ObjectArtifact { bytes })
 }
 
-/// Builds a Cranelift signature for a Yom function/test from its MIR locals.
+/// Maps a target descriptor's calling convention to Cranelift's.
+///
+/// This is the single place where the descriptor's convention becomes
+/// effective: every signature codegen builds (Yom functions, the C `main`
+/// wrapper and runtime imports) takes its `call_conv` from here.
+pub(crate) const fn call_conv_for_target(target: Target) -> CallConv {
+    match target.calling_convention() {
+        CallingConvention::SystemV => CallConv::SystemV,
+        CallingConvention::WindowsX64 => CallConv::WindowsFastcall,
+    }
+}
+
+/// Verifies that finished Cranelift ISA facts match a target descriptor.
+///
+/// `isa_triple`, `pointer_bytes`, `isa_endianness` (the `Debug` name of
+/// Cranelift's endianness, e.g. `"Little"`) and `isa_call_conv` are read
+/// from the actual ISA in [`emit_object_for_target`]; the triple check also
+/// pins the object format, because the ISA triple's OS determines whether
+/// Cranelift emits ELF or COFF. A mismatch is an internal
+/// [`CodegenError::UnsupportedTarget`] raised before emission.
+pub(crate) fn verify_isa_matches_target(
+    target: Target,
+    isa_triple: &str,
+    pointer_bytes: u8,
+    isa_endianness: &str,
+    isa_call_conv: CallConv,
+) -> Result<(), CodegenError> {
+    if Target::parse(isa_triple) != Ok(target) {
+        return Err(CodegenError::UnsupportedTarget(format!(
+            "selected target `{}` but the Cranelift ISA is `{isa_triple}`",
+            target.triple()
+        )));
+    }
+    if usize::from(pointer_bytes) != target.pointer_bytes() {
+        return Err(CodegenError::UnsupportedTarget(format!(
+            "selected target `{}` has {}-byte pointers but the Cranelift ISA has \
+             {pointer_bytes}-byte pointers",
+            target.triple(),
+            target.pointer_bytes()
+        )));
+    }
+    let expected_endianness = match target.endian() {
+        Endianness::Little => "Little",
+        Endianness::BigEndian => "Big",
+    };
+    if isa_endianness != expected_endianness {
+        return Err(CodegenError::UnsupportedTarget(format!(
+            "selected target `{}` is {expected_endianness}-endian but the Cranelift \
+             ISA is {isa_endianness}-endian",
+            target.triple()
+        )));
+    }
+    let expected_call_conv = call_conv_for_target(target);
+    if isa_call_conv != expected_call_conv {
+        return Err(CodegenError::UnsupportedTarget(format!(
+            "selected target `{}` uses {expected_call_conv:?} but the Cranelift ISA \
+             defaults to {isa_call_conv:?}",
+            target.triple()
+        )));
+    }
+    Ok(())
+}
+
+/// Builds a Cranelift signature for a Yom function/test from its MIR locals
+/// on `target`: machine types and the calling convention come from the
+/// selected descriptor, threaded through by the caller.
 pub(crate) fn signature_for_function(
+    target: Target,
     module: &ObjectModule,
     function: &yom_mir::MirFunction,
 ) -> Result<cranelift_codegen::ir::Signature, CodegenError> {
     let mut signature = module.make_signature();
+    signature.call_conv = call_conv_for_target(target);
     for param in &function.params {
         let Some(local) = function.locals.get(param.index()) else {
             return Err(CodegenError::Unsupported(format!(
@@ -131,11 +239,17 @@ pub(crate) fn signature_for_function(
         };
         // `mut` parameters are passed as pointers to the caller's
         // local slot (copy-in at entry, store-back on every normal
-        // return), so their ABI type is always a pointer.
+        // return), so their ABI type is always the target's pointer type.
         let machine = if local.param_mode.is_exclusive() {
-            cranelift_codegen::ir::types::I64
+            abi::pointer_machine_type(target).ok_or_else(|| {
+                CodegenError::Unsupported(format!(
+                    "function `{}` parameter pointer has no machine type on target `{}`",
+                    function.name,
+                    target.triple()
+                ))
+            })?
         } else {
-            let Some(machine) = abi::machine_type(local.ty) else {
+            let Some(machine) = abi::machine_type_for_target(target, local.ty) else {
                 return Err(CodegenError::Unsupported(format!(
                     "function `{}` parameter has unsupported type `{}`",
                     function.name, local.ty
@@ -147,7 +261,7 @@ pub(crate) fn signature_for_function(
             .params
             .push(cranelift_codegen::ir::AbiParam::new(machine));
     }
-    if let Some(return_machine) = abi::machine_type(function.return_type) {
+    if let Some(return_machine) = abi::machine_type_for_target(target, function.return_type) {
         signature
             .returns
             .push(cranelift_codegen::ir::AbiParam::new(return_machine));
@@ -160,20 +274,25 @@ pub(crate) fn signature_for_function(
     Ok(signature)
 }
 
-/// Builds the C-ABI `main() -> i32` wrapper signature.
-pub(crate) fn main_signature(module: &ObjectModule) -> cranelift_codegen::ir::Signature {
+/// Builds the C-ABI `main() -> i32` wrapper signature for `target`.
+pub(crate) fn main_signature(
+    module: &ObjectModule,
+    target: Target,
+) -> cranelift_codegen::ir::Signature {
     let mut signature = module.make_signature();
+    signature.call_conv = call_conv_for_target(target);
     signature.returns.push(cranelift_codegen::ir::AbiParam::new(
         cranelift_codegen::ir::types::I32,
     ));
     signature
 }
 
-/// Declares an exported C `main` wrapper in `module`.
+/// Declares an exported C `main` wrapper in `module` for `target`.
 pub(crate) fn declare_main(
     module: &mut ObjectModule,
+    target: Target,
 ) -> Result<cranelift_module::FuncId, CodegenError> {
-    let signature = main_signature(module);
+    let signature = main_signature(module, target);
     module
         .declare_function("main", Linkage::Export, &signature)
         .map_err(|error| CodegenError::Module(error.to_string()))
@@ -235,4 +354,113 @@ pub(crate) fn trap_location(sources: &SourceMap, span: SourceSpan) -> (i64, i64)
 /// Returns whether `ty` is the Phase 1 `int` entry return type.
 pub(crate) fn is_entry_int_type(ty: Type) -> bool {
     ty == Type::Primitive(Primitive::Int)
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_codegen::ir::types;
+    use cranelift_codegen::isa::CallConv;
+    use yom_types::{Primitive, Type};
+
+    use super::{CodegenError, Target, abi, call_conv_for_target, verify_isa_matches_target};
+
+    #[test]
+    fn calling_conventions_come_from_the_descriptor() {
+        assert_eq!(call_conv_for_target(Target::LinuxX86_64), CallConv::SystemV);
+        assert_eq!(
+            call_conv_for_target(Target::WindowsX86_64),
+            CallConv::WindowsFastcall
+        );
+    }
+
+    #[test]
+    fn isa_facts_matching_the_descriptor_are_accepted() {
+        assert!(
+            verify_isa_matches_target(
+                Target::LinuxX86_64,
+                "x86_64-unknown-linux-gnu",
+                8,
+                "Little",
+                CallConv::SystemV,
+            )
+            .is_ok()
+        );
+        // Consistency is checkable for Windows facts too; emission itself is
+        // still rejected by the support gate in `emit_object_for_target`.
+        assert!(
+            verify_isa_matches_target(
+                Target::WindowsX86_64,
+                "x86_64-pc-windows-msvc",
+                8,
+                "Little",
+                CallConv::WindowsFastcall,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn isa_fact_mismatches_are_rejected_with_the_specific_axis() {
+        let cases: [(&str, u8, &str, CallConv, &str); 4] = [
+            (
+                "x86_64-pc-windows-msvc",
+                8,
+                "Little",
+                CallConv::SystemV,
+                "Cranelift ISA is",
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                4,
+                "Little",
+                CallConv::SystemV,
+                "4-byte pointers",
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                8,
+                "Big",
+                CallConv::SystemV,
+                "Big-endian",
+            ),
+            (
+                "x86_64-unknown-linux-gnu",
+                8,
+                "Little",
+                CallConv::WindowsFastcall,
+                "WindowsFastcall",
+            ),
+        ];
+        for (triple, width, endian, conv, needle) in cases {
+            let error = verify_isa_matches_target(Target::LinuxX86_64, triple, width, endian, conv)
+                .expect_err("mismatched ISA facts must be rejected");
+            assert!(
+                matches!(error, CodegenError::UnsupportedTarget(_)),
+                "{error}"
+            );
+            assert!(error.to_string().contains(needle), "{error}");
+        }
+    }
+
+    #[test]
+    fn machine_types_follow_the_selected_target() {
+        for target in Target::ALL {
+            assert_eq!(abi::pointer_machine_type(target), Some(types::I64));
+            for (primitive, expected) in [
+                (Primitive::Int, Some(types::I64)),
+                (Primitive::Usize, Some(types::I64)),
+                (Primitive::String, Some(types::I64)),
+                (Primitive::Buffer, Some(types::I64)),
+                (Primitive::Bool, Some(types::I8)),
+                (Primitive::F32, Some(types::F32)),
+                (Primitive::Void, None),
+            ] {
+                assert_eq!(
+                    abi::machine_type_for_target(target, Type::Primitive(primitive)),
+                    expected,
+                    "{target} {primitive}"
+                );
+            }
+        }
+    }
 }
