@@ -10,9 +10,9 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
 
-**Next:** Refine [P3.03 Borrow lifetime analysis](phase-03/P3.03.json). P3.02 is complete and the owner approved the Phase 2 gate.
+**Completed:** [P3.03 Borrow lifetime analysis](phase-03/P3.03.json) — verifier and ownership safety checks for borrowed projections accepted after round 4.
 
-**In parallel:** P3.20 target abstraction runs in the separate `yom-p3-20-target` worktree on `phase-3/p3.20-target`. Its active work order and validation evidence live on that branch until integration.
+**Awaiting integration:** P3.20 target abstraction accepted at `ad55fb3` on `phase-3/p3.20-target`. Its work order and validation evidence live on that branch until integration.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)

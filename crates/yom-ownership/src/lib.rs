@@ -307,13 +307,12 @@ fn successors(
             // Only compiler-generated drop-flag branches are pruned using
             // known boolean values; user branches retain full CFG path
             // precision consistent with definite-initialization analysis.
+            // Pruning is restricted to actual flag locals (same helper
+            // semantics as the verifier): a bool local named `$flag_N`
+            // for a distinct, in-range target `N`.
             let flag_condition = matches!(
                 condition,
-                Operand::Local(local)
-                    if function
-                        .locals
-                        .get(local.index())
-                        .is_some_and(|entry| entry.name.starts_with("$flag_"))
+                Operand::Local(local) if is_flag_local(function, *local)
             );
             let known = if flag_condition {
                 known_bool(function, state, condition)
@@ -328,6 +327,26 @@ fn successors(
         }
         TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
     }
+}
+
+/// Whether `local` is an actual compiler-generated drop flag: a
+/// bool local named `$flag_N` where `N` is a distinct local index
+/// in range. Mirrors the verifier's `flag_target` rule.
+fn is_flag_local(function: &MirFunction, local: LocalId) -> bool {
+    let Some(entry) = function.locals.get(local.index()) else {
+        return false;
+    };
+    if entry.ty != Type::bool() {
+        return false;
+    }
+    let Some(target) = entry
+        .name
+        .strip_prefix("$flag_")
+        .and_then(|suffix| suffix.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    target != local.index() && target < function.locals.len()
 }
 
 fn known_bool(function: &MirFunction, state: &FuncState, operand: &Operand) -> Option<bool> {
@@ -1151,6 +1170,13 @@ fn apply_instruction(
                                     span,
                                 );
                             }
+                            // The callee may replace this slot
+                            // (mirroring the verifier): no known
+                            // bool value survives the call, while
+                            // the slot stays live.
+                            if let Some(entry) = state.locals.get_mut(local.index()) {
+                                entry.bool_value = None;
+                            }
                         }
                         ParamMode::MutReceiver => {
                             if meta.is_param && !meta.param_mode.is_exclusive() {
@@ -1173,6 +1199,13 @@ fn apply_instruction(
                                     ),
                                     span,
                                 );
+                            }
+                            // Contents may be replaced through a
+                            // mutable receiver (mirroring the
+                            // verifier): clear any known bool value
+                            // while preserving live status.
+                            if let Some(entry) = state.locals.get_mut(local.index()) {
+                                entry.bool_value = None;
                             }
                         }
                         ParamMode::Read => {}

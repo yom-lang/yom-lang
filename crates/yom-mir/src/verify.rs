@@ -17,6 +17,8 @@ use crate::ir::{
     ParamMode, Terminator, TerminatorKind, UnaryOp,
 };
 
+mod borrow_lifetimes;
+
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
 ///
 /// Codegen and the MIR interpreter accept only this token; its field is
@@ -40,10 +42,12 @@ impl VerifiedMir {
 /// signatures, terminator targets, return types and definite initialization on
 /// every path from entry (including loops and joins). User-call borrow
 /// markers (P3.02) are checked structurally against the resolved signature
-/// in every block, including unreachable ones. Malformed MIR is
-/// reported as `E9000` diagnostics. Unreachable blocks are allowed when they
-/// are structurally and type-correct, but reads inside them are not subject to
-/// the reachable-path initialization analysis.
+/// in every block, including unreachable ones. Reachable uses of expired
+/// handle projections loaded by `FieldLoad`/`IndexLoad` are rejected by
+/// the borrow-lifetime analysis (P3.03; see `borrow_lifetimes`). Malformed
+/// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
+/// when they are structurally and type-correct, but reads inside them are
+/// not subject to the reachable-path initialization or lifetime analyses.
 pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>> {
     let mut verifier = Verifier::new();
     verifier.verify(module);
@@ -524,11 +528,35 @@ impl Verifier {
             .collect();
         let states = compute_flow_states(function, &self.structs, &self.signatures, &param_init);
         let guarded_drops = guarded_drop_blocks(function);
+        // Borrow lifetimes (P3.03) share the flow analysis's
+        // reachable successors, so a statically known guarded-drop
+        // branch that cannot execute never expires a view, and
+        // unreachable blocks keep no lifetime state.
+        let borrow_successors =
+            borrow_successors(function, &self.structs, &self.signatures, &states);
+        let borrow_states = borrow_lifetimes::analyze(
+            function,
+            &self.structs,
+            &self.signatures,
+            &borrow_successors,
+        );
 
         for (block_index, block) in function.blocks.iter().enumerate() {
             let mut init_state = states[block_index].clone();
+            let mut borrow_state = borrow_states[block_index].clone();
             let guard = guarded_drops.get(&block_index).copied();
             for instruction in &block.instructions {
+                if let Some(state) = borrow_state.as_ref() {
+                    borrow_lifetimes::check_instruction(
+                        function,
+                        &self.structs,
+                        &self.signatures,
+                        &instruction.kind,
+                        state,
+                        instruction.span,
+                        &mut self.diagnostics,
+                    );
+                }
                 let initialized = init_state.as_deref();
                 self.verify_instruction(function, instruction, initialized, guard);
                 if let Some(state) = init_state.as_mut() {
@@ -540,7 +568,21 @@ impl Verifier {
                         &instruction.kind,
                     );
                 }
+                if let Some(state) = borrow_state.as_mut() {
+                    borrow_lifetimes::apply_transition(
+                        function,
+                        &self.structs,
+                        &self.signatures,
+                        state,
+                        &instruction.kind,
+                    );
+                }
             }
+            borrow_lifetimes::check_terminator(
+                &block.terminator,
+                borrow_state.as_ref(),
+                &mut self.diagnostics,
+            );
             self.verify_terminator(function, &block.terminator, init_state.as_deref());
             // Borrow-marker structure is checked independently of the
             // reachable-path flow above, after the ordinary per-
@@ -1970,7 +2012,11 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
 /// Successors for flow computation, pruning a branch on a
 /// compiler-generated drop flag (`$flag_N`) whose value is statically
 /// known at the end of the block (mirroring the ownership pass). All
-/// other branches keep both successors.
+/// other branches keep both successors. Pruning is restricted to
+/// actual flag locals (`flag_target`: a bool local named for a
+/// distinct, in-range target), as defense in depth on top of the
+/// transition rules that clear known values from slots a callee
+/// may replace.
 fn flow_successors(
     function: &MirFunction,
     state: &[LocalFlow],
@@ -1981,10 +2027,7 @@ fn flow_successors(
         then_block,
         else_block,
     } = &terminator.kind
-        && function
-            .locals
-            .get(flag.index())
-            .is_some_and(|entry| entry.name.starts_with("$flag_"))
+        && flag_target(function, *flag).is_some()
         && let Some(known) = state.get(flag.index()).and_then(|slot| slot.bool_value)
     {
         return vec![if known {
@@ -2282,7 +2325,9 @@ fn invalidate_flag_implications(
 /// instruction (re)initializes its destination, clearing any consumed
 /// mark so valid reinitialization after a move verifies. Flag writes
 /// maintain `flag_implies_live` provenance; consuming a local clears
-/// the provenance of its drop flag.
+/// the provenance of its drop flag, and an exclusive call argument
+/// clears its own known bool value and provenance because the
+/// callee may replace that slot.
 fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -> Option<bool> {
     let dest_is_bool = function
         .locals
@@ -2394,31 +2439,42 @@ fn apply_flow_transition(
             // A `take` argument transfers ownership to the callee:
             // the caller's local is consumed here (valid lowering
             // usually moves it into a temporary first, which this
-            // also covers). Read and `mut` arguments stay live.
+            // also covers). Read arguments stay live and unchanged.
+            // An exclusive (`mut`/`MutReceiver`) argument aliases
+            // the caller's slot, which the callee may replace
+            // (contents for a receiver, the slot value otherwise),
+            // so any statically known `bool` value or flag
+            // provenance recorded for that slot cannot survive the
+            // call: clear both while keeping the slot live, since
+            // exclusive parameters are live again at every normal
+            // return. Retaining a stale known value would let
+            // `flow_successors` prune a reachable branch on a
+            // `$flag_N` local passed this way.
             if let Some(signature) = signatures.get(symbol) {
-                let taken: Vec<LocalId> = args
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, arg)| {
-                        if signature.param_modes.get(index).copied() == Some(ParamMode::Take)
-                            && let Operand::Local(local) = arg
-                        {
-                            Some(*local)
-                        } else {
-                            None
+                for (index, arg) in args.iter().enumerate() {
+                    let Operand::Local(local) = arg else {
+                        continue;
+                    };
+                    match signature.param_modes.get(index).copied() {
+                        Some(ParamMode::Take) => {
+                            if let Some(slot) = state.get_mut(local.index()) {
+                                *slot = LocalFlow {
+                                    live: false,
+                                    consumed: true,
+                                    bool_value: None,
+                                    flag_implies_live: false,
+                                };
+                            }
+                            invalidate_flag_implications(function, state, *local, written);
                         }
-                    })
-                    .collect();
-                for local in taken {
-                    if let Some(slot) = state.get_mut(local.index()) {
-                        *slot = LocalFlow {
-                            live: false,
-                            consumed: true,
-                            bool_value: None,
-                            flag_implies_live: false,
-                        };
+                        Some(ParamMode::Mut | ParamMode::MutReceiver) => {
+                            if let Some(slot) = state.get_mut(local.index()) {
+                                slot.bool_value = None;
+                                slot.flag_implies_live = false;
+                            }
+                        }
+                        _ => {}
                     }
-                    invalidate_flag_implications(function, state, local, written);
                 }
             }
             if let Some(dest) = instruction_dest(kind)
@@ -2448,6 +2504,37 @@ fn apply_flow_transition(
     if let Some(consumed) = consumed {
         invalidate_flag_implications(function, state, consumed, written);
     }
+}
+
+/// Reachable successors for the borrow-lifetime analysis: the same
+/// edges `compute_flow_states` propagates along, including pruning
+/// a branch on a drop flag whose value is statically known at the
+/// block exit. Blocks with no flow entry state are unreachable and
+/// contribute no successors.
+fn borrow_successors(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
+    states: &[Option<Vec<LocalFlow>>],
+) -> Vec<Vec<usize>> {
+    function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(index, block)| {
+            let Some(entry) = &states[index] else {
+                return Vec::new();
+            };
+            let mut exit = entry.clone();
+            for instruction in &block.instructions {
+                apply_flow_transition(function, structs, signatures, &mut exit, &instruction.kind);
+            }
+            flow_successors(function, &exit, &block.terminator)
+                .into_iter()
+                .filter(|successor| *successor < function.blocks.len())
+                .collect()
+        })
+        .collect()
 }
 
 fn compute_flow_states(

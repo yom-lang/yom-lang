@@ -1,0 +1,621 @@
+//! Reachable borrow-lifetime analysis for handle projections (P3.03).
+//!
+//! A `FieldLoad`/`IndexLoad` whose destination type is a handle
+//! (string, buffer, struct or array — including a Copy aggregate,
+//! whose payload is still a handle slot) copies the owner's handle
+//! into the destination local: the destination is a dependent view
+//! of the object it was loaded from, not an independent value.
+//! Scalar loads copy the scalar itself, and `Copy`/`Clone` deep-copy
+//! heap values on both backends, so those destinations are
+//! independent snapshots. Provenance is derived from the load
+//! instructions themselves, never from the trusted `is_borrowed`
+//! metadata flag.
+//!
+//! The analysis is a forward may-analysis over the reachable CFG:
+//! every local carries the set of owner locals it may depend on
+//! (`roots`) and whether it may already be expired on some reaching
+//! path (`expired`). Joins take the union of roots and the
+//! disjunction of expiry, so a view that is stale on one predecessor
+//! (a branch, or a loop back edge) is rejected at a later use even
+//! though it is still live on another predecessor. Expiry is sticky
+//! per local: reinitialising an owner does not resurrect views
+//! loaded from its previous value, because expiry is recorded on
+//! the view local, not recomputed from the owner's current state.
+//! Redefining a local (a fresh load, a move destination, ...) kills
+//! its old provenance before the new one is installed, which is
+//! what makes a reload in a loop body valid on the next iteration.
+//!
+//! Invalidation is conservative at whole-root granularity (the
+//! alias unit of ADR-005 `INV-BORROW-2`): consuming a local (move
+//! source, drop, consumed store value, `take` argument), replacing
+//! a slot (any destination write, a field/element store into a
+//! container, an ordinary `mut` call argument whose slot the
+//! callee may replace, or a `mut self`/`buffer_push` target whose
+//! contents the callee may replace) expires every view that
+//! depends on the affected local or on one of its roots. A plain
+//! owner local itself is not a view, so it stays usable after a
+//! mutating call through it, and a fresh load from it after the
+//! call is a new, live view. `Borrow`/`BorrowMut`/`EndBorrow`
+//! markers are not uses and have no effect here: `EndBorrow` ends
+//! only the callee access window (P3.02), not the projection's
+//! lifetime, which ends when its owner is lost.
+//!
+//! A derived handle (a local whose value still carries view
+//! provenance: non-empty roots, or already expired) may only be
+//! read: passing it to a `take` or ordinary `mut` parameter, or
+//! storing it into a container through a handle-valued
+//! field/element store, is rejected at that use, because the
+//! callee or container would take over a payload the original
+//! owner still points at. A `mut self` receiver is exempt — it
+//! never replaces the receiver slot, so projected receivers stay
+//! valid — and owned handles (empty roots: owners, moves of
+//! owners, copies and clones) pass and store freely.
+//!
+//! Reachability and guarded-drop pruning are shared with the
+//! definite-initialisation flow: the caller passes the successors
+//! that flow proved reachable (a branch on a statically known
+//! drop flag keeps only the taken edge), and blocks with no flow
+//! state are unreachable and unchecked here. All indices are
+//! guarded through `locals.get(...)`; malformed locals, blocks,
+//! struct symbols and field indices simply contribute no
+//! provenance and no diagnostics from this pass (the structural
+//! verifier reports them). Roots only grow and expiry only flips
+//! false-to-true at joins, and each local has finitely many
+//! possible roots, so the worklist reaches a fixpoint without
+//! enumerating paths.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+
+use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_hir::CallTarget;
+use yom_resolve::SymbolId;
+use yom_source::SourceSpan;
+use yom_types::Type;
+
+use crate::ir::{
+    InstructionKind, LocalId, MirFunction, MirStruct, Operand, ParamMode, Terminator,
+    TerminatorKind,
+};
+
+use super::{FunctionSig, instruction_dest, needs_drop_type, store_consumes_type};
+
+/// Per-local borrowed-projection state at one program point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BorrowState {
+    /// Owner locals each local's current value may depend on.
+    roots: Vec<BTreeSet<usize>>,
+    /// Whether the local may be an expired projection on some path.
+    expired: Vec<bool>,
+}
+
+impl BorrowState {
+    fn new(local_count: usize) -> Self {
+        Self {
+            roots: vec![BTreeSet::new(); local_count],
+            expired: vec![false; local_count],
+        }
+    }
+
+    fn roots_of(&self, index: usize) -> &BTreeSet<usize> {
+        static EMPTY: BTreeSet<usize> = BTreeSet::new();
+        self.roots.get(index).unwrap_or(&EMPTY)
+    }
+}
+
+fn lifetime_error(span: SourceSpan, message: String) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticCode::INVALID_MIR,
+        format!("internal compiler error: invalid MIR: {}", message),
+    )
+    .with_span(span)
+}
+
+fn valid_local(function: &MirFunction, local: LocalId) -> Option<usize> {
+    function.locals.get(local.index()).map(|_| local.index())
+}
+
+fn local_type(function: &MirFunction, local: LocalId) -> Option<Type> {
+    function.locals.get(local.index()).map(|entry| entry.ty)
+}
+
+fn operand_local_index(function: &MirFunction, operand: &Operand) -> Option<usize> {
+    match operand {
+        Operand::Local(local) => valid_local(function, *local),
+        Operand::Const(_) => None,
+    }
+}
+
+/// Whether values written to `dest` are handle slots that can carry
+/// projection provenance: string/buffer handles and struct/array
+/// payloads (Copy aggregates included). Scalar destinations are
+/// snapshots by value and never carry provenance.
+fn dest_is_handle(function: &MirFunction, dest: LocalId, fallback: Option<Type>) -> bool {
+    local_type(function, dest)
+        .or(fallback)
+        .is_some_and(needs_drop_type)
+}
+
+fn operand_uses(operand: &Operand, context: &'static str) -> Vec<(LocalId, &'static str)> {
+    match operand {
+        Operand::Local(local) => vec![(*local, context)],
+        Operand::Const(_) => Vec::new(),
+    }
+}
+
+/// The local reads performed by one instruction, for the expiry
+/// check. Borrow markers are representation only (P3.02) and are
+/// deliberately not uses.
+fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
+    match kind {
+        InstructionKind::Const { .. }
+        | InstructionKind::MakeString { .. }
+        | InstructionKind::StructAlloc { .. }
+        | InstructionKind::ArrayAlloc { .. }
+        | InstructionKind::Borrow { .. }
+        | InstructionKind::BorrowMut { .. }
+        | InstructionKind::EndBorrow { .. } => Vec::new(),
+        InstructionKind::Copy { source, .. } => operand_uses(source, "copy source"),
+        InstructionKind::Move { source, .. } => vec![(*source, "move source")],
+        InstructionKind::Drop { local } => vec![(*local, "drop")],
+        InstructionKind::FieldLoad { object, .. } => operand_uses(object, "field load object"),
+        InstructionKind::FieldStore { object, value, .. } => {
+            let mut uses = vec![(*object, "field store object")];
+            uses.extend(operand_uses(value, "field store value"));
+            uses
+        }
+        InstructionKind::IndexLoad { object, index, .. } => {
+            let mut uses = operand_uses(object, "index load object");
+            uses.extend(operand_uses(index, "index"));
+            uses
+        }
+        InstructionKind::IndexStore {
+            object,
+            index,
+            value,
+            ..
+        } => {
+            let mut uses = vec![(*object, "index store object")];
+            uses.extend(operand_uses(index, "index"));
+            uses.extend(operand_uses(value, "index store value"));
+            uses
+        }
+        InstructionKind::Clone { source, .. } => operand_uses(source, "clone source"),
+        InstructionKind::Unary { operand, .. } => operand_uses(operand, "unary operand"),
+        InstructionKind::Binary { lhs, rhs, .. } => {
+            let mut uses = operand_uses(lhs, "binary left operand");
+            uses.extend(operand_uses(rhs, "binary right operand"));
+            uses
+        }
+        InstructionKind::Call { args, .. } => args
+            .iter()
+            .flat_map(|arg| operand_uses(arg, "call argument"))
+            .collect(),
+    }
+}
+
+/// Whether a local's current value still carries projection
+/// provenance: it may depend on owner locals, or it is already
+/// expired on some reaching path.
+fn is_derived(state: &BorrowState, index: usize) -> bool {
+    !state.roots_of(index).is_empty() || state.expired.get(index).copied().unwrap_or(false)
+}
+
+/// Reports every use of a possibly-expired projection in `kind`,
+/// plus consumption/replacement of a derived handle by a `take`
+/// or ordinary `mut` call argument or a handle-valued store.
+/// Each local is reported at most once per instruction.
+pub(super) fn check_instruction(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
+    kind: &InstructionKind,
+    state: &BorrowState,
+    span: SourceSpan,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut seen: Vec<LocalId> = Vec::new();
+    let mut reported: Vec<LocalId> = Vec::new();
+    for (local, context) in instruction_uses(kind) {
+        if seen.contains(&local) {
+            continue;
+        }
+        seen.push(local);
+        if state
+            .expired
+            .get(local.index())
+            .is_some_and(|expired| *expired)
+        {
+            reported.push(local);
+            diagnostics.push(lifetime_error(
+                span,
+                format!(
+                    "use of expired borrowed projection {local} in {context}; \
+                     its owner was dropped, moved or replaced"
+                ),
+            ));
+        }
+    }
+
+    // A derived handle may be read (including through a `mut
+    // self` receiver, which never replaces the receiver slot),
+    // but a `take`/`mut` argument or a handle store would let the
+    // callee or container take over a payload the original owner
+    // still points at, leaving that owner dangling. Reject at
+    // the consuming use; owned handles have empty roots and are
+    // unaffected. Locals already reported expired above keep
+    // their single diagnostic.
+    let mut derived_rejection =
+        |value_index: usize, context: &str, diagnostics: &mut Vec<Diagnostic>| {
+            let local = LocalId::from_index(value_index);
+            if !reported.contains(&local) && is_derived(state, value_index) {
+                reported.push(local);
+                diagnostics.push(lifetime_error(
+                    span,
+                    format!(
+                        "use of expired borrowed projection {local} in {context}; \
+                     consuming or replacing a derived handle would leave its owner dangling"
+                    ),
+                ));
+            }
+        };
+    match kind {
+        InstructionKind::FieldStore {
+            struct_symbol,
+            field_index,
+            value,
+            ..
+        } => {
+            if let Some(value_ty) = field_type(structs, *struct_symbol, *field_index)
+                && store_consumes_type(value_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                derived_rejection(value_index, "field store value", diagnostics);
+            }
+        }
+        InstructionKind::IndexStore { object, value, .. } => {
+            if let Some(element_ty) = element_type(function, *object)
+                && store_consumes_type(element_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                derived_rejection(value_index, "index store value", diagnostics);
+            }
+        }
+        InstructionKind::Call {
+            target: CallTarget::Function(symbol),
+            args,
+            ..
+        } => {
+            if let Some(signature) = signatures.get(symbol) {
+                for (index, arg) in args.iter().enumerate() {
+                    // `MutReceiver` is deliberately exempt: the
+                    // receiver slot is never replaced, and
+                    // projected receivers are valid lowering.
+                    let context = match signature.param_modes.get(index).copied() {
+                        Some(ParamMode::Take) => "take call argument",
+                        Some(ParamMode::Mut) => "mut call argument",
+                        _ => continue,
+                    };
+                    if let Some(value_index) = operand_local_index(function, arg) {
+                        derived_rejection(value_index, context, diagnostics);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reports uses of expired projections by a terminator operand
+/// (branch condition or return value) on a reachable path.
+pub(super) fn check_terminator(
+    terminator: &Terminator,
+    state: Option<&BorrowState>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(state) = state else {
+        return;
+    };
+    let uses: Vec<(LocalId, &'static str)> = match &terminator.kind {
+        TerminatorKind::Branch { condition, .. } => operand_uses(condition, "branch condition"),
+        TerminatorKind::Return { value: Some(value) } => operand_uses(value, "return value"),
+        TerminatorKind::Goto { .. }
+        | TerminatorKind::Return { value: None }
+        | TerminatorKind::Trap { .. } => Vec::new(),
+    };
+    for (local, context) in uses {
+        if state
+            .expired
+            .get(local.index())
+            .is_some_and(|expired| *expired)
+        {
+            diagnostics.push(lifetime_error(
+                terminator.span,
+                format!(
+                    "use of expired borrowed projection {local} in {context}; \
+                     its owner was dropped, moved or replaced"
+                ),
+            ));
+        }
+    }
+}
+
+fn field_type(
+    structs: &HashMap<SymbolId, MirStruct>,
+    struct_symbol: SymbolId,
+    field_index: usize,
+) -> Option<Type> {
+    structs
+        .get(&struct_symbol)
+        .and_then(|structure| structure.fields.get(field_index))
+        .map(|field| field.ty)
+}
+
+fn element_type(function: &MirFunction, object: LocalId) -> Option<Type> {
+    match local_type(function, object) {
+        Some(Type::Array { element, .. }) => Some(element.to_type()),
+        _ => None,
+    }
+}
+
+/// Adds `local` and the roots it depends on to a kill set, so every
+/// view of `local` (and every sibling view sharing its roots)
+/// expires.
+fn kill_local(state: &BorrowState, kill: &mut BTreeSet<usize>, local: usize) {
+    kill.insert(local);
+    kill.extend(state.roots_of(local).iter().copied());
+}
+
+/// Applies one instruction's provenance effect to `state`.
+///
+/// Uses are checked separately against the pre-instruction state;
+/// this transition first expires views of any slot the instruction
+/// overwrites or consumes, then installs the destination's fresh
+/// provenance computed from the pre-instruction state.
+pub(super) fn apply_transition(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
+    state: &mut BorrowState,
+    kind: &InstructionKind,
+) {
+    let dest = instruction_dest(kind).filter(|dest| valid_local(function, *dest).is_some());
+    let dest_index = dest.map(LocalId::index);
+
+    let mut kill: BTreeSet<usize> = BTreeSet::new();
+    // Overwriting a slot ends the previous value's payload: views
+    // loaded from it expire before the fresh provenance installs.
+    if let Some(index) = dest_index {
+        kill.insert(index);
+    }
+    let mut extra_expire: Vec<usize> = Vec::new();
+    let mut dest_roots: BTreeSet<usize> = BTreeSet::new();
+    let mut dest_expired = false;
+
+    match kind {
+        InstructionKind::Move { dest: d, source } => {
+            if let Some(source_index) = valid_local(function, *source) {
+                kill_local(state, &mut kill, source_index);
+                dest_expired = state.expired.get(source_index).copied().unwrap_or(false);
+                // A move transfers the source value itself: a
+                // handle moved from a view stays a view of the
+                // same roots; a handle moved from an owner is a
+                // fresh owner and does not depend on the source
+                // slot, so later reinitialisation of the source
+                // cannot expire it.
+                if dest_is_handle(function, *d, local_type(function, *source)) {
+                    dest_roots = state.roots_of(source_index).clone();
+                }
+            }
+        }
+        InstructionKind::Drop { local } => {
+            if let Some(index) = valid_local(function, *local) {
+                kill_local(state, &mut kill, index);
+                // Dropping an alias frees the shared payload, so
+                // the roots it was loaded from are expired too.
+                // Valid lowering never drops a projection local;
+                // owner locals have empty roots and are unaffected
+                // beyond the kill above.
+                extra_expire = state.roots_of(index).iter().copied().collect();
+            }
+        }
+        InstructionKind::FieldLoad {
+            dest: d,
+            object,
+            struct_symbol,
+            field_index,
+        } => {
+            let fallback = field_type(structs, *struct_symbol, *field_index);
+            if dest_is_handle(function, *d, fallback)
+                && let Some(object_index) = operand_local_index(function, object)
+            {
+                dest_roots = state.roots_of(object_index).clone();
+                dest_roots.insert(object_index);
+                // Loading through an already-expired container
+                // yields an expired projection (scalar dests are
+                // reset to snapshots below).
+                dest_expired = state.expired.get(object_index).copied().unwrap_or(false);
+            }
+        }
+        InstructionKind::IndexLoad {
+            dest: d, object, ..
+        } => {
+            let fallback = operand_local_index(function, object)
+                .and_then(|index| element_type(function, LocalId::from_index(index)));
+            if dest_is_handle(function, *d, fallback)
+                && let Some(object_index) = operand_local_index(function, object)
+            {
+                dest_roots = state.roots_of(object_index).clone();
+                dest_roots.insert(object_index);
+                dest_expired = state.expired.get(object_index).copied().unwrap_or(false);
+            }
+        }
+        InstructionKind::FieldStore {
+            object,
+            struct_symbol,
+            field_index,
+            value,
+        } => {
+            // Storing replaces the slot's previous contents (the
+            // interpreter drops the old field value), ending every
+            // view loaded from the container at whole-root grain.
+            if let Some(object_index) = valid_local(function, *object) {
+                kill_local(state, &mut kill, object_index);
+            }
+            // A handle store also consumes its value local. A
+            // derived value is rejected at the store by
+            // `check_instruction`; owned values (empty roots)
+            // store normally here.
+            if let Some(value_ty) = field_type(structs, *struct_symbol, *field_index)
+                && store_consumes_type(value_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                kill_local(state, &mut kill, value_index);
+            }
+        }
+        InstructionKind::IndexStore { object, value, .. } => {
+            if let Some(object_index) = valid_local(function, *object) {
+                kill_local(state, &mut kill, object_index);
+            }
+            if let Some(element_ty) = element_type(function, *object)
+                && store_consumes_type(element_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                kill_local(state, &mut kill, value_index);
+            }
+        }
+        InstructionKind::Call { target, args, .. } => match target {
+            CallTarget::Function(symbol) => {
+                if let Some(signature) = signatures.get(symbol) {
+                    for (index, arg) in args.iter().enumerate() {
+                        let replaces = matches!(
+                            signature.param_modes.get(index).copied(),
+                            Some(ParamMode::Take | ParamMode::Mut | ParamMode::MutReceiver)
+                        );
+                        // `take` consumes the argument; `mut`
+                        // may replace the caller's slot; a
+                        // `mut self` receiver keeps its slot
+                        // (ADR-009) but its contents may be
+                        // replaced. All three end views loaded
+                        // from the argument beforehand, while a
+                        // read stays live across the call.
+                        if replaces && let Some(arg_index) = operand_local_index(function, arg) {
+                            kill_local(state, &mut kill, arg_index);
+                        }
+                    }
+                }
+            }
+            CallTarget::BufferPush => {
+                if let Some(arg) = args.first()
+                    && let Some(arg_index) = operand_local_index(function, arg)
+                {
+                    kill_local(state, &mut kill, arg_index);
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+
+    // Scalar destinations are value snapshots: they never carry
+    // provenance, whatever the source was.
+    if let Some(d) = dest
+        && !dest_is_handle(function, d, None)
+        && local_type(function, d).is_some()
+    {
+        dest_roots.clear();
+        dest_expired = false;
+    }
+
+    for index in 0..state.roots.len() {
+        if Some(index) == dest_index {
+            continue;
+        }
+        if !state.roots[index].is_disjoint(&kill) {
+            state.expired[index] = true;
+        }
+    }
+    for index in extra_expire {
+        if let Some(expired) = state.expired.get_mut(index) {
+            *expired = true;
+        }
+    }
+    if let Some(index) = dest_index {
+        state.roots[index] = dest_roots;
+        state.expired[index] = dest_expired;
+    }
+}
+
+fn join_into(existing: &mut BorrowState, incoming: &BorrowState) -> bool {
+    let mut changed = false;
+    for (roots, incoming_roots) in existing.roots.iter_mut().zip(&incoming.roots) {
+        let before = roots.len();
+        roots.extend(incoming_roots.iter().copied());
+        if roots.len() != before {
+            changed = true;
+        }
+    }
+    for (expired, incoming_expired) in existing.expired.iter_mut().zip(&incoming.expired) {
+        if *incoming_expired && !*expired {
+            *expired = true;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Computes the entry state of every block by fixpoint over the
+/// caller-supplied reachable successors. Blocks never reached
+/// keep `None` and are not lifetime-checked.
+pub(super) fn analyze(
+    function: &MirFunction,
+    structs: &HashMap<SymbolId, MirStruct>,
+    signatures: &HashMap<SymbolId, FunctionSig>,
+    successors: &[Vec<usize>],
+) -> Vec<Option<BorrowState>> {
+    let block_count = function.blocks.len();
+    let mut states: Vec<Option<BorrowState>> = vec![None; block_count];
+    if block_count == 0 {
+        return states;
+    }
+    states[0] = Some(BorrowState::new(function.locals.len()));
+    let mut queue = VecDeque::new();
+    queue.push_back(0usize);
+    let mut queued = vec![false; block_count];
+    queued[0] = true;
+    while let Some(block_index) = queue.pop_front() {
+        queued[block_index] = false;
+        let Some(in_state) = states[block_index].clone() else {
+            continue;
+        };
+        let mut out_state = in_state;
+        for instruction in &function.blocks[block_index].instructions {
+            apply_transition(
+                function,
+                structs,
+                signatures,
+                &mut out_state,
+                &instruction.kind,
+            );
+        }
+        let Some(block_successors) = successors.get(block_index) else {
+            continue;
+        };
+        for &successor in block_successors {
+            if successor >= block_count {
+                continue;
+            }
+            let changed = match &mut states[successor] {
+                None => {
+                    states[successor] = Some(out_state.clone());
+                    true
+                }
+                Some(existing) => join_into(existing, &out_state),
+            };
+            if changed && !queued[successor] {
+                queued[successor] = true;
+                queue.push_back(successor);
+            }
+        }
+    }
+    states
+}
