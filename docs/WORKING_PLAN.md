@@ -162,6 +162,13 @@ an example and correct a representative mistake without reading compiler code.
 
 ## 6. Validate and release
 
+The first developer preview, [Yom v0.1.0-alpha.1](../planning/releases/v0.1.0-alpha.1.md),
+requires both Linux x86-64 and native Windows x86-64 packages from the same
+commit. Wait for P3.30, P3.23 and P3.21, clean installation checks on both
+hosts, independent review and explicit release approval.
+
+### Core v0.1 release
+
 Require conformance evidence for all 21 modules in [STDLIB.md](STDLIB.md),
 including working imports and examples on both release platforms.
 

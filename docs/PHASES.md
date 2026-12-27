@@ -144,6 +144,8 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
 P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.
+It also gates [Yom v0.1.0-alpha.1](../planning/releases/v0.1.0-alpha.1.md):
+the first preview requires native Windows and Linux x86-64 together.
 
 **Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.
 

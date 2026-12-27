@@ -3,7 +3,8 @@
   "phase": 3,
   "title": "Windows x86-64",
   "status": "blocked",
-  "blocked_reason": "P2 gate pending; P3.19 and P3.20 incomplete. Confirm a native Windows rbuild route before dispatch.",
+  "blocked_reason": "P3.19 pending; confirm a native Windows rbuild route before dispatch. P2 approved and P3.20 completed.",
+  "release_milestone": "Required for Yom v0.1.0-alpha.1 alongside Linux x86-64; see planning/releases/v0.1.0-alpha.1.md.",
   "dependencies": [
     "P3.19",
     "P3.20"
