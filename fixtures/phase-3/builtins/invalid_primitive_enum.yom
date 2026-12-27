@@ -1,0 +1,6 @@
+# P3.25: an enum may not redefine the built-in type name string (E2023).
+enum string:
+    Text(string)
+
+fn main():
+    let x = 1

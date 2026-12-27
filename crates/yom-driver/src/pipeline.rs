@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use yom_codegen::EntryPoint;
-use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
@@ -27,10 +27,21 @@ pub struct CheckOutcome {
     pub internal: bool,
 }
 
+/// Returns whether any diagnostic has error severity.
+///
+/// Warnings (for example `W2001`, P3.25) never fail a stage on their
+/// own: compilation continues, artifacts are produced, and the
+/// warnings travel with the outcome alongside any real errors.
+fn has_error_diagnostics(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+}
+
 impl CheckOutcome {
-    /// Returns whether any diagnostic was reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -48,9 +59,9 @@ pub struct BuildOutcome {
 }
 
 impl BuildOutcome {
-    /// Returns whether any diagnostic was reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -68,9 +79,9 @@ pub struct TestRunOutcome {
 }
 
 impl TestRunOutcome {
-    /// Returns whether any diagnostics were reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -155,31 +166,45 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
             internal: false,
         };
     }
+    // Warning-severity diagnostics from an earlier stage (currently
+    // the resolver's `W2001` shadow warnings) must not stop the
+    // pipeline, must not suppress a later stage's real errors, and
+    // must reach the final outcome even on success. Carry them
+    // alongside every subsequent stage's diagnostics.
+    let mut warnings: Vec<Diagnostic> = Vec::new();
     let resolved = resolve_module(&parsed.module);
     if resolved.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(resolved.diagnostics);
         return Analysis {
             sources,
             verified: None,
-            diagnostics: resolved.diagnostics,
+            diagnostics,
             internal: false,
         };
     }
+    warnings.extend(resolved.diagnostics);
     let checked = check_module(&parsed.module, &resolved.resolution);
     if checked.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(checked.diagnostics);
         return Analysis {
             sources,
             verified: None,
-            diagnostics: checked.diagnostics,
+            diagnostics,
             internal: false,
         };
     }
+    warnings.extend(checked.diagnostics);
     let hir = match lower_hir(&parsed.module, &resolved.resolution, &checked.info) {
         Ok(hir) => hir,
         Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
             return Analysis {
                 sources,
                 verified: None,
-                diagnostics: vec![*error],
+                diagnostics,
                 internal: true,
             };
         }
@@ -187,20 +212,24 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
     let mir = match lower_mir(&hir) {
         Ok(mir) => mir,
         Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
             return Analysis {
                 sources,
                 verified: None,
-                diagnostics: vec![*error],
+                diagnostics,
                 internal: true,
             };
         }
     };
     let ownership_diagnostics = validate_ownership(&mir);
     if !ownership_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(ownership_diagnostics);
         return Analysis {
             sources,
             verified: None,
-            diagnostics: ownership_diagnostics,
+            diagnostics,
             internal: false,
         };
     }
@@ -208,15 +237,19 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
         Ok(verified) => Analysis {
             sources,
             verified: Some(verified),
-            diagnostics: Vec::new(),
+            diagnostics: warnings,
             internal: false,
         },
-        Err(diagnostics) => Analysis {
-            sources,
-            verified: None,
-            diagnostics,
-            internal: true,
-        },
+        Err(diagnostics) => {
+            let mut all = warnings;
+            all.extend(diagnostics);
+            Analysis {
+                sources,
+                verified: None,
+                diagnostics: all,
+                internal: true,
+            }
+        }
     }
 }
 
@@ -235,7 +268,7 @@ pub fn check_file(path: &Path) -> CheckOutcome {
 /// minimal runtime archive into `output`. No artifact is produced on error.
 pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
     let analysis = analyze_path(path);
-    if !analysis.diagnostics.is_empty() {
+    if has_error_diagnostics(&analysis.diagnostics) {
         return BuildOutcome {
             diagnostics: analysis.diagnostics,
             sources: analysis.sources,
@@ -243,9 +276,13 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: None,
         };
     }
+    // Only warnings (if any) remain: they ride along on every outcome
+    // below and never block the artifact.
     let Some(verified) = analysis.verified.as_ref() else {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(internal_diagnostic("pipeline produced no verified MIR"));
         return BuildOutcome {
-            diagnostics: vec![internal_diagnostic("pipeline produced no verified MIR")],
+            diagnostics,
             sources: analysis.sources,
             internal: true,
             artifact: None,
@@ -257,11 +294,13 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
         .iter()
         .any(|function| function.name == "main")
     {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(Diagnostic::error(
+            DiagnosticCode::MISSING_ENTRY_POINT,
+            "missing entry point: function `main` was not found",
+        ));
         return BuildOutcome {
-            diagnostics: vec![Diagnostic::error(
-                DiagnosticCode::MISSING_ENTRY_POINT,
-                "missing entry point: function `main` was not found",
-            )],
+            diagnostics,
             sources: analysis.sources,
             internal: false,
             artifact: None,
@@ -275,15 +314,17 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
         path,
     ) {
         Ok(()) => BuildOutcome {
-            diagnostics: Vec::new(),
+            diagnostics: analysis.diagnostics.clone(),
             sources: analysis.sources,
             internal: false,
             artifact: Some(output.to_path_buf()),
         },
         Err(diagnostic) => {
             let internal = diagnostic.code != DiagnosticCode::OUTPUT_ALIASES_SOURCE;
+            let mut diagnostics = analysis.diagnostics.clone();
+            diagnostics.push(*diagnostic);
             BuildOutcome {
-                diagnostics: vec![*diagnostic],
+                diagnostics,
                 sources: analysis.sources,
                 internal,
                 artifact: None,
@@ -564,7 +605,7 @@ fn simulate_output_resolution(output: &Path) -> Option<PathBuf> {
 /// subprocess and executed in source order.
 pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
     let analysis = analyze_path(path);
-    if !analysis.diagnostics.is_empty() {
+    if has_error_diagnostics(&analysis.diagnostics) {
         return TestRunOutcome {
             diagnostics: analysis.diagnostics,
             sources: analysis.sources,
@@ -573,8 +614,10 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
         };
     }
     let Some(verified) = analysis.verified.as_ref() else {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(internal_diagnostic("pipeline produced no verified MIR"));
         return TestRunOutcome {
-            diagnostics: vec![internal_diagnostic("pipeline produced no verified MIR")],
+            diagnostics,
             sources: analysis.sources,
             internal: true,
             report: None,
@@ -582,17 +625,21 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
     };
     match crate::test_runner::run_tests(&analysis.sources, verified, filter) {
         Ok(report) => TestRunOutcome {
-            diagnostics: Vec::new(),
+            diagnostics: analysis.diagnostics.clone(),
             sources: analysis.sources,
             internal: false,
             report: Some(report),
         },
-        Err(diagnostic) => TestRunOutcome {
-            diagnostics: vec![*diagnostic],
-            sources: analysis.sources,
-            internal: true,
-            report: None,
-        },
+        Err(diagnostic) => {
+            let mut diagnostics = analysis.diagnostics.clone();
+            diagnostics.push(*diagnostic);
+            TestRunOutcome {
+                diagnostics,
+                sources: analysis.sources,
+                internal: true,
+                report: None,
+            }
+        }
     }
 }
 

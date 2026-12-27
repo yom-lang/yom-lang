@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yom_diagnostics::{Diagnostic, DiagnosticCode, render_human, render_json};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity, render_human, render_json};
 use yom_driver::{
     BuildOutcome, CheckOutcome, DEFAULT_TARGET, TestReport, TestRunOutcome, build_file, check_file,
     default_output_path, test_file,
@@ -122,6 +122,21 @@ enum Outcome {
         stderr: Vec<u8>,
         exit: u8,
     },
+    /// Warning diagnostics rendered as human text on stderr alongside
+    /// raw stdout/stderr output.
+    ///
+    /// Used when a command succeeds with warnings only (`W2001`): the
+    /// warnings must be visible without suppressing the command's
+    /// normal output (program output for `yom run`, the test report
+    /// for `yom test`, the `built ...` line for `yom build`) or its
+    /// exit status.
+    Mixed {
+        diagnostics: Vec<Diagnostic>,
+        sources: SourceMap,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        exit: u8,
+    },
 }
 
 /// Runs the CLI with `args` (excluding the program name), writing output to
@@ -163,6 +178,22 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
             exit,
         } => {
             if !write_stream(stdout, &out_bytes) || !write_stream(stderr, &err_bytes) {
+                ExitCode::Internal.code()
+            } else {
+                exit
+            }
+        }
+        Outcome::Mixed {
+            diagnostics,
+            sources,
+            stdout: out_bytes,
+            stderr: err_bytes,
+            exit,
+        } => {
+            let rendered = render_human(&diagnostics, &sources);
+            let mut all_stderr = rendered.into_bytes();
+            all_stderr.extend_from_slice(&err_bytes);
+            if !write_stream(stdout, &out_bytes) || !write_stream(stderr, &all_stderr) {
                 ExitCode::Internal.code()
             } else {
                 exit
@@ -414,19 +445,16 @@ fn run_check(source: &Path, json: bool) -> Outcome {
         sources,
         internal,
     } = check_file(source);
-    if diagnostics.is_empty() {
-        return Outcome::Diagnostics {
-            diagnostics,
-            sources,
-            json,
-            exit: ExitCode::Success.code(),
-        };
-    }
+    let exit = if has_error_severity(&diagnostics) {
+        diagnostic_exit(internal)
+    } else {
+        ExitCode::Success.code()
+    };
     Outcome::Diagnostics {
         diagnostics,
         sources,
         json,
-        exit: diagnostic_exit(internal),
+        exit,
     }
 }
 
@@ -437,7 +465,7 @@ fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
         internal,
         artifact,
     } = build_file(source, output);
-    if !diagnostics.is_empty() {
+    if has_error_severity(&diagnostics) {
         return Outcome::Diagnostics {
             diagnostics,
             sources,
@@ -447,14 +475,24 @@ fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
     }
     if json {
         return Outcome::Diagnostics {
-            diagnostics: Vec::new(),
+            diagnostics,
             sources,
             json,
             exit: ExitCode::Success.code(),
         };
     }
     let path = artifact.unwrap_or_else(|| output.to_path_buf());
-    stdout_text(format!("built {}\n", path.display()), ExitCode::Success)
+    let text = format!("built {}\n", path.display());
+    if diagnostics.is_empty() {
+        return stdout_text(text, ExitCode::Success);
+    }
+    Outcome::Mixed {
+        diagnostics,
+        sources,
+        stdout: text.into_bytes(),
+        stderr: Vec::new(),
+        exit: ExitCode::Success.code(),
+    }
 }
 
 fn run_run(source: &Path, json: bool) -> Outcome {
@@ -465,7 +503,7 @@ fn run_run(source: &Path, json: bool) -> Outcome {
         DEFAULT_TARGET.executable_suffix()
     ));
     let build = build_file(source, &executable);
-    if !build.diagnostics.is_empty() {
+    if has_error_severity(&build.diagnostics) {
         return Outcome::Diagnostics {
             diagnostics: build.diagnostics,
             sources: build.sources,
@@ -473,6 +511,11 @@ fn run_run(source: &Path, json: bool) -> Outcome {
             exit: diagnostic_exit(build.internal),
         };
     }
+    let BuildOutcome {
+        diagnostics: warnings,
+        sources,
+        ..
+    } = build;
     let result = ProcessCommand::new(&executable).output();
     let _ = fs::remove_file(&executable);
     match result {
@@ -482,24 +525,38 @@ fn run_run(source: &Path, json: bool) -> Outcome {
                 Some(code) => code as u8,
                 None => ExitCode::UserError.code(),
             };
-            Outcome::Raw {
-                stdout: output.stdout,
-                stderr: output.stderr,
-                exit,
+            if warnings.is_empty() {
+                Outcome::Raw {
+                    stdout: output.stdout,
+                    stderr: output.stderr,
+                    exit,
+                }
+            } else {
+                Outcome::Mixed {
+                    diagnostics: warnings,
+                    sources,
+                    stdout: output.stdout,
+                    stderr: output.stderr,
+                    exit,
+                }
             }
         }
-        Err(error) => Outcome::Diagnostics {
-            diagnostics: vec![Diagnostic::error(
+        Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(Diagnostic::error(
                 DiagnosticCode::CODEGEN_ERROR,
                 format!(
                     "internal compiler error: failed to run built program `{}`: {error}",
                     executable.display()
                 ),
-            )],
-            sources: SourceMap::new(),
-            json,
-            exit: ExitCode::Internal.code(),
-        },
+            ));
+            Outcome::Diagnostics {
+                diagnostics,
+                sources,
+                json,
+                exit: ExitCode::Internal.code(),
+            }
+        }
     }
 }
 
@@ -510,7 +567,7 @@ fn run_test(source: &Path, filter: Option<&str>, json: bool) -> Outcome {
         internal,
         report,
     } = test_file(source, filter);
-    if !diagnostics.is_empty() {
+    if has_error_severity(&diagnostics) {
         return Outcome::Diagnostics {
             diagnostics,
             sources,
@@ -519,11 +576,13 @@ fn run_test(source: &Path, filter: Option<&str>, json: bool) -> Outcome {
         };
     }
     let Some(report) = report else {
+        let mut diagnostics = diagnostics;
+        diagnostics.push(Diagnostic::error(
+            DiagnosticCode::CODEGEN_ERROR,
+            "internal compiler error: test runner returned no report".to_owned(),
+        ));
         return Outcome::Diagnostics {
-            diagnostics: vec![Diagnostic::error(
-                DiagnosticCode::CODEGEN_ERROR,
-                "internal compiler error: test runner returned no report".to_owned(),
-            )],
+            diagnostics,
             sources,
             json,
             exit: ExitCode::Internal.code(),
@@ -534,19 +593,50 @@ fn run_test(source: &Path, filter: Option<&str>, json: bool) -> Outcome {
     } else {
         ExitCode::UserError.code()
     };
+    // Warnings travel on stderr (human text) so the test report —
+    // human or JSON on stdout — is never suppressed by them.
     if json {
-        Outcome::Stdout {
-            text: render_test_report_json(&report),
-            exit,
+        let text = render_test_report_json(&report);
+        if diagnostics.is_empty() {
+            Outcome::Stdout { text, exit }
+        } else {
+            Outcome::Mixed {
+                diagnostics,
+                sources,
+                stdout: text.into_bytes(),
+                stderr: Vec::new(),
+                exit,
+            }
         }
     } else {
         let (test_stdout, test_stderr) = render_test_report_human(&report);
-        Outcome::Raw {
-            stdout: test_stdout.into_bytes(),
-            stderr: test_stderr.into_bytes(),
-            exit,
+        if diagnostics.is_empty() {
+            Outcome::Raw {
+                stdout: test_stdout.into_bytes(),
+                stderr: test_stderr.into_bytes(),
+                exit,
+            }
+        } else {
+            Outcome::Mixed {
+                diagnostics,
+                sources,
+                stdout: test_stdout.into_bytes(),
+                stderr: test_stderr.into_bytes(),
+                exit,
+            }
         }
     }
+}
+
+/// Returns whether any diagnostic has error severity.
+///
+/// Warning-only outcomes succeed with exit code 0 (P3.25): the
+/// warnings are still rendered, but they never fail the command,
+/// suppress its artifact, or hide behind a real error's exit code.
+fn has_error_severity(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
 }
 
 fn diagnostic_exit(internal: bool) -> u8 {

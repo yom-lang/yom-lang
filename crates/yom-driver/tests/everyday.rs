@@ -74,11 +74,8 @@ fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let resolved = resolve_module(&parsed.module);
-    assert!(
-        resolved.diagnostics.is_empty(),
-        "{:?}",
-        resolved.diagnostics
-    );
+    // Shadow warnings (`W2001`, P3.25) do not block verification.
+    assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
@@ -642,10 +639,19 @@ fn arity_and_argument_modes_report_exact_diagnostics() {
 
 #[test]
 fn shadowed_names_are_not_callable_builtins() {
+    // P3.25: each shadow warns (`W2001`) at its declaration and the
+    // call still errors by the shadow's user identity.
     assert_exact_diagnostics(
         "local-len-call",
         "fn main():\n    let len = 5\n    print(len([1, 2, 3]))\n",
-        &[("E2010", "`len` is not callable", "len")],
+        &[
+            (
+                "W2001",
+                "`len` hides the built-in `len`; consider renaming this declaration",
+                "len",
+            ),
+            ("E2010", "`len` is not callable", "len"),
+        ],
     );
     assert_exact_diagnostics(
         "param-to-string-call",
@@ -655,7 +661,14 @@ fn shadowed_names_are_not_callable_builtins() {
             "fn main():\n",
             "    show(3)\n",
         ),
-        &[("E2010", "`to_string` is not callable", "to_string")],
+        &[
+            (
+                "W2001",
+                "`to_string` hides the built-in `to_string`; consider renaming this declaration",
+                "to_string",
+            ),
+            ("E2010", "`to_string` is not callable", "to_string"),
+        ],
     );
     // A user `len` keeps user-function checking, not builtin checking.
     assert_exact_diagnostics(
@@ -666,7 +679,14 @@ fn shadowed_names_are_not_callable_builtins() {
             "fn main():\n",
             "    print(len(\"x\"))\n",
         ),
-        &[("E2005", "expected `int`, found `string`", "\"x\"")],
+        &[
+            (
+                "W2001",
+                "`len` hides the built-in `len`; consider renaming this declaration",
+                "len",
+            ),
+            ("E2005", "expected `int`, found `string`", "\"x\""),
+        ],
     );
     // Bare fallback names are not values, like the older builtins.
     assert_exact_diagnostics(
