@@ -12,6 +12,8 @@ Shared[T] requires deep immutability except approved synchronization primitives.
 ## Resources
 `resource` declares non-Copy, non-Clone type with nonthrowing `fn close(mut self)` destruction hook. Compiler invokes once; explicit fallible flush/commit methods separate. `with x = expr:` owns x in block; cannot move x out; cleanup on return, ?, break, continue and cooperative cancellation. No async destructor in initial model; async close is explicit. Destructors cannot suspend or propagate errors; panic aborts. Resource fields drop after hook in reverse order. Partially initialized aggregates drop only initialized fields. FFI wrappers must track foreign allocator and handle ownership.
 
+Error propagation (P3.10, ADR-018) follows the same normal-exit rules: on `Err` the transferred error payload moves into the return value exactly once and is never dropped by the early return, earlier temporaries of the enclosing expression and partially built aggregates drop exactly once (stored fields only — unstored zeroed slots are skipped, never dropped), and live scope owners drop in reverse declaration order before `ensures` runs on the shared exit path. A skipped operand or argument was never evaluated, so it owns nothing to drop.
+
 ## Arenas
 Arena[T] owns elements; handles include arena identity, slot and generation. get returns scoped access or None; stale handles rejected; generation exhaustion retires slot. No references escape arena scope. Exact API deferred.
 

@@ -1,0 +1,26 @@
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+fn increment(n: int) -> Result[int, string]:
+    ensures n >= -1
+    let value = quantity(n)?
+    return Result.Ok(value + 1)
+
+fn exercise():
+    match increment(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match increment(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

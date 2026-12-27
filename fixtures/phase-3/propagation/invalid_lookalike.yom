@@ -1,0 +1,10 @@
+enum Outcome:
+    Ok(int)
+    Err(string)
+
+fn f(value: Outcome) -> Result[int, string]:
+    let taken_value = value?
+    return Result.Ok(taken_value)
+
+fn main():
+    print(1)

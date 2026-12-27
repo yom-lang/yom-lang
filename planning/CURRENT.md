@@ -14,10 +14,10 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 
 **Completed:** [P3.09 Result](phase-03/P3.09.json) under [ADR-016](../docs/ADR-016.md). All five validation gates and independent review passed.
 
-**In progress:** [P3.10 error propagation](phase-03/P3.10.json) — preserve cleanup and postconditions on early returns under [ADR-018](../docs/ADR-018.md).
+**Completed:** [P3.10 error propagation](phase-03/P3.10.json) — all five validation gates and independent review passed under [ADR-018](../docs/ADR-018.md).
 
-**Approved direction:** [P3.30 mandatory Result handling](phase-03/P3.30.json)
-after P3.10. [ADR-019](../docs/ADR-019.md) records the policy; enforcement is pending.
+**Next:** [P3.30 mandatory Result handling](phase-03/P3.30.json).
+[ADR-019](../docs/ADR-019.md) records the approved policy; enforcement is pending.
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 

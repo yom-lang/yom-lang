@@ -67,4 +67,25 @@ keep their meanings for recursive payloads through user
 structs/enums, and excessively nested applications share `E1108`.
 Rejected programs produce no artifact and both backends agree.
 
+Codes reused by P3.10 (ADR-018; still no new code): `E2005` (type
+mismatch) — a `?` operand that is not the compiler-known `Result[T, E]`
+specialization (`Option[T]` is named specially: it has no error to
+return), an operand error type that differs from the enclosing
+function's `Result[U, E]` error type, propagation in a non-`Result`
+function or in a test/field-default context with no enclosing return,
+and storing a `void` success as a value; `E2001` (use after move) —
+propagating a non-Copy result through a borrowed parameter or a
+field/element projection, and reusing a result after propagation
+consumed it; `E2013` (contract not pure) — `?` in a `requires`/
+`ensures` predicate, reported at the whole `operand?` span (`E2020`
+for structure/loop invariants, including through a selected field
+default; `E2019` inside `old(...)`); `E2006` — a constructor operand
+with no independently available expected `Result[T, E]` (the operand
+is typed first, so `?` invents no context). Malformed chains are
+parser codes (`E1104` for a leading `?`, `E1108` once past the shared
+128-node expression budget). Rejected programs produce no artifact
+and both backends agree. A propagated `Err` whose postcondition
+fails is the existing runtime `postcondition failed` trap at the
+clause span on both backends, with no subsequent effects.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

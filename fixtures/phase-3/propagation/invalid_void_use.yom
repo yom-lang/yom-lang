@@ -1,0 +1,9 @@
+fn perform() -> Result[void, string]:
+    return Result.Ok()
+
+fn f() -> Result[int, string]:
+    let value = perform()?
+    return Result.Ok(1)
+
+fn main():
+    print(1)

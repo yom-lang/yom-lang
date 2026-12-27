@@ -1,0 +1,10 @@
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+struct Holder:
+    value: int = quantity(1)?
+
+fn main():
+    print(1)

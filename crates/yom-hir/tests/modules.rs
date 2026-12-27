@@ -115,6 +115,7 @@ fn main_calls(hir: &HirModule) -> Vec<(CallTarget, usize)> {
             HirExprKind::Old(inner) | HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
                 walk_expr(inner, calls);
             }
+            HirExprKind::Propagate { operand, .. } => walk_expr(operand, calls),
             HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
         }
     }

@@ -195,6 +195,7 @@ impl<'a> Lexer<'a> {
                 b':' => self.single(TokenKind::Colon),
                 b',' => self.single(TokenKind::Comma),
                 b'.' => self.single(TokenKind::Dot),
+                b'?' => self.single(TokenKind::Question),
                 b';' => self.single(TokenKind::Semicolon),
                 _ => {
                     let start = self.pos;

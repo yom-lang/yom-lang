@@ -105,6 +105,7 @@ pub fn render_expr(expr: &Expr) -> String {
         ExprKind::Old(inner) => format!("Old({})", render_expr(inner)),
         ExprKind::MutArg(inner) => format!("MutArg({})", render_expr(inner)),
         ExprKind::MoveArg(inner) => format!("MoveArg({})", render_expr(inner)),
+        ExprKind::Propagate(inner) => format!("Propagate({})", render_expr(inner)),
     }
 }
 

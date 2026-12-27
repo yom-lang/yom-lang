@@ -1,0 +1,11 @@
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+test "propagation needs a function":
+    let value = quantity(1)?
+    assert value == 1
+
+fn main():
+    print(1)

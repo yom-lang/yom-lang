@@ -485,4 +485,24 @@ pub enum HirExprKind {
     /// Explicit owning call argument `move x` (P3.01); only valid
     /// directly against a `take` parameter.
     MoveArg(Box<HirExpr>),
+    /// Postfix Result propagation `operand?` (P3.10, ADR-018): the
+    /// typed operand, its compiler-known `Result[T, E]` specialization
+    /// with the `Ok`/`Err` variant indices, and the enclosing
+    /// function's `Result[U, E]` specialization (same canonical `E`)
+    /// with its `Err` variant index. The HIR expression type is the
+    /// success payload `T` (possibly `void` for a statement use).
+    Propagate {
+        /// The independently typed propagation operand.
+        operand: Box<HirExpr>,
+        /// Operand specialization symbol (`Result[T, E]`).
+        operand_enum: SymbolId,
+        /// Index of the operand's `Ok` variant.
+        ok_variant: usize,
+        /// Index of the operand's `Err` variant.
+        err_variant: usize,
+        /// Enclosing return specialization symbol (`Result[U, E]`).
+        return_enum: SymbolId,
+        /// Index of the return specialization's `Err` variant.
+        return_err_variant: usize,
+    },
 }

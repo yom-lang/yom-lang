@@ -354,6 +354,7 @@ fn collect_old_captures(expr: &HirExpr, output: &mut Vec<(SourceSpan, HirExpr)>)
         HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
             collect_old_captures(inner, output)
         }
+        HirExprKind::Propagate { operand, .. } => collect_old_captures(operand, output),
     }
 }
 
@@ -1358,6 +1359,211 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    /// Lowers postfix Result propagation `operand?` (P3.10, ADR-018).
+    ///
+    /// The operand is evaluated exactly once into a fresh shell
+    /// temporary, exactly as for `match` (Copy operands copy into the
+    /// shell, owned non-Copy operands move into it), then an
+    /// `EnumDispatch` branches on the stored tag. The `Ok` edge
+    /// unpacks the success payload into a fresh local and resumes the
+    /// enclosing expression on the continuation block — which is the
+    /// only edge that can reach any later operand, initializer,
+    /// argument or store. The `Err` edge unpacks the error payload,
+    /// builds the enclosing specialization's `Err` value around it,
+    /// drops the still-pending expression temporaries captured at the
+    /// dispatch (earlier call results, partially built aggregates —
+    /// their zeroed unstored slots are skipped by the runtime drop
+    /// descriptors) and every live scope/callee-owned local, and then
+    /// takes the ordinary shared normal-return path: move into the
+    /// `result` local and jump to the exit block when postconditions
+    /// or owner invariants exist (so `ensures` runs exactly once), or
+    /// `Return` directly (after dropping `take` parameters) otherwise.
+    /// The transferred payload is stored into the return value and its
+    /// source flag retired, so it is never dropped on this path.
+    fn lower_propagate(&mut self, expr: &HirExpr) -> Result<Option<Operand>, Box<Diagnostic>> {
+        let HirExprKind::Propagate {
+            operand,
+            operand_enum,
+            ok_variant,
+            err_variant,
+            return_enum,
+            return_err_variant,
+        } = &expr.kind
+        else {
+            return Err(self.internal(expr.span, "expected a propagation expression"));
+        };
+        let (operand_enum, ok_variant, err_variant, return_enum, return_err_variant) = (
+            *operand_enum,
+            *ok_variant,
+            *err_variant,
+            *return_enum,
+            *return_err_variant,
+        );
+        let success_ty = expr.ty;
+        let span = expr.span;
+        self.ensure_open(span);
+        if self.exit_entry.is_some() && self.result_local.is_none() {
+            return Err(self.internal(
+                span,
+                "propagation in a non-void function with exit checks but no result local",
+            ));
+        }
+        let operand_ty = Type::Enum(operand_enum);
+        let return_ty = Type::Enum(return_enum);
+        let err_ty = self.enum_payload_type(operand_enum, err_variant, 0, span)?;
+        let shell = self.temp_local(operand_ty, span, "$try_shell");
+        if self.is_copy_type(operand_ty) {
+            let Some(operand_operand) = self.lower_expr(operand)? else {
+                return Err(self.internal(span, "void `?` operand"));
+            };
+            self.emit(
+                InstructionKind::Copy {
+                    dest: shell,
+                    source: operand_operand,
+                },
+                span,
+            );
+            self.set_flag(shell, true, span);
+        } else {
+            let source = self.lower_owned(operand, operand_ty)?;
+            self.emit_move(shell, source, span);
+        }
+        // The shell lives across the dispatch into both edges, where
+        // its unpack retires it; it is not a statement temporary.
+        if let Some(position) = self.pending_temps.iter().position(|temp| *temp == shell) {
+            self.pending_temps.remove(position);
+        }
+        // Temporaries live at the dispatch on the Err edge: everything
+        // the enclosing expression produced before this `?` (including
+        // temporaries from evaluating the operand itself) and has not
+        // yet consumed. The Ok continuation keeps the same Rust-side
+        // list untouched; the Err block drops its snapshot copy only.
+        let err_temps = self.pending_temps.clone();
+        let success_dest = if success_ty.is_void() {
+            None
+        } else {
+            Some(self.add_local(success_ty, "$try_ok", Some(span), LocalFlags::local(false)))
+        };
+        let err_dest = self.add_local(err_ty, "$try_err", Some(span), LocalFlags::local(false));
+        let ok_block = self.new_block(span);
+        let err_block = self.new_block(span);
+        self.terminate(
+            TerminatorKind::EnumDispatch {
+                object: Operand::Local(shell),
+                enum_symbol: operand_enum,
+                edges: vec![
+                    EnumEdge {
+                        variant_index: ok_variant,
+                        target: ok_block,
+                    },
+                    EnumEdge {
+                        variant_index: err_variant,
+                        target: err_block,
+                    },
+                ],
+            },
+            span,
+        );
+
+        // Err edge: transfer the payload into the enclosing return
+        // value, clean up, and take the shared normal-return path.
+        self.set_current(err_block);
+        self.emit(
+            InstructionKind::EnumUnpack {
+                object: shell,
+                enum_symbol: operand_enum,
+                variant_index: err_variant,
+                dests: vec![err_dest],
+            },
+            span,
+        );
+        self.consume_local(shell, span);
+        if needs_drop_type(err_ty) {
+            self.set_flag(err_dest, true, span);
+        }
+        let return_dest = self.temp_local(return_ty, span, "$try_return");
+        self.emit(
+            InstructionKind::EnumAlloc {
+                dest: return_dest,
+                enum_symbol: return_enum,
+                variant_index: return_err_variant,
+            },
+            span,
+        );
+        self.set_flag(return_dest, true, span);
+        self.emit(
+            InstructionKind::EnumFieldStore {
+                object: return_dest,
+                enum_symbol: return_enum,
+                variant_index: return_err_variant,
+                field_index: 0,
+                value: Operand::Local(err_dest),
+            },
+            span,
+        );
+        if needs_drop_type(err_ty) {
+            self.consume_local(err_dest, span);
+        }
+        if let (Some(exit), Some(result_local)) = (self.exit_entry, self.result_local) {
+            self.emit_move(result_local, return_dest, span);
+            self.emit_drop_list(&err_temps, span);
+            self.emit_drop_scopes_down_to(0, span);
+            self.terminate(TerminatorKind::Goto { target: exit }, span);
+        } else {
+            self.consume_local(return_dest, span);
+            self.emit_drop_list(&err_temps, span);
+            self.emit_drop_scopes_down_to(0, span);
+            self.emit_take_drops(span);
+            self.terminate(
+                TerminatorKind::Return {
+                    value: Some(Operand::Local(return_dest)),
+                },
+                span,
+            );
+        }
+        // The return temporary is owned by the Err edge alone (moved
+        // into the result local or returned directly); it must not
+        // stay on the Ok continuation's pending-temporary list.
+        if let Some(position) = self
+            .pending_temps
+            .iter()
+            .position(|temp| *temp == return_dest)
+        {
+            self.pending_temps.remove(position);
+        }
+
+        // Ok edge: unpack the success payload and resume here. The
+        // payload local joins the pending temporaries so a discarded
+        // `operand?;` success drops at the statement boundary exactly
+        // like any other temporary; consuming positions retire its
+        // flag as usual.
+        self.set_current(ok_block);
+        let ok_dests = match success_dest {
+            Some(dest) => vec![dest],
+            None => Vec::new(),
+        };
+        self.emit(
+            InstructionKind::EnumUnpack {
+                object: shell,
+                enum_symbol: operand_enum,
+                variant_index: ok_variant,
+                dests: ok_dests,
+            },
+            span,
+        );
+        self.consume_local(shell, span);
+        match success_dest {
+            Some(dest) => {
+                if needs_drop_type(success_ty) {
+                    self.set_flag(dest, true, span);
+                    self.pending_temps.push(dest);
+                }
+                Ok(Some(Operand::Local(dest)))
+            }
+            None => Ok(None),
+        }
+    }
+
     fn lower_assignment(
         &mut self,
         target: &HirLValue,
@@ -2005,6 +2211,7 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(Some(Operand::Local(dest)))
             }
+            HirExprKind::Propagate { .. } => self.lower_propagate(expr),
             HirExprKind::ArrayLit(elements) => {
                 let (element, length) = match expr.ty {
                     Type::Array { element, length } => (element, length),

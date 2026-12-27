@@ -603,6 +603,9 @@ impl Resolver {
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.resolve_contract_expr(inner, allow_result, result_symbol);
             }
+            ExprKind::Propagate(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
+            }
         }
     }
 
@@ -737,6 +740,7 @@ impl Resolver {
             ExprKind::ArrayRepeat { value, .. } => self.resolve_expr(value),
             ExprKind::Old(inner) => self.resolve_expr(inner),
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => self.resolve_expr(inner),
+            ExprKind::Propagate(inner) => self.resolve_expr(inner),
         }
     }
 

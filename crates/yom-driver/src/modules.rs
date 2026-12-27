@@ -529,6 +529,19 @@ fn remap_expr(expr: &mut HirExpr, map: &dyn Fn(SymbolId) -> SymbolId) {
         HirExprKind::Old(inner) | HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
             remap_expr(inner, map);
         }
+        HirExprKind::Propagate {
+            operand,
+            operand_enum,
+            return_enum,
+            ..
+        } => {
+            // Both specializations are synthetic enum symbols of the
+            // bundled module and shift by the same merge offset as an
+            // `EnumLit` symbol (ADR-015/016, P3.10).
+            *operand_enum = map(*operand_enum);
+            *return_enum = map(*return_enum);
+            remap_expr(operand, map);
+        }
     }
 }
 

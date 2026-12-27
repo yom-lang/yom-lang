@@ -236,6 +236,12 @@ impl Parser<'_> {
                         span,
                     );
                 }
+                TokenKind::Question => {
+                    let question = self.bump();
+                    let span =
+                        self.make_span(expr.span.start(), question.span.end().max(expr.span.end()));
+                    expr = self.make_expr(ExprKind::Propagate(Box::new(expr)), span);
+                }
                 TokenKind::LBracket => {
                     let open = self.bump();
                     let index = self.parse_expr();

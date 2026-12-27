@@ -1,0 +1,9 @@
+struct Holder:
+    outcome: Result[int, string]
+
+fn f(holder: Holder) -> Result[int, string]:
+    let value = holder.outcome?
+    return Result.Ok(value)
+
+fn main():
+    print(1)

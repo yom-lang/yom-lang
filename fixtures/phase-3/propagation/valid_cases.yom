@@ -1,0 +1,169 @@
+fn quantity_str(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+struct Worker:
+    offset: int
+
+    invariant self.offset >= 0
+
+    fn bump(self, n: int) -> Result[int, string]:
+        ensures n >= -1
+        let value = quantity_str(n)?
+        return Result.Ok(value + self.offset)
+
+    fn bump_mut(mut self, n: int) -> Result[int, string]:
+        ensures n >= -1
+        self.offset += quantity_str(n)?
+        return Result.Ok(self.offset)
+
+fn quantity_int(n: int) -> Result[int, int]:
+    if n < 0:
+        return Result.Err(0 - n)
+    return Result.Ok(n)
+
+fn to_text(n: int) -> Result[string, int]:
+    let value = quantity_int(n)?
+    return Result.Ok(to_string(value))
+
+fn to_flag(n: int) -> Result[bool, int]:
+    let value = quantity_int(n)?
+    return Result.Ok(value > 0)
+
+fn perform_ok() -> Result[void, int]:
+    print("perform-ok")
+    return Result.Ok()
+
+fn perform_err() -> Result[void, int]:
+    print("perform-err")
+    return Result.Err(9)
+
+fn void_statement() -> Result[int, int]:
+    perform_ok()?
+    print("after-void-ok")
+    return Result.Ok(1)
+
+fn void_statement_err() -> Result[int, int]:
+    perform_err()?
+    print("after-void-err")
+    return Result.Ok(2)
+
+fn nested_source(n: int) -> Result[Result[int, string], string]:
+    if n == -2:
+        return Result.Err("outer-err")
+    if n == -1:
+        return Result.Ok(Result.Err("inner-err"))
+    return Result.Ok(Result.Ok(n))
+
+fn nested(n: int) -> Result[int, string]:
+    let value = nested_source(n)??
+    return Result.Ok(value + 10)
+
+fn copy_twice(value: Result[int, int]) -> Result[int, int]:
+    let first = value?
+    let second = value?
+    return Result.Ok(first + second)
+
+fn unwrap_owned(take value: Result[string, string]) -> Result[string, string]:
+    let text = value?
+    return Result.Ok(text)
+
+fn show_int_result(value: Result[int, int]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(n):
+            return n
+
+fn exercise():
+    match to_text(7):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(code):
+            print(code)
+    match to_text(-3):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(code):
+            print(code)
+    match to_flag(0):
+        case Result.Ok(flag):
+            if flag:
+                print("flag-on")
+            else:
+                print("flag-off")
+        case Result.Err(code):
+            print(code)
+    match void_statement():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            print(code)
+    match void_statement_err():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            print(code)
+    match nested(-2):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match nested(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match nested(5):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    let copied: Result[int, int] = Result.Ok(7)
+    match copy_twice(copied):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            print(code)
+    print(show_int_result(copied))
+    var owned_ok: Result[string, string] = Result.Ok("owned-text")
+    match unwrap_owned(move owned_ok):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(reason):
+            print(reason)
+    var owned_err: Result[string, string] = Result.Err("owned-err")
+    match unwrap_owned(move owned_err):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(reason):
+            print(reason)
+    var worker = Worker { offset: 10 }
+    match worker.bump(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match worker.bump(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match worker.bump_mut(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    print(worker.offset)
+    match worker.bump_mut(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    print(worker.offset)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

@@ -2,7 +2,10 @@
   "id": "P3.10",
   "phase": 3,
   "title": "Error propagation",
-  "status": "in_progress",
+  "status": "completed",
+  "independent_review": "ACCEPT. Full revision and fixtures inspected against ADR-018 and recorded remote gates. Confirmed typing, ownership, skipped effects, partial aggregate cleanup, shared postcondition exit and interpreter/native parity. Reviewer did not rerun gates.",
+  "lead_validation": "Passed workspace check 20261227T202848Z-0b55e691d8d0 and release workspace 20261227T202944Z-7b704a74e868 including propagated Err postcondition failure on both backends; rustdoc 20261227T203128Z-e4d768344e0a and aggregate sanitizer smoke 20261227T203148Z-311ab21b7c84 passed (C runtime only; generated Cranelift code uninstrumented).",
+  "builder_validation": "Focused suite 20261227T202655Z-78414a44992c (11 driver propagation tests), fmt 20261227T202555Z-9a8bc13e91b8 and clippy 20261227T202624Z-09596817dd4f passed.",
   "baseline": "0641ff9; P3.09 accepted; P2 approved.",
   "allowed_files": [
     "crates/yom-{lexer,ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen,driver}/src/**/*.rs",

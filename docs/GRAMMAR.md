@@ -195,7 +195,28 @@ positions (a decorated `Result[...]` beside a user `Result` type is
 `E2006`), a local or parameter named `Result` shadows the fallback
 lexically, and lowercase contract `result` is unaffected. Enum array
 elements stay rejected: `[Result[int, int]; 2]` is `E2006`. There is no
-`?` operator.
+`?` operator in this step (propagation is P3.10, below).
+
+## Phase 3 syntax additions (P3.10 postfix propagation, ADR-018)
+
+```ebnf
+postfix_expr = primary_expr { call | member | index | "?" } ;
+```
+
+No new keyword is introduced: `?` is a single-character postfix token
+in the existing postfix chain, tighter than every binary operator, so
+`quantity(n)? + 1` propagates before the addition and `value?.field`,
+`value?[0]` and `make()?.method()` apply the following postfix to the
+success payload. Repeated `?` nest (`value??` on a nested `Result`).
+Each `?` node counts toward the shared 128-node expression budget, so
+a chain of 200 `?` reports `E1108` once and recovers. A leading `?`
+with no operand is `E1104`. The parser accepts `?` after any postfix
+expression; whether the operand is a `Result`, the enclosing function
+may propagate, and a `void` success is being stored are semantic
+diagnostics (`docs/TYPE_SYSTEM.md`), not parser rules. `?` is not a
+type form and cannot appear in a type annotation or as an assignment
+target on its own (an assignment target is still a name, field or
+element; `arr[check()?]` keeps `?` inside the index expression).
 
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
 in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may

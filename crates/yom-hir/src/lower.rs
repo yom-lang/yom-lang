@@ -30,6 +30,7 @@ pub fn lower_module(
         module,
         resolution,
         type_info,
+        propagation_return: None,
     };
     let imports = module
         .imports
@@ -153,6 +154,7 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
         ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
             collect_result_symbol(inner, resolution)
         }
+        ExprKind::Propagate(inner) => collect_result_symbol(inner, resolution),
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
@@ -164,6 +166,13 @@ struct Lowerer<'a> {
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
+    /// Checked return type of the function body currently being
+    /// lowered (P3.10): `?` propagation needs the enclosing
+    /// `Result[U, E]` specialization, which only the function context
+    /// knows. `None` outside function bodies (contracts, invariants,
+    /// field defaults, tests), where the checker has already rejected
+    /// propagation, so reaching one here fails closed internally.
+    propagation_return: Option<Type>,
 }
 
 impl Lowerer<'_> {
@@ -377,6 +386,72 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Returns `(symbol, Ok index, Err index, Err payload type)` when
+    /// `ty` is a compiler-known `Result[T, E]` specialization
+    /// (P3.10), failing closed as an internal error on any other type:
+    /// HIR lowering runs only on checker-accepted programs, where a
+    /// propagation operand and its enclosing return are both such
+    /// specializations with identical canonical error payloads.
+    fn result_specialization(
+        &self,
+        ty: Type,
+        span: SourceSpan,
+        what: &str,
+    ) -> Result<(SymbolId, usize, usize, Type), Box<Diagnostic>> {
+        let Type::Enum(symbol) = ty else {
+            return Err(self.internal(
+                span,
+                format!("{what} has non-enum type `{ty}` in HIR lowering"),
+            ));
+        };
+        let info = self.type_info.enum_by_symbol(symbol).ok_or_else(|| {
+            self.internal(
+                span,
+                format!("missing enum metadata for {what} in HIR lowering"),
+            )
+        })?;
+        if !info.name.starts_with("Result[") {
+            return Err(self.internal(
+                span,
+                format!(
+                    "{what} type `{}` is not a `Result` specialization",
+                    info.name
+                ),
+            ));
+        }
+        let index_of = |variant_name: &str| {
+            info.variants
+                .iter()
+                .position(|variant| variant.name == variant_name)
+                .ok_or_else(|| {
+                    self.internal(
+                        span,
+                        format!(
+                            "`Result` specialization `{}` has no `{variant_name}` variant",
+                            info.name
+                        ),
+                    )
+                })
+        };
+        let ok_variant = index_of("Ok")?;
+        let err_variant = index_of("Err")?;
+        let err_ty = info
+            .variants
+            .get(err_variant)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty)
+            .ok_or_else(|| {
+                self.internal(
+                    span,
+                    format!(
+                        "`Result` specialization `{}` has a payload-free `Err` variant",
+                        info.name
+                    ),
+                )
+            })?;
+        Ok((symbol, ok_variant, err_variant, err_ty))
+    }
+
     /// Returns the placeholder symbol recorded for `qualifier.export`
     /// when `object` resolved to an import qualifier (ADR-015), or
     /// `None` for an ordinary member call.
@@ -474,7 +549,10 @@ impl Lowerer<'_> {
                 span: clause.span,
             });
         }
-        let body = self.lower_block(&function.body)?;
+        let previous_return = self.propagation_return.replace(return_type);
+        let body_result = self.lower_block(&function.body);
+        self.propagation_return = previous_return;
+        let body = body_result?;
         let name = if let Some(struct_name) = struct_name {
             format!("{struct_name}.{}", function.name.name)
         } else {
@@ -942,6 +1020,36 @@ impl Lowerer<'_> {
             ExprKind::Old(inner) => HirExprKind::Old(Box::new(self.lower_expr(inner)?)),
             ExprKind::MutArg(inner) => HirExprKind::MutArg(Box::new(self.lower_expr(inner)?)),
             ExprKind::MoveArg(inner) => HirExprKind::MoveArg(Box::new(self.lower_expr(inner)?)),
+            ExprKind::Propagate(operand) => {
+                let operand_ty = self
+                    .type_info
+                    .expr_type(operand.span)
+                    .filter(|operand_ty| !operand_ty.is_error())
+                    .ok_or_else(|| {
+                        self.internal(operand.span, "missing checked type for `?` operand")
+                    })?;
+                let (operand_enum, ok_variant, err_variant, operand_err_ty) =
+                    self.result_specialization(operand_ty, operand.span, "`?` operand")?;
+                let return_ty = self.propagation_return.ok_or_else(|| {
+                    self.internal(expr.span, "`?` propagation outside a function body")
+                })?;
+                let (return_enum, _, return_err_variant, return_err_ty) =
+                    self.result_specialization(return_ty, expr.span, "enclosing return")?;
+                if operand_err_ty != return_err_ty {
+                    return Err(self.internal(
+                        expr.span,
+                        "`?` operand and enclosing return error types differ",
+                    ));
+                }
+                HirExprKind::Propagate {
+                    operand: Box::new(self.lower_expr(operand)?),
+                    operand_enum,
+                    ok_variant,
+                    err_variant,
+                    return_enum,
+                    return_err_variant,
+                }
+            }
         };
         Ok(HirExpr {
             kind,

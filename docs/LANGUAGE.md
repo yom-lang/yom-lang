@@ -248,7 +248,8 @@ ones already learned for enums, plus the bracket payload spelling:
   struct or function) or a local/parameter named `Option` takes lexical
   precedence and keeps its meaning — its members are never reinterpreted
   as options, and `Option[int]` next to a user `Option` type is `E2006`.
-  `?` and user-written generic declarations are not part of this step.
+  `?` propagation arrives in P3.10 (below); user-written generic
+  declarations are not part of this step.
 
 ## Result: success or reason as a value (P3.09)
 
@@ -283,7 +284,8 @@ ones with one payload-order fact:
   `E2006`. Recursive layouts are rejected like other layout cycles, and
   `[Result[int, int]; 2]` keeps the enum-array-element rejection.
   Nothing is converted implicitly between the sides or into any other
-  type: there is no `?` yet, and an explicit `Result.Err(...)` return
+  type: nothing unwraps implicitly (postfix `?` propagation is
+  P3.10, below), and an explicit `Result.Err(...)` return
   is an ordinary return with the usual cleanup and postconditions.
 - Both payload types must be known, so neither constructor works
   alone: `Result.Ok(7)` and `Result.Err("bad")` each need a concrete
@@ -312,6 +314,60 @@ ones with one payload-order fact:
   its meaning in type, expression and pattern positions (its members
   are never reinterpreted), and lowercase contract `result` is a
   different name and is unaffected.
+
+## Error propagation: `?` (P3.10)
+
+When the caller has no local recovery to perform, `match` repeats the
+same two arms in every function. Postfix `?` (ADR-018) writes the one
+rule directly — get the success value, or immediately return the
+error:
+
+```yom
+fn increment(n: int) -> Result[int, string]:
+    let value = quantity(n)?
+    return Result.Ok(value + 1)
+```
+
+The `?` is visible at the call site as a possible exit; there are no
+hidden exceptions. `quantity(-1)?` returns `Result.Err("negative
+quantity")` from `increment` at once, after the ordinary cleanup and
+postconditions; `quantity(6)?` yields `6` and execution continues.
+Use `match` when the error needs handling or translation instead.
+
+- Only the compiler-known `Result[T, E]` specialization propagates,
+  and only with an exactly matching error type: a function returning
+  `Result[U, E]` may propagate any `Result[T, E]` (success types may
+  differ). `Option`, lookalike user enums and every other operand are
+  `E2005`, as are a non-`Result` enclosing function, a mismatched
+  error type and a test, field default or contract context. There is
+  no error conversion and no implicit unwrapping anywhere else. The
+  operand is typed on its own first, so `Result.Ok(7)?` without an
+  annotation still needs its concrete expected type (`E2006`); `?`
+  invents no constructor context.
+- `?` joins the postfix chain: `value??` unwraps nested Results, and
+  `value?.field` reads the success payload. The operand evaluates
+  exactly once, left to right, and is consumed exactly like a `match`
+  scrutinee — a Copy result stays reusable, an owned non-Copy result
+  moves (borrowed parameters and field/element projections are
+  `E2001`, reuse after the move is `E2001`), and the active payload
+  transfers with no copying.
+- On `Err`, no later argument, initializer, assignment or other
+  pending effect of the enclosing expression runs (a skipped `and`/`or`
+  operand cannot trigger a return either). Earlier temporaries and
+  partially built aggregates are released safely — stored fields drop
+  exactly once, unstored zeroed slots are never dropped — live locals
+  drop in the usual scope order, and the error payload itself is
+  transferred, never dropped. Cleanup and `ensures` then run exactly
+  as for an explicit `return Result.Err(...)`; a failing postcondition
+  is the usual contract abort, not a recoverable error.
+- A `void` success (`Result[void, E]`) may be propagated as a
+  statement (`perform()?`), never stored or passed as a value.
+
+One new rule for a beginner is that `?` can leave the function from
+the middle of an expression — the marker at the site is the warning,
+and nothing after it on that path runs. The payoff is that the common
+"return the error unchanged" case needs no repeated `match` arms and
+no manual cleanup bookkeeping at each call site.
 
 ## Everyday operations (P3.22)
 

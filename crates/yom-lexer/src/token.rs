@@ -206,6 +206,8 @@ pub enum TokenKind {
     Comma,
     /// `.`
     Dot,
+    /// `?` (postfix Result propagation; P3.10, ADR-018)
+    Question,
     /// End of a logical line.
     Newline,
     /// Start of an indented block.
@@ -255,6 +257,7 @@ impl TokenKind {
             Self::Colon => ":".to_owned(),
             Self::Comma => ",".to_owned(),
             Self::Dot => ".".to_owned(),
+            Self::Question => "?".to_owned(),
             Self::Newline => "NEWLINE".to_owned(),
             Self::Indent => "INDENT".to_owned(),
             Self::Dedent => "DEDENT".to_owned(),

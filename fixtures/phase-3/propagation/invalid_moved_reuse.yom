@@ -1,0 +1,13 @@
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+fn f(n: int) -> Result[int, string]:
+    let outcome = quantity(n)
+    let first = outcome?
+    let second = outcome?
+    return Result.Ok(first + second)
+
+fn main():
+    print(1)

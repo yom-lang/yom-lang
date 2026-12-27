@@ -1591,6 +1591,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.collect_contract_calls(inner, spans, visited);
             }
+            ExprKind::Propagate(inner) => {
+                // Propagation is an effect with a possible early return
+                // (P3.10, ADR-018), never a pure predicate step: report
+                // it at the whole `operand?` span (`E2013`/`E2020` via
+                // the caller's purity code) and still inspect the
+                // operand for calls/defaults it would evaluate.
+                spans.push(expr.span);
+                self.collect_contract_calls(inner, spans, visited);
+            }
         }
     }
 
@@ -1864,6 +1873,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 ExprKind::ArrayRepeat { value, .. } => stack.push(value),
                 ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push(inner),
+                ExprKind::Propagate(inner) => stack.push(inner),
                 ExprKind::IntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)
@@ -2090,7 +2100,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     cap_expansion_path(path.saturating_add(1)),
                 )
             }
-            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) | ExprKind::Propagate(inner) => {
                 let (size, path) = self.expanded_cost(inner, costs, expand_selected);
                 (
                     cap_expansion_size(size.saturating_add(1)),
@@ -2145,6 +2155,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 ExprKind::ArrayRepeat { value, .. } => stack.push((value, here)),
                 ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push((inner, here)),
+                ExprKind::Propagate(inner) => stack.push((inner, here)),
                 ExprKind::IntLit(_)
                 | ExprKind::FloatLit(_)
                 | ExprKind::BoolLit(_)
@@ -2465,6 +2476,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.count_expansion_in_expr(inner, costs, total)
             }
+            ExprKind::Propagate(inner) => self.count_expansion_in_expr(inner, costs, total),
             // `old(...)` contents are capture projections, not evaluated
             // default-producing expressions (see purity checking).
             ExprKind::Old(_)
@@ -3333,6 +3345,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.check_borrow_overlaps_expr(inner)
             }
+            // `?` itself mutates nothing, but its operand evaluates in
+            // place (and may early-return), so overlaps inside it are
+            // checked exactly like any other subexpression.
+            ExprKind::Propagate(inner) => self.check_borrow_overlaps_expr(inner),
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::BoolLit(_)
@@ -3679,6 +3695,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_read_roots(value, operand_index, out)
             }
             ExprKind::Old(inner) => self.collect_read_roots(inner, operand_index, out),
+            ExprKind::Propagate(inner) => self.collect_read_roots(inner, operand_index, out),
             ExprKind::MutArg(_) | ExprKind::MoveArg(_) => {}
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
@@ -3925,6 +3942,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
                 self.collect_root_mutations(inner, mutations)
             }
+            ExprKind::Propagate(inner) => self.collect_root_mutations(inner, mutations),
             ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::BoolLit(_)
@@ -4151,6 +4169,152 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::MutArg(operand) | ExprKind::MoveArg(operand) => {
                 self.infer_expr(operand, expected)
             }
+            ExprKind::Propagate(operand) => self.infer_propagate(operand, expr.span),
+        }
+    }
+
+    /// Checks postfix Result propagation `operand?` (P3.10, ADR-018).
+    ///
+    /// The operand is inferred independently (`expected` is never
+    /// forwarded to it), so `?` cannot invent a missing constructor
+    /// context: `Result.Ok(7)?` without an annotation stays the
+    /// construction's `E2006`. Only the compiler-known
+    /// `Result[T, E]` specialization qualifies — `Option[T]`, user
+    /// enums with lookalike variants and every other type are `E2005`.
+    /// The enclosing function's checked return type must be a
+    /// `Result[U, E]` with exactly the operand's canonical error type
+    /// `E` (success types may differ, including `void`); a void
+    /// (test/default), non-`Result` or mismatched-error context is
+    /// `E2005`. Consumption mirrors `match` (ADR-013): a non-Copy
+    /// operand moves exactly like a match scrutinee, so borrowed
+    /// parameters and projections are `E2001`. The result type is the
+    /// success payload `T` (possibly `void`, usable only where a void
+    /// expression statement is allowed); on a context/type failure the
+    /// recovery type suppresses cascaded expected-type mismatches.
+    fn infer_propagate(&mut self, operand: &Expr, span: SourceSpan) -> Type {
+        let operand_ty = self.infer_expr(operand, None);
+        if operand_ty.is_error() {
+            return Type::Error;
+        }
+        let Some((success_ty, err_ty)) = self.result_spec_pair(operand_ty) else {
+            let display = self.display_type(operand_ty);
+            if self.option_spec_payload(operand_ty).is_some() {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` propagates only `Result[T, E]`, found `{display}`; \
+                         `Option` has no error to return, so handle absence with `match`"
+                    ),
+                    span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("`?` requires a `Result[T, E]` value, found `{display}`"),
+                    span,
+                );
+            }
+            return Type::Error;
+        };
+        if !self.info.is_copy_type(operand_ty) {
+            self.check_propagate_consumption(operand);
+        }
+        let return_ty = self.current_return;
+        if return_ty.is_error() {
+            return success_ty;
+        }
+        let err_display = self.display_type(err_ty);
+        if return_ty.is_void() {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!(
+                    "`?` can only propagate from a function returning \
+                     `Result[U, {err_display}]`; this context has no enclosing \
+                     `Result`-returning function — propagation is not allowed \
+                     in tests, field defaults or contracts"
+                ),
+                span,
+            );
+            return Type::Error;
+        }
+        match self.result_spec_pair(return_ty) {
+            Some((_, return_err)) if return_err == err_ty => success_ty,
+            Some(_) => {
+                let return_display = self.display_type(return_ty);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` propagates error type `{err_display}`, but the enclosing \
+                         function returns `{return_display}`; the error types must \
+                         match exactly, so return `Result[U, {err_display}]`"
+                    ),
+                    span,
+                );
+                Type::Error
+            }
+            None => {
+                let return_display = self.display_type(return_ty);
+                let operand_display = self.display_type(operand_ty);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` cannot propagate `{operand_display}` from a function \
+                         returning `{return_display}`; the enclosing function must \
+                         return `Result[U, {err_display}]`"
+                    ),
+                    span,
+                );
+                Type::Error
+            }
+        }
+    }
+
+    /// Rejects consuming a non-Copy propagation operand that `match`
+    /// would refuse to move from (ADR-018: `?` consumes exactly like a
+    /// match scrutinee): a borrowed (read/`mut`/receiver) parameter
+    /// name is `E2001`, and a field/element projection is a partial
+    /// move (`E2001`). Owned locals, arm bindings, `take` parameters
+    /// and fresh temporaries (calls, constructions, `clone(...)`,
+    /// nested `?` successes) consume normally; reuse after the move is
+    /// reported by ownership validation on the lowered shell move.
+    fn check_propagate_consumption(&mut self, operand: &Expr) {
+        match &operand.kind {
+            ExprKind::Name(ident) => {
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let Some(info) = self.resolution.symbols().get(symbol) else {
+                    return;
+                };
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol) != ParamMode::Take
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot propagate borrowed parameter `{}` with `?`; \
+                             propagating a non-Copy result consumes it, so take \
+                             ownership with a `take` parameter or propagate \
+                             `clone({})?`",
+                            ident.name, ident.name
+                        ),
+                        operand.span,
+                    );
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "`?` consumes the whole result; a field or element projection \
+                     cannot be partially moved — clone it first and propagate \
+                     the clone",
+                    operand.span,
+                );
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_propagate_consumption(inner);
+            }
+            _ => {}
         }
     }
 
@@ -4265,6 +4429,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.error(
                     DiagnosticCode::INVALID_OLD_CAPTURE,
                     "calls are not allowed inside `old(...)`",
+                    expr.span,
+                );
+                None
+            }
+            ExprKind::Propagate(_) => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "`?` propagation is not allowed inside `old(...)`; capture a \
+                     copyable scalar parameter or field projection instead",
                     expr.span,
                 );
                 None

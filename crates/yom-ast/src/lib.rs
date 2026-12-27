@@ -534,6 +534,11 @@ pub enum ExprKind {
     /// requires the operand to be a plain named binding and invalidates
     /// that binding (including Copy bindings) exactly once.
     MoveArg(Box<Expr>),
+    /// Postfix Result propagation `operand?` (P3.10, ADR-018): yields
+    /// the success payload, or returns the error through the enclosing
+    /// function's ordinary return path. The node joins the postfix
+    /// chain, so `operand??` and `operand?.field` nest naturally.
+    Propagate(Box<Expr>),
 }
 
 /// A named field initializer in a struct literal.
