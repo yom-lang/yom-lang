@@ -1,5 +1,6 @@
 {
-  "id":"P3.28", "phase":3, "title":"std.testing integer assertions", "status":"review",
+  "id":"P3.28", "phase":3, "title":"std.testing integer assertions", "status":"completed",
+  "integration_review":"ACCEPT c1a8174. Combined remote gates and cross-module parity recorded in docs/ADR-017.md.",
   "isolated_review":"ACCEPT after full source and fixture inspection with recorded remote gates. Native assertion location reports line and column inside testing.yom; interpreter retains source identity. Combined review pending.",
   "validation":"YomP328: focused 20261227T182009Z-28f4fd40be33, final check 20261227T182742Z-00b4ff6312a1 and release 20261227T183005Z-e94ee3b7807a passed after component installation and test fixes. Lead accepts the required real-import interpreter test inside modules.rs for access to crate-private analyze_path.",
   "dependencies":["P3.26"], "required_phase_gate":"P2",

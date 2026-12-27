@@ -1,5 +1,6 @@
 {
-  "id":"P3.29", "phase":3, "title":"std.string basic UTF-8 helpers", "status":"review",
+  "id":"P3.29", "phase":3, "title":"std.string basic UTF-8 helpers", "status":"completed",
+  "integration_review":"ACCEPT c1a8174. Combined remote gates and cross-module parity recorded in docs/ADR-017.md.",
   "isolated_review":"ACCEPT by full inspection with recorded remote gates, covering UTF-8, ownership, real merged parity, source identity and diagnostics. Combined review pending.",
   "validation_2":"Unmodified imported fixtures through analyze_path on both backends: focused 9/9 20261227T184258Z-dff2c4ff80c6, full check 20261227T184426Z-1d4016b3c4c9 and release 9/9 20261227T184600Z-76dfe489d558 passed.",
   "validation_1":"Focused 20261227T182942Z-6395ac62f198, check 20261227T183047Z-23e4c325287f, release 20261227T183326Z-1b4ad670fc7a passed. Replace rewritten interpreter source with real imported fixtures for parity.",
