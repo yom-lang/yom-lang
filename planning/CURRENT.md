@@ -14,7 +14,7 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 
 **Completed:** [P3.09 Result](phase-03/P3.09.json) under [ADR-016](../docs/ADR-016.md). All five validation gates and independent review passed.
 
-**Next:** [P3.10 error propagation](phase-03/P3.10.json) — preserve cleanup and postconditions on early returns.
+**In progress:** [P3.10 error propagation](phase-03/P3.10.json) — preserve cleanup and postconditions on early returns under [ADR-018](../docs/ADR-018.md).
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
