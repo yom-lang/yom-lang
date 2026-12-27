@@ -1,0 +1,21 @@
+import std.string
+
+fn exercise():
+    print(string.byte_len("é"))
+    print(string.is_empty(""))
+    print(string.concat("é", "!"))
+    let text = "héllo😀"
+    assert string.byte_len(text) == 10
+    assert string.is_empty(text) == false
+    assert string.is_empty("") == true
+    assert string.byte_len("") == 0
+    assert string.byte_len("😀") == 4
+    let doubled = string.concat(text, text)
+    assert doubled == string.concat(text, text)
+    assert string.byte_len(doubled) == 20
+    assert string.byte_len(text) == 10
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

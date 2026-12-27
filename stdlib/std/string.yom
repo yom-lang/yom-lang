@@ -1,0 +1,19 @@
+# Bundled standard module `std.string` (ADR-017, P3.29).
+#
+# Basic UTF-8 helpers implemented in Yom itself over the existing
+# compiler-provided `string_len` builtin and string concatenation
+# (`+`). Parameters are ordinary reads: the caller keeps both inputs
+# and may reuse them, including passing the same value twice.
+# `concat` returns freshly owned text. `byte_len` counts UTF-8
+# bytes, not characters: "é" is 2 bytes and an astral emoji is 4.
+# Search and trimming are deliberately absent; they wait for checked
+# UTF-8 access.
+
+pub fn byte_len(text: string) -> int:
+    return string_len(text)
+
+pub fn is_empty(text: string) -> bool:
+    return string_len(text) == 0
+
+pub fn concat(left: string, right: string) -> string:
+    return left + right
