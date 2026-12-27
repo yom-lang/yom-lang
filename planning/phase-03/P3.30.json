@@ -2,7 +2,7 @@
   "id": "P3.30",
   "phase": 3,
   "title": "Mandatory Result handling",
-  "status": "pending",
+  "status": "ready",
   "dependencies": ["P3.10"],
   "required_phase_gate": "P2",
   "specifications": ["docs/CORE.md", "docs/ADR-019.md", "docs/ADR-018.md", "docs/ADR-016.md", "docs/CONTRACTS.md", "docs/MEMORY_MODEL.md", "docs/DIAGNOSTICS.md"],
@@ -10,14 +10,30 @@
   "out_of_scope": ["Implicit conversions, new exception machinery, changes to Option or contract failure policy"],
   "inputs": ["Checked Result expressions and ownership/control-flow information"],
   "outputs": ["Accepted explicit handling or actionable compiler errors with no artifact"],
-  "unresolved_semantics": ["Review explicit discard spelling and binding, overwrite, branch, Copy, alias, aggregate and transfer rules. Refine files, exact fixtures and diagnostics before implementation."],
+  "baseline": "ed5c5fb; P3.10 independently accepted and P2 approved.",
+  "design_review_1": "CHANGES_REQUESTED F1–F8. Revised ADR-019 specifies modular Copy read and take calls, post-ownership merged MIR gate, alias groups and path joins, temporary loss, aggregate boundary, discard_result and E2025. Fresh design review pending.",
+  "design_review_2": "ACCEPT. Independent design review confirmed F1–F8 resolved against existing MIR, ownership, pipeline and fixtures. Implementation acceptance remains separate.",
+  "unresolved_semantics": ["ADR-019 controls. Escalate conflicts; do not weaken handling, ownership or contracts."],
+  "allowed_files": [
+    "crates/yom-{diagnostics,resolve,types,hir,mir,ownership,driver,codegen}/src/**/*.rs",
+    "crates/yom-*/tests/** (handling and directly affected controls)",
+    "fixtures/phase-3/result_handling/**",
+    "fixtures/phase-3/{result,propagation}/valid*.yom (explicitly handle newly diagnosed outcomes, preserve existing assertions)",
+    "docs/{LANGUAGE,TYPE_SYSTEM,DIAGNOSTICS,MEMORY_MODEL,IR,CORE}.md"
+  ],
+  "fixtures": [
+    "fixtures/phase-3/result_handling/valid.yom: match Ok(7), propagate Err(\"bad\"), intentionally discard a traced Result[void,string] once, then print live allocation delta after helper exits. Exact interpreter/native stdout 7\\nbad\\ndiscard\\n0\\n and exit 0.",
+    "invalid_bare.yom, invalid_void.yom, invalid_binding.yom, invalid_overwrite.yom, invalid_branch.yom, invalid_early_return.yom, invalid_loop.yom: E2025, no artifact or internal failure, check text and JSON including origin and fix advice.",
+    "invalid_early_return.yom: pending r, helper()?, match r loses r on Err. Include let _ loss, bad Copy read callee, temporary non-Copy borrow, nested Result success after ?, alternative alias paths and earlier take argument before a failing later argument.",
+    "Paired controls for Copy aliases, clone, parameters, lexical shadowing, user enums, aggregate store then drop accepted vs extracted Result discarded rejected, short circuit, loop iterations, opt-out arity/type/purity and postcondition cleanup. Audit prior Result and propagation fixtures, including valid_nested.yom overwrite."
+  ],
   "deliverables": ["Reviewed rules and examples", "Compiler checks", "Positive and negative conformance fixtures and diagnostic tests"],
   "acceptance_criteria": [
-    "Reject discarded fallible calls including Result[void,E]. Cover lost stored results and branch exits under the reviewed rules.",
+    "Reject discarded fallible calls including Result[void,E]. Cover lost direct let/var bindings, temporaries and branch exits. Aggregate interiors are outside tracking after explicit storage; check direct extraction.",
     "Accept exhaustive matching, compatible propagation, explicit return or transfer, and deliberate discard. Preserve normal cleanup and postconditions on both backends.",
     "Verify stable codes, spans, types and applicable remediation in text and JSON; never suggest propagation in an incompatible context.",
     "Independent review accepts the complete revision."
   ],
-  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-diagnostics -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-driver -p yom-cli", "rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"],
   "review_required": true
 }
