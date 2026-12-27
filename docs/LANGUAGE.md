@@ -369,6 +369,81 @@ and nothing after it on that path runs. The payoff is that the common
 "return the error unchanged" case needs no repeated `match` arms and
 no manual cleanup bookkeeping at each call site.
 
+## Mandatory Result handling (P3.30)
+
+A `Result` describes a recoverable outcome, so the compiler rejects
+silently losing one (`E2025`): a bare `save_file(path)` statement, a
+`let r = save_file(path)` that is never used further, an overwrite
+`r = retry()` of a still-pending outcome, a temporary passed only by
+borrow, and a pending value on any path that returns, breaks, or
+propagates an `Err` are all errors with no artifact. Before:
+
+```yom
+fn main():
+    let outcome = quantity(-1)
+    print("done")
+```
+
+This is rejected: `outcome` is bound but never handled. Handle the
+outcome on every path — exhaustive `match`, compatible `?`
+propagation, returning it, passing it to a `take` consumer (or a
+read-only consumer when the `Result` is Copy), storing it in an
+aggregate, or, when discarding is truly intended, the explicit
+opt-out:
+
+```yom
+fn main():
+    let outcome = quantity(-1)
+    match outcome:
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    perform_void()
+    discard_result(traced_void())
+```
+
+`discard_result(expr)` evaluates its `Result` argument once as a
+read and acknowledges that outcome; it returns `void`, has no
+runtime effect, and is a shadowable fallback builtin — a user
+declaration named `discard_result` keeps its ordinary meaning and
+confers no special handling. One plain direct `Result[T, E]`
+argument (including `void` success) is required: arity and
+`mut`/`move` argument modes are `E2010`, other types (including
+`Option` and lookalikes) are `E2005`, and it is impure in contracts
+(`E2013`/`E2020`, `E2019` in `old(...)`) like every call.
+
+The rule tracks outcomes, not copies of their bytes: copy/clone
+aliases share one obligation and handling any representative
+settles all of them on that path, a named binding (including `_`)
+only defers the decision, and a fresh call is a fresh outcome even
+at the same span. Successive loop iterations are distinct outcomes
+even when an older one is still saved in an outer binding:
+`discard_result(saved)` inside the loop handles the saved outcome
+from the previous iteration only, never the fresh `cur`, so exiting
+(or returning) with `saved` still pending is `E2025` while handling
+it after the loop is accepted. A direct `mut` argument is a borrow,
+not a disposition — but if the callee replaces the slot
+(`fill(mut r)` where `fill` assigns `r = make()`), the call retires
+the old representative (losing it if it was still pending) and the
+replacement copies back as a new obligation of the caller:
+handling `r` after the call handles the replacement, silently
+exiting does not, and a replacement the callee already handled
+needs no second handling. An unchanged `mut` argument (or a `mut
+self` receiver) has no such effect. Each `take` parameter and each Copy-`Result` read
+parameter starts its own obligation in the callee (diagnosed there
+even with no callers); borrowed non-Copy/`mut` views start none.
+Storing a `Result` into a struct field, array element or enum
+payload is an explicit responsibility boundary — dropping the
+container later is accepted — while an owned `Result` extracted
+from an aggregate afterwards is checked afresh, and a discarded
+`Result`-valued field-projection statement is itself `E2025`.
+`Option` and user enums named `Result` are never obligations. The
+diagnostic names the concrete `Result` type and binding (when
+known) at the origin, with the loss site as a related location; it
+advises exhaustive `match` and suggests `?` only where propagation
+is legal (same error type in an enclosing `Result` function).
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new

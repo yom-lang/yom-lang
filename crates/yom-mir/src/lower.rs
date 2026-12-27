@@ -2529,6 +2529,21 @@ impl<'a> FunctionLowerer<'a> {
                 }
                 Ok(Some(Operand::Local(dest)))
             }
+            CallTarget::DiscardResult => {
+                // The argument was evaluated exactly once above as an
+                // ordinary read; the dedicated target carries the
+                // acknowledgement for the ownership pass and has no
+                // runtime effect (no ABI addition, ADR-019).
+                self.emit(
+                    InstructionKind::Call {
+                        dest: None,
+                        target: CallTarget::DiscardResult,
+                        args: operands,
+                    },
+                    span,
+                );
+                Ok(None)
+            }
             CallTarget::BufferNew => {
                 let dest = self.temp_local(result_ty, span, "buffer");
                 self.emit(

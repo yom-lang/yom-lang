@@ -1328,6 +1328,25 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::DiscardResult => {
+                // Acknowledgement only (ADR-019): the argument was
+                // evaluated exactly once by preceding MIR instructions
+                // as an ordinary read; emit nothing and leave the
+                // named owner live for its normal drop.
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`discard_result` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                if dest.is_some() {
+                    return Err(CodegenError::Unsupported(
+                        "`discard_result` returns void but call has a destination".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
             CallTarget::Clone => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(

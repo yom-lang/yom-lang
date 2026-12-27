@@ -65,6 +65,9 @@ fn exercise():
     var option_err_result: Option[Result[int, int]] = Option.Some(Result.Err(8))
     print(show_option_result(move option_err_result))
     var chosen: Result[int, int] = Result.Ok(1)
+    # P3.30: the Ok(1) outcome is explicitly discarded before the
+    # overwrite below (previously it was silently lost).
+    discard_result(chosen)
     chosen = Result.Err(5)
     print(show_copy(chosen))
     chosen = Result.Ok(6)

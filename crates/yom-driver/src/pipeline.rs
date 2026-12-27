@@ -10,7 +10,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
-use yom_ownership::validate_module as validate_ownership;
+use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::parse;
 use yom_resolve::{
     ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
@@ -435,6 +435,24 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     if !ownership_diagnostics.is_empty() {
         let mut diagnostics = warnings;
         diagnostics.extend(ownership_diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            diagnostics,
+            internal: false,
+        };
+    }
+    // Mandatory Result handling (P3.30, ADR-019): a separate
+    // `yom-ownership` analysis on the merged MIR, after ordinary
+    // ownership succeeds and before verification. Every ordinary
+    // driver path (`check`/`build`/`run`/`test`) shares this
+    // pipeline, so none of them can bypass it; failures produce no
+    // artifact. Earlier-stage warnings ride along and never mask
+    // these errors.
+    let result_diagnostics = validate_result_handling(&mir);
+    if !result_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(result_diagnostics);
         return Analysis {
             sources,
             verified: None,

@@ -127,6 +127,9 @@ impl DiagnosticCode {
     /// A module import cannot be resolved from the bundled catalog, or a
     /// qualified name is not a public export of its module (ADR-015).
     pub const UNKNOWN_MODULE: Self = Self::new("E2024");
+    /// A `Result[T, E]` value is lost without being handled, returned,
+    /// transferred or explicitly discarded (ADR-019, P3.30).
+    pub const UNHANDLED_RESULT: Self = Self::new("E2025");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -189,7 +192,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 44] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 45] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -233,6 +236,7 @@ mod tests {
         DiagnosticCode::BUILTIN_TYPE_REDEFINED,
         DiagnosticCode::SHADOWED_BUILTIN,
         DiagnosticCode::UNKNOWN_MODULE,
+        DiagnosticCode::UNHANDLED_RESULT,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -272,6 +276,10 @@ mod tests {
         assert!(
             unique.contains("E2024"),
             "E2024 allocated for unknown module or export"
+        );
+        assert!(
+            unique.contains("E2025"),
+            "E2025 allocated for unhandled Result"
         );
     }
 

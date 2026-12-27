@@ -1138,6 +1138,7 @@ impl Lowerer<'_> {
                 "alloc_count" => Ok(CallTarget::AllocCount),
                 "free_count" => Ok(CallTarget::FreeCount),
                 "live_allocations" => Ok(CallTarget::LiveAllocations),
+                "discard_result" => Ok(CallTarget::DiscardResult),
                 _ => Err(self.internal(
                     callee.span,
                     format!("unknown builtin `{name}` in HIR lowering"),

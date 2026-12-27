@@ -3975,7 +3975,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(&symbol)
                         .map(|signature| signature.params.len()),
                     SymbolKind::Builtin => Some(match info.name.as_str() {
-                        "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string" => 1,
+                        "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
+                        | "discard_result" => 1,
                         "buffer_push" | "buffer_get" => 2,
                         _ => 0,
                     }),
@@ -6306,7 +6307,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // arguments within the builtin's arity are mode-checked, so an
         // extra modified argument reports the arity `E2010` alone.
         let expected_arity = match name {
-            "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string" => 1,
+            "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
+            | "discard_result" => 1,
             "buffer_push" | "buffer_get" => 2,
             _ => 0,
         };
@@ -6470,6 +6472,36 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let _ = self.infer_expr(arg, None);
                 }
                 Type::Primitive(Primitive::String)
+            }
+            "discard_result" => {
+                // Explicit opt-out for an intentional discard (ADR-019,
+                // P3.30): one plain direct `Result[T, E]` argument
+                // (including `void` success), evaluated once as a read.
+                // Arity/mode failures are `E2010` above; every other
+                // type (including `Option` and lookalike enums found by
+                // the compiler-specialization check) is `E2005`. The
+                // result is `void`, so binding it or propagating it
+                // with `?` is the ordinary `E2005` void misuse. No
+                // constructor context is inferred for the argument.
+                check_arity(self, 1);
+                let Some(arg) = args.first() else {
+                    return Type::Error;
+                };
+                let arg_ty = self.infer_expr(arg, None);
+                if !arg_ty.is_error() && self.result_spec_pair(arg_ty).is_none() {
+                    let arg_display = self.display_type(arg_ty);
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "`discard_result` expects a `Result[T, E]` value, found `{arg_display}`"
+                        ),
+                        arg.span,
+                    );
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::void()
             }
             "alloc_count" | "free_count" | "live_allocations" => {
                 check_arity(self, 0);

@@ -2240,6 +2240,40 @@ impl Verifier {
                         );
                     }
                 }
+                CallTarget::DiscardResult => {
+                    // Dedicated acknowledgement target (ADR-019): one
+                    // read argument, no destination, no runtime effect.
+                    // The checker owns the `Result[T, E]` requirement;
+                    // the verifier only enforces the MIR shape.
+                    if args.len() != 1 {
+                        self.error(
+                            span,
+                            format!("`discard_result` expects 1 argument, found {}", args.len()),
+                        );
+                    }
+                    for arg in args {
+                        self.check_operand_exists(
+                            function,
+                            arg,
+                            initialized,
+                            span,
+                            "discard_result argument",
+                        );
+                        self.check_value_complete(
+                            function,
+                            arg,
+                            initialized,
+                            span,
+                            "discard_result argument",
+                        );
+                    }
+                    if dest.is_some() {
+                        self.error(
+                            span,
+                            "`discard_result` returns void but call has a destination",
+                        );
+                    }
+                }
                 CallTarget::Clone => {
                     if args.len() != 1 {
                         self.error(

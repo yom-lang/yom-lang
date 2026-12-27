@@ -20,16 +20,15 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 
 **Completed:** [P3.10 error propagation](phase-03/P3.10.json) — all five validation gates and independent review passed under [ADR-018](../docs/ADR-018.md).
 
-**Ready:** [P3.30 mandatory Result handling](phase-03/P3.30.json).
-[ADR-019](../docs/ADR-019.md) passed independent design review in round 2.
+**Completed:** [P3.30 mandatory Result handling](phase-03/P3.30.json) — all five gates and independent re-review passed under [ADR-019](../docs/ADR-019.md).
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
 **Completed:** [P3.22](phase-03/P3.22.json) — fixed-array `len`, integer `to_string`
 and `else if` accepted after all six validation gates and independent review.
 **Completed:** [P3.24](phase-03/P3.24.json) — basic VS Code extension accepted in round 2 on Linux VS Code 1.151.1.
-Schedule [P3.23](phase-03/P3.23.json) after P3.10 and P3.22. These IDs
-preserve the existing numbering; use roadmap order, not numeric order.
+
+**Next:** [P3.23 interactive applications](phase-03/P3.23.json) — recoverable input and integer parsing.
 
 **Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
 

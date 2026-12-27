@@ -102,11 +102,16 @@ or an exhaustive `match` to recover or explicitly translate it. Standard
 library APIs use typed errors so callers can distinguish cases without
 parsing messages. Contract violations remain programming errors.
 
-Core requires a diagnostic for accidentally discarded Results. For example,
+Core rejects accidentally discarded Results (`E2025`). For example,
 in a function with a compatible error type, replace a bare `save_file(path)`
 with `save_file(path)?` when the operation returns `Result[void, FileError]`.
-That one character makes the possible early return visible. The illustrative
-API and [mandatory handling rule](ADR-019.md) are release targets.
+That one character makes the possible early return visible. Binding a
+result and never handling it, overwriting it, or losing it on a branch,
+loop, `?` Err exit or return is likewise an error, with the outcome's
+origin and the loss site in the diagnostic; `match` to recover, a
+compatible `?`, return/transfer, aggregate storage, or the explicit
+`discard_result(...)` opt-out are the accepted explicit dispositions
+(see the [mandatory handling rule](ADR-019.md)).
 
 ## Release scope
 

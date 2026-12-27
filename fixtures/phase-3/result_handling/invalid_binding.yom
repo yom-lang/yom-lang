@@ -1,0 +1,6 @@
+fn make() -> Result[int, string]:
+    return Result.Ok(7)
+
+fn main():
+    let outcome = make()
+    print(1)

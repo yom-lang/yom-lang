@@ -1,0 +1,19 @@
+fn make(value: int) -> Result[int, int]:
+    return Result.Ok(value)
+
+fn choose(flag: bool):
+    let outcome = make(7)
+    var alias = make(1)
+    discard_result(alias)
+    if flag:
+        alias = outcome
+    match alias:
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(n):
+            print(n)
+    print(1)
+
+fn main():
+    choose(true)
+    choose(false)

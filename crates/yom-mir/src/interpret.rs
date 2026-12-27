@@ -1246,6 +1246,13 @@ impl<'a> Runner<'a> {
                             }
                         }
                     }
+                    CallTarget::DiscardResult => {
+                        // Acknowledgement only (ADR-019): the argument
+                        // was evaluated once into `values` above as an
+                        // ordinary read; discarding has no runtime
+                        // effect and the named owner stays live for
+                        // its normal drop.
+                    }
                     CallTarget::Clone => {
                         // Clone is emitted as InstructionKind::Clone by the
                         // lowering pass; retain a defensive implementation.

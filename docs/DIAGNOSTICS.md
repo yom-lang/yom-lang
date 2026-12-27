@@ -88,4 +88,25 @@ and both backends agree. A propagated `Err` whose postcondition
 fails is the existing runtime `postcondition failed` trap at the
 clause span on both backends, with no subsequent effects.
 
+Codes added by P3.30 (ADR-019): `E2025` (error) — a compiler-known
+`Result[T, E]` outcome is lost without handling (bare discarded
+call including `Result[void, E]`, lost binding or `_`, overwrite,
+branch/loop/scope exit, temporary cleanup, a dropped `take` or
+Copy-read parameter, a discarded `Result`-valued projection, or a
+pending replacement copied back through a `mut` argument at its
+call); the primary span is the outcome's origin, a related span is
+the loss site, and the message names the concrete `Result` type and
+binding when known, advises exhaustive `match`, and suggests `?`
+only for a bare call temporary in an enclosing `Result` function
+with the identical error type (never auto-applied; text and JSON
+carry the same code, spans and advice). Repeated reports of one
+origin at distinct loss sites are retained separately (identical
+reports are deduplicated deterministically). Reused codes for
+`discard_result` (ADR-019): `E2010` — wrong arity or a `mut`/`move`
+argument; `E2005` — a non-`Result` argument (including
+`Option[T]`), or binding/propagating its `void` result; `E2013`
+(`E2020` for invariants) — use in a `requires`/`ensures` predicate;
+`E2019` — use inside `old(...)`. `E2025` fails the command like
+other errors (no artifact) on every driver path.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

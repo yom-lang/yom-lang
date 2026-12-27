@@ -1,0 +1,6 @@
+fn perform() -> Result[void, string]:
+    return Result.Err("nope")
+
+fn main():
+    perform()
+    print(1)

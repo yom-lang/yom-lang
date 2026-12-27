@@ -394,6 +394,11 @@ pub enum CallTarget {
     FreeCount,
     /// `live_allocations()` instrumentation builtin.
     LiveAllocations,
+    /// Explicit Result discard `discard_result(expr)` (fallback
+    /// builtin, ADR-019): evaluates its argument once as a read and
+    /// has no runtime effect; the ownership pass acknowledges the
+    /// outcome group there.
+    DiscardResult,
 }
 
 /// Typed expression forms.

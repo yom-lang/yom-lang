@@ -1,0 +1,14 @@
+fn make(value: int) -> Result[int, string]:
+    return Result.Ok(value)
+
+fn show(take value: Result[int, string]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(reason):
+            return 0
+
+fn main():
+    var outcome = make(1)
+    outcome = make(2)
+    print(show(move outcome))

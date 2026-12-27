@@ -17,6 +17,10 @@ use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{ArrayElement, ConstValue, Primitive, Type};
 
+mod result_handling;
+
+pub use result_handling::validate_result_handling;
+
 const UNINIT: u8 = 1;
 const LIVE: u8 = 2;
 const MOVED: u8 = 4;

@@ -1,0 +1,6 @@
+fn make() -> Result[int, string]:
+    return Result.Ok(7)
+
+fn main():
+    make()
+    print(1)

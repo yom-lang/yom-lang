@@ -38,6 +38,29 @@ predicate), and inside `old(...)` remains `E2019`. A `void` success
 may be discarded by an expression statement only; storing or passing
 it follows the ordinary void-value mismatches (`E2005`).
 
+Mandatory handling (P3.30; ADR-019): `discard_result` is a shadowable
+fallback builtin with the type `discard_result(Result[T, E]) -> void`
+for any concrete `T` (including `void`). Resolution follows the
+fallback-builtin rule: only a use with no visible user declaration
+resolves to the builtin symbol, and later stages dispatch by that
+identity, so a user `discard_result` is checked against its own
+signature and confers no acknowledgement. The argument is typed with
+no expected type (no constructor context is invented), must be one
+plain-read argument (`mut`/`move` modes and wrong arity are `E2010`),
+and must be the compiler-known `Result[T, E]` specialization — every
+other type, including `Option[T]` and lookalike enums, is `E2005`.
+Its `void` result follows the ordinary void rules, so binding it or
+propagating it with `?` is `E2005`. As an ordinary call it is impure
+in `requires`/`ensures` predicates (`E2013`), structure/loop
+invariants (`E2020`), field defaults selected by a predicate
+(`E2013`/`E2020` at the default call), and `old(...)` (`E2019`).
+Losing a `Result` outcome without handling is not a type error: it
+is the separate post-ownership MIR obligation pass (`E2025`, see
+LANGUAGE.md), keyed on compiler `Result` identity, never spelling,
+including per-parameter replacement summaries for direct `mut`
+`Result` arguments (a `mut` borrow alone changes no caller type or
+obligation).
+
 Everyday fallback builtins (P3.22): `len` and `to_string` are not reserved names or keywords. Resolution first finds any visible user declaration (module function, struct, parameter or local); only an otherwise undefined use resolves to the compiler-provided builtin symbol, and later passes dispatch by that resolved identity. Typing is fixed-signature like the older builtins: `len` takes one plain read of a fixed-size array type `[T; N]` (any representable `N`, with the count taken from the argument's type) and returns `int`; any other argument type is `E2005` at the argument. Array element types keep their existing restriction to primitives and structs, unchanged by P3.22: a direct nested array type such as `[[int; 2]; 3]` is still rejected with `E2006` before `len` ever applies, so projected arrays are reached through struct fields (for example `len(holder.values)`), not nested array types. `to_string` takes one plain read `int` and returns `string`; other types (including other integer widths, which are not silently converted) are `E2005`. Arity errors are `E2010` at the call and `mut`/`move` argument modifiers are `E2010` at the argument, as for `print`. A shadowed local or parameter named `len`/`to_string` is an ordinary non-callable binding (`E2010`), and a bare fallback name is not a value (`E2010`). No implicit conversion is introduced: `len` on a `string` or `buffer` is rejected rather than aliasing `string_len`/`buffer_len`.
 
 Built-in name protection (P3.25; ADR-014): `Primitive::from_name` is the single authority for built-in type spellings. A `struct` or `enum` declaration using any of those names (`bool`, the sized integers, `usize`, `f32`/`f64`/`float`, `string`, `buffer`, `void`) is rejected with `E2023` at the declaration name, advising a distinct type name; type *uses* keep resolving to the primitive. Fields, methods and locals with primitive names are unaffected. Unqualified declarations hiding built-in function names warn `W2001` once per declaration at resolution (see LANGUAGE.md); type checking then dispatches strictly by the resolved symbol's kind and identity, so a user `print`/`len`/`to_string`/`clone` is checked against its own signature and stays subject to contract purity.

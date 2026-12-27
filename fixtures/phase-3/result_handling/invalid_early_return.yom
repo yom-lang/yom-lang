@@ -1,0 +1,21 @@
+fn make() -> Result[int, int]:
+    return Result.Ok(7)
+
+fn helper() -> Result[int, string]:
+    return Result.Err("boom")
+
+fn f() -> Result[int, string]:
+    let outcome = make()
+    helper()?
+    match outcome:
+        case Result.Ok(n):
+            return Result.Ok(n)
+        case Result.Err(n):
+            return Result.Ok(n)
+
+fn main():
+    match f():
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(reason):
+            print(reason)

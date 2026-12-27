@@ -35,7 +35,10 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 
 /// Built-in functions resolved only as fallbacks behind user
 /// declarations (ADR-011), never predeclared in any scope.
-const FALLBACK_BUILTINS: [&str; 2] = ["len", "to_string"];
+/// `discard_result` joins them (ADR-019, P3.30): an ordinary user
+/// binding named `discard_result` wins and confers no special
+/// handling.
+const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// Returns whether `name` denotes a compiler-provided built-in
 /// function, in either the predeclared or the fallback set.
