@@ -16,11 +16,9 @@ fn check_full(source: &str) -> Vec<yom_diagnostics::Diagnostic> {
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let resolved = resolve_module(&parsed.module);
-    assert!(
-        resolved.diagnostics.is_empty(),
-        "{:?}",
-        resolved.diagnostics
-    );
+    // Shadow warnings (`W2001`, P3.25) are not errors: checking
+    // proceeds, and this helper compares only type diagnostics.
+    assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
     check_module(&parsed.module, &resolved.resolution).diagnostics
 }
 

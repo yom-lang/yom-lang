@@ -117,6 +117,13 @@ impl DiagnosticCode {
     pub const CONFLICTING_BORROW: Self = Self::new("E2021");
     /// Invalid enum declaration, discriminant, variant or layout.
     pub const ENUM_ERROR: Self = Self::new("E2022");
+    /// A struct or enum declaration redefines a built-in type name
+    /// (any `Primitive::from_name` spelling, ADR-014).
+    pub const BUILTIN_TYPE_REDEFINED: Self = Self::new("E2023");
+    /// A user declaration hides a built-in function name (ADR-014).
+    /// This is a warning, not an error: the declaration keeps its
+    /// user meaning and compilation succeeds.
+    pub const SHADOWED_BUILTIN: Self = Self::new("W2001");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -179,7 +186,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 41] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 43] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -220,6 +227,8 @@ mod tests {
         DiagnosticCode::INVALID_INVARIANT,
         DiagnosticCode::CONFLICTING_BORROW,
         DiagnosticCode::ENUM_ERROR,
+        DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+        DiagnosticCode::SHADOWED_BUILTIN,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -233,7 +242,10 @@ mod tests {
         ]);
         for text in &all {
             assert_eq!(text.len(), 5, "code {text:?} must be five characters");
-            assert!(text.starts_with('E'), "code {text:?} must start with E");
+            assert!(
+                text.starts_with('E') || text.starts_with('W'),
+                "code {text:?} must start with E (error) or W (warning)"
+            );
             assert!(
                 text[1..].bytes().all(|byte| byte.is_ascii_digit()),
                 "code {text:?} must end with four digits"
@@ -244,6 +256,14 @@ mod tests {
         assert!(
             unique.contains("E2001"),
             "E2001 allocated for use-after-move"
+        );
+        assert!(
+            unique.contains("E2023"),
+            "E2023 allocated for built-in type redefinition"
+        );
+        assert!(
+            unique.contains("W2001"),
+            "W2001 allocated for shadowed built-in"
         );
     }
 

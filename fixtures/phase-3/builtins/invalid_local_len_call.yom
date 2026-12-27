@@ -1,0 +1,5 @@
+# P3.25: calling the integer local len warns (W2001) and errors
+# (E2010): the shadow is an ordinary binding, never the fallback.
+fn main():
+    let len = 100
+    let x = len(1)

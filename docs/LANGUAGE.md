@@ -235,3 +235,39 @@ spelling. Both follow the existing builtin arity (`E2010`), type
 (`E2005`) and plain-read argument-mode (`E2010`) diagnostics, and
 neither is admitted to contract predicates or to field defaults
 selected by a predicate (`E2013`/`E2020`, as for every call).
+
+## Built-in names (P3.25)
+
+Built-in names stay ordinary identifiers — no new keywords (ADR-014):
+
+```yom
+struct int:          # error E2023: choose a distinct type name, e.g. Count
+    value: int
+
+fn size() -> int:
+    let len = 100    # warning W2001: hides len; consider renaming
+    return len
+```
+
+- A `struct` or `enum` declaration may not redefine a built-in type
+  name. Every spelling `Primitive::from_name` accepts is protected,
+  including the sized numeric types, `buffer` and `void`: the
+  declaration is error `E2023` at its name span, with guidance to
+  choose a distinct type name. This protects type *declarations*
+  only: a field, method or local named `int` is legal and silent.
+- Any unqualified user declaration — module function, struct, enum,
+  parameter or local — may hide a built-in function name (`print`,
+  `clone`, `buffer_new`, `buffer_push`, `buffer_get`, `buffer_len`,
+  `string_len`, `alloc_count`, `free_count`, `live_allocations`,
+  `len`, `to_string`). It keeps its user meaning and warns once per
+  declaration (`W2001`) at the declaration span, suggesting a rename.
+  Uses never warn, a field or method reached through a receiver never
+  hides the unqualified name, and duplicate user declarations remain
+  errors (`E2003`, with no second warning).
+- Calls dispatch by resolved symbol identity, never by spelling: a
+  user `print` never acquires the built-in's void/printing behaviour,
+  and remains subject to contract purity (`E2013`) like every call.
+- `W2001` is a warning, not an error: `check`, `build`, `run` and
+  `test` still succeed with exit code 0, produce artifacts, and run
+  both backends identically; the warning is rendered like any other
+  diagnostic (human text, or JSON with `severity: "warning"`).

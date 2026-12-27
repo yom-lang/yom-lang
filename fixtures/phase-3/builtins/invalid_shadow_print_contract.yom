@@ -1,0 +1,11 @@
+# P3.25: a user print stays subject to contract purity (E2013);
+# shadowing a built-in never launders an impure call.
+fn print(x: int) -> int:
+    return x + 1
+
+fn checked(x: int) -> int:
+    requires print(x) == 2
+    return x
+
+fn main():
+    let y = checked(1)

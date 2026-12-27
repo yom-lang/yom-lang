@@ -6,25 +6,59 @@ use yom_ast::{
     Block, ContractClause, ContractKind, EnumDecl, Expr, ExprKind, Function, Ident, Module, Stmt,
     StmtKind, StructDecl, Test,
 };
-use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_source::SourceSpan;
 
 use crate::scope::ScopeStack;
 use crate::symbol::{Resolution, SymbolId, SymbolKind};
+
+/// Built-in functions predeclared in the module scope.
+///
+/// These names are identifiers, not keywords (ADR-014): a module-level
+/// user declaration with one of these names replaces the built-in's
+/// entry and reports `W2001` instead of a duplicate-name error.
+const PREDECLARED_BUILTINS: [&str; 10] = [
+    "print",
+    "clone",
+    "buffer_new",
+    "buffer_push",
+    "buffer_get",
+    "buffer_len",
+    "string_len",
+    "alloc_count",
+    "free_count",
+    "live_allocations",
+];
+
+/// Built-in functions resolved only as fallbacks behind user
+/// declarations (ADR-011), never predeclared in any scope.
+const FALLBACK_BUILTINS: [&str; 2] = ["len", "to_string"];
+
+/// Returns whether `name` denotes a compiler-provided built-in
+/// function, in either the predeclared or the fallback set.
+fn is_builtin_name(name: &str) -> bool {
+    PREDECLARED_BUILTINS.contains(&name) || FALLBACK_BUILTINS.contains(&name)
+}
 
 /// The result of resolving one module.
 #[derive(Clone, Debug)]
 pub struct ResolveOutput {
     /// The symbol table and resolved name spans.
     pub resolution: Resolution,
-    /// Resolution diagnostics (`E2002`, `E2003`).
+    /// Resolution diagnostics: errors (`E2002`, `E2003`) and the
+    /// non-fatal shadow warnings (`W2001`, ADR-014).
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl ResolveOutput {
-    /// Returns whether any resolution error was reported.
+    /// Returns whether any resolution *error* was reported.
+    ///
+    /// Warnings (`W2001`) do not make resolution fail: the shadowing
+    /// declaration keeps its user meaning and later stages run.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }
 
@@ -71,18 +105,7 @@ impl Resolver {
         // Module scope (depth 1) holds the builtin, all functions, and is the
         // outer scope seen from function/test scopes.
         self.scopes.push_scope();
-        for name in [
-            "print",
-            "clone",
-            "buffer_new",
-            "buffer_push",
-            "buffer_get",
-            "buffer_len",
-            "string_len",
-            "alloc_count",
-            "free_count",
-            "live_allocations",
-        ] {
+        for name in PREDECLARED_BUILTINS {
             let builtin =
                 self.resolution
                     .symbols_mut()
@@ -457,7 +480,7 @@ impl Resolver {
             // spelling). Module functions and structs are predeclared
             // before any body resolves, so forward user declarations
             // win over the fallback just like earlier ones.
-            None if matches!(ident.name.as_str(), "len" | "to_string") => {
+            None if FALLBACK_BUILTINS.contains(&ident.name.as_str()) => {
                 let symbol = match self.fallback_builtins.get(&ident.name) {
                     Some(symbol) => *symbol,
                     None => {
@@ -505,55 +528,79 @@ impl Resolver {
             self.resolution.record(ident.span, id);
         }
 
-        if matches!(
-            ident.name.as_str(),
-            "print"
-                | "clone"
-                | "buffer_new"
-                | "buffer_push"
-                | "buffer_get"
-                | "buffer_len"
-                | "string_len"
-                | "alloc_count"
-                | "free_count"
-                | "live_allocations"
-        ) && kind != SymbolKind::Builtin
-        {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::DUPLICATE_NAME,
-                    format!(
-                        "`{}` is a builtin and cannot be redefined or shadowed",
-                        ident.name
-                    ),
-                )
-                .with_span(ident.span),
-            );
-            return id;
-        }
-
-        if let Err(existing) = self.scopes.declare(ident.name.clone(), id) {
-            let mut diagnostic = Diagnostic::error(
-                DiagnosticCode::DUPLICATE_NAME,
-                format!(
-                    "duplicate declaration of `{}` in the same scope",
-                    ident.name
-                ),
-            )
-            .with_span(ident.span);
-            if let Some(previous) = self
+        // ADR-014: an unqualified user declaration may hide a built-in
+        // function name. The declaration is accepted with its user
+        // meaning (later stages dispatch by the resolved symbol's
+        // identity, never by spelling) and warns once, at the
+        // declaration span, with rename guidance. Uses never warn.
+        // Qualified members (struct fields and methods) never reach
+        // this function as bare names, so they cannot hide a built-in
+        // and never warn. Duplicate *user* declarations are unaffected:
+        // they still fail with `E2003` below and do not warn again.
+        let hides_builtin = kind != SymbolKind::Builtin && is_builtin_name(&ident.name);
+        if hides_builtin
+            && let Some(existing) = self.scopes.lookup_current(&ident.name)
+            && self
                 .resolution
                 .symbols()
                 .get(existing)
-                .and_then(|symbol| symbol.span)
-            {
-                diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
-                    format!("previous declaration of `{}` here", ident.name),
-                    Some(previous),
-                ));
+                .is_some_and(|symbol| symbol.kind == SymbolKind::Builtin)
+        {
+            // Module scope holds the predeclared built-ins, so a
+            // module-level declaration takes over the built-in's entry
+            // instead of colliding with it as a same-scope duplicate.
+            // This only happens for the declaration currently being
+            // predeclared at module level, whose uses (including
+            // forward uses) then resolve to this user symbol.
+            self.scopes.replace(ident.name.clone(), id);
+            self.warn_shadows_builtin(ident);
+            return id;
+        }
+
+        match self.scopes.declare(ident.name.clone(), id) {
+            Ok(()) => {
+                if hides_builtin {
+                    self.warn_shadows_builtin(ident);
+                }
             }
-            self.diagnostics.push(diagnostic);
+            Err(existing) => {
+                let mut diagnostic = Diagnostic::error(
+                    DiagnosticCode::DUPLICATE_NAME,
+                    format!(
+                        "duplicate declaration of `{}` in the same scope",
+                        ident.name
+                    ),
+                )
+                .with_span(ident.span);
+                if let Some(previous) = self
+                    .resolution
+                    .symbols()
+                    .get(existing)
+                    .and_then(|symbol| symbol.span)
+                {
+                    diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
+                        format!("previous declaration of `{}` here", ident.name),
+                        Some(previous),
+                    ));
+                }
+                self.diagnostics.push(diagnostic);
+            }
         }
         id
+    }
+
+    /// Reports `W2001` for one accepted user declaration named like a
+    /// built-in function, at the declaration's name span.
+    fn warn_shadows_builtin(&mut self, ident: &Ident) {
+        self.diagnostics.push(
+            Diagnostic::warning(
+                DiagnosticCode::SHADOWED_BUILTIN,
+                format!(
+                    "`{}` hides the built-in `{}`; consider renaming this declaration",
+                    ident.name, ident.name
+                ),
+            )
+            .with_span(ident.span),
+        );
     }
 }

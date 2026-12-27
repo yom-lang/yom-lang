@@ -33,11 +33,8 @@ fn lower(source: &str) -> Lowered {
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let resolved = resolve_module(&parsed.module);
-    assert!(
-        resolved.diagnostics.is_empty(),
-        "{:?}",
-        resolved.diagnostics
-    );
+    // Shadow warnings (`W2001`, P3.25) do not block lowering.
+    assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let hir = lower_module(&parsed.module, &resolved.resolution, &checked.info)

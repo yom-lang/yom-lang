@@ -1,0 +1,7 @@
+# P3.25: a user function named print declared after its use hides the
+# built-in (W2001 once), keeps the user meaning, and runs cleanly.
+fn main():
+    assert print(4) == 5
+
+fn print(x: int) -> int:
+    return x + 1

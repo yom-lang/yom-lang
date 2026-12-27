@@ -96,6 +96,42 @@ fn human_basic_diagnostic_matches_snapshot() {
 }
 
 #[test]
+fn builtin_shadow_warning_renders_in_human_and_json() {
+    // P3.25: `W2001` is a warning-severity diagnostic with the
+    // declaration name span and rename guidance in its message.
+    let mut sources = SourceMap::new();
+    let file = sources.add_file("src/main.yom", "fn main():\n    let len = 100\n");
+    // Bytes 19..22 are `len` on line 2, column 9.
+    let diagnostic = Diagnostic::warning(
+        DiagnosticCode::SHADOWED_BUILTIN,
+        "`len` hides the built-in `len`; consider renaming this declaration",
+    )
+    .with_span(span(file, 19, 22));
+
+    let human = render_human(std::slice::from_ref(&diagnostic), &sources);
+    assert_eq!(
+        human,
+        concat!(
+            "warning[W2001]: `len` hides the built-in `len`; consider renaming this declaration\n",
+            "  --> src/main.yom:2:9\n",
+            "  |\n",
+            "2 |     let len = 100\n",
+            "  |         ^^^\n",
+        )
+    );
+    assert_snapshot(SNAPSHOT_DIR, "builtin_warning.txt", &human);
+
+    let json = render_json(std::slice::from_ref(&diagnostic), &sources);
+    assert_snapshot(SNAPSHOT_DIR, "builtin_warning.json", &json);
+    let parsed: Value = serde_json::from_str(&json).expect("output is valid JSON");
+    let rendered = &parsed["diagnostics"][0];
+    assert_eq!(rendered["code"], "W2001");
+    assert_eq!(rendered["severity"], "warning");
+    assert_eq!(rendered["span"]["start"], 19);
+    assert_eq!(rendered["span"]["end"], 22);
+}
+
+#[test]
 fn empty_diagnostic_lists_render_predictably() {
     let sources = SourceMap::new();
 

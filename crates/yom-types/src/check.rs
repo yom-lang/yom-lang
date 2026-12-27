@@ -6,7 +6,7 @@ use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
     Ident, MatchArm, Module, ParamMode, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
-use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 
@@ -261,9 +261,13 @@ pub struct TypeCheckResult {
 }
 
 impl TypeCheckResult {
-    /// Returns whether any type error was reported.
+    /// Returns whether any type *error* was reported.
+    ///
+    /// Warning-severity diagnostics do not make checking fail.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }
 
@@ -408,8 +412,33 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .push(Diagnostic::error(code, message).with_span(span));
     }
 
+    /// Rejects a struct or enum declaration whose name is a built-in
+    /// type name (ADR-014, `E2023`).
+    ///
+    /// [`Primitive::from_name`] is the single authority for which
+    /// spellings are built-in types, including the sized numeric types,
+    /// `buffer` and `void`. Only type *declarations* are protected: a
+    /// field, method or local with a primitive name stays legal and is
+    /// never diagnosed here. The declaration is still registered by
+    /// the caller for recovery, but the module is rejected, so the
+    /// pipeline never lowers it.
+    fn reject_builtin_type_name(&mut self, name: &Ident) {
+        if Primitive::from_name(&name.name).is_some() {
+            self.error(
+                DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                format!(
+                    "`{}` is a built-in type name and cannot be redefined; \
+                     choose a distinct type name for this declaration",
+                    name.name
+                ),
+                name.span,
+            );
+        }
+    }
+
     fn check_module(&mut self, module: &'m Module) {
         for structure in &module.structs {
+            self.reject_builtin_type_name(&structure.name);
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
                 self.struct_symbols
                     .insert(structure.name.name.clone(), symbol);
@@ -424,6 +453,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         for enumeration in &module.enums {
+            self.reject_builtin_type_name(&enumeration.name);
             if let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) {
                 self.enum_symbols
                     .insert(enumeration.name.name.clone(), symbol);

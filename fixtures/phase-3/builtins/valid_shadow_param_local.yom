@@ -1,0 +1,11 @@
+# P3.25: parameters named clone and to_string, and a later local
+# named to_string, each warn at their declarations; unshadowed
+# built-in uses in main still dispatch to the built-ins.
+fn show(clone: int, to_string: int) -> int:
+    return clone + to_string
+
+fn main():
+    print(to_string(42))
+    print(clone("x"))
+    let to_string = 2
+    assert show(1, to_string) == 3

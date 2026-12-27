@@ -1,0 +1,1 @@
+{"schema_version":1,"diagnostics":[{"code":"W2001","severity":"warning","message":"`len` hides the built-in `len`; consider renaming this declaration","span":{"file":"src/main.yom","start":19,"end":22},"related":[],"fixes":[]}]}
