@@ -233,6 +233,33 @@ pub enum InstructionKind {
         /// Source local.
         source: LocalId,
     },
+    /// Start a read borrow of `local` for argument `arg_index` of the
+    /// immediately following user call (P3.02). Representation only:
+    /// no runtime effect, allocation or CFG edge.
+    Borrow {
+        /// Argument position in the following call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
+    /// Start an exclusive borrow of `local` for argument `arg_index`
+    /// of the immediately following user call (P3.02). Representation
+    /// only: no runtime effect, allocation or CFG edge.
+    BorrowMut {
+        /// Argument position in the following call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
+    /// End the borrow for argument `arg_index` started before the
+    /// immediately preceding user call; ends appear in reverse
+    /// argument order (P3.02). Representation only.
+    EndBorrow {
+        /// Argument position in the preceding call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
     /// Allocate a fresh owned UTF-8 string from a literal value.
     MakeString {
         /// Destination local.

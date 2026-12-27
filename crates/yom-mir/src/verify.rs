@@ -11,9 +11,10 @@ use yom_types::{
     array_slot_layout, slot_layout, struct_slot_layout,
 };
 
+use crate::borrow::{BorrowMarker, expected_borrows};
 use crate::ir::{
-    BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand, ParamMode,
-    Terminator, TerminatorKind, UnaryOp,
+    BasicBlock, BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand,
+    ParamMode, Terminator, TerminatorKind, UnaryOp,
 };
 
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
@@ -37,7 +38,9 @@ impl VerifiedMir {
 /// Verification checks module/function/local/block/parameter structure,
 /// instruction operand and destination types, constant ranges, call
 /// signatures, terminator targets, return types and definite initialization on
-/// every path from entry (including loops and joins). Malformed MIR is
+/// every path from entry (including loops and joins). User-call borrow
+/// markers (P3.02) are checked structurally against the resolved signature
+/// in every block, including unreachable ones. Malformed MIR is
 /// reported as `E9000` diagnostics. Unreachable blocks are allowed when they
 /// are structurally and type-correct, but reads inside them are not subject to
 /// the reachable-path initialization analysis.
@@ -539,6 +542,11 @@ impl Verifier {
                 }
             }
             self.verify_terminator(function, &block.terminator, init_state.as_deref());
+            // Borrow-marker structure is checked independently of the
+            // reachable-path flow above, after the ordinary per-
+            // instruction checks, so a marker mismatch never suppresses
+            // the specific invalid-call diagnostics for the same block.
+            self.verify_borrow_markers(block);
         }
     }
 
@@ -1177,6 +1185,12 @@ impl Verifier {
                     "binary right operand",
                 );
             }
+            // Borrow markers are representation only here; their
+            // exact placement is checked structurally per block in
+            // `verify_borrow_markers`.
+            InstructionKind::Borrow { .. }
+            | InstructionKind::BorrowMut { .. }
+            | InstructionKind::EndBorrow { .. } => {}
             InstructionKind::Call { dest, target, args } => match target {
                 CallTarget::Print => {
                     if args.len() != 1 {
@@ -1653,6 +1667,154 @@ impl Verifier {
         }
     }
 
+    /// Expected start markers for a call instruction: `None` only for
+    /// a user call whose signature is unknown (its dedicated
+    /// unknown-symbol diagnostic stands alone); builtin calls expect
+    /// no markers at all.
+    fn expected_borrows_for(&self, kind: &InstructionKind) -> Option<Vec<BorrowMarker>> {
+        match kind {
+            InstructionKind::Call {
+                target: CallTarget::Function(symbol),
+                args,
+                ..
+            } => {
+                let signature = self.signatures.get(symbol)?;
+                Some(expected_borrows(
+                    args,
+                    &signature.params,
+                    &signature.param_modes,
+                ))
+            }
+            InstructionKind::Call { .. } => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
+    /// Structural P3.02 marker check for one block: start markers
+    /// must form one consecutive run immediately before their user
+    /// `Call` in this block, matching the resolved signature and
+    /// operands exactly (kind, argument index and local, in order),
+    /// and `EndBorrow` markers must form the reverse run immediately
+    /// after it. Orphaned, missing, duplicated, reordered,
+    /// mismatched or interleaved markers are rejected in a single
+    /// linear scan, including in unreachable blocks, without
+    /// indexing locals by marker fields.
+    fn verify_borrow_markers(&mut self, block: &BasicBlock) {
+        let instructions = &block.instructions;
+        let mut index = 0;
+        while index < instructions.len() {
+            match &instructions[index].kind {
+                InstructionKind::Borrow { .. } | InstructionKind::BorrowMut { .. } => {
+                    let mut actual: Vec<BorrowMarker> = Vec::new();
+                    let mut spans: Vec<SourceSpan> = Vec::new();
+                    while index < instructions.len() {
+                        let marker = match &instructions[index].kind {
+                            InstructionKind::Borrow { arg_index, local } => BorrowMarker {
+                                arg_index: *arg_index,
+                                mutable: false,
+                                local: *local,
+                            },
+                            InstructionKind::BorrowMut { arg_index, local } => BorrowMarker {
+                                arg_index: *arg_index,
+                                mutable: true,
+                                local: *local,
+                            },
+                            _ => break,
+                        };
+                        actual.push(marker);
+                        spans.push(instructions[index].span);
+                        index += 1;
+                    }
+                    if index >= instructions.len()
+                        || !matches!(instructions[index].kind, InstructionKind::Call { .. })
+                    {
+                        for (marker, span) in actual.iter().zip(&spans) {
+                            self.error(
+                                *span,
+                                format!(
+                                    "orphaned borrow marker {} must immediately precede a call in the same block",
+                                    format_borrow_marker(marker)
+                                ),
+                            );
+                        }
+                        continue;
+                    }
+                    let call_span = instructions[index].span;
+                    let expected = self.expected_borrows_for(&instructions[index].kind);
+                    if let Some(expected) = &expected
+                        && *expected != actual
+                    {
+                        self.error(
+                            call_span,
+                            format!(
+                                "borrow markers before call do not match the callee signature: expected {}, found {}",
+                                format_borrow_markers(expected),
+                                format_borrow_markers(&actual)
+                            ),
+                        );
+                    }
+                    index += 1;
+                    let mut ends: Vec<(usize, LocalId)> = Vec::new();
+                    while index < instructions.len() {
+                        match &instructions[index].kind {
+                            InstructionKind::EndBorrow { arg_index, local } => {
+                                ends.push((*arg_index, *local));
+                                index += 1;
+                            }
+                            _ => break,
+                        }
+                    }
+                    if let Some(expected) = &expected {
+                        let expected_ends: Vec<(usize, LocalId)> = expected
+                            .iter()
+                            .rev()
+                            .map(|marker| (marker.arg_index, marker.local))
+                            .collect();
+                        if ends != expected_ends {
+                            self.error(
+                                call_span,
+                                format!(
+                                    "EndBorrow markers after call do not match the callee signature: expected {}, found {}",
+                                    format_end_borrows(&expected_ends),
+                                    format_end_borrows(&ends)
+                                ),
+                            );
+                        }
+                    }
+                }
+                InstructionKind::EndBorrow { arg_index, local } => {
+                    let span = instructions[index].span;
+                    let (arg_index, local) = (*arg_index, *local);
+                    self.error(
+                        span,
+                        format!(
+                            "orphaned EndBorrow({arg_index}, {local}) must immediately follow a call in the same block"
+                        ),
+                    );
+                    index += 1;
+                }
+                InstructionKind::Call { .. } => {
+                    let span = instructions[index].span;
+                    if let Some(expected) = self.expected_borrows_for(&instructions[index].kind)
+                        && !expected.is_empty()
+                    {
+                        self.error(
+                            span,
+                            format!(
+                                "missing borrow markers before call: expected {}",
+                                format_borrow_markers(&expected)
+                            ),
+                        );
+                    }
+                    index += 1;
+                }
+                _ => {
+                    index += 1;
+                }
+            }
+        }
+    }
+
     fn verify_terminator(
         &mut self,
         function: &MirFunction,
@@ -1751,6 +1913,37 @@ impl Verifier {
     }
 }
 
+fn format_borrow_marker(marker: &BorrowMarker) -> String {
+    if marker.mutable {
+        format!("BorrowMut({}, {})", marker.arg_index, marker.local)
+    } else {
+        format!("Borrow({}, {})", marker.arg_index, marker.local)
+    }
+}
+
+fn format_borrow_markers(markers: &[BorrowMarker]) -> String {
+    if markers.is_empty() {
+        "none".to_owned()
+    } else {
+        markers
+            .iter()
+            .map(format_borrow_marker)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn format_end_borrows(ends: &[(usize, LocalId)]) -> String {
+    if ends.is_empty() {
+        "none".to_owned()
+    } else {
+        ends.iter()
+            .map(|(arg_index, local)| format!("EndBorrow({arg_index}, {local})"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
     match kind {
         InstructionKind::Const { dest, .. }
@@ -1765,7 +1958,10 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
-        InstructionKind::Drop { .. }
+        InstructionKind::Borrow { .. }
+        | InstructionKind::BorrowMut { .. }
+        | InstructionKind::EndBorrow { .. }
+        | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::IndexStore { .. } => None,
     }

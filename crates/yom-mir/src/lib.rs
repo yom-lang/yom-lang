@@ -5,6 +5,7 @@
 //! constructor of the opaque [`VerifiedMir`] token accepted by the reference
 //! interpreter and (in `yom-codegen`) by object emission.
 
+mod borrow;
 mod interpret;
 mod ir;
 mod lower;

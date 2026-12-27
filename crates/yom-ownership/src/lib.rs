@@ -525,7 +525,13 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Unary { dest, .. }
         | InstructionKind::Binary { dest, .. } => Some(*dest),
         InstructionKind::Call { dest, .. } => *dest,
-        InstructionKind::Drop { .. }
+        // P3.02 borrow markers describe the callee access window
+        // only; borrower state does not change here (the earlier
+        // source-operand holds remain the checker's concern).
+        InstructionKind::Borrow { .. }
+        | InstructionKind::BorrowMut { .. }
+        | InstructionKind::EndBorrow { .. }
+        | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
         | InstructionKind::IndexStore { .. } => None,
     }
@@ -975,6 +981,10 @@ fn apply_instruction(
             );
             set_live(function, state, *dest, None);
         }
+        // P3.02 borrow markers are representation only: no state change.
+        InstructionKind::Borrow { .. }
+        | InstructionKind::BorrowMut { .. }
+        | InstructionKind::EndBorrow { .. } => {}
         InstructionKind::Call { dest, target, args } => {
             for arg in args {
                 read_operand(

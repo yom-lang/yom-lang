@@ -641,6 +641,10 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, result)
             }
+            // P3.02 borrow markers are representation only: emit no code.
+            InstructionKind::Borrow { .. }
+            | InstructionKind::BorrowMut { .. }
+            | InstructionKind::EndBorrow { .. } => Ok(()),
             InstructionKind::Call { .. } => {
                 self.emit_call(builder, function, instruction, slots, span)
             }
@@ -1827,6 +1831,9 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     }
                     InstructionKind::Move { .. }
                     | InstructionKind::Drop { .. }
+                    | InstructionKind::Borrow { .. }
+                    | InstructionKind::BorrowMut { .. }
+                    | InstructionKind::EndBorrow { .. }
                     | InstructionKind::StructAlloc { .. }
                     | InstructionKind::ArrayAlloc { .. } => {}
                 }

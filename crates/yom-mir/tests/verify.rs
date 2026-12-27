@@ -103,6 +103,27 @@ fn instruction(kind: InstructionKind) -> Instruction {
     Instruction { kind, span: sp() }
 }
 
+fn borrow(arg_index: usize, local: usize) -> Instruction {
+    instruction(InstructionKind::Borrow {
+        arg_index,
+        local: lid(local),
+    })
+}
+
+fn borrow_mut(arg_index: usize, local: usize) -> Instruction {
+    instruction(InstructionKind::BorrowMut {
+        arg_index,
+        local: lid(local),
+    })
+}
+
+fn end_borrow(arg_index: usize, local: usize) -> Instruction {
+    instruction(InstructionKind::EndBorrow {
+        arg_index,
+        local: lid(local),
+    })
+}
+
 fn block(instructions: Vec<Instruction>, kind: TerminatorKind) -> BasicBlock {
     BasicBlock {
         instructions,
@@ -2395,11 +2416,15 @@ fn verifier_rejects_conflicting_duplicate_call_arguments() {
                     dest: lid(0),
                     value: ConstValue::Int(1),
                 }),
+                borrow_mut(0, 0),
+                borrow_mut(1, 0),
                 instruction(InstructionKind::Call {
                     dest: None,
                     target: CallTarget::Function(SymbolId::from_index(1)),
                     args: vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
                 }),
+                end_borrow(1, 0),
+                end_borrow(0, 0),
             ],
             ret_none(),
         )],
@@ -2419,11 +2444,15 @@ fn verifier_rejects_mut_argument_through_read_parameter() {
         vec![lid(0)],
         vec![param_local(Type::int(), ParamMode::Read)],
         vec![block(
-            vec![instruction(InstructionKind::Call {
-                dest: None,
-                target: CallTarget::Function(SymbolId::from_index(1)),
-                args: vec![Operand::Local(lid(0))],
-            })],
+            vec![
+                borrow_mut(0, 0),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0))],
+                }),
+                end_borrow(0, 0),
+            ],
             ret_none(),
         )],
     );
@@ -2447,11 +2476,13 @@ fn verifier_rejects_call_destination_aliasing_a_mut_argument() {
                     dest: lid(0),
                     value: ConstValue::Int(1),
                 }),
+                borrow_mut(0, 0),
                 instruction(InstructionKind::Call {
                     dest: Some(lid(0)),
                     target: CallTarget::Function(SymbolId::from_index(1)),
                     args: vec![Operand::Local(lid(0))],
                 }),
+                end_borrow(0, 0),
             ],
             ret_none(),
         )],
@@ -2598,11 +2629,15 @@ fn verifier_rejects_borrowed_and_const_mut_arguments() {
         vec![],
         vec![local_flags(Type::int(), "borrowed", false, true)],
         vec![block(
-            vec![instruction(InstructionKind::Call {
-                dest: None,
-                target: CallTarget::Function(SymbolId::from_index(1)),
-                args: vec![Operand::Local(lid(0))],
-            })],
+            vec![
+                borrow_mut(0, 0),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0))],
+                }),
+                end_borrow(0, 0),
+            ],
             ret_none(),
         )],
     );
@@ -2632,11 +2667,15 @@ fn verifier_rejects_borrowed_and_const_mut_arguments() {
         vec![lid(0)],
         vec![param_local(Type::int(), ParamMode::Take)],
         vec![block(
-            vec![instruction(InstructionKind::Call {
-                dest: None,
-                target: CallTarget::Function(SymbolId::from_index(1)),
-                args: vec![Operand::Local(lid(0))],
-            })],
+            vec![
+                borrow_mut(0, 0),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(1)),
+                    args: vec![Operand::Local(lid(0))],
+                }),
+                end_borrow(0, 0),
+            ],
             ret_none(),
         )],
     );
@@ -2644,6 +2683,34 @@ fn verifier_rejects_borrowed_and_const_mut_arguments() {
         &module_of(vec![take_main, callee]),
         "cannot mutably borrow read-only parameter",
     );
+}
+
+#[test]
+fn verifier_accepts_handwritten_read_borrow_window() {
+    let string_ty = Type::primitive(Primitive::String);
+    let callee = simple_function("read_it", 0, vec![local(string_ty, true)], Type::void());
+    let main = function(
+        "main",
+        Some(SymbolId::from_index(1)),
+        Vec::new(),
+        vec![local(string_ty, false)],
+        vec![block(
+            vec![
+                make_string(0),
+                borrow(0, 0),
+                instruction(InstructionKind::Call {
+                    dest: None,
+                    target: CallTarget::Function(SymbolId::from_index(0)),
+                    args: vec![Operand::Local(lid(0))],
+                }),
+                end_borrow(0, 0),
+                instruction(InstructionKind::Drop { local: lid(0) }),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    assert!(verify_module(&module_of(vec![callee, main])).is_ok());
 }
 
 #[test]

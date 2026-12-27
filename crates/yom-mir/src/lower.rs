@@ -14,6 +14,7 @@ use yom_types::{
     ArrayElement, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type, struct_slot_layout,
 };
 
+use crate::borrow::borrow_marker;
 use crate::ir::{
     BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
     MirLocal, MirModule, MirStruct, MirTest, Operand, Terminator, TerminatorKind, TrapKind,
@@ -1880,7 +1881,8 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     /// Lowers a call to a user function/method with P3.01 argument
-    /// modes: a `take` argument is moved exactly once into a fresh
+    /// modes and P3.02 caller-side borrow markers bracketing the
+    /// call (see `borrow` module): a `take` argument is moved exactly once into a fresh
     /// temporary (invalidating the caller's binding, Copy included)
     /// whose ownership the call consumes; a `mut` argument passes the
     /// caller's own local slot so the callee's copy-in/copy-out
@@ -1907,6 +1909,7 @@ impl<'a> FunctionLowerer<'a> {
             .ok_or_else(|| self.internal(span, format!("call to unknown function {symbol}")))?;
         let mut operands = Vec::with_capacity(args.len());
         let mut take_temps: Vec<LocalId> = Vec::new();
+        let mut markers = Vec::new();
         for (index, arg) in args.iter().enumerate() {
             let mode = callee_modes.get(index).copied().ok_or_else(|| {
                 self.internal(arg.span, "call argument index out of range for callee")
@@ -1947,8 +1950,35 @@ impl<'a> FunctionLowerer<'a> {
                     operands.push(self.snapshot_scalar_local(operand_expr, operand));
                 }
             }
+            // P3.02: record this argument's call-window marker, if
+            // any, from the final operand actually passed. Arguments
+            // (including scalar snapshots and nested calls) are all
+            // evaluated first; markers are emitted below, immediately
+            // before the Call in argument order.
+            if let Some(marker) = borrow_marker(
+                index,
+                mode,
+                operand_expr.ty,
+                operands.last().expect("operand"),
+            ) {
+                markers.push(marker);
+            }
         }
-        let result = if result_ty.is_void() {
+        for marker in &markers {
+            let kind = if marker.mutable {
+                InstructionKind::BorrowMut {
+                    arg_index: marker.arg_index,
+                    local: marker.local,
+                }
+            } else {
+                InstructionKind::Borrow {
+                    arg_index: marker.arg_index,
+                    local: marker.local,
+                }
+            };
+            self.emit(kind, args[marker.arg_index].span);
+        }
+        let dest_local = if result_ty.is_void() {
             self.emit(
                 InstructionKind::Call {
                     dest: None,
@@ -1968,11 +1998,26 @@ impl<'a> FunctionLowerer<'a> {
                 },
                 span,
             );
+            Some(dest)
+        };
+        // P3.02: end markers immediately after the Call on the normal
+        // continuation, in reverse order, before flag updates or
+        // take-temporary cleanup below.
+        for marker in markers.iter().rev() {
+            self.emit(
+                InstructionKind::EndBorrow {
+                    arg_index: marker.arg_index,
+                    local: marker.local,
+                },
+                span,
+            );
+        }
+        let result = dest_local.map(|dest| {
             if needs_drop_type(result_ty) {
                 self.set_flag(dest, true, span);
             }
-            Some(Operand::Local(dest))
-        };
+            Operand::Local(dest)
+        });
         // The callee now owns each take temporary: retire its drop
         // flag so the caller's pending-temp cleanup skips it.
         for temp in take_temps {

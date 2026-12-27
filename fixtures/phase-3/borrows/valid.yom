@@ -1,0 +1,12 @@
+fn display(label: string, mut n: int, take tail: string):
+    print(label)
+    n += 1
+    print(tail)
+
+fn main():
+    let label = "count"
+    var n = 41
+    let tail = "done"
+    display(label, mut n, move tail)
+    print(n)
+    print(label)

@@ -961,6 +961,10 @@ impl<'a> Runner<'a> {
                 let result = self.exec_binary(*op, *operand_ty, left, right, span)?;
                 Self::write_local(locals, *dest, result)?;
             }
+            // P3.02 borrow markers have no runtime effect.
+            InstructionKind::Borrow { .. }
+            | InstructionKind::BorrowMut { .. }
+            | InstructionKind::EndBorrow { .. } => {}
             InstructionKind::Call { dest, target, args } => {
                 let mut values = Vec::with_capacity(args.len());
                 for arg in args {

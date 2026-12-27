@@ -8,7 +8,11 @@ and `else if` accepted after all six validation gates and independent review.
 Schedule [P3.23](phase-03/P3.23.json) after P3.10 and P3.22. These IDs
 preserve the existing numbering; use roadmap order, not numeric order.
 
-**Next in Phase 3:** Refine [P3.02 Borrow representation](phase-03/P3.02.json). P3.01 is complete and the owner approved the Phase 2 gate. Use the seven applications in `examples/core/`, minimum library scope in `planning/milestone-2/LIBRARY-01.md`, and simplicity audit in `planning/milestone-2/SIMPLICITY-01.md` to compare readability.
+**Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
+
+**Next:** Refine [P3.03 Borrow lifetime analysis](phase-03/P3.03.json). P3.02 is complete and the owner approved the Phase 2 gate.
+
+**In parallel:** P3.20 target abstraction runs in the separate `yom-p3-20-target` worktree on `phase-3/p3.20-target`. Its active work order and validation evidence live on that branch until integration.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
