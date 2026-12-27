@@ -1,0 +1,23 @@
+{
+  "id": "P3.30",
+  "phase": 3,
+  "title": "Mandatory Result handling",
+  "status": "pending",
+  "dependencies": ["P3.10"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/CORE.md", "docs/ADR-019.md", "docs/ADR-018.md", "docs/ADR-016.md", "docs/CONTRACTS.md", "docs/MEMORY_MODEL.md", "docs/DIAGNOSTICS.md"],
+  "scope": ["Reject accidental Result loss; distinguish handling, transfer and intentional discard. Provide stable human and JSON diagnostics."],
+  "out_of_scope": ["Implicit conversions, new exception machinery, changes to Option or contract failure policy"],
+  "inputs": ["Checked Result expressions and ownership/control-flow information"],
+  "outputs": ["Accepted explicit handling or actionable compiler errors with no artifact"],
+  "unresolved_semantics": ["Review explicit discard spelling and binding, overwrite, branch, Copy, alias, aggregate and transfer rules. Refine files, exact fixtures and diagnostics before implementation."],
+  "deliverables": ["Reviewed rules and examples", "Compiler checks", "Positive and negative conformance fixtures and diagnostic tests"],
+  "acceptance_criteria": [
+    "Reject discarded fallible calls including Result[void,E]. Cover lost stored results and branch exits under the reviewed rules.",
+    "Accept exhaustive matching, compatible propagation, explicit return or transfer, and deliberate discard. Preserve normal cleanup and postconditions on both backends.",
+    "Verify stable codes, spans, types and applicable remediation in text and JSON; never suggest propagation in an incompatible context.",
+    "Independent review accepts the complete revision."
+  ],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked"],
+  "review_required": true
+}

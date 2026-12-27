@@ -95,6 +95,19 @@ Here `print(first)` after the move would be an error. Use `second` instead.
 If both names must remain usable, write `let second = clone(first)`.
 No manual frees, reference counting or lifetime annotations are required.
 
+## Recoverable errors
+
+Make failure visible in `Result[T, E]`. Use `?` to return the same error
+or an exhaustive `match` to recover or explicitly translate it. Standard
+library APIs use typed errors so callers can distinguish cases without
+parsing messages. Contract violations remain programming errors.
+
+Core requires a diagnostic for accidentally discarded Results. For example,
+in a function with a compatible error type, replace a bare `save_file(path)`
+with `save_file(path)?` when the operation returns `Result[void, FileError]`.
+That one character makes the possible early return visible. The illustrative
+API and [mandatory handling rule](ADR-019.md) are release targets.
+
 ## Release scope
 
 **Linux x86-64 and native Windows x86-64 are both required for Core v0.1.**

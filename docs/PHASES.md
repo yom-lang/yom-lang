@@ -128,6 +128,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.08 | Option type | Test Some and None |
 | P3.09 | Result type | Test Ok and Err payload ownership |
 | P3.10 | Error propagation | Propagate errors with cleanup |
+| P3.30 | Mandatory Result handling | Reject accidental error loss with actionable text and JSON diagnostics |
 | P3.23 | Interactive applications | Test `read_line` and `parse_int` with recoverable errors and scripted input |
 | P3.11 | Resource declarations | Reject resource copying |
 | P3.12 | Scoped resource blocks | Acquire and release scoped resources |

@@ -16,6 +16,9 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 
 **In progress:** [P3.10 error propagation](phase-03/P3.10.json) — preserve cleanup and postconditions on early returns under [ADR-018](../docs/ADR-018.md).
 
+**Approved direction:** [P3.30 mandatory Result handling](phase-03/P3.30.json)
+after P3.10. [ADR-019](../docs/ADR-019.md) records the policy; enforcement is pending.
+
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
 **Completed:** [P3.22](phase-03/P3.22.json) — fixed-array `len`, integer `to_string`
