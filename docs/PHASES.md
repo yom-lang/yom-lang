@@ -113,7 +113,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 |---|---|---|
 | P3.01 | Parameter ownership modes | Check read mut and take calls |
 | P3.22 | Everyday simplicity | Fixed-array `len`, integer `to_string`, `else if` and updated Core examples |
-| P3.24 | Basic VS Code support | Recognize `.yom`, highlight and indent, provide snippets, CLI commands and diagnostics on save |
+| P3.24 | Basic VS Code support | Start alongside P3.22 after P3.01; editor-only files and stable CLI. Verify highlighting, indentation, snippets, commands and diagnostics on save against accepted P3.22 before review |
 | P3.02 | Borrow representation | Represent borrow start and end in MIR |
 | P3.03 | Borrow lifetime analysis | Reject access beyond borrow scope |
 | P3.04 | Exclusive mutation | Reject conflicting mutable and read aliases |

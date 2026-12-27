@@ -83,8 +83,10 @@ Owner-approved application improvements, in scheduling order:
 
 1. Immediately after P3.01, [P3.22](../planning/phase-03/P3.22.json):
    fixed-array `len`, integer `to_string` and `else if`.
-2. Immediately after P3.22, [P3.24](../planning/phase-03/P3.24.json):
-   basic VS Code support using the existing CLI, tested on the seven examples.
+2. In parallel with P3.22 after P3.01, [P3.24](../planning/phase-03/P3.24.json):
+   basic VS Code support confined to `editors/vscode/`, using the existing
+   CLI and schema v1. Final integration and review wait for P3.22 acceptance
+   and editor checks against the seven updated examples.
 3. After P3.10 and P3.22, [P3.23](../planning/phase-03/P3.23.json):
    `read_line` and `parse_int` with recoverable errors.
 

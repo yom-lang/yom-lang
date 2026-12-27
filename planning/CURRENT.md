@@ -4,11 +4,11 @@
 
 **Completed:** [P3.22](phase-03/P3.22.json) — fixed-array `len`, integer `to_string`
 and `else if` accepted after all six validation gates and independent review.
-**Next:** [P3.24](phase-03/P3.24.json) integration against the seven accepted examples.
+**Completed:** [P3.24](phase-03/P3.24.json) — basic VS Code extension accepted in round 2 on Linux VS Code 1.151.1.
 Schedule [P3.23](phase-03/P3.23.json) after P3.10 and P3.22. These IDs
 preserve the existing numbering; use roadmap order, not numeric order.
 
-**Current priority: Phase 3 — P3.24 Basic VS Code support.** The owner approved the Phase 2 gate. Use the seven applications in `examples/core/`, minimum library scope in `planning/milestone-2/LIBRARY-01.md`, and simplicity audit in `planning/milestone-2/SIMPLICITY-01.md` to compare readability.
+**Next in Phase 3:** Refine [P3.02 Borrow representation](phase-03/P3.02.json). P3.01 is complete and the owner approved the Phase 2 gate. Use the seven applications in `examples/core/`, minimum library scope in `planning/milestone-2/LIBRARY-01.md`, and simplicity audit in `planning/milestone-2/SIMPLICITY-01.md` to compare readability.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)

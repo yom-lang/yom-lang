@@ -42,6 +42,25 @@
         "-c",
         "cargo fmt --all -- --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo build --workspace --locked && cargo test --workspace --locked"
       ]
+    },
+    "editor": {
+      "project": "YomEditor",
+      "image": "rbuild-yom-editor:1",
+      "persistent": true,
+      "defaultCommand": ["bash", "editors/vscode/tests/run_editor.sh"],
+      "volumes": [
+        { "volume": "rbuild-yomeditor-cargo-home", "path": "/cargo" },
+        { "volume": "rbuild-yomeditor-target", "path": "/workspace/target" }
+      ],
+      "env": {
+        "CARGO_HOME": "/cargo",
+        "CARGO_TERM_COLOR": "never",
+        "CI": "true"
+      },
+      "workdir": "/workspace",
+      "cpus": 4,
+      "memory": "6g",
+      "pidsLimit": 1024
     }
   }
 }
