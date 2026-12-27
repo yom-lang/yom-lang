@@ -22,6 +22,10 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **In progress:** [P3.07 Pattern matching](phase-03/P3.07.json) — exhaustive matching and safe enum payload extraction under [ADR-013](../docs/ADR-013.md).
 
+**Parallel:** [P3.25 Built-in name protection](phase-03/P3.25.json) on
+`phase-3/p3.25-builtins` in a separate worktree. Validate both tracks
+together, including match bindings, before integration.
+
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
 into Phase 3, before advanced memory work. These are not part of P3.01.

@@ -1,0 +1,36 @@
+{
+  "id": "P3.25",
+  "phase": 3,
+  "title": "Built-in name protection",
+  "status": "in_progress",
+  "dependencies": ["P3.06", "P3.22"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-014.md", "docs/ADR-011.md", "docs/ADR-002.md", "docs/CONTRACTS.md", "docs/DIAGNOSTICS.md", "docs/CORE.md"],
+  "scope": ["Protect primitive type declarations and warn once per declaration that hides a built-in function."],
+  "parallel_scope": "Owner requested separate worktree. P2 approved; both dependencies accepted. Base compiler 8f7956a. Isolated rbuild project YomP325. Only touch declaration, lookup, diagnostics and warning propagation paths. P3.07 owns pattern paths. Reconcile shared files and test arm bindings on integration.",
+  "allowed_files": [
+    "crates/yom-{diagnostics,resolve,types,hir,mir,driver,cli}/src/**/*.rs",
+    "crates/yom-*/tests/**/*.rs",
+    "crates/yom-*/tests/snapshots/*builtin*",
+    "fixtures/phase-3/builtins/**",
+    "docs/{LANGUAGE,TYPE_SYSTEM,DIAGNOSTICS,ADR-014}.md"
+  ],
+  "inputs": ["Source declarations and calls using primitive and built-in names, CLI text and JSON modes."],
+  "outputs": ["Resolved user or built-in symbol identity, E2023 errors and W2001 warnings with name spans and rename guidance."],
+  "out_of_scope": ["Lexer keywords, new built-ins, pattern implementation, changing contract purity, unrelated cleanups."],
+  "unresolved_semantics": ["ADR-014: protect only type declarations, all Primitive::from_name spellings. Warn for each unqualified user declaration hiding a builtin name, not qualified members. Duplicate users still error. Respect identity, never dispatch a shadow by spelling. Report conflicts."],
+  "fixtures": [
+    "struct int and enum string -> E2023, cover every primitive; legal field int, method len and local int -> no warning.",
+    "fn print(x: int) -> int returning x + 1 declared after use; main asserts print(4) == 5; W2001 once and exit 0 both backends. Local len = 100 read twice warns once; calling that integer still errors.",
+    "Parameter clone and local to_string warn at declarations; unshadowed builtins work outside scope. Duplicate function -> E2003. Preserve predicate purity and no false dispatch. JSON warning severity and text hints, success artifact and no artifact on errors."
+  ],
+  "deliverables": ["Implementation, regression tests, updated documentation, validation evidence and independent review."],
+  "acceptance_criteria": ["ADR-014 fixtures pass; warnings never suppress normal output, builds or real diagnostics. No duplicate warnings or keyword changes. Existing contracts and Core apps pass. Independent review accepts isolated and integrated changes."],
+  "validation_commands": [
+    "rbuild cargo test --locked -p yom-diagnostics -p yom-resolve -p yom-types -p yom-driver -p yom-cli",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked"
+  ],
+  "review_required": true
+}

@@ -68,6 +68,10 @@ and verification checks. Split a module only when doing so clarifies responsibil
 Think in five areas: foundation, frontend, semantic checks, execution and
 developer tools. This does not require a crate merger or a rewrite.
 
+The owner agreed to [protect built-in type names and warn when declarations
+hide built-in functions](ADR-014.md). [P3.25](../planning/phase-03/P3.25.json)
+runs alongside pattern matching in an isolated worktree.
+
 **Done when:** the seven programs, minimum library scope and simplicity audit
 are documented, and each selected refactor removes a documented source of duplication,
 preserves behavior and passes its regression suite. Measure before changing
