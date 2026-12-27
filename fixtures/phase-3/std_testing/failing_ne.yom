@@ -1,0 +1,4 @@
+import std.testing
+
+test "not-equal assertion fails":
+    testing.assert_ne_int(3, 3)

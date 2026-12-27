@@ -1,0 +1,11 @@
+import std.math
+import std.testing
+
+fn main():
+    testing.assert_eq_int(math.min(3, 4), 3)
+    testing.assert_ne_int(math.max(3, 4), 3)
+    print(math.max(3, 4))
+
+test "math and testing compose":
+    testing.assert_eq_int(math.min(3, 4), 3)
+    testing.assert_ne_int(math.min(3, 4), 4)

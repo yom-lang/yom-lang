@@ -40,11 +40,18 @@ pub(crate) struct BundledModuleSource {
 /// This is the complete list for the P3.26 slice; later work orders add
 /// entries (and may widen the shape validation below) only through
 /// their own review.
-pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[BundledModuleSource {
-    path: &["std", "math"],
-    display_name: "std/math.yom",
-    source: include_str!("../../../stdlib/std/math.yom"),
-}];
+pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
+    BundledModuleSource {
+        path: &["std", "math"],
+        display_name: "std/math.yom",
+        source: include_str!("../../../stdlib/std/math.yom"),
+    },
+    BundledModuleSource {
+        path: &["std", "testing"],
+        display_name: "std/testing.yom",
+        source: include_str!("../../../stdlib/std/testing.yom"),
+    },
+];
 
 /// A bundled module loaded from the catalog into the shared source map.
 #[derive(Debug)]
@@ -537,8 +544,11 @@ mod tests {
     }
 
     #[test]
-    fn real_catalog_contains_only_std_math() {
-        assert_eq!(catalog_dotted_paths(BUNDLED_MODULES), "std.math");
+    fn real_catalog_contains_std_math_and_std_testing() {
+        assert_eq!(
+            catalog_dotted_paths(BUNDLED_MODULES),
+            "std.math, std.testing"
+        );
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());
         let public: Vec<&str> = parsed
@@ -558,6 +568,25 @@ mod tests {
             .map(|function| function.name.name.as_str())
             .collect();
         assert_eq!(private, ["less"]);
+
+        let parsed = parse_source(BUNDLED_MODULES[1].source);
+        assert!(validate_bundled_module("std.testing", &parsed).is_empty());
+        let public: Vec<&str> = parsed
+            .module
+            .functions
+            .iter()
+            .filter(|function| function.is_pub)
+            .map(|function| function.name.name.as_str())
+            .collect();
+        assert_eq!(public, ["assert_eq_int", "assert_ne_int"]);
+        let private: Vec<&str> = parsed
+            .module
+            .functions
+            .iter()
+            .filter(|function| !function.is_pub)
+            .map(|function| function.name.name.as_str())
+            .collect();
+        assert!(private.is_empty(), "{private:?}");
     }
 
     #[test]
@@ -698,6 +727,103 @@ mod tests {
             }
         }
         assert_eq!(direct_calls, 1);
+    }
+
+    #[test]
+    fn testing_helpers_run_in_the_interpreter_with_unique_identities() {
+        use std::collections::HashSet;
+
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter, TrapKind};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-testing-interp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("multi.yom");
+        std::fs::write(
+            &source_path,
+            "import std.math\n\nimport std.testing\n\nfn main():\n    \
+             testing.assert_eq_int(math.min(3, 4), 3)\n    print(math.max(3, 4))\n\n\
+             test \"math and testing compose\":\n    \
+             testing.assert_eq_int(math.min(3, 4), 3)\n    \
+             testing.assert_ne_int(math.min(3, 4), 4)\n",
+        )
+        .expect("source writes");
+        let analysis = analyze_path(&source_path);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(analysis.sources.len(), 3, "entry plus math plus testing");
+        assert_eq!(analysis.sources.files()[1].name(), "std/math.yom");
+        assert_eq!(analysis.sources.files()[2].name(), "std/testing.yom");
+        let math_file = analysis.sources.files()[1].id();
+        let testing_file = analysis.sources.files()[2].id();
+        assert_ne!(math_file, testing_file);
+        let verified = analysis.verified.as_ref().expect("verified MIR");
+        let interpreter = Interpreter::new();
+        let main = interpreter.run_main(verified);
+        assert_eq!(main.stdout, "4\n");
+        assert_eq!(main.outcome, ExecutionOutcome::Exited { code: 0 });
+        let test = interpreter.run_test(verified, 0);
+        assert_eq!(test.outcome, ExecutionOutcome::Exited { code: 0 });
+
+        // Prefixed names and symbols stay unique across both modules.
+        let module = verified.module();
+        let symbols: HashSet<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        assert_eq!(symbols.len(), module.functions.len());
+        for expected in [
+            "std.math.min",
+            "std.testing.assert_eq_int",
+            "std.testing.assert_ne_int",
+        ] {
+            let function = module
+                .functions
+                .iter()
+                .find(|function| function.name == expected)
+                .unwrap_or_else(|| panic!("{expected} is bundled"));
+            let expected_file = if expected.starts_with("std.math") {
+                math_file
+            } else {
+                testing_file
+            };
+            assert_eq!(function.span.file(), expected_file, "{expected}");
+        }
+        // A failing helper traps at the bundled `assert` with that
+        // file's identity, not at the caller's spelling.
+        let failing_path = dir.join("failing.yom");
+        std::fs::write(
+            &failing_path,
+            "import std.testing\n\ntest \"equal assertion fails\":\n    \
+             testing.assert_eq_int(3, 4)\n",
+        )
+        .expect("failing source writes");
+        let analysis = analyze_path(&failing_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let testing_file = analysis.sources.files()[1].clone();
+        let verified = analysis.verified.expect("verified MIR");
+        let failed = Interpreter::new().run_test(&verified, 0);
+        match failed.outcome {
+            ExecutionOutcome::Trapped {
+                kind: TrapKind::AssertionFailed,
+                span: Some(span),
+            } => {
+                assert_eq!(span.file(), testing_file.id());
+                let text = &testing_file.text()[span.start()..span.end()];
+                assert_eq!(text, "assert actual == expected");
+            }
+            other => panic!("expected assertion trap, got {other:?}"),
+        }
     }
 
     #[test]

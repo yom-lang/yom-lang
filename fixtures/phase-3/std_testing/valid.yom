@@ -1,0 +1,5 @@
+import std.testing
+
+test "integer assertions pass":
+    testing.assert_eq_int(3, 3)
+    testing.assert_ne_int(3, 4)
