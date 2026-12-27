@@ -115,6 +115,8 @@ impl DiagnosticCode {
     /// Overlapping mutable and read access to the same root binding
     /// (INV-BORROW-2 whole-root borrow conflict).
     pub const CONFLICTING_BORROW: Self = Self::new("E2021");
+    /// Invalid enum declaration, discriminant, variant or layout.
+    pub const ENUM_ERROR: Self = Self::new("E2022");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -177,7 +179,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 40] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 41] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -217,6 +219,7 @@ mod tests {
         DiagnosticCode::INVALID_OLD_CAPTURE,
         DiagnosticCode::INVALID_INVARIANT,
         DiagnosticCode::CONFLICTING_BORROW,
+        DiagnosticCode::ENUM_ERROR,
         DiagnosticCode::INVALID_MIR,
     ];
 

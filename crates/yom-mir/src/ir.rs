@@ -209,6 +209,46 @@ pub struct MirStruct {
     pub layout: Layout,
 }
 
+/// One positional payload field of a MIR enum variant (P3.06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirEnumField {
+    /// Checked payload type.
+    pub ty: Type,
+    /// Absolute physical byte offset within the enum payload (the tag
+    /// occupies offsets 0..4; payload fields start at `payload_offset`).
+    pub offset: usize,
+}
+
+/// One variant of a MIR enum (P3.06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirVariant {
+    /// Variant name.
+    pub name: String,
+    /// Unsigned 32-bit discriminant stored in the tag at offset 0.
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order (empty for a unit
+    /// variant), with absolute physical offsets.
+    pub payload: Vec<MirEnumField>,
+}
+
+/// Checked physical enum metadata attached to a MIR module (P3.06).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirEnum {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<MirVariant>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical payload layout (tag plus payload union) used for
+    /// allocation and clone/drop descriptors.
+    pub layout: Layout,
+}
+
 /// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
@@ -298,6 +338,30 @@ pub enum InstructionKind {
         /// Struct symbol.
         struct_symbol: SymbolId,
         /// Field index.
+        field_index: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Allocate a zero-initialized enum payload and write the active
+    /// variant's discriminant tag at offset 0 (P3.06).
+    EnumAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+    },
+    /// Store one positional payload field into an enum payload (dropping
+    /// an existing owned field value if present), like `FieldStore`.
+    EnumFieldStore {
+        /// Enum handle local.
+        object: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Positional payload field index within the variant.
         field_index: usize,
         /// New value operand.
         value: Operand,
@@ -460,6 +524,8 @@ pub struct MirTest {
 pub struct MirModule {
     /// Struct layout metadata in source order.
     pub structs: Vec<MirStruct>,
+    /// Enum layout metadata in source order.
+    pub enums: Vec<MirEnum>,
     /// Module functions and flattened methods in source order.
     pub functions: Vec<MirFunction>,
     /// Test declarations in source order.

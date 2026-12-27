@@ -155,6 +155,7 @@ fn interpreter_reports_live_allocation_leak_on_normal_exit() {
         span,
     };
     let module = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![function],
         tests: Vec::new(),
@@ -270,6 +271,7 @@ fn early_exit_drop_order_is_reverse_across_nested_scopes() {
 fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     let string_ty = Type::primitive(Primitive::String);
     let clone_uninit = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![void_main(
             vec![local(string_ty, "x"), local(string_ty, "y")],
@@ -286,6 +288,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     expect_invalid(&clone_uninit, "uninitialized local %0 in clone");
 
     let drop_uninit = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![void_main(
             vec![local(string_ty, "x")],
@@ -301,6 +304,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     expect_invalid(&drop_uninit, "uninitialized local %0 in drop");
 
     let call_clone_uninit = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![void_main(
             vec![local(string_ty, "x"), local(string_ty, "y")],
@@ -323,6 +327,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     // A conditional drop guarded by its compiler-generated flag is valid even
     // when the local is not definitely initialized on the fallthrough path.
     let guarded_drop = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![void_main(
             vec![local(string_ty, "x"), local(Type::bool(), "$flag_0")],
@@ -354,6 +359,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     verify_module(&guarded_drop).expect("flag-guarded drop verifies");
 
     let bad_struct = MirModule {
+        enums: Vec::new(),
         structs: vec![MirStruct {
             symbol: SymbolId::from_index(0),
             name: "S".to_owned(),
@@ -371,6 +377,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
     expect_invalid(&bad_struct, "exceeds layout size");
 
     let duplicate_struct = MirModule {
+        enums: Vec::new(),
         structs: vec![
             MirStruct {
                 symbol: SymbolId::from_index(0),
@@ -397,6 +404,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
         length: MAX_ARRAY_LENGTH + 1,
     };
     let bad_local = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![void_main(
             vec![local(oversized_array, "xs")],
@@ -409,6 +417,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
 
 fn metadata_module(structs: Vec<MirStruct>) -> MirModule {
     MirModule {
+        enums: Vec::new(),
         structs,
         functions: Vec::new(),
         tests: Vec::new(),

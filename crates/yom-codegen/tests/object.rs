@@ -154,6 +154,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
         span,
     };
     let module = MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions: vec![function],
         tests: Vec::new(),

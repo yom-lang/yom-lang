@@ -10,8 +10,8 @@ use std::collections::{HashMap, VecDeque};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_mir::{
-    CallTarget, Instruction, InstructionKind, LocalId, MirFunction, MirModule, MirStruct, Operand,
-    ParamMode, Terminator, TerminatorKind,
+    CallTarget, Instruction, InstructionKind, LocalId, MirEnum, MirFunction, MirModule, MirStruct,
+    Operand, ParamMode, Terminator, TerminatorKind,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -26,6 +26,10 @@ pub fn validate_module(module: &MirModule) -> Vec<Diagnostic> {
     let mut structs = HashMap::new();
     for structure in &module.structs {
         structs.insert(structure.symbol, structure.clone());
+    }
+    let mut enums = HashMap::new();
+    for enumeration in &module.enums {
+        enums.insert(enumeration.symbol, enumeration.clone());
     }
     let mut param_modes: HashMap<SymbolId, Vec<ParamMode>> = HashMap::new();
     for function in &module.functions {
@@ -93,10 +97,16 @@ pub fn validate_module(module: &MirModule) -> Vec<Diagnostic> {
         }
     }
     for function in &module.functions {
-        check_function(&structs, &param_modes, function, &mut diagnostics);
+        check_function(&structs, &enums, &param_modes, function, &mut diagnostics);
     }
     for test in &module.tests {
-        check_function(&structs, &param_modes, &test.function, &mut diagnostics);
+        check_function(
+            &structs,
+            &enums,
+            &param_modes,
+            &test.function,
+            &mut diagnostics,
+        );
     }
     diagnostics
 }
@@ -189,18 +199,26 @@ fn needs_drop_type(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
+            | Type::Enum(_)
             | Type::Array { .. }
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
 
-fn is_copy_type(ty: Type, structs: &HashMap<SymbolId, MirStruct>) -> bool {
+fn is_copy_type(
+    ty: Type,
+    structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
+) -> bool {
     match ty {
         Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
         Type::Primitive(_) => true,
         Type::Struct(symbol) => structs
             .get(&symbol)
             .is_some_and(|structure| structure.copyable),
+        Type::Enum(symbol) => enums
+            .get(&symbol)
+            .is_some_and(|enumeration| enumeration.copyable),
         Type::Array { element, .. } => match element {
             ArrayElement::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => {
                 false
@@ -216,6 +234,7 @@ fn is_copy_type(ty: Type, structs: &HashMap<SymbolId, MirStruct>) -> bool {
 
 fn check_function(
     structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
     param_modes: &HashMap<SymbolId, Vec<ParamMode>>,
     function: &MirFunction,
     diagnostics: &mut Vec<Diagnostic>,
@@ -237,6 +256,7 @@ fn check_function(
         for instruction in &block.instructions {
             apply_instruction(
                 structs,
+                enums,
                 param_modes,
                 function,
                 &mut state,
@@ -273,6 +293,7 @@ fn check_function(
         for instruction in &block.instructions {
             apply_instruction(
                 structs,
+                enums,
                 param_modes,
                 function,
                 &mut state,
@@ -282,6 +303,7 @@ fn check_function(
         }
         check_terminator(
             structs,
+            enums,
             function,
             &mut state,
             &block.terminator,
@@ -511,15 +533,26 @@ fn check_aggregate_read(
     }
 }
 
-fn display_type(ty: Type, structs: &HashMap<SymbolId, MirStruct>) -> String {
+fn display_type(
+    ty: Type,
+    structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
+) -> String {
     match ty {
         Type::Primitive(primitive) => primitive.name().to_owned(),
         Type::Struct(symbol) => structs
             .get(&symbol)
             .map(|structure| structure.name.clone())
             .unwrap_or_else(|| ty.name()),
+        Type::Enum(symbol) => enums
+            .get(&symbol)
+            .map(|enumeration| enumeration.name.clone())
+            .unwrap_or_else(|| ty.name()),
         Type::Array { element, length } => {
-            format!("[{}; {length}]", display_type(element.to_type(), structs))
+            format!(
+                "[{}; {length}]",
+                display_type(element.to_type(), structs, enums)
+            )
         }
         Type::Error => "<error>".to_owned(),
     }
@@ -536,6 +569,7 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Move { dest, .. }
         | InstructionKind::MakeString { dest, .. }
         | InstructionKind::StructAlloc { dest, .. }
+        | InstructionKind::EnumAlloc { dest, .. }
         | InstructionKind::FieldLoad { dest, .. }
         | InstructionKind::ArrayAlloc { dest, .. }
         | InstructionKind::IndexLoad { dest, .. }
@@ -552,12 +586,14 @@ fn dest_local(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::EndBorrow { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
+        | InstructionKind::EnumFieldStore { .. }
         | InstructionKind::IndexStore { .. } => None,
     }
 }
 
 fn apply_instruction(
     structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
     param_modes: &HashMap<SymbolId, Vec<ParamMode>>,
     function: &MirFunction,
     state: &mut FuncState,
@@ -611,8 +647,8 @@ fn apply_instruction(
                 );
             }
             let dest_ty = local_type(function, *dest).unwrap_or(Type::Error);
-            if needs_drop_type(dest_ty) && !is_copy_type(dest_ty, structs) {
-                let dest_display = display_type(dest_ty, structs);
+            if needs_drop_type(dest_ty) && !is_copy_type(dest_ty, structs, enums) {
+                let dest_display = display_type(dest_ty, structs, enums);
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMPLICIT_COPY,
@@ -768,6 +804,44 @@ fn apply_instruction(
                 entry.bool_value = None;
                 entry.aggregate = Some(vec![UNINIT; field_count]);
             }
+        }
+        InstructionKind::EnumAlloc { dest, .. } => {
+            // The whole enum handle is live from allocation; payload
+            // fields are not individually tracked (there is no payload
+            // load in P3.06), so no aggregate state is recorded.
+            set_live(function, state, *dest, None);
+        }
+        InstructionKind::EnumFieldStore {
+            object,
+            field_index,
+            value,
+            ..
+        } => {
+            let _ = field_index;
+            check_readable(
+                function,
+                state,
+                *object,
+                diagnostics.as_deref_mut(),
+                span,
+                "enum field store",
+            );
+            read_operand(
+                function,
+                state,
+                value,
+                diagnostics.as_deref_mut(),
+                span,
+                "enum field store",
+            );
+            consume_store_value(
+                function,
+                state,
+                value,
+                diagnostics.as_deref_mut(),
+                span,
+                "enum field",
+            );
         }
         InstructionKind::FieldLoad {
             dest,
@@ -1304,6 +1378,7 @@ fn constant_index(operand: &Operand, length: usize) -> Option<usize> {
 
 fn check_terminator(
     structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
     function: &MirFunction,
     state: &mut FuncState,
     terminator: &Terminator,
@@ -1373,7 +1448,7 @@ fn check_terminator(
                     if let Some(meta) = function.locals.get(local.index()) {
                         let return_ty = function.return_type;
                         let non_copy =
-                            needs_drop_type(return_ty) && !is_copy_type(return_ty, structs);
+                            needs_drop_type(return_ty) && !is_copy_type(return_ty, structs, enums);
                         if non_copy
                             && (meta.is_borrowed
                                 || (meta.is_param && meta.param_mode != ParamMode::Take))
@@ -1423,6 +1498,7 @@ mod tests {
             param_mode: ParamMode::Read,
         };
         let module = MirModule {
+            enums: Vec::new(),
             structs: vec![MirStruct {
                 symbol,
                 name: "Holder".to_owned(),
@@ -1494,6 +1570,7 @@ mod tests {
             }
         };
         MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![MirFunction {
                 symbol: Some(SymbolId::from_index(0)),
@@ -1558,6 +1635,7 @@ mod tests {
         };
         let instruction = |kind: InstructionKind| Instruction { kind, span };
         let module = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![
                 MirFunction {
@@ -1656,6 +1734,7 @@ mod tests {
     fn mut_parameter_must_be_live_at_return() {
         // Drop without reinitialization: rejected (stale copy-back).
         let dead = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![hand_fn(
                 "f",
@@ -1677,6 +1756,7 @@ mod tests {
         );
         // Drop plus reinitialization is a replacement: accepted.
         let replaced = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![hand_fn(
                 "f",
@@ -1705,6 +1785,7 @@ mod tests {
     #[test]
     fn receiver_replacement_is_rejected_in_ownership() {
         let module = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![hand_fn(
                 "m",
@@ -1757,6 +1838,7 @@ mod tests {
                 .map(|_| Operand::Local(LocalId::from_index(0)))
                 .collect();
             MirModule {
+                enums: Vec::new(),
                 structs: Vec::new(),
                 functions: vec![
                     MirFunction {
@@ -1849,6 +1931,7 @@ mod tests {
     #[test]
     fn duplicate_drop_is_rejected_in_ownership() {
         let module = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![hand_fn(
                 "f",
@@ -1886,6 +1969,7 @@ mod tests {
         });
         let callee = || hand_fn("m", 1, ParamMode::Mut, Vec::new());
         let module_with = |caller: MirFunction| MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![caller, callee()],
             tests: Vec::new(),
@@ -1954,6 +2038,7 @@ mod tests {
         let mut function = hand_fn("f", 0, ParamMode::Mut, Vec::new());
         function.locals[0].mutable = false;
         let module = MirModule {
+            enums: Vec::new(),
             structs: Vec::new(),
             functions: vec![function],
             tests: Vec::new(),

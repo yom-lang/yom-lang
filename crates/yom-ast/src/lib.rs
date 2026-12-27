@@ -76,6 +76,8 @@ pub struct Module {
     pub imports: Vec<Import>,
     /// Struct declarations in source order.
     pub structs: Vec<StructDecl>,
+    /// Enum declarations in source order.
+    pub enums: Vec<EnumDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -89,6 +91,7 @@ impl Module {
     pub fn is_empty(&self) -> bool {
         self.imports.is_empty()
             && self.structs.is_empty()
+            && self.enums.is_empty()
             && self.functions.is_empty()
             && self.tests.is_empty()
     }
@@ -108,6 +111,37 @@ pub struct StructDecl {
     /// Methods in declaration order.
     pub methods: Vec<Function>,
     /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// A nominal enum declaration (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumDecl {
+    /// Whether the enum is marked `pub`.
+    pub is_pub: bool,
+    /// The enum name.
+    pub name: Ident,
+    /// Variants in declaration order.
+    pub variants: Vec<EnumVariant>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// One enum variant: a name, positional payload types in declaration order
+/// (empty for a unit variant), and an optional explicit discriminant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumVariant {
+    /// Variant name.
+    pub name: Ident,
+    /// Positional payload types in declaration order (no field names).
+    pub payload: Vec<TypeExpr>,
+    /// Explicit discriminant literal as written (the raw `u128` token value,
+    /// so an out-of-`u32` literal survives parsing for the checker to
+    /// diagnose); `None` means the implicit previous-plus-one rule.
+    pub discriminant: Option<u128>,
+    /// Span of the explicit discriminant token, when present.
+    pub discriminant_span: Option<SourceSpan>,
+    /// The full variant span.
     pub span: SourceSpan,
 }
 
@@ -647,6 +681,7 @@ mod tests {
         let module = Module {
             imports: vec![import],
             structs: Vec::new(),
+            enums: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -682,6 +717,7 @@ mod tests {
         let module = Module {
             imports: Vec::new(),
             structs: Vec::new(),
+            enums: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),

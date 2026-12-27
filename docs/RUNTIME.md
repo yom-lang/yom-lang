@@ -38,6 +38,20 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   uninitialized owned slots are skipped, supporting partial initialization and
   partial drops. Copies of Copy-typed structs/arrays deep-copy their payloads
   through these descriptors.
+- Enum descriptors (P3.06, ADR-012) use descriptor kind `5` with the same
+  16-byte header (`size`, `align`, `kind=5`, `reserved=0`, `a =
+  variant_count`, `b=0`). Variants follow in declaration order as `u32
+  discriminant`, `u32 child_count`, then child records `(u32 offset, u32
+  descriptor_length, descriptor bytes)` in reverse payload order — the
+  struct child encoding, with child descriptors only for heap-handle
+  fields. `yom_drop_value` and `yom_clone_value` read the active `u32` tag
+  at payload offset 0, select that variant's record, and drop/clone only
+  its active payload children before freeing/copying the enum allocation;
+  inactive union slots are never inspected, and unit variants have no
+  children. No new runtime symbols and no ABI signature changes: kind 5 is
+  handled inside the existing `yom_drop_value`/`yom_clone_value` entry
+  points, and allocation counting is unchanged (one allocation per enum
+  value, plus one per deep-cloned heap child).
 - `crates/yom-driver/tests/aggregate_sanitizers.sh` runs a reproducible Linux
   ASan+UBSan smoke against `target/debug/yom`. It sets `YOM_CC` to a temporary
   wrapper that links the current `crates/yom-runtime/src/runtime.c` with

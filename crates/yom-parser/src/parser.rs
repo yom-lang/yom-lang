@@ -1,9 +1,9 @@
 //! Module, declaration, statement and block parsing plus recovery.
 
 use yom_ast::{
-    AssignOp, Block, ContractClause, ContractKind, Expr, ExprKind, Field, Function, Ident, Import,
-    InvariantClause, Module, Param, ParamMode, Receiver, ReceiverMode, Stmt, StmtKind, StructDecl,
-    Test, TypeExpr,
+    AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
+    Function, Ident, Import, InvariantClause, Module, Param, ParamMode, Receiver, ReceiverMode,
+    Stmt, StmtKind, StructDecl, Test, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -306,6 +306,7 @@ impl<'a> Parser<'a> {
         let module_start = self.current().span;
         let mut imports = Vec::new();
         let mut structs = Vec::new();
+        let mut enums = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
 
@@ -326,12 +327,18 @@ impl<'a> Parser<'a> {
                     if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Struct)) {
                         let pub_span = self.bump().span;
                         structs.push(self.parse_struct(true, pub_span));
+                    } else if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Enum)) {
+                        let pub_span = self.bump().span;
+                        enums.push(self.parse_enum(true, pub_span));
                     } else {
                         functions.push(self.parse_function(true));
                     }
                 }
                 TokenKind::Keyword(Keyword::Struct) => {
                     structs.push(self.parse_struct(false, self.current().span));
+                }
+                TokenKind::Keyword(Keyword::Enum) => {
+                    enums.push(self.parse_enum(false, self.current().span));
                 }
                 TokenKind::Keyword(Keyword::Fn) => {
                     functions.push(self.parse_function(false));
@@ -376,6 +383,7 @@ impl<'a> Parser<'a> {
         Module {
             imports,
             structs,
+            enums,
             functions,
             tests,
             span: module_end,
@@ -511,6 +519,174 @@ impl<'a> Parser<'a> {
             invariants,
             methods,
             span: self.join(start, end),
+        }
+    }
+
+    fn parse_enum(&mut self, is_pub: bool, start: SourceSpan) -> EnumDecl {
+        self.expect_keyword(Keyword::Enum);
+        let name = self.expect_identifier("an enum name");
+        self.expect_kind(&TokenKind::Colon, "`:` before enum body");
+        let mut variants = Vec::new();
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented enum body after `:`",
+                span,
+            );
+            return EnumDecl {
+                is_pub,
+                name: name.clone(),
+                variants,
+                span: self.join(start, name.span),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented enum body after `:`",
+                span,
+            );
+            return EnumDecl {
+                is_pub,
+                name: name.clone(),
+                variants,
+                span: self.join(start, name.span),
+            };
+        };
+        let mut end = indent.span;
+        let body_diagnostics = self.diagnostics.len();
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            match self.current().kind.clone() {
+                TokenKind::Identifier(_) => {
+                    let variant_name = self.expect_identifier("an enum variant");
+                    let mut span_end = variant_name.span;
+                    let mut payload = Vec::new();
+                    if self.eat(&TokenKind::LParen).is_some() {
+                        if !self.check(&TokenKind::RParen) {
+                            loop {
+                                let ty = self.parse_type_expr();
+                                span_end = ty.span;
+                                payload.push(ty);
+                                if self.eat(&TokenKind::Comma).is_none() {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(close) =
+                            self.expect_kind(&TokenKind::RParen, "`)` after enum variant payload")
+                        {
+                            span_end = close.span;
+                        }
+                    }
+                    let mut discriminant = None;
+                    let mut discriminant_span = None;
+                    if self.eat(&TokenKind::Eq).is_some() {
+                        let (value, found_span) = self.parse_discriminant();
+                        discriminant = value;
+                        discriminant_span = found_span;
+                        if let Some(span) = found_span {
+                            span_end = span;
+                        }
+                    }
+                    let span = self.join(variant_name.span, span_end);
+                    self.expect_statement_newline("after enum variant");
+                    variants.push(EnumVariant {
+                        name: variant_name,
+                        payload,
+                        discriminant,
+                        discriminant_span,
+                        span,
+                    });
+                    end = span;
+                }
+                _ => {
+                    let span = self.current().span;
+                    self.error_here(DiagnosticCode::SYNTAX_ERROR, "expected an enum variant");
+                    self.sync_to_line_end();
+                    end = span;
+                }
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if variants.is_empty() && self.diagnostics.len() == body_diagnostics {
+            let span = self.current().span;
+            self.error_here(DiagnosticCode::SYNTAX_ERROR, "expected an enum variant");
+            end = span;
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        EnumDecl {
+            is_pub,
+            name: name.clone(),
+            variants,
+            span: self.join(start, end),
+        }
+    }
+
+    /// Parses an explicit enum discriminant literal (`= INT`, ADR-012). A
+    /// negative or non-integer token is `E1101` at that token; recovery
+    /// consumes the offending token(s) so the variant line can finish.
+    fn parse_discriminant(&mut self) -> (Option<u128>, Option<SourceSpan>) {
+        let token = self.current().clone();
+        match token.kind {
+            TokenKind::Int(value) => {
+                self.bump();
+                (Some(value), Some(token.span))
+            }
+            TokenKind::Minus => {
+                let span = token.span;
+                self.bump();
+                match self.current().kind.clone() {
+                    TokenKind::Int(value) => {
+                        let end = self.bump().span;
+                        let span = self.join(span, end);
+                        self.diagnostic(
+                            DiagnosticCode::SYNTAX_ERROR,
+                            format!(
+                                "expected a non-negative integer discriminant, found `-{value}`"
+                            ),
+                            span,
+                        );
+                        (None, Some(span))
+                    }
+                    _ => {
+                        self.diagnostic(
+                            DiagnosticCode::SYNTAX_ERROR,
+                            "expected a non-negative integer discriminant, found `-`",
+                            span,
+                        );
+                        (None, Some(span))
+                    }
+                }
+            }
+            _ => {
+                let found = token.kind.describe();
+                let span = token.span;
+                self.diagnostic(
+                    DiagnosticCode::SYNTAX_ERROR,
+                    format!("expected a non-negative integer discriminant, found `{found}`"),
+                    span,
+                );
+                if !self.at_eof()
+                    && !matches!(
+                        self.current().kind,
+                        TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent
+                    )
+                {
+                    self.bump();
+                }
+                (None, Some(span))
+            }
         }
     }
 
@@ -1085,7 +1261,8 @@ impl<'a> Parser<'a> {
             | TokenKind::Keyword(Keyword::Pub)
             | TokenKind::Keyword(Keyword::Fn)
             | TokenKind::Keyword(Keyword::Test)
-            | TokenKind::Keyword(Keyword::Struct) => {
+            | TokenKind::Keyword(Keyword::Struct)
+            | TokenKind::Keyword(Keyword::Enum) => {
                 let span = self.current().span;
                 self.error_here(
                     DiagnosticCode::SYNTAX_ERROR,
@@ -1445,7 +1622,8 @@ impl<'a> Parser<'a> {
                 | TokenKind::Keyword(Keyword::Pub)
                 | TokenKind::Keyword(Keyword::Fn)
                 | TokenKind::Keyword(Keyword::Test)
-                | TokenKind::Keyword(Keyword::Struct) => return,
+                | TokenKind::Keyword(Keyword::Struct)
+                | TokenKind::Keyword(Keyword::Enum) => return,
                 TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent => {
                     self.bump();
                 }

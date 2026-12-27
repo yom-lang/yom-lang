@@ -180,6 +180,7 @@ fn simple_function(
 
 fn module_of(functions: Vec<MirFunction>) -> MirModule {
     MirModule {
+        enums: Vec::new(),
         structs: Vec::new(),
         functions,
         tests: Vec::new(),
@@ -1672,6 +1673,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
     // MakeString a; StructAlloc h; FieldStore h.text = a; Drop a; Drop h
     // would free a's string twice in native code.
     let field_store_drop = MirModule {
+        enums: Vec::new(),
         structs: vec![holder_struct.clone()],
         functions: vec![function(
             "main",
@@ -1704,6 +1706,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
 
     // A read of the stored-from local is likewise rejected.
     let field_store_read = MirModule {
+        enums: Vec::new(),
         structs: vec![holder_struct.clone()],
         functions: vec![function(
             "main",
@@ -1765,6 +1768,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
     // Borrowed handle transfers: storing a parameter's string into a
     // field or element would move out of the borrow.
     let borrowed_field = MirModule {
+        enums: Vec::new(),
         structs: vec![holder_struct.clone()],
         functions: vec![function(
             "main",
@@ -1818,6 +1822,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
     // dropped, the stored-from local is not), and Copy stores leave
     // their source usable.
     let valid_field = MirModule {
+        enums: Vec::new(),
         structs: vec![holder_struct.clone()],
         functions: vec![function(
             "main",
@@ -1932,6 +1937,7 @@ fn handle_stores_consume_their_value_and_reject_borrowed_transfers() {
     let inner_symbol = SymbolId::from_index(10);
     let copy_holder_symbol = SymbolId::from_index(11);
     let copyable_store = MirModule {
+        enums: Vec::new(),
         structs: vec![
             MirStruct {
                 symbol: inner_symbol,
@@ -2116,6 +2122,7 @@ fn raw_string_constants_are_rejected_in_executable_positions() {
     // Field store value.
     let struct_symbol = SymbolId::from_index(0);
     let field_store = MirModule {
+        enums: Vec::new(),
         structs: vec![MirStruct {
             symbol: struct_symbol,
             name: "Holder".to_owned(),

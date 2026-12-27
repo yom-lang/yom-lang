@@ -256,6 +256,7 @@ fn func(
 
 fn module_of(function: MirFunction) -> MirModule {
     MirModule {
+        enums: Vec::new(),
         structs: all_structs(),
         functions: vec![function],
         tests: Vec::new(),

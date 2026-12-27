@@ -53,6 +53,8 @@ pub enum Keyword {
     Old,
     /// `struct` (nominal struct declaration)
     Struct,
+    /// `enum` (nominal enum declaration; P3.06)
+    Enum,
     /// `mut` (mutable receiver modifier)
     Mut,
     /// `self` (method receiver and receiver expression)
@@ -86,6 +88,7 @@ impl Keyword {
             "invariant" => Some(Self::Invariant),
             "old" => Some(Self::Old),
             "struct" => Some(Self::Struct),
+            "enum" => Some(Self::Enum),
             "mut" => Some(Self::Mut),
             "self" => Some(Self::SelfParam),
             _ => None,
@@ -118,6 +121,7 @@ impl Keyword {
             Self::Invariant => "invariant",
             Self::Old => "old",
             Self::Struct => "struct",
+            Self::Enum => "enum",
             Self::Mut => "mut",
             Self::SelfParam => "self",
         }

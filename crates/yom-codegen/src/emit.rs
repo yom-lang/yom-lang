@@ -521,6 +521,85 @@ impl<'a> CodegenContext<'a> {
                     .store(MemFlagsData::new(), new_value, object_ptr, offset);
                 Ok(())
             }
+            InstructionKind::EnumAlloc {
+                dest,
+                enum_symbol,
+                variant_index,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing layout for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let discriminant = enumeration
+                    .variants
+                    .get(*variant_index)
+                    .map(|variant| variant.discriminant)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "enum allocation has unknown variant index {variant_index}"
+                        ))
+                    })?;
+                let ptr = self.emit_alloc(builder, enumeration.layout, span)?;
+                // Write the active variant's u32 discriminant tag at
+                // offset 0 (little-endian on the supported target).
+                let tag = builder.ins().iconst(types::I32, i64::from(discriminant));
+                builder.ins().store(MemFlagsData::new(), tag, ptr, 0);
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::EnumFieldStore {
+                object,
+                enum_symbol,
+                variant_index,
+                field_index,
+                value,
+            } => {
+                let field = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                    .and_then(|variant| variant.payload.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(
+                            "enum field store has unknown enum/variant/field".to_owned(),
+                        )
+                    })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                let offset = field_offset(field.offset)?;
+                if is_heap_type(field.ty) {
+                    let old =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), object_ptr, offset);
+                    self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
+                let _machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "unsupported enum field store type `{}`",
+                        field.ty
+                    ))
+                })?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, object_ptr, offset);
+                Ok(())
+            }
             InstructionKind::ArrayAlloc {
                 dest,
                 element,
@@ -1528,6 +1607,7 @@ fn is_heap_type(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
+            | Type::Enum(_)
             | Type::Array { .. }
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
@@ -1648,6 +1728,51 @@ fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, Codege
             }
             Ok(Some(bytes))
         }
+        Type::Enum(symbol) => {
+            let enumeration = mir
+                .enums
+                .iter()
+                .find(|enumeration| enumeration.symbol == symbol)
+                .ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "missing descriptor metadata for enum symbol {symbol}"
+                    ))
+                })?;
+            // Kind 5 (ADR-012): header a=variant_count, b=0; variants in
+            // declaration order as u32 discriminant, u32 child_count, then
+            // (u32 offset, u32 desc_len, desc bytes) child records in
+            // reverse payload order. Only heap-handle fields need child
+            // descriptors, exactly like struct kind 3.
+            let mut bytes = descriptor_header(
+                descriptor_u32(enumeration.layout.size, "enum size")?,
+                descriptor_u16(enumeration.layout.align, "enum alignment")?,
+                5,
+                descriptor_u32(enumeration.variants.len(), "enum variant count")?,
+                0,
+            );
+            for variant in &enumeration.variants {
+                let mut children = Vec::new();
+                for field in variant.payload.iter().rev() {
+                    if let Some(child) = descriptor_bytes(mir, field.ty)? {
+                        children.push((descriptor_u32(field.offset, "field offset")?, child));
+                    }
+                }
+                write_u32(&mut bytes, variant.discriminant);
+                write_u32(
+                    &mut bytes,
+                    descriptor_u32(children.len(), "enum variant child count")?,
+                );
+                for (offset, child) in children {
+                    write_u32(&mut bytes, offset);
+                    write_u32(
+                        &mut bytes,
+                        descriptor_u32(child.len(), "child descriptor length")?,
+                    );
+                    bytes.extend_from_slice(&child);
+                }
+            }
+            Ok(Some(bytes))
+        }
         Type::Array { element, length } => {
             let element_ty = element.to_type();
             let element_layout = slot_layout(element_ty).map_err(|error| {
@@ -1692,6 +1817,15 @@ fn collect_heap_types(mir: &MirModule, output: &mut Vec<Type>) {
                     }
                 }
             }
+            Type::Enum(symbol) => {
+                if let Some(enumeration) = mir.enums.iter().find(|e| e.symbol == symbol) {
+                    for variant in &enumeration.variants {
+                        for field in &variant.payload {
+                            add_type(mir, field.ty, seen, output);
+                        }
+                    }
+                }
+            }
             Type::Array { element, .. } => {
                 add_type(mir, element.to_type(), seen, output);
             }
@@ -1711,6 +1845,14 @@ fn collect_heap_types(mir: &MirModule, output: &mut Vec<Type>) {
     for structure in &mir.structs {
         for field in &structure.fields {
             add_type(mir, field.ty, &mut seen, output);
+        }
+    }
+    for enumeration in &mir.enums {
+        add_type(mir, Type::Enum(enumeration.symbol), &mut seen, output);
+        for variant in &enumeration.variants {
+            for field in &variant.payload {
+                add_type(mir, field.ty, &mut seen, output);
+            }
         }
     }
 }
@@ -1821,7 +1963,8 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     InstructionKind::FieldLoad { object, .. } => {
                         push_operand_string(object, &mut seen, &mut strings);
                     }
-                    InstructionKind::FieldStore { value, .. } => {
+                    InstructionKind::FieldStore { value, .. }
+                    | InstructionKind::EnumFieldStore { value, .. } => {
                         push_operand_string(value, &mut seen, &mut strings);
                     }
                     InstructionKind::IndexLoad { object, index, .. } => {
@@ -1838,6 +1981,7 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     | InstructionKind::BorrowMut { .. }
                     | InstructionKind::EndBorrow { .. }
                     | InstructionKind::StructAlloc { .. }
+                    | InstructionKind::EnumAlloc { .. }
                     | InstructionKind::ArrayAlloc { .. } => {}
                 }
             }
@@ -1872,7 +2016,7 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::descriptor_bytes;
-    use yom_mir::{MirField, MirModule, MirStruct};
+    use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
     use yom_resolve::SymbolId;
     use yom_types::{ArrayElement, Layout, Primitive, Type};
 
@@ -1889,6 +2033,7 @@ mod tests {
         let mixed = SymbolId::from_index(1);
         let wide = SymbolId::from_index(2);
         MirModule {
+            enums: Vec::new(),
             structs: vec![
                 MirStruct {
                     symbol: tiny,
@@ -2010,5 +2155,75 @@ mod tests {
         assert_eq!(read_u32(&wide_array, 8), 8);
         assert_eq!(read_u32(&wide_array, 12), 2);
         assert_ne!(read_u32(&wide_array, 16), 0);
+    }
+
+    #[test]
+    fn enum_descriptors_encode_kind5_variants_in_reverse_child_order() {
+        let mixed = SymbolId::from_index(7);
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: mixed,
+                name: "Mixed".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "Num".to_owned(),
+                        discriminant: 10,
+                        payload: vec![],
+                    },
+                    MirVariant {
+                        name: "Pair".to_owned(),
+                        discriminant: 7,
+                        payload: vec![
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::String),
+                                offset: 8,
+                            },
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::Buffer),
+                                offset: 16,
+                            },
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::U8),
+                                offset: 24,
+                            },
+                        ],
+                    },
+                ],
+                copyable: false,
+                payload_offset: 8,
+                layout: Layout { size: 32, align: 8 },
+            }],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        let bytes = descriptor_bytes(&module, Type::Enum(mixed))
+            .expect("mixed descriptor")
+            .expect("heap enum descriptor");
+        // Header: size 32, align 8, kind 5, a = 2 variants, b = 0.
+        assert_eq!(read_u32(&bytes, 0), 32);
+        assert_eq!(read_u16(&bytes, 4), 8);
+        assert_eq!(bytes[6], 5);
+        assert_eq!(read_u32(&bytes, 8), 2);
+        assert_eq!(read_u32(&bytes, 12), 0);
+        // Variant 0 (unit, discriminant 10): no children.
+        assert_eq!(read_u32(&bytes, 16), 10);
+        assert_eq!(read_u32(&bytes, 20), 0);
+        // Variant 1 (discriminant 7): two heap children in reverse
+        // payload order (buffer @16 first, then string @8); the scalar
+        // u8 field has no child record.
+        assert_eq!(read_u32(&bytes, 24), 7);
+        assert_eq!(read_u32(&bytes, 28), 2);
+        assert_eq!(read_u32(&bytes, 32), 16);
+        assert_eq!(read_u32(&bytes, 36), 16);
+        assert_eq!(bytes[32 + 8 + 6], 2, "first child is the buffer descriptor");
+        assert_eq!(read_u32(&bytes, 56), 8);
+        assert_eq!(read_u32(&bytes, 60), 16);
+        assert_eq!(
+            bytes[56 + 8 + 6],
+            1,
+            "second child is the string descriptor"
+        );
+        assert_eq!(bytes.len(), 80);
     }
 }

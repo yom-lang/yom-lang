@@ -38,6 +38,8 @@ pub enum SymbolKind {
     Function,
     /// A nominal struct type declaration.
     Struct,
+    /// A nominal enum type declaration (P3.06).
+    Enum,
     /// A method declared inside a struct.
     Method,
     /// A function parameter or method receiver.

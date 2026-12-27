@@ -31,6 +31,7 @@ pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
+            | Type::Enum(_)
             | Type::Array { .. }
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )

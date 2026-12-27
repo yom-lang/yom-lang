@@ -345,7 +345,11 @@ YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
  * kind 1 = string, kind 2 = buffer, kind 3 = struct (a=child_count;
  * each child record is u32 offset, u32 desc_len, then desc bytes),
  * kind 4 = array (a=element_size, b=length; at offset 16 is a single child
- * record u32 desc_len + desc bytes; desc_len 0 means scalar elements).
+ * record u32 desc_len + desc bytes; desc_len 0 means scalar elements),
+ * kind 5 = enum (a=variant_count, b=0; payload begins with a u32
+ * discriminant tag at offset 0, followed by u32 discriminant, u32
+ * child_count and reverse-order child records per variant in declaration
+ * order; only the active variant's children are dropped/cloned).
  */
 static uint32_t read_u32(const uint8_t *data) {
     uint32_t value = 0;
@@ -393,6 +397,38 @@ void yom_drop_value(void *payload, const uint8_t *descriptor) {
         yom_free(payload);
         return;
     }
+    if (kind == 5) {
+        uint32_t tag = read_u32((const uint8_t *)payload);
+        uint32_t variant_count = read_u32(descriptor + 8);
+        const uint8_t *cursor = descriptor + 16;
+        for (uint32_t variant = 0; variant < variant_count; variant += 1) {
+            uint32_t discriminant = read_u32(cursor);
+            uint32_t child_count = read_u32(cursor + 4);
+            const uint8_t *records = cursor + 8;
+            if (discriminant == tag) {
+                const uint8_t *record = records;
+                for (uint32_t index = 0; index < child_count; index += 1) {
+                    uint32_t offset = read_u32(record);
+                    uint32_t length = read_u32(record + 4);
+                    const uint8_t *child = record + 8;
+                    void *field = NULL;
+                    memcpy(&field, (const uint8_t *)payload + offset, sizeof(field));
+                    if (field != NULL) {
+                        yom_drop_value(field, child);
+                    }
+                    record = child + length;
+                }
+                break;
+            }
+            cursor = records;
+            for (uint32_t index = 0; index < child_count; index += 1) {
+                uint32_t length = read_u32(cursor + 4);
+                cursor += 8 + length;
+            }
+        }
+        yom_free(payload);
+        return;
+    }
     if (kind == 4) {
         uint32_t element_size = read_u32(descriptor + 8);
         uint32_t length = read_u32(descriptor + 12);
@@ -427,7 +463,7 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
     if (kind == 2) {
         return yom_buffer_clone((const YomBuffer *)payload, line, column);
     }
-    if (kind == 3 || kind == 4) {
+    if (kind == 3 || kind == 4 || kind == 5) {
         uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);
         if (size > 0) {
             memcpy(copy, payload, size);
@@ -447,7 +483,7 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
                 }
                 cursor = child + length;
             }
-        } else {
+        } else if (kind == 4) {
             uint32_t element_size = read_u32(descriptor + 8);
             uint32_t length = read_u32(descriptor + 12);
             uint32_t child_len = read_u32(descriptor + 16);
@@ -466,6 +502,41 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
                             yom_clone_value(handle, child, line, column);
                         memcpy(offset_ptr, &cloned, sizeof(cloned));
                     }
+                }
+            }
+        } else {
+            /* kind 5: the byte copy above already carried the tag and the
+             * scalar payload; deep-clone only the active variant's heap
+             * children into the copy. */
+            uint32_t tag = read_u32((const uint8_t *)payload);
+            uint32_t variant_count = read_u32(descriptor + 8);
+            const uint8_t *cursor = descriptor + 16;
+            for (uint32_t variant = 0; variant < variant_count; variant += 1) {
+                uint32_t discriminant = read_u32(cursor);
+                uint32_t child_count = read_u32(cursor + 4);
+                const uint8_t *records = cursor + 8;
+                if (discriminant == tag) {
+                    const uint8_t *record = records;
+                    for (uint32_t index = 0; index < child_count; index += 1) {
+                        uint32_t offset = read_u32(record);
+                        uint32_t length = read_u32(record + 4);
+                        const uint8_t *child = record + 8;
+                        void *field = NULL;
+                        memcpy(&field,
+                               (const uint8_t *)payload + offset, sizeof(field));
+                        if (field != NULL) {
+                            void *cloned =
+                                yom_clone_value(field, child, line, column);
+                            memcpy(copy + offset, &cloned, sizeof(cloned));
+                        }
+                        record = child + length;
+                    }
+                    break;
+                }
+                cursor = records;
+                for (uint32_t index = 0; index < child_count; index += 1) {
+                    uint32_t length = read_u32(cursor + 4);
+                    cursor += 8 + length;
                 }
             }
         }

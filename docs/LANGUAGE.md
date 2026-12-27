@@ -97,6 +97,52 @@ receiver's contents (including through fields and array elements) but
 may never replace `self` itself, so forwarding it as `f(mut self)` is
 rejected (`E2004`) — call a mutating method on it instead.
 
+## Enums (P3.06)
+
+An `enum` declaration (ADR-012) names a closed set of variants, each
+with optional positional payload types and an optional explicit
+discriminant:
+
+```yom
+enum Color:
+    Red
+    Green
+    Blue
+
+enum Shape:
+    Circle(float)
+    Rect(float, float)
+    Empty
+
+enum Status:
+    Pending = 0
+    Active = 2
+    Done
+```
+
+Construct a variant as `Color.Red` (unit variants also accept
+`Color.Red()`), `Shape.Circle(1.5)` or `Shape.Rect(2.0, 3.0)`. Payload
+arguments are positional, evaluate left to right exactly once, and
+have no defaults — like struct literal fields, each value is stored
+before the next argument evaluates. Discriminants are unsigned 32-bit
+values: the first variant defaults to `0`, each later implicit variant
+is the previous discriminant plus one, and explicit values may have
+gaps. Duplicate variants or discriminants, an explicit discriminant
+above `4294967295`, and implicit overflow past it are `E2022`; a
+negative or non-integer discriminant is `E1101`. An unknown variant is
+`E2022`, the wrong number of payload arguments is `E2010`, and a
+payload type mismatch is `E2005`.
+
+Enum values are nominal heap handles like structs. An enum is Copy
+exactly when every payload field of every variant is Copy (a unit-only
+enum is Copy); otherwise values move by default and `clone(...)` makes
+a deep copy. Read, `mut` and `take` parameter modes apply unchanged,
+and enums nest in struct fields with the usual ownership rules. For
+P3.06 there is deliberately no way to inspect a tag or extract a
+payload in source, and no `match`, equality, printing or casts for
+enums: pattern matching arrives in P3.07, and `Option`/`Result` build
+on this foundation in P3.08–P3.09.
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new

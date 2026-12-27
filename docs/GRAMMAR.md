@@ -85,7 +85,34 @@ that would exceed the bound reports `E1108` once and recovers at EOF
 instead of recursing without bound. `len` and `to_string` are ordinary
 call syntax, not keywords (see LANGUAGE).
 
-`struct`, `mut`, and `self` are keywords in Phase 2. Structure invariants may
+## Phase 3 syntax additions (P3.06 enums, ADR-012)
+
+```ebnf
+module = { import | pub_struct | struct | pub_enum | enum | function | test } EOF ;
+pub_enum = "pub" enum ;
+enum = "enum" IDENT ":" NEWLINE INDENT variant { variant } DEDENT ;
+variant = IDENT [ "(" [ type { "," type } ] ")" ] [ "=" INT ] NEWLINE ;
+enum_construction = IDENT "." IDENT [ "(" [ expr { "," expr } ] ")" ] ;
+```
+
+`enum` is a reserved keyword exactly like `struct`. Payload entries are
+positional types with no field names and no defaults; a variant with no
+payload may omit the parentheses (`Red`) or write `Red()`. `= INT` is an
+explicit non-negative decimal discriminant literal: a negative or
+non-integer discriminant token reports `E1101` at that token with the
+message `expected a non-negative integer discriminant, found \`...\``.
+A missing newline or missing indented body after the colon reports
+`E1102`; any other malformed body item reports `E1101`
+(`expected an enum variant`). The discriminant range, duplicate and
+overflow rules are semantic (`E2022`, ADR-012), not parser rules.
+Construction is `Enum.Variant` (unit variants; `Enum.Variant()` is
+equivalent) or `Enum.Variant(args...)` with positional payload
+arguments; `match` is not reserved and pattern matching is not part of
+P3.06. Enum array element types (`[Color; 2]`) are not added by the
+grammar change and remain `E2006` in checking.
+
+`struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
+in P3.06; see the enum section above). Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements
 (late loop invariants report `E2020`). `old(expr)` is valid only in `ensures`
 and initially captures only copyable scalar parameter/field projections;

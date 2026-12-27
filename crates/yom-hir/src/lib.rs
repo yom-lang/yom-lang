@@ -8,7 +8,7 @@
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::Type;
-pub use yom_types::{ConstValue, StructInfo};
+pub use yom_types::{ConstValue, EnumInfo, StructInfo};
 
 pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, UnaryOp};
 
@@ -32,6 +32,8 @@ pub struct HirModule {
     pub imports: Vec<HirImport>,
     /// Struct definitions in source order.
     pub structs: Vec<HirStruct>,
+    /// Enum definitions in source order.
+    pub enums: Vec<HirEnum>,
     /// Functions and flattened struct methods in source order.
     pub functions: Vec<HirFunction>,
     /// Tests in source order.
@@ -59,6 +61,51 @@ pub struct HirStruct {
     pub copyable: bool,
     /// Target layout.
     pub layout: yom_types::Layout,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed enum definition (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnum {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Whether the enum is `pub`.
+    pub is_pub: bool,
+    /// Variants in declaration order.
+    pub variants: Vec<HirEnumVariant>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical layout (tag plus payload union).
+    pub layout: yom_types::Layout,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed enum variant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnumVariant {
+    /// Variant name.
+    pub name: String,
+    /// Resolved `u32` discriminant.
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order.
+    pub payload: Vec<HirEnumField>,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed positional enum payload field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnumField {
+    /// Payload type.
+    pub ty: Type,
+    /// Absolute byte offset within the enum layout.
+    pub offset: usize,
     /// Source span.
     pub span: SourceSpan,
 }
@@ -378,6 +425,17 @@ pub enum HirExprKind {
         value: Box<HirExpr>,
         /// Count.
         count: usize,
+    },
+    /// Enum construction `Enum.Variant(args...)` (P3.06): the enum
+    /// symbol, the active variant index, and positional payload
+    /// expressions in declaration order (empty for a unit variant).
+    EnumLit {
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Positional payload expressions in evaluation order.
+        args: Vec<HirExpr>,
     },
     /// Old-value capture `old(expr)` (valid only in `ensures`).
     Old(Box<HirExpr>),

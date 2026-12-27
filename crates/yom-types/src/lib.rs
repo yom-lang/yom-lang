@@ -12,7 +12,10 @@ mod literal;
 mod ops;
 mod primitive;
 
-pub use check::{MethodInfo, StructFieldInfo, StructInfo, TypeCheckResult, TypeInfo, check_module};
+pub use check::{
+    EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, MethodInfo, StructFieldInfo, StructInfo,
+    TypeCheckResult, TypeInfo, check_module,
+};
 pub use layout::{
     FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,
     describe_struct, slot_layout, struct_layout, struct_slot_layout,

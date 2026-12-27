@@ -26,7 +26,7 @@ pub(crate) fn machine_type_for_target(target: Target, ty: Type) -> Option<Machin
         Type::Primitive(Primitive::F32) => Some(types::F32),
         Type::Primitive(Primitive::F64 | Primitive::Float) => Some(types::F64),
         Type::Primitive(Primitive::Void) | Type::Error => None,
-        Type::Struct(_) | Type::Array { .. } => pointer,
+        Type::Struct(_) | Type::Enum(_) | Type::Array { .. } => pointer,
     }
 }
 

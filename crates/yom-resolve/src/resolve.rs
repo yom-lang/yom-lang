@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use yom_ast::{
-    Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind,
-    StructDecl, Test,
+    Block, ContractClause, ContractKind, EnumDecl, Expr, ExprKind, Function, Ident, Module, Stmt,
+    StmtKind, StructDecl, Test,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
 use yom_source::SourceSpan;
@@ -105,6 +105,9 @@ impl Resolver {
                 self.resolution.record(method.name.span, symbol);
             }
         }
+        for enumeration in &module.enums {
+            self.declare(&enumeration.name, SymbolKind::Enum, false, true);
+        }
         for function in &module.functions {
             self.declare(&function.name, SymbolKind::Function, false, true);
         }
@@ -131,6 +134,9 @@ impl Resolver {
             }
         }
 
+        for enumeration in &module.enums {
+            self.resolve_enum(enumeration);
+        }
         for structure in &module.structs {
             self.resolve_struct(structure);
         }
@@ -141,6 +147,13 @@ impl Resolver {
             self.resolve_test(test);
         }
         self.scopes.pop_scope();
+    }
+
+    fn resolve_enum(&mut self, _enumeration: &EnumDecl) {
+        // Variant names and payload type names carry no resolvable
+        // occurrences (payload types are checked by name in yom-types,
+        // like struct field types); the enum name itself was declared
+        // with the other module symbols above.
     }
 
     fn resolve_struct(&mut self, structure: &StructDecl) {

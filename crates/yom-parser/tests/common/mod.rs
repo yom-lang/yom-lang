@@ -256,6 +256,24 @@ fn render_struct(structure: &yom_ast::StructDecl, output: &mut String) {
     }
 }
 
+fn render_enum(enumeration: &yom_ast::EnumDecl, output: &mut String) {
+    let visibility = if enumeration.is_pub { "pub " } else { "" };
+    output.push_str(&format!("{visibility}enum {}\n", enumeration.name.name));
+    for variant in &enumeration.variants {
+        let payload = if variant.payload.is_empty() && variant.discriminant.is_none() {
+            String::new()
+        } else {
+            let types: Vec<String> = variant.payload.iter().map(render_type).collect();
+            format!("({})", types.join(", "))
+        };
+        let discriminant = variant
+            .discriminant
+            .map(|value| format!(" = {value}"))
+            .unwrap_or_default();
+        output.push_str(&format!("  {}{payload}{discriminant}\n", variant.name.name));
+    }
+}
+
 fn render_test(test: &Test, output: &mut String) {
     output.push_str(&format!("test {:?}\n", test.name));
     render_block(&test.body, 2, output);
@@ -269,6 +287,9 @@ pub fn render_module(module: &Module) -> String {
     }
     for structure in &module.structs {
         render_struct(structure, &mut output);
+    }
+    for enumeration in &module.enums {
+        render_enum(enumeration, &mut output);
     }
     for function in &module.functions {
         render_function(function, &mut output);

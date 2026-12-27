@@ -117,6 +117,7 @@ pub fn slot_layout(ty: Type) -> Result<Layout, LayoutError> {
         Type::Primitive(Primitive::Void) | Type::Error => Err(LayoutError::UnsupportedType(ty)),
         Type::Primitive(Primitive::String | Primitive::Buffer)
         | Type::Struct(_)
+        | Type::Enum(_)
         | Type::Array { .. } => Ok(HANDLE_LAYOUT),
         Type::Primitive(primitive) => Ok(primitive.layout()),
     }

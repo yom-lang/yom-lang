@@ -284,6 +284,7 @@ fn module_with(main: MirFunction, extra: Vec<MirFunction>) -> MirModule {
     let mut functions = extra;
     functions.push(main);
     MirModule {
+        enums: Vec::new(),
         structs: all_structs(),
         functions,
         tests: Vec::new(),

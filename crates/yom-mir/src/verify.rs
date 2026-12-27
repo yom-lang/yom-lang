@@ -8,7 +8,7 @@ use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
     ArrayElement, ConstValue, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type,
-    array_slot_layout, slot_layout, struct_slot_layout,
+    align_up, array_slot_layout, slot_layout, struct_slot_layout,
 };
 
 use crate::borrow::{BorrowMarker, expected_borrows};
@@ -82,7 +82,16 @@ struct FunctionSig {
 struct Verifier {
     signatures: HashMap<SymbolId, FunctionSig>,
     structs: HashMap<SymbolId, crate::ir::MirStruct>,
+    enums: HashMap<SymbolId, crate::ir::MirEnum>,
     diagnostics: Vec<Diagnostic>,
+}
+
+/// The module's nominal metadata maps, passed together to the flow and
+/// borrow-lifetime analyses.
+#[derive(Clone, Copy)]
+pub(super) struct NominalMaps<'a> {
+    structs: &'a HashMap<SymbolId, crate::ir::MirStruct>,
+    enums: &'a HashMap<SymbolId, crate::ir::MirEnum>,
 }
 
 impl Verifier {
@@ -90,6 +99,7 @@ impl Verifier {
         Self {
             signatures: HashMap::new(),
             structs: HashMap::new(),
+            enums: HashMap::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -125,7 +135,20 @@ impl Verifier {
                 self.structs.insert(structure.symbol, structure.clone());
             }
         }
+        let mut enum_symbols = HashSet::new();
+        for enumeration in &module.enums {
+            if !enum_symbols.insert(enumeration.symbol) {
+                self.error_spanless(format!(
+                    "duplicate enum symbol {} (`{}`)",
+                    enumeration.symbol, enumeration.name
+                ));
+            } else {
+                self.enums.insert(enumeration.symbol, enumeration.clone());
+            }
+        }
         self.validate_struct_metadata(&module.structs);
+        self.validate_enum_metadata(&module.enums);
+        self.validate_nominal_cycles(&module.structs, &module.enums);
 
         // Pass 1: validate headers and collect callable signatures.
         for function in &module.functions {
@@ -409,12 +432,242 @@ impl Verifier {
             }
         }
 
-        let mut states = HashMap::new();
-        for structure in structures {
-            if states.get(&structure.symbol).copied().unwrap_or(0) == 0
-                && self.structs.contains_key(&structure.symbol)
-            {
-                Self::check_struct_cycle(structure.symbol, &self.structs, &mut states, &mut errors);
+        for error in errors {
+            self.error_spanless(error);
+        }
+    }
+
+    /// Independently recomputes every enum's physical layout from its
+    /// payload types (ADR-012: 4-byte tag at offset 0 plus the aligned
+    /// payload union of physical handle slots) and rejects any mismatch:
+    /// empty or duplicate variants, duplicate discriminants, tag overlap,
+    /// misaligned/overlapping/out-of-bounds fields, wrong payload offset,
+    /// size or alignment, an unknown payload type, or a wrong copyable
+    /// flag. Recursive by-value cycles are rejected separately by
+    /// [`Self::validate_nominal_cycles`].
+    fn validate_enum_metadata(&mut self, enumerations: &[crate::ir::MirEnum]) {
+        let mut errors = Vec::new();
+        for enumeration in enumerations {
+            if enumeration.layout.align == 0 || !enumeration.layout.align.is_power_of_two() {
+                errors.push(format!(
+                    "enum `{}` has invalid layout alignment {}",
+                    enumeration.name, enumeration.layout.align
+                ));
+                continue;
+            }
+            if enumeration.layout.size > MAX_AGGREGATE_BYTES {
+                errors.push(format!(
+                    "enum `{}` layout size {} exceeds the Phase 2 limit",
+                    enumeration.name, enumeration.layout.size
+                ));
+            }
+            if enumeration.variants.is_empty() {
+                errors.push(format!("enum `{}` has no variants", enumeration.name));
+            }
+            let mut seen_names: HashSet<&str> = HashSet::new();
+            let mut seen_discriminants: HashMap<u32, &str> = HashMap::new();
+            for variant in &enumeration.variants {
+                if !seen_names.insert(variant.name.as_str()) {
+                    errors.push(format!(
+                        "enum `{}` has duplicate variant `{}`",
+                        enumeration.name, variant.name
+                    ));
+                }
+                if let Some(earlier) = seen_discriminants.get(&variant.discriminant) {
+                    errors.push(format!(
+                        "enum `{}` has duplicate discriminant {} in variants `{earlier}` and `{}`",
+                        enumeration.name, variant.discriminant, variant.name
+                    ));
+                } else {
+                    seen_discriminants.insert(variant.discriminant, variant.name.as_str());
+                }
+            }
+            let mut types_valid = true;
+            let mut max_align = 1usize;
+            let mut slot_layouts: Vec<Vec<Option<Layout>>> =
+                Vec::with_capacity(enumeration.variants.len());
+            let mut field_ranges: Vec<Vec<(usize, usize)>> =
+                Vec::with_capacity(enumeration.variants.len());
+            for variant in &enumeration.variants {
+                let mut variant_layouts = Vec::with_capacity(variant.payload.len());
+                let mut variant_ranges = Vec::with_capacity(variant.payload.len());
+                for (index, field) in variant.payload.iter().enumerate() {
+                    let layout = match self.check_type_storage(field.ty) {
+                        Ok(layout) => {
+                            max_align = max_align.max(layout.align);
+                            Some(layout)
+                        }
+                        Err(reason) => {
+                            types_valid = false;
+                            errors.push(format!(
+                                "enum `{}` variant `{}` field {index} has invalid type or layout: {reason}",
+                                enumeration.name, variant.name
+                            ));
+                            None
+                        }
+                    };
+                    if let Some(layout) = layout {
+                        if field.offset % layout.align != 0 {
+                            errors.push(format!(
+                                "enum `{}` variant `{}` field {index} offset {} is not aligned to {}",
+                                enumeration.name, variant.name, field.offset, layout.align
+                            ));
+                        }
+                        if layout.size > 0 && field.offset < 4 {
+                            errors.push(format!(
+                                "enum `{}` variant `{}` field {index} at offset {} overlaps the discriminant tag",
+                                enumeration.name, variant.name, field.offset
+                            ));
+                        }
+                        match field.offset.checked_add(layout.size) {
+                            Some(end) if end <= enumeration.layout.size => {
+                                variant_ranges.push((field.offset, end));
+                            }
+                            _ => errors.push(format!(
+                                "enum `{}` variant `{}` field {index} at offset {} with size {} exceeds layout size {}",
+                                enumeration.name,
+                                variant.name,
+                                field.offset,
+                                layout.size,
+                                enumeration.layout.size
+                            )),
+                        }
+                    }
+                    variant_layouts.push(layout);
+                }
+                // Fields of one variant must not overlap (different
+                // variants legitimately share the payload union).
+                for (a, (start_a, end_a)) in variant_ranges.iter().enumerate() {
+                    for (b, (start_b, end_b)) in variant_ranges.iter().enumerate().skip(a + 1) {
+                        if start_a < end_b && start_b < end_a {
+                            errors.push(format!(
+                                "enum `{}` variant `{}` fields {a} and {b} overlap",
+                                enumeration.name, variant.name
+                            ));
+                        }
+                    }
+                }
+                slot_layouts.push(variant_layouts);
+                field_ranges.push(variant_ranges);
+            }
+            let _ = field_ranges;
+            if types_valid {
+                let expected_payload_offset = match align_up(4, max_align) {
+                    Ok(offset) => offset,
+                    Err(_) => {
+                        errors.push(format!(
+                            "enum `{}` has an invalid payload offset",
+                            enumeration.name
+                        ));
+                        continue;
+                    }
+                };
+                let mut payload_size = 0usize;
+                let mut expected_offsets: Vec<Vec<usize>> =
+                    Vec::with_capacity(enumeration.variants.len());
+                let mut offsets_valid = true;
+                for variant_layouts in &slot_layouts {
+                    let mut cursor = expected_payload_offset;
+                    let mut offsets = Vec::with_capacity(variant_layouts.len());
+                    for layout in variant_layouts.iter().flatten() {
+                        match align_up(cursor, layout.align) {
+                            Ok(aligned) => {
+                                offsets.push(aligned);
+                                match aligned.checked_add(layout.size) {
+                                    Some(end) => cursor = end,
+                                    None => {
+                                        offsets_valid = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                offsets_valid = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !offsets_valid {
+                        break;
+                    }
+                    payload_size = payload_size.max(cursor - expected_payload_offset);
+                    expected_offsets.push(offsets);
+                }
+                if !offsets_valid {
+                    errors.push(format!(
+                        "enum `{}` physical layout is invalid",
+                        enumeration.name
+                    ));
+                    continue;
+                }
+                let expected_align = max_align.max(4);
+                let expected_size = match expected_payload_offset
+                    .checked_add(payload_size)
+                    .and_then(|end| align_up(end, expected_align).ok())
+                {
+                    Some(size) => size,
+                    None => {
+                        errors.push(format!(
+                            "enum `{}` physical layout is invalid",
+                            enumeration.name
+                        ));
+                        continue;
+                    }
+                };
+                if expected_size > MAX_AGGREGATE_BYTES {
+                    errors.push(format!(
+                        "enum `{}` layout size {expected_size} exceeds the Phase 2 limit",
+                        enumeration.name
+                    ));
+                }
+                if enumeration.payload_offset != expected_payload_offset {
+                    errors.push(format!(
+                        "enum `{}` payload offset {} does not match physical payload offset {}",
+                        enumeration.name, enumeration.payload_offset, expected_payload_offset
+                    ));
+                }
+                if enumeration.layout.align != expected_align {
+                    errors.push(format!(
+                        "enum `{}` layout alignment {} does not match physical alignment {}",
+                        enumeration.name, enumeration.layout.align, expected_align
+                    ));
+                }
+                if enumeration.layout.size < expected_size {
+                    errors.push(format!(
+                        "enum `{}` layout size {} is undersized; physical layout requires {}",
+                        enumeration.name, enumeration.layout.size, expected_size
+                    ));
+                } else if enumeration.layout.size > expected_size {
+                    errors.push(format!(
+                        "enum `{}` layout size {} does not match physical size {}",
+                        enumeration.name, enumeration.layout.size, expected_size
+                    ));
+                }
+                for (variant, offsets) in enumeration.variants.iter().zip(expected_offsets.iter()) {
+                    for (field_index, (field, expected_offset)) in
+                        variant.payload.iter().zip(offsets.iter()).enumerate()
+                    {
+                        if field.offset != *expected_offset {
+                            errors.push(format!(
+                                "enum `{}` variant `{}` field {field_index} offset {} does not match physical offset {}",
+                                enumeration.name, variant.name, field.offset, expected_offset
+                            ));
+                        }
+                    }
+                }
+                let mut visiting = HashSet::new();
+                let expected_copyable = enumeration.variants.iter().all(|variant| {
+                    variant
+                        .payload
+                        .iter()
+                        .all(|field| self.mir_copyable(field.ty, &mut visiting))
+                });
+                if enumeration.copyable != expected_copyable {
+                    errors.push(format!(
+                        "enum `{}` copyable {} does not match physical copyability {}",
+                        enumeration.name, enumeration.copyable, expected_copyable
+                    ));
+                }
             }
         }
         for error in errors {
@@ -422,40 +675,169 @@ impl Verifier {
         }
     }
 
-    fn check_struct_cycle(
-        symbol: SymbolId,
-        structs: &HashMap<SymbolId, crate::ir::MirStruct>,
-        states: &mut HashMap<SymbolId, u8>,
-        errors: &mut Vec<String>,
+    /// Recomputed copyability for verifier metadata checks: scalars are
+    /// Copy, heap handles are not, and nominal types are Copy exactly
+    /// when their declared flag and every nested payload/field type are.
+    /// Cycles and unknown symbols read as non-Copy here (the cycle and
+    /// unknown-type checks reject those modules separately).
+    fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => {
+                if !visiting.insert((0, symbol)) {
+                    return false;
+                }
+                let result = self.structs.get(&symbol).is_some_and(|structure| {
+                    structure.copyable
+                        && structure
+                            .fields
+                            .iter()
+                            .all(|field| self.mir_copyable(field.ty, visiting))
+                });
+                visiting.remove(&(0, symbol));
+                result
+            }
+            Type::Enum(symbol) => {
+                if !visiting.insert((1, symbol)) {
+                    return false;
+                }
+                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
+                    enumeration.copyable
+                        && enumeration.variants.iter().all(|variant| {
+                            variant
+                                .payload
+                                .iter()
+                                .all(|field| self.mir_copyable(field.ty, visiting))
+                        })
+                });
+                visiting.remove(&(1, symbol));
+                result
+            }
+            Type::Array { element, .. } => self.mir_copyable(element.to_type(), visiting),
+            Type::Error => false,
+        }
+    }
+
+    /// Rejects recursive by-value cycles across structs and enums
+    /// (including self-recursion and cross-kind cycles) with the
+    /// established per-kind messages.
+    fn validate_nominal_cycles(
+        &mut self,
+        structures: &[crate::ir::MirStruct],
+        enumerations: &[crate::ir::MirEnum],
     ) {
-        states.insert(symbol, 1);
-        if let Some(structure) = structs.get(&symbol) {
-            for field in &structure.fields {
-                let target = match field.ty {
-                    Type::Struct(target) => Some(target),
-                    Type::Array {
-                        element: ArrayElement::Struct(target),
-                        ..
-                    } => Some(target),
-                    _ => None,
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Nominal {
+            Struct(SymbolId),
+            Enum(SymbolId),
+        }
+        fn nominal_edges(
+            node: Nominal,
+            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
+        ) -> Vec<Nominal> {
+            let mut targets = Vec::new();
+            let push_ty = |ty: Type, targets: &mut Vec<Nominal>| match ty {
+                Type::Struct(target) => targets.push(Nominal::Struct(target)),
+                Type::Enum(target) => targets.push(Nominal::Enum(target)),
+                Type::Array {
+                    element: ArrayElement::Struct(target),
+                    ..
+                } => targets.push(Nominal::Struct(target)),
+                _ => {}
+            };
+            match node {
+                Nominal::Struct(symbol) => {
+                    if let Some(structure) = structs.get(&symbol) {
+                        for field in &structure.fields {
+                            push_ty(field.ty, &mut targets);
+                        }
+                    }
+                }
+                Nominal::Enum(symbol) => {
+                    if let Some(enumeration) = enums.get(&symbol) {
+                        for variant in &enumeration.variants {
+                            for field in &variant.payload {
+                                push_ty(field.ty, &mut targets);
+                            }
+                        }
+                    }
+                }
+            }
+            targets
+        }
+        fn nominal_name(
+            node: Nominal,
+            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
+        ) -> String {
+            match node {
+                Nominal::Struct(symbol) => structs
+                    .get(&symbol)
+                    .map(|structure| structure.name.clone())
+                    .unwrap_or_else(|| format!("struct#{symbol}")),
+                Nominal::Enum(symbol) => enums
+                    .get(&symbol)
+                    .map(|enumeration| enumeration.name.clone())
+                    .unwrap_or_else(|| format!("enum#{symbol}")),
+            }
+        }
+        fn visit(
+            node: Nominal,
+            structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+            enums: &HashMap<SymbolId, crate::ir::MirEnum>,
+            states: &mut HashMap<Nominal, u8>,
+            errors: &mut Vec<String>,
+        ) {
+            states.insert(node, 1);
+            for target in nominal_edges(node, structs, enums) {
+                let known = match target {
+                    Nominal::Struct(symbol) => structs.contains_key(&symbol),
+                    Nominal::Enum(symbol) => enums.contains_key(&symbol),
                 };
-                let Some(target) = target else {
+                if !known {
                     continue;
-                };
-                let Some(target_structure) = structs.get(&target) else {
-                    continue;
-                };
+                }
                 match states.get(&target).copied().unwrap_or(0) {
-                    1 => errors.push(format!(
-                        "struct `{}` has a recursive by-value field cycle involving `{}`",
-                        structure.name, target_structure.name
-                    )),
-                    0 => Self::check_struct_cycle(target, structs, states, errors),
+                    1 => {
+                        let (kind, noun) = match node {
+                            Nominal::Struct(_) => ("struct", "field"),
+                            Nominal::Enum(_) => ("enum", "payload"),
+                        };
+                        errors.push(format!(
+                            "{kind} `{}` has a recursive by-value {noun} cycle involving `{}`",
+                            nominal_name(node, structs, enums),
+                            nominal_name(target, structs, enums)
+                        ));
+                    }
+                    0 => visit(target, structs, enums, states, errors),
                     _ => {}
                 }
             }
+            states.insert(node, 2);
         }
-        states.insert(symbol, 2);
+        let mut states = HashMap::new();
+        let mut errors = Vec::new();
+        for structure in structures {
+            let node = Nominal::Struct(structure.symbol);
+            if states.get(&node).copied().unwrap_or(0) == 0
+                && self.structs.contains_key(&structure.symbol)
+            {
+                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
+            }
+        }
+        for enumeration in enumerations {
+            let node = Nominal::Enum(enumeration.symbol);
+            if states.get(&node).copied().unwrap_or(0) == 0
+                && self.enums.contains_key(&enumeration.symbol)
+            {
+                visit(node, &self.structs, &self.enums, &mut states, &mut errors);
+            }
+        }
+        for error in errors {
+            self.error_spanless(error);
+        }
     }
 
     fn check_type_storage(&self, ty: Type) -> Result<Layout, String> {
@@ -478,6 +860,24 @@ impl Verifier {
                     return Err(format!(
                         "struct `{}` layout size {} exceeds the Phase 2 limit",
                         structure.name, structure.layout.size
+                    ));
+                }
+                slot_layout(ty).map_err(|error| error.to_string())
+            }
+            Type::Enum(symbol) => {
+                let Some(enumeration) = self.enums.get(&symbol) else {
+                    return Err(format!("references unknown enum symbol {symbol}"));
+                };
+                if enumeration.layout.align == 0 || !enumeration.layout.align.is_power_of_two() {
+                    return Err(format!(
+                        "enum `{}` has invalid layout alignment {}",
+                        enumeration.name, enumeration.layout.align
+                    ));
+                }
+                if enumeration.layout.size > MAX_AGGREGATE_BYTES {
+                    return Err(format!(
+                        "enum `{}` layout size {} exceeds the Phase 2 limit",
+                        enumeration.name, enumeration.layout.size
                     ));
                 }
                 slot_layout(ty).map_err(|error| error.to_string())
@@ -537,17 +937,35 @@ impl Verifier {
                 function.params.contains(&id)
             })
             .collect();
-        let states = compute_flow_states(function, &self.structs, &self.signatures, &param_init);
+        let states = compute_flow_states(
+            function,
+            NominalMaps {
+                structs: &self.structs,
+                enums: &self.enums,
+            },
+            &self.signatures,
+            &param_init,
+        );
         let guarded_drops = guarded_drop_blocks(function);
         // Borrow lifetimes (P3.03) share the flow analysis's
         // reachable successors, so a statically known guarded-drop
         // branch that cannot execute never expires a view, and
         // unreachable blocks keep no lifetime state.
-        let borrow_successors =
-            borrow_successors(function, &self.structs, &self.signatures, &states);
+        let borrow_successors = borrow_successors(
+            function,
+            NominalMaps {
+                structs: &self.structs,
+                enums: &self.enums,
+            },
+            &self.signatures,
+            &states,
+        );
         let borrow_states = borrow_lifetimes::analyze(
             function,
-            &self.structs,
+            NominalMaps {
+                structs: &self.structs,
+                enums: &self.enums,
+            },
             &self.signatures,
             &borrow_successors,
         );
@@ -560,7 +978,10 @@ impl Verifier {
                 if let Some(state) = borrow_state.as_ref() {
                     borrow_lifetimes::check_instruction(
                         function,
-                        &self.structs,
+                        NominalMaps {
+                            structs: &self.structs,
+                            enums: &self.enums,
+                        },
                         &self.signatures,
                         &instruction.kind,
                         state,
@@ -573,7 +994,10 @@ impl Verifier {
                 if let Some(state) = init_state.as_mut() {
                     apply_flow_transition(
                         function,
-                        &self.structs,
+                        NominalMaps {
+                            structs: &self.structs,
+                            enums: &self.enums,
+                        },
                         &self.signatures,
                         state,
                         &instruction.kind,
@@ -582,7 +1006,10 @@ impl Verifier {
                 if let Some(state) = borrow_state.as_mut() {
                     borrow_lifetimes::apply_transition(
                         function,
-                        &self.structs,
+                        NominalMaps {
+                            structs: &self.structs,
+                            enums: &self.enums,
+                        },
                         &self.signatures,
                         state,
                         &instruction.kind,
@@ -1009,6 +1436,106 @@ impl Verifier {
                     "field store value",
                 );
                 self.check_store_transfer(function, value, field_ty, span, "field store");
+            }
+            InstructionKind::EnumAlloc {
+                dest,
+                enum_symbol,
+                variant_index,
+            } => {
+                if let Some(dest_ty) = self.local_type(function, *dest, span)
+                    && dest_ty != Type::Enum(*enum_symbol)
+                {
+                    self.error(
+                        span,
+                        format!("enum allocation destination has type `{dest_ty}`"),
+                    );
+                }
+                match self.enums.get(enum_symbol) {
+                    None => {
+                        self.error(
+                            span,
+                            format!("enum allocation has unknown symbol {enum_symbol}"),
+                        );
+                    }
+                    Some(enumeration) if *variant_index >= enumeration.variants.len() => {
+                        self.error(
+                            span,
+                            format!(
+                                "enum allocation has unknown variant index {variant_index} for enum `{}`",
+                                enumeration.name
+                            ),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            InstructionKind::EnumFieldStore {
+                object,
+                enum_symbol,
+                variant_index,
+                field_index,
+                value,
+            } => {
+                let Some(field_ty) = self
+                    .enums
+                    .get(enum_symbol)
+                    .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                    .and_then(|variant| variant.payload.get(*field_index))
+                    .map(|field| field.ty)
+                else {
+                    self.error(span, "enum field store has unknown enum/variant/field");
+                    return;
+                };
+                if let Some(object_ty) = self.local_type(function, *object, span)
+                    && object_ty != Type::Enum(*enum_symbol)
+                {
+                    self.error(
+                        span,
+                        format!("enum field store object has type `{object_ty}`"),
+                    );
+                }
+                self.check_operand(
+                    function,
+                    &Operand::Local(*object),
+                    Type::Enum(*enum_symbol),
+                    initialized,
+                    span,
+                    "enum field store object",
+                );
+                self.check_operand(
+                    function,
+                    value,
+                    field_ty,
+                    initialized,
+                    span,
+                    "enum field store value",
+                );
+                self.check_store_transfer(function, value, field_ty, span, "enum field store");
+                // The stored variant must be the object's known active
+                // variant (set by `EnumAlloc`, propagated by
+                // `Move`/`Copy`/`Clone`); an unknown or different active
+                // variant would write through the wrong union arm (B1).
+                if let Some(flow) = initialized.and_then(|state| state.get(object.index())) {
+                    match flow.enum_variant {
+                        Some(active) if active == *variant_index => {}
+                        Some(active) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum field store variant {variant_index} does not match active variant {active} of local {object}"
+                                ),
+                            );
+                        }
+                        None => {
+                            self.error(
+                                span,
+                                format!(
+                                    "enum field store variant {variant_index} has no known active variant for local {object}"
+                                ),
+                            );
+                        }
+                    }
+                }
             }
             InstructionKind::ArrayAlloc {
                 dest,
@@ -2030,6 +2557,7 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::Move { dest, .. }
         | InstructionKind::MakeString { dest, .. }
         | InstructionKind::StructAlloc { dest, .. }
+        | InstructionKind::EnumAlloc { dest, .. }
         | InstructionKind::FieldLoad { dest, .. }
         | InstructionKind::ArrayAlloc { dest, .. }
         | InstructionKind::IndexLoad { dest, .. }
@@ -2043,6 +2571,7 @@ fn instruction_dest(kind: &InstructionKind) -> Option<LocalId> {
         | InstructionKind::EndBorrow { .. }
         | InstructionKind::Drop { .. }
         | InstructionKind::FieldStore { .. }
+        | InstructionKind::EnumFieldStore { .. }
         | InstructionKind::IndexStore { .. } => None,
     }
 }
@@ -2220,6 +2749,14 @@ struct LocalFlow {
     /// guarded-drop exemption requires it, so a forged `$flag_N = true`
     /// on an uninitialized or consumed local never qualifies.
     flag_implies_live: bool,
+    /// Known active variant index for an enum local (P3.06/B1): set by
+    /// `EnumAlloc`, propagated by `Move`/`Copy`/`Clone`, preserved by a
+    /// matching `EnumFieldStore`, and cleared on drop, consumption, any
+    /// other write, and exclusive (`Take`/`Mut`/`MutReceiver`) call
+    /// arguments whose callee may replace the slot. Joins keep the value
+    /// only when both predecessors agree, else unknown (`None`).
+    /// `EnumFieldStore` requires `Some(its variant_index)` here.
+    enum_variant: Option<usize>,
 }
 
 /// Returns the local a drop flag tracks: `%N` for a bool local named
@@ -2240,6 +2777,7 @@ fn needs_drop_type(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
+            | Type::Enum(_)
             | Type::Array { .. }
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
@@ -2261,7 +2799,7 @@ fn store_consumes_type(ty: Type) -> bool {
 /// is a handle type. Scalar stores consume nothing.
 fn consumed_local(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    maps: NominalMaps<'_>,
     kind: &InstructionKind,
 ) -> Option<LocalId> {
     match kind {
@@ -2276,9 +2814,28 @@ fn consumed_local(
             let Operand::Local(local) = value else {
                 return None;
             };
-            let field_ty = structs
+            let field_ty = maps
+                .structs
                 .get(struct_symbol)
                 .and_then(|structure| structure.fields.get(*field_index))
+                .map(|field| field.ty)?;
+            store_consumes_type(field_ty).then_some(*local)
+        }
+        InstructionKind::EnumFieldStore {
+            enum_symbol,
+            variant_index,
+            field_index,
+            value,
+            ..
+        } => {
+            let Operand::Local(local) = value else {
+                return None;
+            };
+            let field_ty = maps
+                .enums
+                .get(enum_symbol)
+                .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                .and_then(|variant| variant.payload.get(*field_index))
                 .map(|field| field.ty)?;
             store_consumes_type(field_ty).then_some(*local)
         }
@@ -2376,16 +2933,17 @@ fn flow_bool_value(function: &MirFunction, dest: LocalId, value: Option<bool>) -
 
 fn apply_flow_transition(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     state: &mut [LocalFlow],
     kind: &InstructionKind,
 ) {
-    let consumed = consumed_local(function, structs, kind);
+    let consumed = consumed_local(function, maps, kind);
     let written = instruction_dest(kind);
     match kind {
         InstructionKind::Move { dest, source } => {
             let moved_bool = state.get(source.index()).and_then(|slot| slot.bool_value);
+            let moved_variant = state.get(source.index()).and_then(|slot| slot.enum_variant);
             let implication = flag_write_implication(
                 function,
                 state,
@@ -2399,6 +2957,7 @@ fn apply_flow_transition(
                     consumed: true,
                     bool_value: None,
                     flag_implies_live: false,
+                    enum_variant: None,
                 };
             }
             if let Some(slot) = state.get_mut(dest.index()) {
@@ -2407,6 +2966,7 @@ fn apply_flow_transition(
                     consumed: false,
                     bool_value: flow_bool_value(function, *dest, moved_bool),
                     flag_implies_live: implication,
+                    enum_variant: moved_variant,
                 };
             }
         }
@@ -2417,10 +2977,13 @@ fn apply_flow_transition(
                     consumed: true,
                     bool_value: None,
                     flag_implies_live: false,
+                    enum_variant: None,
                 };
             }
         }
-        InstructionKind::FieldStore { .. } | InstructionKind::IndexStore { .. } => {
+        InstructionKind::FieldStore { .. }
+        | InstructionKind::EnumFieldStore { .. }
+        | InstructionKind::IndexStore { .. } => {
             if let Some(local) = consumed
                 && let Some(slot) = state.get_mut(local.index())
             {
@@ -2429,6 +2992,7 @@ fn apply_flow_transition(
                     consumed: true,
                     bool_value: None,
                     flag_implies_live: false,
+                    enum_variant: None,
                 };
             }
         }
@@ -2444,6 +3008,7 @@ fn apply_flow_transition(
                     consumed: false,
                     bool_value: flow_bool_value(function, *dest, known),
                     flag_implies_live: implication,
+                    enum_variant: None,
                 };
             }
         }
@@ -2460,12 +3025,19 @@ fn apply_flow_transition(
                 Operand::Const(_) => false,
             };
             let implication = flag_write_implication(function, state, *dest, known, inherited);
+            let copied_variant = match source {
+                Operand::Local(source) => {
+                    state.get(source.index()).and_then(|slot| slot.enum_variant)
+                }
+                Operand::Const(_) => None,
+            };
             if let Some(slot) = state.get_mut(dest.index()) {
                 *slot = LocalFlow {
                     live: true,
                     consumed: false,
                     bool_value: flow_bool_value(function, *dest, known),
                     flag_implies_live: implication,
+                    enum_variant: copied_variant,
                 };
             }
         }
@@ -2501,6 +3073,7 @@ fn apply_flow_transition(
                                     consumed: true,
                                     bool_value: None,
                                     flag_implies_live: false,
+                                    enum_variant: None,
                                 };
                             }
                             invalidate_flag_implications(function, state, *local, written);
@@ -2509,6 +3082,7 @@ fn apply_flow_transition(
                             if let Some(slot) = state.get_mut(local.index()) {
                                 slot.bool_value = None;
                                 slot.flag_implies_live = false;
+                                slot.enum_variant = None;
                             }
                         }
                         _ => {}
@@ -2523,19 +3097,31 @@ fn apply_flow_transition(
                     consumed: false,
                     bool_value: None,
                     flag_implies_live: false,
+                    enum_variant: None,
                 };
             }
         }
         _ => {
-            if let Some(dest) = instruction_dest(kind)
-                && let Some(slot) = state.get_mut(dest.index())
-            {
-                *slot = LocalFlow {
-                    live: true,
-                    consumed: false,
-                    bool_value: None,
-                    flag_implies_live: false,
+            if let Some(dest) = instruction_dest(kind) {
+                // `EnumAlloc` installs its variant; `Clone` preserves the
+                // source's active variant; every other write unknowns it.
+                let dest_variant = match kind {
+                    InstructionKind::EnumAlloc { variant_index, .. } => Some(*variant_index),
+                    InstructionKind::Clone {
+                        source: Operand::Local(source),
+                        ..
+                    } => state.get(source.index()).and_then(|slot| slot.enum_variant),
+                    _ => None,
                 };
+                if let Some(slot) = state.get_mut(dest.index()) {
+                    *slot = LocalFlow {
+                        live: true,
+                        consumed: false,
+                        bool_value: None,
+                        flag_implies_live: false,
+                        enum_variant: dest_variant,
+                    };
+                }
             }
         }
     }
@@ -2551,7 +3137,7 @@ fn apply_flow_transition(
 /// contribute no successors.
 fn borrow_successors(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     states: &[Option<Vec<LocalFlow>>],
 ) -> Vec<Vec<usize>> {
@@ -2565,7 +3151,7 @@ fn borrow_successors(
             };
             let mut exit = entry.clone();
             for instruction in &block.instructions {
-                apply_flow_transition(function, structs, signatures, &mut exit, &instruction.kind);
+                apply_flow_transition(function, maps, signatures, &mut exit, &instruction.kind);
             }
             flow_successors(function, &exit, &block.terminator)
                 .into_iter()
@@ -2577,7 +3163,7 @@ fn borrow_successors(
 
 fn compute_flow_states(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, crate::ir::MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     param_init: &[bool],
 ) -> Vec<Option<Vec<LocalFlow>>> {
@@ -2594,6 +3180,7 @@ fn compute_flow_states(
                 consumed: false,
                 bool_value: None,
                 flag_implies_live: false,
+                enum_variant: None,
             })
             .collect(),
     );
@@ -2611,7 +3198,7 @@ fn compute_flow_states(
         for instruction in &function.blocks[block_index].instructions {
             apply_flow_transition(
                 function,
-                structs,
+                maps,
                 signatures,
                 &mut out_state,
                 &instruction.kind,
@@ -2641,6 +3228,11 @@ fn compute_flow_states(
                                 _ => None,
                             },
                             flag_implies_live: slot.flag_implies_live && incoming.flag_implies_live,
+                            enum_variant: if slot.enum_variant == incoming.enum_variant {
+                                slot.enum_variant
+                            } else {
+                                None
+                            },
                         };
                         if *slot != joined {
                             *slot = joined;

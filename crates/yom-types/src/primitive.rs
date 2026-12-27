@@ -256,6 +256,8 @@ pub enum Type {
     Primitive(Primitive),
     /// A nominal struct type identified by its resolved symbol.
     Struct(SymbolId),
+    /// A nominal enum type identified by its resolved symbol (P3.06).
+    Enum(SymbolId),
     /// A fixed-size array type.
     Array {
         /// Element type.
@@ -298,6 +300,7 @@ impl Type {
         match self {
             Self::Primitive(primitive) => primitive.name().to_owned(),
             Self::Struct(symbol) => format!("struct#{symbol}"),
+            Self::Enum(symbol) => format!("enum#{symbol}"),
             Self::Array { element, length } => format!("[{}; {length}]", element.to_type()),
             Self::Error => "<error>".to_owned(),
         }
@@ -307,7 +310,7 @@ impl Type {
     pub const fn as_primitive(self) -> Option<Primitive> {
         match self {
             Self::Primitive(primitive) => Some(primitive),
-            Self::Struct(_) | Self::Array { .. } | Self::Error => None,
+            Self::Struct(_) | Self::Enum(_) | Self::Array { .. } | Self::Error => None,
         }
     }
 
@@ -315,7 +318,7 @@ impl Type {
     pub const fn layout(self) -> Option<Layout> {
         match self {
             Self::Primitive(primitive) => Some(primitive.layout()),
-            Self::Struct(_) | Self::Array { .. } | Self::Error => None,
+            Self::Struct(_) | Self::Enum(_) | Self::Array { .. } | Self::Error => None,
         }
     }
 
@@ -323,7 +326,7 @@ impl Type {
     pub fn layout_with(self, structs: &dyn Fn(SymbolId) -> Option<Layout>) -> Option<Layout> {
         match self {
             Self::Primitive(primitive) => Some(primitive.layout()),
-            Self::Struct(symbol) => structs(symbol),
+            Self::Struct(symbol) | Self::Enum(symbol) => structs(symbol),
             Self::Array { element, length } => {
                 let element = match element {
                     ArrayElement::Primitive(primitive) => primitive.layout(),
@@ -379,7 +382,9 @@ impl Type {
         match self {
             Self::Primitive(Primitive::String | Primitive::Buffer) => OwnershipCategory::Owned,
             Self::Primitive(_) => OwnershipCategory::Copy,
-            Self::Struct(_) | Self::Array { .. } | Self::Error => OwnershipCategory::Owned,
+            Self::Struct(_) | Self::Enum(_) | Self::Array { .. } | Self::Error => {
+                OwnershipCategory::Owned
+            }
         }
     }
 }

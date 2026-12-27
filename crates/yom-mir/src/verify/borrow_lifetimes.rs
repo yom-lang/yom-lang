@@ -117,11 +117,11 @@ use yom_source::SourceSpan;
 use yom_types::Type;
 
 use crate::ir::{
-    InstructionKind, LocalId, MirFunction, MirStruct, Operand, ParamMode, Terminator,
+    InstructionKind, LocalId, MirEnum, MirFunction, MirStruct, Operand, ParamMode, Terminator,
     TerminatorKind,
 };
 
-use super::{FunctionSig, instruction_dest, needs_drop_type, store_consumes_type};
+use super::{FunctionSig, NominalMaps, instruction_dest, needs_drop_type, store_consumes_type};
 
 /// Per-local borrowed-projection state at one program point.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -194,6 +194,7 @@ fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
         InstructionKind::Const { .. }
         | InstructionKind::MakeString { .. }
         | InstructionKind::StructAlloc { .. }
+        | InstructionKind::EnumAlloc { .. }
         | InstructionKind::ArrayAlloc { .. }
         | InstructionKind::Borrow { .. }
         | InstructionKind::BorrowMut { .. }
@@ -205,6 +206,11 @@ fn instruction_uses(kind: &InstructionKind) -> Vec<(LocalId, &'static str)> {
         InstructionKind::FieldStore { object, value, .. } => {
             let mut uses = vec![(*object, "field store object")];
             uses.extend(operand_uses(value, "field store value"));
+            uses
+        }
+        InstructionKind::EnumFieldStore { object, value, .. } => {
+            let mut uses = vec![(*object, "enum field store object")];
+            uses.extend(operand_uses(value, "enum field store value"));
             uses
         }
         InstructionKind::IndexLoad { object, index, .. } => {
@@ -346,7 +352,7 @@ fn check_exclusive_aliases(
 /// Each local is reported at most once per instruction.
 pub(super) fn check_instruction(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     kind: &InstructionKind,
     state: &BorrowState,
@@ -425,7 +431,7 @@ pub(super) fn check_instruction(
             value,
             ..
         } => {
-            if let Some(value_ty) = field_type(structs, *struct_symbol, *field_index)
+            if let Some(value_ty) = field_type(maps.structs, *struct_symbol, *field_index)
                 && store_consumes_type(value_ty)
                 && let Some(value_index) = operand_local_index(function, value)
             {
@@ -438,6 +444,21 @@ pub(super) fn check_instruction(
                 && let Some(value_index) = operand_local_index(function, value)
             {
                 derived_rejection(value_index, "index store value", diagnostics);
+            }
+        }
+        InstructionKind::EnumFieldStore {
+            enum_symbol,
+            variant_index,
+            field_index,
+            value,
+            ..
+        } => {
+            if let Some(value_ty) =
+                enum_payload_type(maps.enums, *enum_symbol, *variant_index, *field_index)
+                && store_consumes_type(value_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                derived_rejection(value_index, "enum field store value", diagnostics);
             }
         }
         InstructionKind::Call {
@@ -575,6 +596,19 @@ fn field_type(
         .map(|field| field.ty)
 }
 
+fn enum_payload_type(
+    enums: &HashMap<SymbolId, MirEnum>,
+    enum_symbol: SymbolId,
+    variant_index: usize,
+    field_index: usize,
+) -> Option<Type> {
+    enums
+        .get(&enum_symbol)
+        .and_then(|enumeration| enumeration.variants.get(variant_index))
+        .and_then(|variant| variant.payload.get(field_index))
+        .map(|field| field.ty)
+}
+
 fn element_type(function: &MirFunction, object: LocalId) -> Option<Type> {
     match local_type(function, object) {
         Some(Type::Array { element, .. }) => Some(element.to_type()),
@@ -598,7 +632,7 @@ fn kill_local(state: &BorrowState, kill: &mut BTreeSet<usize>, local: usize) {
 /// provenance computed from the pre-instruction state.
 pub(super) fn apply_transition(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     state: &mut BorrowState,
     kind: &InstructionKind,
@@ -649,7 +683,7 @@ pub(super) fn apply_transition(
             struct_symbol,
             field_index,
         } => {
-            let fallback = field_type(structs, *struct_symbol, *field_index);
+            let fallback = field_type(maps.structs, *struct_symbol, *field_index);
             if dest_is_handle(function, *d, fallback)
                 && let Some(object_index) = operand_local_index(function, object)
             {
@@ -690,7 +724,29 @@ pub(super) fn apply_transition(
             // derived value is rejected at the store by
             // `check_instruction`; owned values (empty roots)
             // store normally here.
-            if let Some(value_ty) = field_type(structs, *struct_symbol, *field_index)
+            if let Some(value_ty) = field_type(maps.structs, *struct_symbol, *field_index)
+                && store_consumes_type(value_ty)
+                && let Some(value_index) = operand_local_index(function, value)
+            {
+                kill_local(state, &mut kill, value_index);
+            }
+        }
+        InstructionKind::EnumFieldStore {
+            object,
+            enum_symbol,
+            variant_index,
+            field_index,
+            value,
+        } => {
+            // Like `FieldStore`: storing replaces the slot's previous
+            // contents (the interpreter drops the old payload value),
+            // ending every view loaded from the enum at whole-root grain,
+            // and a handle store consumes its value local.
+            if let Some(object_index) = valid_local(function, *object) {
+                kill_local(state, &mut kill, object_index);
+            }
+            if let Some(value_ty) =
+                enum_payload_type(maps.enums, *enum_symbol, *variant_index, *field_index)
                 && store_consumes_type(value_ty)
                 && let Some(value_index) = operand_local_index(function, value)
             {
@@ -793,7 +849,7 @@ fn join_into(existing: &mut BorrowState, incoming: &BorrowState) -> bool {
 /// keep `None` and are not lifetime-checked.
 pub(super) fn analyze(
     function: &MirFunction,
-    structs: &HashMap<SymbolId, MirStruct>,
+    maps: NominalMaps<'_>,
     signatures: &HashMap<SymbolId, FunctionSig>,
     successors: &[Vec<usize>],
 ) -> Vec<Option<BorrowState>> {
@@ -816,7 +872,7 @@ pub(super) fn analyze(
         for instruction in &function.blocks[block_index].instructions {
             apply_transition(
                 function,
-                structs,
+                maps,
                 signatures,
                 &mut out_state,
                 &instruction.kind,

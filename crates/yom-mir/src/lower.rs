@@ -16,8 +16,9 @@ use yom_types::{
 
 use crate::borrow::borrow_marker;
 use crate::ir::{
-    BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirField, MirFunction,
-    MirLocal, MirModule, MirStruct, MirTest, Operand, Terminator, TerminatorKind, TrapKind,
+    BasicBlock, BinaryOp, BlockId, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
+    MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant, Operand,
+    Terminator, TerminatorKind, TrapKind,
 };
 
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
@@ -59,6 +60,42 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
             layout,
         });
     }
+    let mut enums = Vec::with_capacity(module.enums.len());
+    for enumeration in &module.enums {
+        if enumeration.layout.size > MAX_AGGREGATE_BYTES {
+            return Err(internal_layout_diagnostic(
+                enumeration.span,
+                format!(
+                    "enum `{}` physical size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                    enumeration.name, enumeration.layout.size
+                ),
+            ));
+        }
+        let variants = enumeration
+            .variants
+            .iter()
+            .map(|variant| MirVariant {
+                name: variant.name.clone(),
+                discriminant: variant.discriminant,
+                payload: variant
+                    .payload
+                    .iter()
+                    .map(|field| MirEnumField {
+                        ty: field.ty,
+                        offset: field.offset,
+                    })
+                    .collect(),
+            })
+            .collect();
+        enums.push(MirEnum {
+            symbol: enumeration.symbol,
+            name: enumeration.name.clone(),
+            variants,
+            copyable: enumeration.copyable,
+            payload_offset: enumeration.payload_offset,
+            layout: enumeration.layout,
+        });
+    }
     let mut functions = Vec::with_capacity(module.functions.len());
     for function in &module.functions {
         functions.push(lower_function(module, function)?);
@@ -69,6 +106,7 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
     }
     Ok(MirModule {
         structs,
+        enums,
         functions,
         tests,
     })
@@ -270,6 +308,7 @@ fn needs_drop_type(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
+            | Type::Enum(_)
             | Type::Array { .. }
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
@@ -299,6 +338,11 @@ fn collect_old_captures(expr: &HirExpr, output: &mut Vec<(SourceSpan, HirExpr)>)
         HirExprKind::StructLit { fields, .. } => {
             for (_, value) in fields {
                 collect_old_captures(value, output);
+            }
+        }
+        HirExprKind::EnumLit { args, .. } => {
+            for arg in args {
+                collect_old_captures(arg, output);
             }
         }
         HirExprKind::ArrayLit(elements) => {
@@ -572,6 +616,12 @@ impl<'a> FunctionLowerer<'a> {
                 .iter()
                 .find(|structure| structure.symbol == symbol)
                 .is_some_and(|structure| structure.copyable),
+            Type::Enum(symbol) => self
+                .module
+                .enums
+                .iter()
+                .find(|enumeration| enumeration.symbol == symbol)
+                .is_some_and(|enumeration| enumeration.copyable),
             Type::Array { element, .. } => match element {
                 ArrayElement::Primitive(Primitive::String | Primitive::Buffer) => false,
                 ArrayElement::Primitive(Primitive::Void) => false,
@@ -585,6 +635,23 @@ impl<'a> FunctionLowerer<'a> {
             },
             Type::Error => true,
         }
+    }
+
+    fn enum_payload_type(
+        &self,
+        enum_symbol: SymbolId,
+        variant_index: usize,
+        field_index: usize,
+        span: SourceSpan,
+    ) -> Result<Type, Box<Diagnostic>> {
+        self.module
+            .enums
+            .iter()
+            .find(|enumeration| enumeration.symbol == enum_symbol)
+            .and_then(|enumeration| enumeration.variants.get(variant_index))
+            .and_then(|variant| variant.payload.get(field_index))
+            .map(|field| field.ty)
+            .ok_or_else(|| self.internal(span, "missing enum payload type in MIR lowering"))
     }
 
     fn field_type(
@@ -933,7 +1000,10 @@ impl<'a> FunctionLowerer<'a> {
                     None => {
                         // Uninitialized aggregate locals still own an empty
                         // zeroed block so field/element initialization and
-                        // partial drops are well-defined.
+                        // partial drops are well-defined. Enum locals are
+                        // the exception (ADR-012): no placeholder value is
+                        // allocated and the drop flag stays false until an
+                        // assignment initializes the slot.
                         if matches!(ty, Type::Struct(_)) {
                             if let Type::Struct(struct_symbol) = ty {
                                 self.emit(
@@ -1752,6 +1822,52 @@ impl<'a> FunctionLowerer<'a> {
                     }
                 }
                 self.emit_struct_invariants(*struct_symbol, dest, expr.span)?;
+                Ok(Some(Operand::Local(dest)))
+            }
+            HirExprKind::EnumLit {
+                enum_symbol,
+                variant_index,
+                args,
+            } => {
+                let dest = self.temp_local(expr.ty, expr.span, "enum");
+                self.emit(
+                    InstructionKind::EnumAlloc {
+                        dest,
+                        enum_symbol: *enum_symbol,
+                        variant_index: *variant_index,
+                    },
+                    expr.span,
+                );
+                self.set_flag(dest, true, expr.span);
+                // Payload arguments evaluate left to right exactly once,
+                // each stored before the next evaluates (like struct
+                // literal fields).
+                for (field_index, value) in args.iter().enumerate() {
+                    let field_ty = self.enum_payload_type(
+                        *enum_symbol,
+                        *variant_index,
+                        field_index,
+                        expr.span,
+                    )?;
+                    let operand = self.lower_store_value(value, field_ty, expr.span)?;
+                    let consumed = match &operand {
+                        Operand::Local(local) if needs_drop_type(field_ty) => Some(*local),
+                        _ => None,
+                    };
+                    self.emit(
+                        InstructionKind::EnumFieldStore {
+                            object: dest,
+                            enum_symbol: *enum_symbol,
+                            variant_index: *variant_index,
+                            field_index,
+                            value: operand,
+                        },
+                        expr.span,
+                    );
+                    if let Some(local) = consumed {
+                        self.consume_local(local, expr.span);
+                    }
+                }
                 Ok(Some(Operand::Local(dest)))
             }
             HirExprKind::ArrayLit(elements) => {

@@ -188,6 +188,13 @@ enum Value {
         /// Struct type symbol.
         ty: SymbolId,
     },
+    /// Owned enum payload handle (P3.06).
+    Enum {
+        /// Heap allocation ID.
+        id: u64,
+        /// Enum type symbol.
+        ty: SymbolId,
+    },
     /// Owned fixed-size array payload handle.
     Array {
         /// Heap allocation ID.
@@ -202,9 +209,22 @@ enum Value {
 #[derive(Clone, Debug)]
 enum HeapObject {
     String(String),
-    Buffer { bytes: Vec<u8>, capacity: usize },
-    Struct { fields: Vec<Value> },
-    Array { values: Vec<Value> },
+    Buffer {
+        bytes: Vec<u8>,
+        capacity: usize,
+    },
+    Struct {
+        fields: Vec<Value>,
+    },
+    Enum {
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Active variant payload values in declaration order.
+        fields: Vec<Value>,
+    },
+    Array {
+        values: Vec<Value>,
+    },
 }
 
 impl Value {
@@ -231,9 +251,11 @@ impl Value {
             Self::F32(value) => format_float_g((*value).into()),
             Self::F64(value) => format_float_g(*value),
             Self::Uninit => "<uninit>".to_owned(),
-            Self::String(_) | Self::Buffer(_) | Self::Struct { .. } | Self::Array { .. } => {
-                "<handle>".to_owned()
-            }
+            Self::String(_)
+            | Self::Buffer(_)
+            | Self::Struct { .. }
+            | Self::Enum { .. }
+            | Self::Array { .. } => "<handle>".to_owned(),
         }
     }
 }
@@ -440,6 +462,29 @@ impl<'a> Runner<'a> {
                     ty: *ty,
                 })
             }
+            Value::Enum { id, ty } => {
+                let Some(HeapObject::Enum {
+                    variant_index,
+                    fields,
+                }) = self.heap.get(id)
+                else {
+                    return Err(RunError::Internal(format!("invalid enum handle {id}")));
+                };
+                let variant_index = *variant_index;
+                let fields = fields.clone();
+                let mut cloned = Vec::with_capacity(fields.len());
+                for field in &fields {
+                    cloned.push(self.clone_value(field)?);
+                }
+                let new_id = self.allocate(HeapObject::Enum {
+                    variant_index,
+                    fields: cloned,
+                });
+                Ok(Value::Enum {
+                    id: new_id,
+                    ty: *ty,
+                })
+            }
             Value::Array {
                 id,
                 element,
@@ -499,6 +544,20 @@ impl<'a> Runner<'a> {
                     )));
                 };
                 self.deallocations += 1;
+                for field in fields.into_iter().rev() {
+                    self.drop_value(field)?;
+                }
+                Ok(())
+            }
+            Value::Enum { id, .. } => {
+                let Some(HeapObject::Enum { fields, .. }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid enum handle {id}"
+                    )));
+                };
+                self.deallocations += 1;
+                // Only the active variant's payload fields exist here;
+                // inactive union slots are never inspected.
                 for field in fields.into_iter().rev() {
                     self.drop_value(field)?;
                 }
@@ -783,6 +842,85 @@ impl<'a> Runner<'a> {
                     }
                     _ => {
                         return Err(RunError::Internal(format!("invalid struct handle {id}")));
+                    }
+                };
+                self.drop_value(old)?;
+            }
+            InstructionKind::EnumAlloc {
+                dest,
+                enum_symbol,
+                variant_index,
+            } => {
+                let payload_len = self
+                    .module
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                    .map(|variant| variant.payload.len())
+                    .ok_or_else(|| {
+                        RunError::Internal(format!(
+                            "unknown enum symbol/variant {enum_symbol}/{variant_index}"
+                        ))
+                    })?;
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: *variant_index,
+                    fields: vec![Value::Uninit; payload_len],
+                });
+                Self::write_local(
+                    locals,
+                    *dest,
+                    Value::Enum {
+                        id,
+                        ty: *enum_symbol,
+                    },
+                )?;
+            }
+            InstructionKind::EnumFieldStore {
+                object,
+                enum_symbol,
+                variant_index,
+                field_index,
+                value,
+            } => {
+                let object_value = locals
+                    .get(object.index())
+                    .and_then(|slot| slot.as_ref())
+                    .cloned()
+                    .ok_or_else(|| {
+                        RunError::Internal("enum field store on uninitialized local".to_owned())
+                    })?;
+                let Value::Enum { id, ty } = object_value else {
+                    return Err(RunError::Internal(
+                        "enum field store object is not an enum handle".to_owned(),
+                    ));
+                };
+                if ty != *enum_symbol {
+                    return Err(RunError::Internal(
+                        "enum field store enum type mismatch".to_owned(),
+                    ));
+                }
+                let new_value = self.read_operand(locals, value)?;
+                let old = match self.heap.get_mut(&id) {
+                    Some(HeapObject::Enum {
+                        variant_index: active,
+                        fields,
+                    }) => {
+                        if *active != *variant_index {
+                            return Err(RunError::Internal(
+                                "enum field store variant does not match the allocated variant"
+                                    .to_owned(),
+                            ));
+                        }
+                        let slot = fields.get_mut(*field_index).ok_or_else(|| {
+                            RunError::Internal(format!(
+                                "enum field index {field_index} out of range"
+                            ))
+                        })?;
+                        std::mem::replace(slot, new_value)
+                    }
+                    _ => {
+                        return Err(RunError::Internal(format!("invalid enum handle {id}")));
                     }
                 };
                 self.drop_value(old)?;

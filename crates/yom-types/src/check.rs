@@ -14,7 +14,7 @@ use crate::ops::{negative_literal_fits, unsigned_literal_fits};
 use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
 use crate::{MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH};
 
-use crate::layout::{align_up as checked_align_up, array_layout};
+use crate::layout::{HANDLE_LAYOUT, align_up as checked_align_up, array_layout, slot_layout};
 
 enum LayoutCheckError {
     Cycle { name: String },
@@ -72,6 +72,48 @@ pub struct StructInfo {
     pub layout: Layout,
 }
 
+/// Checked metadata for one enum payload field (positional, unnamed).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumPayloadFieldInfo {
+    /// Checked payload type.
+    pub ty: Type,
+    /// Absolute byte offset within the enum layout (tag at 0, payload union
+    /// after `payload_offset`).
+    pub offset: usize,
+    /// Payload type declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for one enum variant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumVariantInfo {
+    /// Variant name.
+    pub name: String,
+    /// Resolved `u32` discriminant (implicit rules applied).
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order.
+    pub payload: Vec<EnumPayloadFieldInfo>,
+    /// Variant declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for one nominal enum (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumInfo {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<EnumVariantInfo>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical layout: tag plus payload union, per ADR-012.
+    pub layout: Layout,
+}
+
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
@@ -79,6 +121,7 @@ pub struct TypeInfo {
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
     structs: Vec<StructInfo>,
+    enums: Vec<EnumInfo>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
 }
 
@@ -125,6 +168,21 @@ impl TypeInfo {
         self.structs.iter().find(|info| info.name == name)
     }
 
+    /// Returns checked metadata for all nominal enums in source order.
+    pub fn enums(&self) -> &[EnumInfo] {
+        &self.enums
+    }
+
+    /// Looks up enum metadata by symbol.
+    pub fn enum_by_symbol(&self, symbol: SymbolId) -> Option<&EnumInfo> {
+        self.enums.iter().find(|info| info.symbol == symbol)
+    }
+
+    /// Looks up enum metadata by name.
+    pub fn enum_by_name(&self, name: &str) -> Option<&EnumInfo> {
+        self.enums.iter().find(|info| info.name == name)
+    }
+
     /// Returns the resolved method target for a method call expression span.
     pub fn method_target(&self, call_span: SourceSpan) -> Option<SymbolId> {
         self.method_targets
@@ -143,6 +201,9 @@ impl TypeInfo {
             Type::Struct(symbol) => self
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
+            Type::Enum(symbol) => self
+                .enum_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
             Type::Array { element, .. } => match element {
                 ArrayElement::Primitive(Primitive::String | Primitive::Buffer) => false,
                 ArrayElement::Primitive(Primitive::Void) => false,
@@ -157,7 +218,11 @@ impl TypeInfo {
 
     /// Returns target layout for a type using checked struct layouts.
     pub fn layout_of(&self, ty: Type) -> Option<Layout> {
-        ty.layout_with(&|symbol| self.struct_by_symbol(symbol).map(|info| info.layout))
+        ty.layout_with(&|symbol| {
+            self.struct_by_symbol(symbol)
+                .map(|info| info.layout)
+                .or_else(|| self.enum_by_symbol(symbol).map(|info| info.layout))
+        })
     }
 
     /// Returns ownership category using module copyability.
@@ -291,6 +356,7 @@ struct TypeChecker<'a, 'm> {
     diagnostics: Vec<Diagnostic>,
     signatures: HashMap<SymbolId, FunctionSig>,
     struct_symbols: HashMap<String, SymbolId>,
+    enum_symbols: HashMap<String, SymbolId>,
     /// Borrowed field default expressions by struct symbol, parallel to
     /// declaration order, collected up front so predicate purity can
     /// inspect defaults selected by struct literals regardless of
@@ -324,6 +390,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
             struct_symbols: HashMap::new(),
+            enum_symbols: HashMap::new(),
             field_defaults: HashMap::new(),
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
@@ -356,6 +423,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
+        for enumeration in &module.enums {
+            if let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) {
+                self.enum_symbols
+                    .insert(enumeration.name.name.clone(), symbol);
+            }
+        }
         let mut field_types_by_symbol = HashMap::new();
         for structure in &module.structs {
             let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
@@ -379,6 +452,100 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             field_types_by_symbol.insert(symbol, field_types);
         }
+        // Enum payload types per symbol (per variant, in declaration
+        // order) plus discriminant resolution (ADR-012): implicit values
+        // start at 0 and increment by one; explicit values must fit the
+        // `u32` discriminant type and be unique within the enum.
+        let mut enum_payloads_by_symbol: HashMap<SymbolId, Vec<Vec<Type>>> = HashMap::new();
+        let mut enum_discriminants_by_symbol: HashMap<SymbolId, Vec<u32>> = HashMap::new();
+        for enumeration in &module.enums {
+            let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
+                continue;
+            };
+            if enumeration.variants.is_empty() {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!("enum `{}` has no variants", enumeration.name.name),
+                    enumeration.name.span,
+                );
+            }
+            let mut seen_variants: HashSet<String> = HashSet::new();
+            let mut seen_discriminants: HashMap<u32, String> = HashMap::new();
+            let mut previous: Option<u32> = None;
+            let mut payloads = Vec::with_capacity(enumeration.variants.len());
+            let mut discriminants = Vec::with_capacity(enumeration.variants.len());
+            for variant in &enumeration.variants {
+                if !seen_variants.insert(variant.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "duplicate variant `{}` in enum `{}`",
+                            variant.name.name, enumeration.name.name
+                        ),
+                        variant.name.span,
+                    );
+                }
+                let mut variant_payload = Vec::with_capacity(variant.payload.len());
+                for payload_ty in &variant.payload {
+                    variant_payload.push(self.resolve_type(payload_ty, false));
+                }
+                payloads.push(variant_payload);
+                let (discriminant, valid) = match variant.discriminant {
+                    Some(raw) if raw > u32::MAX as u128 => {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "discriminant {raw} of variant `{}` is out of range for the enum discriminant type (0..=4294967295)",
+                                variant.name.name
+                            ),
+                            variant.discriminant_span.unwrap_or(variant.name.span),
+                        );
+                        (u32::MAX, false)
+                    }
+                    Some(raw) => (raw as u32, true),
+                    None => match previous {
+                        None => (0, true),
+                        Some(prev) if prev == u32::MAX => {
+                            self.error(
+                                DiagnosticCode::ENUM_ERROR,
+                                format!(
+                                    "implicit discriminant of variant `{}` overflows the enum discriminant type (0..=4294967295)",
+                                    variant.name.name
+                                ),
+                                variant.name.span,
+                            );
+                            (u32::MAX, false)
+                        }
+                        Some(prev) => (prev + 1, true),
+                    },
+                };
+                if valid {
+                    if let Some(earlier) = seen_discriminants.get(&discriminant) {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "duplicate discriminant {discriminant} in enum `{}`: variant `{}` repeats `{earlier}`",
+                                enumeration.name.name, variant.name.name
+                            ),
+                            variant.name.span,
+                        );
+                    } else {
+                        seen_discriminants.insert(discriminant, variant.name.name.clone());
+                    }
+                    previous = Some(discriminant);
+                }
+                discriminants.push(discriminant);
+            }
+            enum_payloads_by_symbol.insert(symbol, payloads);
+            enum_discriminants_by_symbol.insert(symbol, discriminants);
+        }
+        let mut nominal_names: HashMap<SymbolId, String> = HashMap::new();
+        for (name, symbol) in &self.struct_symbols {
+            nominal_names.insert(*symbol, name.clone());
+        }
+        for (name, symbol) in &self.enum_symbols {
+            nominal_names.insert(*symbol, name.clone());
+        }
         let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
         let mut struct_infos = Vec::new();
         for structure in &module.structs {
@@ -388,7 +555,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let (layout, copyable, layout_ok) = match type_layout_and_copy(
                 Type::Struct(symbol),
                 &field_types_by_symbol,
-                &self.struct_symbols,
+                &enum_payloads_by_symbol,
+                &nominal_names,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
@@ -429,7 +597,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     type_layout_and_copy(
                         ty,
                         &field_types_by_symbol,
-                        &self.struct_symbols,
+                        &enum_payloads_by_symbol,
+                        &nominal_names,
                         &mut Vec::new(),
                         &mut layout_cache,
                     )
@@ -466,6 +635,115 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             });
         }
         self.info.structs = struct_infos;
+
+        // Enum metadata: physical layout (4-byte tag plus payload union),
+        // discriminants and copyability from the unified layout pass, so a
+        // struct/enum by-value cycle is reported for both nominal kinds
+        // (struct `E2017` above, enum `E2022` here).
+        let mut enum_infos = Vec::new();
+        for enumeration in &module.enums {
+            let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
+                continue;
+            };
+            let payloads = enum_payloads_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let structural = enum_layout_from_payloads(&payloads)
+                .ok()
+                .map(|(layout, payload_offset, _)| (layout, payload_offset));
+            let (layout, copyable, layout_ok) = match type_layout_and_copy(
+                Type::Enum(symbol),
+                &field_types_by_symbol,
+                &enum_payloads_by_symbol,
+                &nominal_names,
+                &mut Vec::new(),
+                &mut layout_cache,
+            ) {
+                Ok((layout, copyable)) => (layout, copyable, true),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "enum `{}` has a recursive by-value payload cycle involving `{name}`",
+                            enumeration.name.name
+                        ),
+                        enumeration.name.span,
+                    );
+                    (
+                        structural
+                            .map(|(layout, _)| layout)
+                            .unwrap_or(Layout { size: 4, align: 4 }),
+                        false,
+                        false,
+                    )
+                }
+                Err(LayoutCheckError::Layout(message)) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "enum `{}` has an invalid layout: {message}",
+                            enumeration.name.name
+                        ),
+                        enumeration.name.span,
+                    );
+                    (
+                        structural
+                            .map(|(layout, _)| layout)
+                            .unwrap_or(Layout { size: 4, align: 4 }),
+                        false,
+                        false,
+                    )
+                }
+            };
+            let _ = layout_ok;
+            let payload_offset = structural.map(|(_, offset)| offset).unwrap_or(4);
+            let offsets = enum_layout_from_payloads(&payloads)
+                .map(|(_, _, offsets)| offsets)
+                .unwrap_or_default();
+            let discriminants = enum_discriminants_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let mut variants = Vec::with_capacity(enumeration.variants.len());
+            for (index, variant) in enumeration.variants.iter().enumerate() {
+                let payload_types = payloads.get(index).cloned().unwrap_or_default();
+                let payload_offsets = offsets.get(index).cloned().unwrap_or_default();
+                let mut payload = Vec::with_capacity(payload_types.len());
+                for (field_index, ty) in payload_types.iter().enumerate() {
+                    payload.push(EnumPayloadFieldInfo {
+                        ty: *ty,
+                        offset: payload_offsets
+                            .get(field_index)
+                            .copied()
+                            .unwrap_or(payload_offset),
+                        span: variant
+                            .payload
+                            .get(field_index)
+                            .map(|ty| ty.span)
+                            .unwrap_or(variant.span),
+                    });
+                }
+                variants.push(EnumVariantInfo {
+                    name: variant.name.name.clone(),
+                    discriminant: discriminants
+                        .get(index)
+                        .copied()
+                        .unwrap_or(index.min(u32::MAX as usize) as u32),
+                    payload,
+                    span: variant.span,
+                });
+            }
+            enum_infos.push(EnumInfo {
+                symbol,
+                name: enumeration.name.name.clone(),
+                variants,
+                copyable,
+                payload_offset,
+                layout,
+            });
+        }
+        self.info.enums = enum_infos;
 
         for function in &module.functions {
             self.declare_function_signature(function);
@@ -751,6 +1029,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
                     return Type::Struct(symbol);
                 }
+                if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+                    return Type::Enum(symbol);
+                }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     format!("unknown type `{}`", ty.name.name),
@@ -818,6 +1099,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Type::Struct(symbol) => self
                 .info
                 .struct_by_symbol(symbol)
+                .map(|info| info.name.clone())
+                .unwrap_or_else(|| ty.name()),
+            Type::Enum(symbol) => self
+                .info
+                .enum_by_symbol(symbol)
                 .map(|info| info.name.clone())
                 .unwrap_or_else(|| ty.name()),
             Type::Array { element, length } => {
@@ -2401,6 +2687,17 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_borrow_overlaps_expr(right);
             }
             ExprKind::Call { callee, args } => {
+                // Enum construction evaluates and stores each payload
+                // argument in turn (like a struct literal), so no
+                // argument stays live across a later one.
+                if let ExprKind::Member { object, .. } = &callee.kind
+                    && self.enum_construction_symbol(object).is_some()
+                {
+                    for arg in args {
+                        self.check_borrow_overlaps_expr(arg);
+                    }
+                    return;
+                }
                 // Overlap checks are restricted to the declared arity
                 // (review R3.3): extra operands are already reported
                 // by the arity `E2010` and must not cascade `E2021`.
@@ -2682,6 +2979,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             matches!(
                 ty,
                 Type::Struct(_)
+                    | Type::Enum(_)
                     | Type::Array { .. }
                     | Type::Primitive(Primitive::String | Primitive::Buffer)
             )
@@ -2908,6 +3206,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let is_handle = matches!(
                     ty,
                     Type::Struct(_)
+                        | Type::Enum(_)
                         | Type::Array { .. }
                         | Type::Primitive(Primitive::String | Primitive::Buffer)
                 );
@@ -2934,6 +3233,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let is_handle = matches!(
             ty,
             Type::Struct(_)
+                | Type::Enum(_)
                 | Type::Array { .. }
                 | Type::Primitive(Primitive::String | Primitive::Buffer)
         );
@@ -3086,6 +3386,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
             }
             ExprKind::Member { object, field } => {
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    return self.info.enum_by_symbol(enum_symbol).and_then(|info| {
+                        info.variants
+                            .iter()
+                            .find(|variant| variant.name == field.name)
+                            .map(|variant| variant.payload.len())
+                    });
+                }
                 let Type::Struct(symbol) = self.place_type(object)? else {
                     return None;
                 };
@@ -3141,6 +3449,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
             ExprKind::Member { object, field } => {
+                // `Enum.Variant` construction: the object is the enum
+                // type name itself, not a value, so it is never inferred
+                // as a name use (which would be `E2010`).
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
                     Type::Struct(symbol) => {
@@ -3346,6 +3661,107 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    /// Returns the enum symbol when `object` is exactly the enum type
+    /// name in an `Enum.Variant` construction, else `None`.
+    fn enum_construction_symbol(&self, object: &Expr) -> Option<SymbolId> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|info| info.kind == SymbolKind::Enum)
+            .then_some(symbol)
+    }
+
+    fn enum_display_name(&self, symbol: SymbolId) -> String {
+        self.info
+            .enum_by_symbol(symbol)
+            .map(|info| info.name.clone())
+            .or_else(|| {
+                self.enum_symbols
+                    .iter()
+                    .find(|(_, s)| **s == symbol)
+                    .map(|(n, _)| n.clone())
+            })
+            .unwrap_or_else(|| Type::Enum(symbol).name())
+    }
+
+    /// Checks one enum construction (`Enum.Variant` bare, or
+    /// `Enum.Variant(args...)`): unknown variant `E2022`, arity `E2010`,
+    /// payload argument types `E2005` (through the expected-type path).
+    fn infer_enum_construction(
+        &mut self,
+        enum_symbol: SymbolId,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        _bare: bool,
+    ) -> Type {
+        let enum_name = self.enum_display_name(enum_symbol);
+        let variant = self.info.enum_by_symbol(enum_symbol).and_then(|info| {
+            info.variants
+                .iter()
+                .find(|variant| variant.name == field.name)
+                .cloned()
+        });
+        let Some(variant) = variant else {
+            self.error(
+                DiagnosticCode::ENUM_ERROR,
+                format!("enum `{enum_name}` has no variant `{}`", field.name),
+                field.span,
+            );
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        if args.len() != variant.payload.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "variant `{}` of enum `{enum_name}` expects {} argument(s), found {}",
+                    field.name,
+                    variant.payload.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let expected = variant.payload.get(index).map(|field| field.ty);
+            // Payload arguments are plain values: explicit `mut`/`move`
+            // wrappers are rejected like builtin arguments (`E2010` at
+            // the argument span), while the inner operand is still
+            // inferred so no further cascade is reported (B2).
+            let (operand, spelling) = match &arg.kind {
+                ExprKind::MutArg(inner) => (inner.as_ref(), "mut"),
+                ExprKind::MoveArg(inner) => (inner.as_ref(), "move"),
+                _ => (arg, ""),
+            };
+            if !spelling.is_empty() {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{enum_name}.{}` does not accept a `{spelling}` argument; enum payload arguments are plain values",
+                        field.name
+                    ),
+                    arg.span,
+                );
+            }
+            let _ = self.infer_expr(operand, expected);
+            // Record the wrapper expression itself with the same type so
+            // later traversals keyed by span keep the operand's type.
+            if !spelling.is_empty()
+                && let Some(ty) = self.info.expr_type(operand.span)
+            {
+                self.info.record_expr(arg.span, ty);
+            }
+        }
+        Type::Enum(enum_symbol)
+    }
+
     fn infer_struct_literal(
         &mut self,
         type_name: &Ident,
@@ -3468,6 +3884,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 ArrayElement::Primitive(primitive)
             }
             Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            // Enum array elements stay deferred in P3.06 (ADR-012).
+            Type::Enum(_) => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    span,
+                );
+                return Type::Error;
+            }
             _ => {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
@@ -3509,6 +3934,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             _ => None,
         });
         let value_ty = self.infer_expr(value, expected_element);
+        // Enum array elements stay deferred (ADR-012): reject with
+        // `E2006` before the Copy-element check, so a non-Copy enum
+        // repeat reports only the deferred-element error, not `E2016`
+        // (B3).
+        if matches!(value_ty, Type::Enum(_)) {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                "array element type must be a primitive or struct type",
+                value.span,
+            );
+            return Type::Error;
+        }
         if !value_ty.is_error() && !self.info.is_copy_type(value_ty) {
             let display = self.display_type(value_ty);
             self.error(
@@ -3524,6 +3961,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 ArrayElement::Primitive(primitive)
             }
             Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            // Enum array elements stay deferred in P3.06 (ADR-012).
+            Type::Enum(_) => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    value.span,
+                );
+                return Type::Error;
+            }
             _ => {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
@@ -3613,6 +4059,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             SymbolKind::Builtin
             | SymbolKind::Function
             | SymbolKind::Struct
+            | SymbolKind::Enum
             | SymbolKind::Method => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
@@ -4023,6 +4470,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
             ExprKind::Member { object, field } => {
                 self.info.record_expr(callee.span, Type::Error);
+                // `Enum.Variant(args...)` construction, not a method call.
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
                     Type::Struct(struct_symbol) => {
@@ -4209,6 +4661,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Parameter
             | SymbolKind::Result
             | SymbolKind::Struct
+            | SymbolKind::Enum
             | SymbolKind::Method => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
@@ -4463,10 +4916,67 @@ fn is_equality_comparable(ty: Type) -> bool {
     )
 }
 
+/// Computes the physical enum layout (ADR-012) from per-variant payload
+/// types: a 4-byte tag at offset 0, then an aligned payload union whose
+/// fields use the shared physical slot rules starting at
+/// `payload_offset = align_up(4, max(1, maximum payload alignment))`.
+/// Returns the total layout, the payload offset, and per-variant absolute
+/// field offsets. Checked arithmetic; oversized results are layout
+/// errors, never wrapped sizes.
+fn enum_layout_from_payloads(
+    payloads: &[Vec<Type>],
+) -> Result<(Layout, usize, Vec<Vec<usize>>), LayoutCheckError> {
+    let slot_of = |ty: Type| -> Layout {
+        // `Error` payloads (already diagnosed as unknown types) fall
+        // back to a handle slot so layout stays total for recovery.
+        slot_layout(ty).unwrap_or(HANDLE_LAYOUT)
+    };
+    let mut max_align = 1usize;
+    for variant in payloads {
+        for field_ty in variant {
+            max_align = max_align.max(slot_of(*field_ty).align);
+        }
+    }
+    let payload_offset = checked_align_up(4, max_align).map_err(|_| {
+        LayoutCheckError::Layout("enum payload offset overflows the target".to_owned())
+    })?;
+    let mut all_offsets = Vec::with_capacity(payloads.len());
+    let mut payload_size = 0usize;
+    for variant in payloads {
+        let mut cursor = payload_offset;
+        let mut offsets = Vec::with_capacity(variant.len());
+        for field_ty in variant {
+            let layout = slot_of(*field_ty);
+            let aligned = checked_align_up(cursor, layout.align.max(1)).map_err(|_| {
+                LayoutCheckError::Layout("enum payload offset overflows the target".to_owned())
+            })?;
+            offsets.push(aligned);
+            cursor = aligned.checked_add(layout.size).ok_or_else(|| {
+                LayoutCheckError::Layout("enum payload size overflows the target".to_owned())
+            })?;
+        }
+        payload_size = payload_size.max(cursor - payload_offset);
+        all_offsets.push(offsets);
+    }
+    let align = max_align.max(4);
+    let end = payload_offset
+        .checked_add(payload_size)
+        .ok_or_else(|| LayoutCheckError::Layout("enum size overflows the target".to_owned()))?;
+    let size = checked_align_up(end, align)
+        .map_err(|_| LayoutCheckError::Layout("enum size overflows the target".to_owned()))?;
+    if size > MAX_AGGREGATE_BYTES {
+        return Err(LayoutCheckError::Layout(format!(
+            "enum size {size} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes"
+        )));
+    }
+    Ok((Layout { size, align }, payload_offset, all_offsets))
+}
+
 fn type_layout_and_copy(
     ty: Type,
     field_types: &HashMap<SymbolId, Vec<Type>>,
-    struct_symbols: &HashMap<String, SymbolId>,
+    enum_payloads: &HashMap<SymbolId, Vec<Vec<Type>>>,
+    nominal_names: &HashMap<SymbolId, String>,
     visiting: &mut Vec<SymbolId>,
     cache: &mut HashMap<SymbolId, (Layout, bool)>,
 ) -> Result<(Layout, bool), LayoutCheckError> {
@@ -4483,10 +4993,9 @@ fn type_layout_and_copy(
                 return Ok(*found);
             }
             if let Some(position) = visiting.iter().position(|entry| *entry == symbol) {
-                let cycle_name = struct_symbols
-                    .iter()
-                    .find(|(_, candidate)| **candidate == visiting[position])
-                    .map(|(name, _)| name.clone())
+                let cycle_name = nominal_names
+                    .get(&visiting[position])
+                    .cloned()
                     .unwrap_or_else(|| format!("struct#{symbol}"));
                 return Err(LayoutCheckError::Cycle { name: cycle_name });
             }
@@ -4496,8 +5005,14 @@ fn type_layout_and_copy(
             let mut align = 1usize;
             let mut copyable = true;
             for field_ty in types {
-                let (field_layout, field_copy) =
-                    type_layout_and_copy(field_ty, field_types, struct_symbols, visiting, cache)?;
+                let (field_layout, field_copy) = type_layout_and_copy(
+                    field_ty,
+                    field_types,
+                    enum_payloads,
+                    nominal_names,
+                    visiting,
+                    cache,
+                )?;
                 let aligned =
                     checked_align_up(offset, field_layout.align.max(1)).map_err(|_| {
                         LayoutCheckError::Layout("struct field offset overflows".to_owned())
@@ -4521,6 +5036,38 @@ fn type_layout_and_copy(
             cache.insert(symbol, (layout, copyable));
             Ok((layout, copyable))
         }
+        Type::Enum(symbol) => {
+            if let Some(found) = cache.get(&symbol) {
+                return Ok(*found);
+            }
+            if let Some(position) = visiting.iter().position(|entry| *entry == symbol) {
+                let cycle_name = nominal_names
+                    .get(&visiting[position])
+                    .cloned()
+                    .unwrap_or_else(|| format!("enum#{symbol}"));
+                return Err(LayoutCheckError::Cycle { name: cycle_name });
+            }
+            let payloads = enum_payloads.get(&symbol).cloned().unwrap_or_default();
+            let (layout, _, _) = enum_layout_from_payloads(&payloads)?;
+            visiting.push(symbol);
+            let mut copyable = true;
+            for variant in &payloads {
+                for field_ty in variant {
+                    let (_, field_copy) = type_layout_and_copy(
+                        *field_ty,
+                        field_types,
+                        enum_payloads,
+                        nominal_names,
+                        visiting,
+                        cache,
+                    )?;
+                    copyable = copyable && field_copy;
+                }
+            }
+            visiting.pop();
+            cache.insert(symbol, (layout, copyable));
+            Ok((layout, copyable))
+        }
         Type::Array { element, length } => {
             if length > MAX_ARRAY_LENGTH {
                 return Err(LayoutCheckError::Layout(format!(
@@ -4530,7 +5077,8 @@ fn type_layout_and_copy(
             let (element_layout, element_copy) = type_layout_and_copy(
                 element.to_type(),
                 field_types,
-                struct_symbols,
+                enum_payloads,
+                nominal_names,
                 visiting,
                 cache,
             )?;

@@ -1,8 +1,8 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
 use yom_ast::{
-    Block, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt, StmtKind,
-    StructDecl, Test, UnaryOp,
+    Block, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt,
+    StmtKind, StructDecl, Test, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -10,9 +10,9 @@ use yom_source::SourceSpan;
 use yom_types::{ConstValue, Primitive, Type, TypeInfo};
 
 use crate::{
-    CallTarget, HirBlock, HirContractClause, HirExpr, HirExprKind, HirField, HirFunction,
-    HirImport, HirInvariant, HirLValue, HirModule, HirParam, HirStmt, HirStmtKind, HirStruct,
-    HirTest,
+    CallTarget, HirBlock, HirContractClause, HirEnum, HirEnumField, HirEnumVariant, HirExpr,
+    HirExprKind, HirField, HirFunction, HirImport, HirInvariant, HirLValue, HirModule, HirParam,
+    HirStmt, HirStmtKind, HirStruct, HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.
@@ -40,9 +40,13 @@ pub fn lower_module(
         })
         .collect();
     let mut structs = Vec::with_capacity(module.structs.len());
+    let mut enums = Vec::with_capacity(module.enums.len());
     let mut functions = Vec::with_capacity(module.functions.len());
     for structure in &module.structs {
         structs.push(lowerer.lower_struct_decl(structure)?);
+    }
+    for enumeration in &module.enums {
+        enums.push(lowerer.lower_enum_decl(enumeration)?);
     }
     for function in &module.functions {
         functions.push(lowerer.lower_function(function, None, None)?);
@@ -65,6 +69,7 @@ pub fn lower_module(
     Ok(HirModule {
         imports,
         structs,
+        enums,
         functions,
         tests,
         span: module.span,
@@ -214,6 +219,80 @@ impl Lowerer<'_> {
             copyable: info.copyable,
             layout: info.layout,
             span: structure.span,
+        })
+    }
+
+    fn lower_enum_decl(&mut self, enumeration: &EnumDecl) -> Result<HirEnum, Box<Diagnostic>> {
+        let symbol = self.symbol_at(&enumeration.name, "enum")?;
+        let info = self
+            .type_info
+            .enum_by_symbol(symbol)
+            .cloned()
+            .ok_or_else(|| {
+                self.internal(
+                    enumeration.name.span,
+                    format!("missing enum info for `{}`", enumeration.name.name),
+                )
+            })?;
+        let mut variants = Vec::with_capacity(info.variants.len());
+        for variant in &info.variants {
+            let mut payload = Vec::with_capacity(variant.payload.len());
+            for field in &variant.payload {
+                payload.push(HirEnumField {
+                    ty: field.ty,
+                    offset: field.offset,
+                    span: field.span,
+                });
+            }
+            variants.push(HirEnumVariant {
+                name: variant.name.clone(),
+                discriminant: variant.discriminant,
+                payload,
+                span: variant.span,
+            });
+        }
+        Ok(HirEnum {
+            symbol,
+            name: enumeration.name.name.clone(),
+            is_pub: enumeration.is_pub,
+            variants,
+            copyable: info.copyable,
+            payload_offset: info.payload_offset,
+            layout: info.layout,
+            span: enumeration.span,
+        })
+    }
+
+    /// Returns `(enum symbol, variant index)` when `object.field` is an
+    /// enum construction (`Enum.Variant`), else `None`.
+    fn enum_construction(
+        &self,
+        object: &Expr,
+        field: &Ident,
+    ) -> Option<Result<(SymbolId, usize), Box<Diagnostic>>> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        let is_enum = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Enum);
+        if !is_enum {
+            return None;
+        }
+        let index = self.type_info.enum_by_symbol(symbol).and_then(|info| {
+            info.variants
+                .iter()
+                .position(|variant| variant.name == field.name)
+        });
+        Some(match index {
+            Some(index) => Ok((symbol, index)),
+            None => Err(self.internal(
+                field.span,
+                format!("missing enum variant `{}` in HIR lowering", field.name),
+            )),
         })
     }
 
@@ -451,7 +530,7 @@ impl Lowerer<'_> {
                     Some(SymbolKind::Function | SymbolKind::Builtin) => {
                         HirExprKind::FunctionRef(symbol)
                     }
-                    Some(SymbolKind::Struct | SymbolKind::Method) => {
+                    Some(SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Method) => {
                         return Err(self.internal(
                             ident.span,
                             format!("`{}` is not a value in HIR lowering", ident.name),
@@ -484,7 +563,20 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args } => {
-                if let ExprKind::Member { object, .. } = &callee.kind {
+                if let ExprKind::Member { object, field } = &callee.kind
+                    && let Some(construction) = self.enum_construction(object, field)
+                {
+                    let (enum_symbol, variant_index) = construction?;
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::EnumLit {
+                        enum_symbol,
+                        variant_index,
+                        args: lowered_args,
+                    }
+                } else if let ExprKind::Member { object, .. } = &callee.kind {
                     let method_symbol = self
                         .type_info
                         .method_target(expr.span)
@@ -511,13 +603,22 @@ impl Lowerer<'_> {
                 }
             }
             ExprKind::Member { object, field } => {
-                let lowered_object = self.lower_expr(object)?;
-                let (struct_symbol, field_index) = self.member_metadata(object, field)?;
-                HirExprKind::Member {
-                    object: Box::new(lowered_object),
-                    field: field.name.clone(),
-                    struct_symbol,
-                    field_index,
+                if let Some(construction) = self.enum_construction(object, field) {
+                    let (enum_symbol, variant_index) = construction?;
+                    HirExprKind::EnumLit {
+                        enum_symbol,
+                        variant_index,
+                        args: Vec::new(),
+                    }
+                } else {
+                    let lowered_object = self.lower_expr(object)?;
+                    let (struct_symbol, field_index) = self.member_metadata(object, field)?;
+                    HirExprKind::Member {
+                        object: Box::new(lowered_object),
+                        field: field.name.clone(),
+                        struct_symbol,
+                        field_index,
+                    }
                 }
             }
             ExprKind::Index { object, index } => HirExprKind::Index {

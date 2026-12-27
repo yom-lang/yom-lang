@@ -18,7 +18,9 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.05 Borrow escape analysis](phase-03/P3.05.json) — return, out-parameter and drop escapes rejected in MIR verification; independent review returned ACCEPT.
 
-**Next:** [P3.06 Enum foundation](phase-03/P3.06.json) — validate enum discriminants and payload layout.
+**Completed:** [P3.06 Enum foundation](phase-03/P3.06.json) — enum declarations, discriminants, payload layout and runtime descriptors accepted after round 2 under [ADR-012](../docs/ADR-012.md).
+
+**Next:** [P3.07 Pattern matching](phase-03/P3.07.json) — exhaustive matching and safe enum payload extraction.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
