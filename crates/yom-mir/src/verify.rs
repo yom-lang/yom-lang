@@ -47,7 +47,15 @@ impl VerifiedMir {
 /// the borrow-lifetime analysis (P3.03; see `borrow_lifetimes`), as are
 /// reachable calls whose distinct local operands alias the same root
 /// while at least one operand is exclusive (`mut`, a mutable receiver,
-/// `take`, or `buffer_push` argument 0; P3.04). Malformed
+/// `take`, or `buffer_push` argument 0; P3.04). Borrow escapes
+/// (P3.05) are rejected with `E9000` as well: at a reachable
+/// `Return`, a live derived handle may not be returned by value and
+/// an exclusive parameter slot may not hold a derived or expired
+/// handle that copy-back would carry to the caller, dropping a
+/// derived handle is rejected at the `Drop`, and — structurally,
+/// in every block including unreachable ones — a borrowed handle
+/// parameter (`Read`/`Mut`/`MutReceiver`, never `Take` or a scalar)
+/// may not be returned directly. Malformed
 /// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
@@ -582,6 +590,7 @@ impl Verifier {
                 }
             }
             borrow_lifetimes::check_terminator(
+                function,
                 &block.terminator,
                 borrow_state.as_ref(),
                 &mut self.diagnostics,
@@ -1921,6 +1930,32 @@ impl Verifier {
                             );
                         }
                     }
+                }
+                // Structural borrow escape (P3.05): a borrowed
+                // handle parameter does not own its payload, so
+                // returning the parameter local itself would hand
+                // the caller's handle to this function's caller.
+                // Like the other structural return checks this
+                // applies in unreachable blocks too; `Take`
+                // parameters own their value and scalar parameters
+                // are copied by value, so both stay returnable.
+                // Valid lowering never returns a borrowed handle
+                // parameter directly (owned values travel through
+                // owned temporaries, and Copy results through a
+                // `Copy` temporary).
+                if let Some(Operand::Local(local)) = value
+                    && let Some(entry) = function.locals.get(local.index())
+                    && entry.is_param
+                    && entry.param_mode != ParamMode::Take
+                    && needs_drop_type(entry.ty)
+                {
+                    self.error(
+                        span,
+                        format!(
+                            "cannot return borrowed parameter local {local}; \
+                             returning a borrowed handle would escape its caller's payload"
+                        ),
+                    );
                 }
                 if function.return_type.is_void() {
                     if let Some(value) = value {

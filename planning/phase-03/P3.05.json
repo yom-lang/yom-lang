@@ -2,17 +2,42 @@
   "id": "P3.05",
   "phase": 3,
   "title": "Borrow escape analysis",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT. No blocking defects. Reviewer independently audited all four rules, no remaining unguarded escape/false-positive path in valid lowering, source E2001 parity, exact messages, and docs. Independent rbuild focused 327 passed 20261227T123213Z-c6b2f5a31d22; --profile check passed 20261227T123346Z-21c861e80926. Release, rustdoc and sanitizer from Lead evidence.",
+  "optional_notes": "Non-blocking: some hand-built MIR fixtures share a dummy span so exact Return/Drop span is not asserted (implementation uses correct spans); copy-back escape only tested with Return None, not Return Some(owned); direct method read-receiver return self is not a separate driver negative; builder_evidence had stale pending wording before Lead rerun.",
+  "readability": "No new learner rule. Source-level borrowed returns remain E2001 with the existing clone-into-owned guidance. P3.05 closes verifier escapes for malformed MIR: return clone(projection) or owned values, take parameters remain returnable, scalar values remain value-copied, and views must not outlive or escape their owner.",
+  "lead_validation": "All five rbuild validation_commands passed in order on 7c4b46c plus P3.05: focused 327 20261227T122552Z-1847869aec21; check 677 20261227T122640Z-b4a2a1a45c9b; release 677 20261227T122752Z-63691da0ce9c; rustdoc 20261227T122854Z-361993aed5f5; C runtime sanitizer 20261227T122914Z-67713da3526a (generated instructions not instrumented).",
+  "builder_evidence": "Builder final state: focused 327 passed job 20261227T121013Z-4a5468cf0b52 (includes 10 escape_borrows, 29 borrow_lifetimes, 15 exclusive_borrows, 36 verify, 7 core); fmt 20261227T121137Z-992c0f7398f2; clippy 20261227T121200Z-499a34e2ce2f. Builder noted a transient external revert/race in borrow_lifetimes.rs during validation; Lead verified final diff is intact and message strings present. Lead full five-gate rerun pending.",
   "dependencies": [
     "P3.04"
   ],
   "required_phase_gate": "P2",
+  "parallel_scope": "Primary phase-2 checkout at 7c4b46c. P2 approved; P3.01-P3.04 accepted; P3.20 integrated. No other builder active. Verifier-only enforcement with existing E9000, preserving source E2001 and valid lowering. No source checker, ownership mirror, target, codegen, runtime or CLI changes.",
   "specifications": [
+    "docs/ADR-005.md",
+    "docs/ADR-009.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
+    "docs/CONTRACTS.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/RUNTIME.md",
+    "docs/CORE.md",
+    "docs/PHASES.md"
+  ],
+  "allowed_files": [
+    "crates/yom-mir/src/verify/borrow_lifetimes.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/tests/borrow_lifetimes.rs",
+    "crates/yom-mir/tests/escape_borrows.rs",
+    "crates/yom-driver/tests/borrows.rs",
+    "docs/IR.md"
+  ],
+  "inputs": [
+    "Unverified MIR after P3.04 with P3.03 projection roots/expiry, P3.04 same-call alias checks, P3.02 markers, Return terminators, borrowed handle parameters, exclusive parameters and malformed local metadata."
+  ],
+  "outputs": [
+    "verify_module rejects live derived handle returns, borrowed handle parameter returns, exclusive out-parameter escape of views, and Drop of a derived handle with E9000 before VerifiedMir. Existing source E2001, valid owned returns, Copy/Clone, take returns, scalar returns, contracts and interpreter/native behavior remain unchanged."
   ],
   "scope": [
     "Borrow escape analysis",
@@ -20,7 +45,9 @@
   ],
   "out_of_scope": [
     "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Unapproved semantic changes",
+    "New syntax, lifetime annotations, diagnostic codes, runtime tracking, ABI/codegen/linking changes, optimization",
+    "P3.01-P3.04 regressions or restructuring unrelated checks"
   ],
   "deliverables": [
     "Implementation or reviewed design artifact",
@@ -30,14 +57,30 @@
   ],
   "acceptance_criteria": [
     "Reject returning or storing restricted borrows",
-    "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "For every reachable Return Some(local), reject an expired local with the existing expiry diagnostic, and reject a still-live local with non-empty projection roots with a distinct E9000 at Return (live borrowed view escape). Reject borrowed handle parameters (Read, Mut, MutReceiver; not Take) returned directly in verify_terminator with E9000; scalar parameters remain returnable by value.",
+    "For every reachable Return (including Return None), reject any exclusive parameter slot (Mut or MutReceiver) whose value is derived from a projection or expired at return because copy-back would escape a dangling borrowed handle. Do not reject Return None merely because an unused local view exists in a void function.",
+    "Reject Drop of a derived handle local with E9000 before VerifiedMir, because dropping a view would free its owner's payload; valid lowering never drops a borrowed temp. Preserve Drop of owners and existing cleanup/guarded-drop behavior.",
+    "Preserve valid returns: Return None with live unused view, MakeString owned return, Clone/Copy view return (owned), take parameter return, scalar/read/mut/mut-receiver parameter returns of scalar types, Copy-aggregate projections lowered through Copy, ensures/exit result, fresh projected receiver calls and all seven Core applications. Source-level borrowed returns remain E2001 with internal=false and no artifact.",
+    "Independent reviewer accepts changes",
+    "Applicable existing tests pass"
+  ],
+  "unresolved_semantics": [
+    "Existing ADR-005 INV-BORROW-3/4 and ownership rules require no new user-facing rule. Source lowering never returns or stores a live restricted borrow; verifier enforces the same boundary for malformed MIR. Preserve the exact existing expired-projection message because prior tests and docs assert it; use distinct, clear messages for live return, borrowed-parameter return, exclusive out-parameter escape and derived Drop.",
+    "Unreachable blocks remain outside reachable lifetime checks. Structural borrowed-parameter metadata checks in verify_terminator apply consistently with existing structural return validation. Do not execute malformed MIR in tests."
+  ],
+  "fixtures": [
+    "Update existing returning_an_expired_view_is_an_offending_use: live Return Some(view) must now reject with E9000; expired Return after Drop remains E9000 with existing expired message. Add struct Inner, array [string; 2], moved view, and branch/early return variants; reject at exact Return and keep valid owned branch.",
+    "Hand-built MIR returning borrowed handle parameters directly: fn leak_read(s: string)->string Return Some(%0), fn leak_mut(mut s: string)->string, and mut self/Box receiver return self => E9000 at Return. Scalar int read/mut returns must remain valid. Positive return controls: owned MakeString, Clone/Copy of view, take param return, Copy-aggregate projection return, Return None with unused live view, ensures expected return from source.",
+    "Mut out-parameter escape: fn leak(mut out: string) with StructAlloc Box; FieldLoad dest=out from box.text; Return None => E9000 at Return. Also Move view into mut out param then Return None => E9000. Positive: mut out overwritten with MakeString owned then Return None; valid function with a live unused view and Return None.",
+    "Drop escape: fn with StructAlloc Box; FieldLoad view=box.text; Drop view; Drop box => E9000 at Drop view. Valid controls: Drop owner without dropping unused view remains Ok; Clone view then Drop clone and owner works.",
+    "Source controls via yom-driver: negative `fn get(b: Box) -> string: return b.text`, `fn get(xs: [string; 2]) -> string: return xs[0]`, `fn id(s: string) -> string: return s`, method return self.text/self must remain exact user E2001, internal=false, no artifact. Positive interpreter/native parity: clone(b.text), Copy aggregate projection, scalar field return, take pass-through, void print(b.text), expected stdout matching source values."
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

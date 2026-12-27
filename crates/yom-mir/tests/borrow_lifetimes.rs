@@ -2206,7 +2206,19 @@ fn returning_an_expired_view_is_an_offending_use() {
             string_ty(),
         )
     };
-    expect_valid(&module_with(build(false), Vec::new()));
+    // P3.05: a still-live view returned by value is now a live
+    // borrow escape (distinct E9000 message at the Return), while
+    // the expired case keeps the exact P3.03 expiry diagnostic.
+    let live = verify_module(&module_with(build(false), Vec::new()))
+        .err()
+        .unwrap_or_else(|| panic!("live view return must not verify"));
+    assert!(
+        live.iter().all(|d| d.code == DiagnosticCode::INVALID_MIR)
+            && live
+                .iter()
+                .any(|d| d.message.contains("live borrowed view")),
+        "live view returned before owner drop: {live:?}"
+    );
     expect_lifetime_invalid(
         &module_with(build(true), Vec::new()),
         "expired view returned after owner drop",

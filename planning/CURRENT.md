@@ -16,7 +16,9 @@ preserve the existing numbering; use roadmap order, not numeric order.
 
 **Completed:** [P3.04 Exclusive mutation](phase-03/P3.04.json) — same-call exclusive/read alias rejection accepted after independent review.
 
-**Next:** [P3.05 Borrow escape analysis](phase-03/P3.05.json) — reject returning or storing restricted borrows while preserving valid owned returns and projections.
+**Completed:** [P3.05 Borrow escape analysis](phase-03/P3.05.json) — return, out-parameter and drop escapes rejected in MIR verification; independent review returned ACCEPT.
+
+**Next:** [P3.06 Enum foundation](phase-03/P3.06.json) — validate enum discriminants and payload layout.
 
 The owner moved
 [shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)

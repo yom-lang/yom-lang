@@ -175,6 +175,30 @@ fn assert_stdout(label: &str, source: &str, expected: &str) {
     assert_eq!(result.stdout, expected, "{label}: stdout");
 }
 
+/// Source-level borrowed-return rejection (P3.05 parity): exactly
+/// the user diagnostic `E2001`, never the verifier's internal
+/// `E9000`, and a build attempt produces no artifact.
+fn assert_borrowed_return_e2001(label: &str, source: &str) {
+    let temp = TempDir::new(label);
+    let path = temp.write("program.yom", source);
+    let executable = temp.join("program-bin");
+    let outcome = build_file(&path, &executable);
+    assert!(outcome.has_errors(), "{label}: borrowed return must fail");
+    let codes: Vec<String> = outcome
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect();
+    assert_eq!(
+        codes,
+        vec!["E2001".to_owned()],
+        "{label}: source E2001 parity"
+    );
+    assert!(!outcome.internal, "{label}: must not be internal E9000");
+    assert!(outcome.artifact.is_none(), "{label}: no artifact on E2001");
+    assert!(!executable.exists(), "{label}: no executable file on E2001");
+}
+
 fn find_function<'a>(module: &'a MirModule, name: &str) -> &'a MirFunction {
     // Methods are flattened to `Struct.method` MIR names.
     let dotted = format!(".{name}");
@@ -542,5 +566,116 @@ fn valid_projected_read_read_and_mut_calls_run_identically_on_both_backends() {
             "    print(o.inner.n)\n",
         ),
         "3\n2\nhi\nhi\n2\n6\n",
+    );
+}
+
+#[test]
+fn borrowed_returns_stay_source_e2001_and_valid_owned_returns_run_on_both_backends() {
+    // P3.05 source parity: every borrowed-return spelling stays
+    // exactly the user-facing E2001 from the ownership pass
+    // (internal=false, no artifact); the verifier-only MIR escape
+    // checks must never turn any of these into E9000.
+    let negatives: [(&str, &str); 6] = [
+        (
+            "borrowed-return-field",
+            concat!(
+                "struct Box:\n",
+                "    text: string\n",
+                "fn get(b: Box) -> string:\n",
+                "    return b.text\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+        (
+            "borrowed-return-index",
+            concat!(
+                "fn get(xs: [string; 2]) -> string:\n",
+                "    return xs[0]\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+        (
+            "borrowed-return-read-param",
+            concat!(
+                "fn id(s: string) -> string:\n",
+                "    return s\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+        (
+            "borrowed-return-mut-param",
+            concat!(
+                "fn id(mut s: string) -> string:\n",
+                "    return s\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+        (
+            "borrowed-return-method-field",
+            concat!(
+                "struct Box:\n",
+                "    text: string\n",
+                "    fn get(self) -> string:\n",
+                "        return self.text\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+        (
+            "borrowed-return-method-self",
+            concat!(
+                "struct Box:\n",
+                "    text: string\n",
+                "    fn get(mut self) -> Box:\n",
+                "        return self\n",
+                "fn main():\n",
+                "    print(\"hi\")\n",
+            ),
+        ),
+    ];
+    for (label, source) in &negatives {
+        assert_borrowed_return_e2001(label, source);
+    }
+
+    // Positive parity on both backends: a cloned field, a Copy
+    // aggregate projection returned through the lowering Copy, a
+    // scalar field, a `take` pass-through, and a void read of a
+    // field — the owned-return spellings that stay valid.
+    assert_stdout(
+        "borrowed-return-positives",
+        concat!(
+            "struct Box:\n",
+            "    text: string\n",
+            "    n: int\n",
+            "struct Point:\n",
+            "    x: int\n",
+            "    y: int\n",
+            "struct Holder:\n",
+            "    p: Point\n",
+            "fn cloned_text(b: Box) -> string:\n",
+            "    return clone(b.text)\n",
+            "fn get_point(h: Holder) -> Point:\n",
+            "    return h.p\n",
+            "fn get_n(b: Box) -> int:\n",
+            "    return b.n\n",
+            "fn pass(take s: string) -> string:\n",
+            "    return s\n",
+            "fn show(b: Box):\n",
+            "    print(b.text)\n",
+            "fn main():\n",
+            "    let b = Box { text: \"hi\", n: 7 }\n",
+            "    print(cloned_text(b))\n",
+            "    let p = get_point(Holder { p: Point { x: 3, y: 4 } })\n",
+            "    print(p.x + p.y)\n",
+            "    print(get_n(b))\n",
+            "    let owned = \"zz\"\n",
+            "    print(pass(move owned))\n",
+            "    show(b)\n",
+        ),
+        "hi\n7\n7\nzz\nhi\n",
     );
 }

@@ -1,5 +1,6 @@
-//! Reachable borrow-lifetime analysis for handle projections (P3.03)
-//! plus the same-call exclusive-alias check (P3.04).
+//! Reachable borrow-lifetime analysis for handle projections (P3.03),
+//! plus the same-call exclusive-alias check (P3.04) and the
+//! borrow-escape checks (P3.05).
 //!
 //! A `FieldLoad`/`IndexLoad` whose destination type is a handle
 //! (string, buffer, struct or array — including a Copy aggregate,
@@ -68,6 +69,31 @@
 //! an ordinary `mut`/`take` parameter is still rejected by the
 //! expiry rules, while a `MutReceiver` is exempt there but counts
 //! as exclusive for this same-call check.
+//!
+//! Borrow escapes (P3.05) reuse the same reachable states at
+//! function exits and at `Drop` instructions. A reachable
+//! `Return Some(local)` whose local is expired keeps the P3.03
+//! expiry diagnostic, while a still-live local with non-empty
+//! roots is rejected at the `Return` with a distinct live-view
+//! escape diagnostic, because the caller would receive a payload
+//! still owned by a callee local. At every reachable `Return`
+//! (including `Return None`) an exclusive (`Mut`/`MutReceiver`)
+//! parameter slot that is derived or expired is rejected, because
+//! copy-back of that slot to the caller would escape the view;
+//! an unused live local view by itself is not rejected at a void
+//! return. Dropping a derived handle local is rejected at the
+//! `Drop`, because dropping a view would free its owner's
+//! payload; owner locals have empty roots and keep their normal
+//! cleanup. The structural counterpart — returning a borrowed
+//! handle parameter local directly — lives in `verify_terminator`
+//! (see `verify.rs`) and applies to unreachable blocks as well,
+//! like the other structural return checks; `Take` parameters and
+//! scalar parameters are exempt there. Owned returns (fresh
+//! `MakeString`/`StructAlloc`/`ArrayAlloc` values, `Copy`/`Clone`
+//! snapshots, moves of owners, `take` parameters and scalar
+//! results) carry empty roots and stay valid, as do
+//! Copy-aggregate projections that valid lowering materialises
+//! through a `Copy` temporary before returning them.
 //!
 //! Reachability and guarded-drop pruning are shared with the
 //! definite-initialisation flow: the caller passes the successors
@@ -373,6 +399,26 @@ pub(super) fn check_instruction(
             }
         };
     match kind {
+        // Dropping a derived handle would free the payload its
+        // owner still points at, so a view may never be dropped:
+        // valid lowering flags and drops owners only (borrowed
+        // projection temps carry no drop flag). An already-expired
+        // local keeps its single expiry diagnostic above.
+        InstructionKind::Drop { local } => {
+            if let Some(local_index) = valid_local(function, *local)
+                && !reported.contains(local)
+                && is_derived(state, local_index)
+            {
+                reported.push(*local);
+                diagnostics.push(lifetime_error(
+                    span,
+                    format!(
+                        "cannot drop derived borrowed projection {local} in drop; \
+                         dropping a view would free its owner's payload"
+                    ),
+                ));
+            }
+        }
         InstructionKind::FieldStore {
             struct_symbol,
             field_index,
@@ -427,8 +473,18 @@ pub(super) fn check_instruction(
 }
 
 /// Reports uses of expired projections by a terminator operand
-/// (branch condition or return value) on a reachable path.
+/// (branch condition or return value) on a reachable path, plus
+/// the P3.05 escape checks at reachable returns: a still-live
+/// derived handle returned by value, and an exclusive parameter
+/// slot holding a derived or expired handle that copy-back would
+/// carry to the caller. The expired-return diagnostic keeps its
+/// exact P3.03 wording; live escapes and copy-back escapes use
+/// distinct messages. A `Return None` in a void function is not
+/// rejected merely because an unused live view exists: only the
+/// returned operand and the exclusive parameter slots are
+/// inspected here.
 pub(super) fn check_terminator(
+    function: &MirFunction,
     terminator: &Terminator,
     state: Option<&BorrowState>,
     diagnostics: &mut Vec<Diagnostic>,
@@ -436,27 +492,75 @@ pub(super) fn check_terminator(
     let Some(state) = state else {
         return;
     };
-    let uses: Vec<(LocalId, &'static str)> = match &terminator.kind {
-        TerminatorKind::Branch { condition, .. } => operand_uses(condition, "branch condition"),
-        TerminatorKind::Return { value: Some(value) } => operand_uses(value, "return value"),
-        TerminatorKind::Goto { .. }
-        | TerminatorKind::Return { value: None }
-        | TerminatorKind::Trap { .. } => Vec::new(),
-    };
-    for (local, context) in uses {
-        if state
-            .expired
-            .get(local.index())
-            .is_some_and(|expired| *expired)
-        {
-            diagnostics.push(lifetime_error(
-                terminator.span,
-                format!(
-                    "use of expired borrowed projection {local} in {context}; \
-                     its owner was dropped, moved or replaced"
-                ),
-            ));
+    match &terminator.kind {
+        TerminatorKind::Branch { condition, .. } => {
+            for (local, context) in operand_uses(condition, "branch condition") {
+                if state
+                    .expired
+                    .get(local.index())
+                    .is_some_and(|expired| *expired)
+                {
+                    diagnostics.push(lifetime_error(
+                        terminator.span,
+                        format!(
+                            "use of expired borrowed projection {local} in {context}; \
+                             its owner was dropped, moved or replaced"
+                        ),
+                    ));
+                }
+            }
         }
+        TerminatorKind::Return { value } => {
+            if let Some(value) = value {
+                for (local, context) in operand_uses(value, "return value") {
+                    if state
+                        .expired
+                        .get(local.index())
+                        .is_some_and(|expired| *expired)
+                    {
+                        diagnostics.push(lifetime_error(
+                            terminator.span,
+                            format!(
+                                "use of expired borrowed projection {local} in {context}; \
+                                 its owner was dropped, moved or replaced"
+                            ),
+                        ));
+                    } else if !state.roots_of(local.index()).is_empty() {
+                        diagnostics.push(lifetime_error(
+                            terminator.span,
+                            format!(
+                                "live borrowed view {local} escapes in {context}; \
+                                 a derived projection may not be returned while \
+                                 its owner is still live"
+                            ),
+                        ));
+                    }
+                }
+            }
+            // Copy-back escape: interpreter and native code store
+            // every exclusive parameter's final value into the
+            // caller's slot on normal return, so a derived or
+            // expired handle in a `Mut`/`MutReceiver` slot would
+            // escape to the caller exactly like a returned view.
+            // This applies to `Return None` as well; slots remain
+            // subject to the structural live-at-return check too.
+            for param in &function.params {
+                let Some(entry) = function.locals.get(param.index()) else {
+                    continue;
+                };
+                if entry.param_mode.is_exclusive() && is_derived(state, param.index()) {
+                    diagnostics.push(lifetime_error(
+                        terminator.span,
+                        format!(
+                            "exclusive parameter local {param} holds a derived borrowed \
+                             view at return; copy-back would escape a borrowed handle \
+                             to the caller"
+                        ),
+                    ));
+                }
+            }
+        }
+        TerminatorKind::Goto { .. } | TerminatorKind::Trap { .. } => {}
     }
 }
 
