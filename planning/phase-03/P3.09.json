@@ -3,6 +3,11 @@
   "phase": 3,
   "title": "Result type",
   "status": "pending",
+  "fixture_proposals": [
+    "Match Ok(7) and Err(3) for integer payloads; print 7 and 3. Exercise Result[void,E] with Ok() and an owned error. Check both backends and zero live-allocation delta.",
+    "Test owned string on each side separately and both together. Extract, return and drop just the active payload. Reject reuse after consuming the whole result, including when only the inactive variant has a non-Copy payload (E2001).",
+    "Cover wrong Ok/Err arity, incompatible error type, missing Err arm, and nested Option payloads. Reuse P3.08 representation and defer propagation syntax to P3.10."
+  ],
   "dependencies": [
     "P3.08"
   ],

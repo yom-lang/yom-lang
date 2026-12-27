@@ -3,6 +3,11 @@
   "phase": 3,
   "title": "Option type",
   "status": "pending",
+  "fixture_proposals": [
+    "Compare Some(7) and typed None via exhaustive matching; print 7 and 0. Reuse the Copy option and print 7 again. Expected lines: 7, 0, 7.",
+    "Move Some(string) through an owned parameter, extract once and return the string. Repeat with None, check both backends and zero live-allocation delta. Reject reuse of the moved option and consumption through a read parameter (E2001).",
+    "Cover absent type context for None, wrong Some arity, mismatched payload, missing None arm and a nested option. Set exact syntax and diagnostics after the shared representation decision."
+  ],
   "dependencies": [
     "P3.07"
   ],
