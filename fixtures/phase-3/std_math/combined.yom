@@ -1,0 +1,16 @@
+import std.testing
+import std.string
+import std.math
+
+fn exercise():
+    let text: string = string.concat("é", "!")
+    let bounded = math.clamp(string.byte_len(text), 0, 2)
+    testing.assert_eq_int(bounded, 2)
+    testing.assert_ne_int(bounded, string.byte_len(text))
+    print(text)
+    print(bounded)
+
+fn main():
+    let before = live_allocations()
+    exercise()
+    print(live_allocations() - before)

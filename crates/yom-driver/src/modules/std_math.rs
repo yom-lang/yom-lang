@@ -170,6 +170,28 @@ fn span_text<'a>(source: &'a str, diagnostic: &yom_diagnostics::Diagnostic) -> &
 }
 
 const VALID_STDOUT: &str = "0\n5\n10\n3\n";
+
+#[test]
+fn three_imports_in_non_catalog_order_preserve_sources_and_ownership() {
+    let path = fixture("combined.yom");
+    let analysis = analyze_path(&path);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
+    let files = analysis.sources.files();
+    assert_eq!(files.len(), 4);
+    assert_eq!(files[1].name(), "std/testing.yom");
+    assert_eq!(files[2].name(), "std/string.yom");
+    assert_eq!(files[3].name(), "std/math.yom");
+    let verified = analysis.verified.expect("verified imported program");
+    let result = Interpreter::new().run_main(&verified);
+    assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+    assert_eq!(result.stdout, "é!\n2\n0\n");
+    assert_eq!(run_native("combined", &path), result.stdout);
+}
+
 const EXTREMES_STDOUT: &str = "-9223372036854775808\n9223372036854775807\n0\n0\n";
 
 #[test]

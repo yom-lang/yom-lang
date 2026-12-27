@@ -37,7 +37,7 @@ pub(crate) struct BundledModuleSource {
 
 /// The explicit, versioned catalog of bundled modules.
 ///
-/// This is the complete list for the P3.26 slice; later work orders add
+/// This is the complete list for the current slice; later work orders add
 /// entries (and may widen the shape validation below) only through
 /// their own review.
 pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
@@ -50,6 +50,11 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
         path: &["std", "testing"],
         display_name: "std/testing.yom",
         source: include_str!("../../../stdlib/std/testing.yom"),
+    },
+    BundledModuleSource {
+        path: &["std", "string"],
+        display_name: "std/string.yom",
+        source: include_str!("../../../stdlib/std/string.yom"),
     },
 ];
 
@@ -547,10 +552,10 @@ mod tests {
     }
 
     #[test]
-    fn real_catalog_contains_std_math_and_std_testing() {
+    fn bundled_catalog_and_function_visibility() {
         assert_eq!(
             catalog_dotted_paths(BUNDLED_MODULES),
-            "std.math, std.testing"
+            "std.math, std.testing, std.string"
         );
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());
@@ -572,24 +577,18 @@ mod tests {
             .collect();
         assert_eq!(private, ["less"]);
 
-        let parsed = parse_source(BUNDLED_MODULES[1].source);
-        assert!(validate_bundled_module("std.testing", &parsed).is_empty());
-        let public: Vec<&str> = parsed
-            .module
-            .functions
-            .iter()
-            .filter(|function| function.is_pub)
-            .map(|function| function.name.name.as_str())
-            .collect();
-        assert_eq!(public, ["assert_eq_int", "assert_ne_int"]);
-        let private: Vec<&str> = parsed
-            .module
-            .functions
-            .iter()
-            .filter(|function| !function.is_pub)
-            .map(|function| function.name.name.as_str())
-            .collect();
-        assert!(private.is_empty(), "{private:?}");
+        for (module, expected) in [
+            (&BUNDLED_MODULES[1], &["assert_eq_int", "assert_ne_int"][..]),
+            (&BUNDLED_MODULES[2], &["byte_len", "is_empty", "concat"][..]),
+        ] {
+            let parsed = parse_source(module.source);
+            let path = module.path.join(".");
+            assert!(validate_bundled_module(&path, &parsed).is_empty());
+            let functions = &parsed.module.functions;
+            assert!(functions.iter().all(|f| f.is_pub));
+            let names: Vec<_> = functions.iter().map(|f| f.name.name.as_str()).collect();
+            assert_eq!(names, expected, "{path}");
+        }
     }
 
     #[test]
@@ -851,3 +850,6 @@ mod tests {
         assert_ne!(loaded[0].source_id, loaded[1].source_id);
     }
 }
+
+#[cfg(test)]
+mod std_string;

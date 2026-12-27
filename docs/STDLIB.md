@@ -65,9 +65,29 @@ Only direct `import std.NAME` declarations resolve in this slice, and
 bundled sources may contain only top-level functions over primitive
 types (no transitive imports, nominal types or tests); unsupported
 shapes, unknown modules and missing or private exports are errors
-(`E2024`), never silent successes. The remaining twenty modules keep
-their own reviewed work orders; this slice establishes the loader and
-the namespace rules they will reuse.
+(`E2024`), never silent successes.
+
+## Bundled helpers (P3.27–29, ADR-017)
+
+| Import | Reference | Notes |
+|---|---|---|
+| `import std.math` | [min, max, clamp](stdlib/math.md) | Integer bounds are inclusive. Reversed clamp bounds fail the precondition. |
+| `import std.testing` | [assert_eq_int, assert_ne_int](stdlib/testing.md) | Uses ordinary Yom assertions. Failure locations point into the helper. |
+| `import std.string` | [byte_len, is_empty, concat](stdlib/string.md) | Counts UTF-8 bytes. Concatenation returns owned text and preserves both inputs. |
+
+```yom
+import std.testing
+import std.string
+import std.math
+
+test "limit a byte count":
+    let text = string.concat("é", "!")
+    testing.assert_eq_int(string.byte_len(text), 3)
+    testing.assert_eq_int(math.clamp(string.byte_len(text), 0, 2), 2)
+```
+
+The [combined fixture](../fixtures/phase-3/std_math/combined.yom) also
+checks that the owned text is released after the function returns.
 
 ## Common rules
 
