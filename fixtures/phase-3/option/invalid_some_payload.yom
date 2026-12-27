@@ -1,0 +1,3 @@
+fn main():
+    let text: Option[string] = Option.Some(7)
+    print(1)

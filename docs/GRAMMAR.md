@@ -144,6 +144,32 @@ recognized by matching the `math.min` spelling). Parsing alone still
 accepts any dotted path; `check`/`build`/`run`/`test` report unknown
 modules and missing or private exports as `E2024`.
 
+## Phase 3 syntax additions (P3.08 concrete `Option`, ADR-016)
+
+```ebnf
+type = IDENT | "[" type ";" usize "]" | IDENT "[" [ type { "," type } ] "]" ;
+option_construction = "Option" "." ("Some" "(" expr ")" | "None" [ "(" ")" ]) ;
+```
+
+No new keyword is introduced: `Option`, `Some` and `None` are ordinary
+identifiers. The bracket application is a *type* form only; the checker
+accepts exactly one payload type for the compiler-known name `Option`
+(`Option[int]`, `Option[Option[string]]`, `Option[[int; 2]]`) and rejects
+every other application (`Option`, `Option[]`, `Option[int, string]`,
+`Result[int, string]`, `Shape[int]`) with `E2006`, without treating the
+brackets as general generics. Bracket applications share the existing
+128-level type-nesting budget with array types: exceeding it reports
+`E1108` once and recovers at the matching `]`. A trailing comma in the
+argument list is `E1101` like other lists. `Option.Some(expr)` requires
+exactly one argument (`E2010` otherwise) and `Option.None` takes none
+(bare and `Option.None()` are the same value). An existing declaration
+named `Option` keeps its ordinary meaning: `Option.Some(...)` on a user
+enum named `Option` is that enum's construction, a local or parameter
+named `Option` shadows the fallback in expression position, and neither
+is reinterpreted. Enum array elements stay rejected: `[Option[int]; 2]`
+is `E2006`. Pattern arms reuse the P3.07 spelling with the `Option`
+qualifier resolving to the matched specialization.
+
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
 in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements

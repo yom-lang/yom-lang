@@ -938,6 +938,57 @@ impl<'a> Parser<'a> {
             return ty;
         }
         let ident = self.expect_identifier("a type name");
+        if self.check(&TokenKind::LBracket) {
+            // Bracket type application `Option[T]` (P3.08, ADR-016): a
+            // named type followed by `[` can only be an application here.
+            // It shares the array-type nesting budget, so deeply nested
+            // applications report `E1108` once and recover at the matching
+            // `]` instead of recursing without bound.
+            let outermost = self.type_nesting == 0;
+            let saved_suppress_cascades = self.suppress_cascades;
+            if self.type_nesting >= MAX_NESTING_DEPTH {
+                let span = self.current().span;
+                self.report_nesting_limit(span, "type application");
+                self.suppress_cascades = true;
+                self.skip_array_type();
+                if outermost {
+                    self.suppress_cascades = saved_suppress_cascades;
+                }
+                return TypeExpr::new(Ident::new("<error>", span));
+            }
+            let open = self.bump();
+            self.type_nesting += 1;
+            let mut args = Vec::new();
+            if !self.check(&TokenKind::RBracket) {
+                loop {
+                    args.push(self.parse_type_expr());
+                    if self.eat(&TokenKind::Comma).is_some() {
+                        if self.check(&TokenKind::RBracket) {
+                            let span = self.current().span;
+                            self.diagnostic(
+                                DiagnosticCode::SYNTAX_ERROR,
+                                "trailing comma in type argument list is not allowed",
+                                span,
+                            );
+                            break;
+                        }
+                        continue;
+                    }
+                    break;
+                }
+            }
+            self.type_nesting -= 1;
+            let close = self.expect_kind(&TokenKind::RBracket, "`]` after type arguments");
+            let end = close
+                .map(|token| token.span)
+                .unwrap_or_else(|| args.last().map(|arg| arg.span).unwrap_or(open.span));
+            let span = self.join(ident.span, end);
+            let ty = TypeExpr::application(ident, args, span);
+            if outermost {
+                self.suppress_cascades = saved_suppress_cascades;
+            }
+            return ty;
+        }
         TypeExpr::new(ident)
     }
 

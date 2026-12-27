@@ -25,4 +25,24 @@ own source identity, so spans in bundled code render against the
 bundled file name (`std/math.yom`) and spans in user code against the
 user file; `E2024` fails the command like other errors (no artifact).
 
+Codes reused by P3.08 (ADR-016; no new code is allocated): `E2006`
+(unknown/invalid type) — `Option` used alone or with the wrong number
+of type arguments, a `void` or unresolved payload, a type application
+of any other name (including `Result[...]` spellings, not yet
+implemented), a user type named `Option` given type arguments, an
+enum/option array element, and `Option.None` without a concrete
+expected `Option[T]` (the message shows the annotated spelling);
+`E2010` (invalid call) — `Option.Some` with other than one argument,
+`Option.None` with arguments, `mut`/`move` payload arguments, and a
+bare `Option` used as a value or call; `E2005` (type mismatch) — a
+`Some` payload that does not match the expected specialization; `E2022`
+(enum error) — an unknown option variant and a non-exhaustive option
+match; `E2001` (use after move) — matching/consuming a non-Copy option
+through a borrowed parameter or projection, and reusing a moved
+option; `E2017`/`E2022` layout codes keep their existing meanings for
+recursive payloads through user structs/enums. Excessively nested
+type applications share the parser `E1108` nesting bound. Rejected
+programs produce no artifact and both backends agree that the program
+does not check.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

@@ -749,6 +749,18 @@ impl Resolver {
             // spelling). Module functions and structs are predeclared
             // before any body resolves, so forward user declarations
             // win over the fallback just like earlier ones.
+            // Compiler-known `Option` fallback (ADR-016, P3.08): with no
+            // visible user declaration named `Option`, the name denotes
+            // the concrete-specialization constructor in member and
+            // pattern positions. Record nothing here: the checker derives
+            // the interned specialization from the expected/inferred type
+            // (exactly one symbol per payload, which resolution cannot
+            // know yet). Any visible binding — a local or parameter named
+            // `Option`, or a module-level struct/enum/function named
+            // `Option` (predeclared before bodies resolve) — reaches the
+            // `Some(symbol)` arm above and keeps its ordinary meaning, so
+            // user members are never reinterpreted as options.
+            None if ident.name == "Option" => {}
             None if FALLBACK_BUILTINS.contains(&ident.name.as_str()) => {
                 let symbol = match self.fallback_builtins.get(&ident.name) {
                     Some(symbol) => *symbol,

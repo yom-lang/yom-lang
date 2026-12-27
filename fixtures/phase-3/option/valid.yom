@@ -1,0 +1,18 @@
+fn show(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn exercise():
+    let found = Option.Some(7)
+    let missing: Option[int] = Option.None
+    print(show(found))
+    print(show(missing))
+    print(show(found))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

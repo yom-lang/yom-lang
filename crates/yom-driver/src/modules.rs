@@ -208,7 +208,10 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         for param in &function.params {
             // Inline primitive-spelling check (the driver does not name
             // the AST crate): plain primitive name, no array wrapper.
-            if param.ty.array.is_some() || Primitive::from_name(&param.ty.name.name).is_none() {
+            if param.ty.array.is_some()
+                || param.ty.type_args.is_some()
+                || Primitive::from_name(&param.ty.name.name).is_none()
+            {
                 reject(
                     &mut diagnostics,
                     param.ty.span,
@@ -218,6 +221,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         }
         if let Some(return_type) = &function.return_type
             && (return_type.array.is_some()
+                || return_type.type_args.is_some()
                 || Primitive::from_name(&return_type.name.name).is_none())
         {
             reject(
@@ -698,6 +702,62 @@ mod tests {
             }
         }
         assert_eq!(direct_calls, 1);
+    }
+
+    #[test]
+    fn bundled_module_combines_with_option_specializations() {
+        // P3.08 (ADR-016): entry-module `Option[T]` symbols are interned
+        // past the entry resolution table, so merging must offset the
+        // bundled module past them rather than colliding. The merged
+        // module runs in the interpreter with both shapes agreeing.
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-modules-option-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("main.yom");
+        std::fs::write(
+            &source_path,
+            concat!(
+                "import std.math\n\n",
+                "fn show(value: Option[int]) -> int:\n",
+                "    match value:\n",
+                "        case Option.Some(n):\n",
+                "            return n\n",
+                "        case Option.None:\n",
+                "            return 0\n\n",
+                "fn main():\n",
+                "    let base = live_allocations()\n",
+                "    let found = Option.Some(math.min(7, 3))\n",
+                "    print(show(found))\n",
+                "    print(math.max(2, 9))\n",
+                "    print(show(Option.None))\n",
+            ),
+        )
+        .expect("source writes");
+
+        let analysis = analyze_path(&source_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        // Every merged enum/function symbol is distinct across modules.
+        let module = verified.module();
+        let mut symbols: Vec<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        symbols.extend(module.enums.iter().map(|enumeration| enumeration.symbol));
+        let unique: std::collections::HashSet<_> = symbols.iter().copied().collect();
+        assert_eq!(unique.len(), symbols.len(), "merged symbols collide");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.stdout, "3\n9\n0\n");
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
     }
 
     #[test]

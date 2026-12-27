@@ -1,0 +1,3 @@
+fn main():
+    let nested = Option.Some(Option.None)
+    print(1)

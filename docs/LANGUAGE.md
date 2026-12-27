@@ -187,6 +187,70 @@ missing variant so the fix stays local — and the constructor spelling
 `Enum.Variant` is reused deliberately so no second variant vocabulary
 is needed.
 
+## Option: absence as a value (P3.08)
+
+Before P3.08 a search that found nothing had to return `-1` and rely on
+every caller remembering to check it; the invalid index itself remained
+a perfectly usable `int`. With `Option` (ADR-016) absence is a variant,
+and there is no value to extract from it:
+
+```yom
+fn show(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn main():
+    let found = Option.Some(7)
+    let missing: Option[int] = Option.None
+    print(show(found))
+    print(show(missing))
+    print(show(found))
+```
+
+This prints `7`, `0`, then `7` again. The rules a reader needs are the
+ones already learned for enums, plus the bracket payload spelling:
+
+- `Option[T]` is a compiler-known concrete type, not general generics:
+  write exactly one storable payload type (`Option[int]`,
+  `Option[string]`, `Option[SomeStruct]`, even `Option[Option[int]]`).
+  `Option` alone is not a type (`E2006`), `void` cannot be a payload
+  (`E2006`), a payload that would recurse by value (`struct Node:
+  next: Option[Node]`) is rejected like other layout cycles, and
+  `[Option[int]; 2]` keeps the existing enum-array-element rejection
+  (`E2006`). There are no implicit conversions in either direction:
+  `Some` never wraps silently into other types and nothing unwraps an
+  option except `match`.
+- `Option.Some(expr)` needs no annotation: its type is inferred from
+  the one argument (wrong argument count is `E2010`). `Option.None`
+  carries no payload to infer from, so it needs a concrete expected
+  `Option[T]` — an annotated binding, an assignment, a return, an
+  ordinary call argument, a struct field initializer, or a `Some(...)`
+  whose own expected type supplies the nested payload. Missing context
+  is `E2006` and shows the annotated spelling as the fix. With an
+  expected type present, a mismatched `Some` payload is `E2005` exactly
+  like an enum payload. `Option.None()` is the same value as
+  `Option.None`.
+- Ownership follows the payload: `Option[T]` is Copy exactly when `T`
+  is Copy, so the example above reuses `found` after `show(found)`.
+  Matching a non-Copy option (for example `Option[string]`) consumes
+  the whole owned value through a `take` parameter — including the
+  `None` case — and a borrowed read/`mut` parameter or a field
+  projection cannot be consumed (`E2001`); match `clone(...)` or take
+  ownership instead. `clone(...)` deep-copies a non-Copy option.
+  Patterns name the matched specialization: in `match` over an
+  `Option[T]`, `case Option.Some(n):` binds the payload and
+  `case Option.None:` covers absence; missing an arm is the usual
+  exhaustive-match `E2022`.
+- Nothing is reserved: an existing declaration named `Option` (enum,
+  struct or function) or a local/parameter named `Option` takes lexical
+  precedence and keeps its meaning — its members are never reinterpreted
+  as options, and `Option[int]` next to a user `Option` type is `E2006`.
+  `Result`, `?` and user-written generic declarations are not part of
+  this step (P3.09/P3.10 build on the same machinery later).
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new

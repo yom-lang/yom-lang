@@ -48,6 +48,51 @@ pub fn lower_module(
     for enumeration in &module.enums {
         enums.push(lowerer.lower_enum_decl(enumeration)?);
     }
+    // Interned `Option[T]` specializations (ADR-016, P3.08) have no AST
+    // declaration; carry every checked enum without a declaration into
+    // HIR after the declared ones, in interning order. Their checked
+    // metadata (variants, discriminants, offsets, copyability, layout)
+    // is already exactly the ADR-012 enum shape downstream expects.
+    let declared: std::collections::HashSet<SymbolId> =
+        enums.iter().map(|enumeration| enumeration.symbol).collect();
+    for info in type_info.enums() {
+        if declared.contains(&info.symbol) {
+            continue;
+        }
+        let variants = info
+            .variants
+            .iter()
+            .map(|variant| HirEnumVariant {
+                name: variant.name.clone(),
+                discriminant: variant.discriminant,
+                payload: variant
+                    .payload
+                    .iter()
+                    .map(|field| HirEnumField {
+                        ty: field.ty,
+                        offset: field.offset,
+                        span: field.span,
+                    })
+                    .collect(),
+                span: variant.span,
+            })
+            .collect();
+        let span = info
+            .variants
+            .first()
+            .map(|variant| variant.span)
+            .unwrap_or(module.span);
+        enums.push(HirEnum {
+            symbol: info.symbol,
+            name: info.name.clone(),
+            is_pub: false,
+            variants,
+            copyable: info.copyable,
+            payload_offset: info.payload_offset,
+            layout: info.layout,
+            span,
+        });
+    }
     for function in &module.functions {
         functions.push(lowerer.lower_function(function, None, None)?);
     }
@@ -264,24 +309,42 @@ impl Lowerer<'_> {
     }
 
     /// Returns `(enum symbol, variant index)` when `object.field` is an
-    /// enum construction (`Enum.Variant`), else `None`.
+    /// enum construction (`Enum.Variant`), else `None`. Fallback
+    /// `Option.Some`/`Option.None` constructions (ADR-016) carry no
+    /// resolved symbol for the `Option` name; their specialization is
+    /// the checked type of the whole construction expression (`ty`),
+    /// which the checker interned from the payload/expected type.
     fn enum_construction(
         &self,
         object: &Expr,
         field: &Ident,
+        ty: Type,
     ) -> Option<Result<(SymbolId, usize), Box<Diagnostic>>> {
         let ExprKind::Name(ident) = &object.kind else {
             return None;
         };
-        let symbol = self.resolution.symbol_at(ident.span)?;
-        let is_enum = self
-            .resolution
-            .symbols()
-            .get(symbol)
-            .is_some_and(|entry| entry.kind == SymbolKind::Enum);
-        if !is_enum {
-            return None;
-        }
+        let symbol = match self.resolution.symbol_at(ident.span) {
+            Some(symbol) => {
+                let is_enum = self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|entry| entry.kind == SymbolKind::Enum);
+                if !is_enum {
+                    return None;
+                }
+                symbol
+            }
+            None => {
+                if ident.name != "Option" {
+                    return None;
+                }
+                match ty {
+                    Type::Enum(symbol) => symbol,
+                    _ => return None,
+                }
+            }
+        };
         let index = self.type_info.enum_by_symbol(symbol).and_then(|info| {
             info.variants
                 .iter()
@@ -536,7 +599,43 @@ impl Lowerer<'_> {
                 let scrutinee = self.lower_expr(scrutinee)?;
                 let mut lowered_arms = Vec::with_capacity(arms.len());
                 for arm in arms {
-                    let enum_symbol = self.symbol_at(&arm.enum_name, "match arm enum")?;
+                    // Fallback `Option` qualifiers carry no resolved
+                    // symbol at all (ADR-016); the matched specialization
+                    // is the scrutinee's checked enum type. A resolved
+                    // symbol is taken only when it is an enum: a
+                    // non-enum shadow (parameter/local named like the
+                    // enum) is checker-rejected `E2022` before lowering,
+                    // so reaching it here means inconsistent inputs and
+                    // fails closed as an internal error rather than
+                    // silently adopting the shadowed symbol.
+                    let enum_symbol = match self.resolution.symbol_at(arm.enum_name.span) {
+                        Some(symbol)
+                            if self
+                                .resolution
+                                .symbols()
+                                .get(symbol)
+                                .is_some_and(|entry| entry.kind == SymbolKind::Enum) =>
+                        {
+                            symbol
+                        }
+                        Some(symbol) => {
+                            return Err(self.internal(
+                                arm.enum_name.span,
+                                format!(
+                                    "match arm enum qualifier resolved to non-enum symbol {symbol}"
+                                ),
+                            ));
+                        }
+                        None => match scrutinee.ty {
+                            Type::Enum(symbol) => symbol,
+                            _ => {
+                                return Err(self.internal(
+                                    arm.enum_name.span,
+                                    "missing resolved symbol for match arm enum",
+                                ));
+                            }
+                        },
+                    };
                     let variant_index = self
                         .type_info
                         .enum_by_symbol(enum_symbol)
@@ -653,7 +752,7 @@ impl Lowerer<'_> {
             },
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Member { object, field } = &callee.kind
-                    && let Some(construction) = self.enum_construction(object, field)
+                    && let Some(construction) = self.enum_construction(object, field, ty)
                 {
                     let (enum_symbol, variant_index) = construction?;
                     let mut lowered_args = Vec::with_capacity(args.len());
@@ -709,7 +808,7 @@ impl Lowerer<'_> {
                 }
             }
             ExprKind::Member { object, field } => {
-                if let Some(construction) = self.enum_construction(object, field) {
+                if let Some(construction) = self.enum_construction(object, field, ty) {
                     let (enum_symbol, variant_index) = construction?;
                     HirExprKind::EnumLit {
                         enum_symbol,

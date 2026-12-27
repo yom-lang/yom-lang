@@ -301,19 +301,17 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     warnings.extend(resolved.diagnostics);
 
     // Bind every external-function placeholder created for a qualified
-    // use to the exporter's checked signature (for type checking) and
-    // to its merged global symbol (for HIR/MIR). Offsets follow the
-    // same order `merge_hir_modules` applies: entry table first, then
-    // each bundled table in load order.
+    // use to the exporter's checked signature (for type checking) and,
+    // after the entry module is checked, to its merged global symbol
+    // (for HIR/MIR). Offsets follow the same order
+    // `merge_hir_modules` applies: entry table first, then each bundled
+    // table in load order. Interned `Option[T]` specializations
+    // (ADR-016) allocate synthetic symbols past each module's
+    // resolution table, so each module's merged range is its resolution
+    // size plus its synthetic count; otherwise an entry-module option
+    // symbol could collide with the first bundled module's symbols.
     let entry_symbol_count = resolved.resolution.symbols().len();
-    let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
-    let mut next_base = entry_symbol_count;
-    for prepared in &prepared {
-        bases.insert(prepared.loaded.path.clone(), next_base);
-        next_base += prepared.resolution.symbols().len();
-    }
     let mut external_signatures: HashMap<SymbolId, yom_types::FunctionInfo> = HashMap::new();
-    let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
     for external in resolved.resolution.external_functions() {
         let Some(prepared) = prepared
             .iter()
@@ -346,11 +344,6 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             };
         };
         external_signatures.insert(external.symbol, info.clone());
-        let base = bases[&external.module_path];
-        external_targets.insert(
-            external.symbol,
-            SymbolId::from_index(base + external.export_symbol.index()),
-        );
     }
 
     let checked =
@@ -366,6 +359,23 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         };
     }
     warnings.extend(checked.diagnostics);
+    // Merged-global targets for qualified calls, now that the entry
+    // module's synthetic `Option[T]` symbols are known (see above).
+    let entry_total = entry_symbol_count + checked.info.synthetic_symbol_count();
+    let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut next_base = entry_total;
+    for prepared in &prepared {
+        bases.insert(prepared.loaded.path.clone(), next_base);
+        next_base += prepared.resolution.symbols().len() + prepared.info.synthetic_symbol_count();
+    }
+    let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+    for external in resolved.resolution.external_functions() {
+        let base = bases[&external.module_path];
+        external_targets.insert(
+            external.symbol,
+            SymbolId::from_index(base + external.export_symbol.index()),
+        );
+    }
     let hir = match lower_hir(&parsed.module, &resolved.resolution, &checked.info) {
         Ok(hir) => hir,
         Err(error) => {
@@ -389,7 +399,8 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
                 path: prepared.loaded.path.clone(),
                 hir,
-                symbol_count: prepared.resolution.symbols().len(),
+                symbol_count: prepared.resolution.symbols().len()
+                    + prepared.info.synthetic_symbol_count(),
             }),
             Err(error) => {
                 let mut diagnostics = warnings;
@@ -404,7 +415,7 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         }
     }
     let merged_hir =
-        crate::modules::merge_hir_modules(hir, entry_symbol_count, &external_targets, bundled_hirs);
+        crate::modules::merge_hir_modules(hir, entry_total, &external_targets, bundled_hirs);
     let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {

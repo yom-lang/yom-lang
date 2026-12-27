@@ -140,6 +140,12 @@ pub struct TypeInfo {
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
+    /// Number of compiler-interned `Option[T]` specialization symbols
+    /// allocated past the resolution symbol table (P3.08, ADR-016). The
+    /// driver adds this to the resolution table size when merging
+    /// modules, so synthetic symbols never collide with another
+    /// module's offset symbols.
+    synthetic_symbols: usize,
 }
 
 impl TypeInfo {
@@ -198,6 +204,12 @@ impl TypeInfo {
     /// Looks up enum metadata by name.
     pub fn enum_by_name(&self, name: &str) -> Option<&EnumInfo> {
         self.enums.iter().find(|info| info.name == name)
+    }
+
+    /// Returns how many synthetic `Option[T]` symbols were interned past
+    /// the resolution symbol table while checking this module (P3.08).
+    pub fn synthetic_symbol_count(&self) -> usize {
+        self.synthetic_symbols
     }
 
     /// Returns the resolved method target for a method call expression span.
@@ -443,6 +455,20 @@ struct TypeChecker<'a, 'm> {
     /// same conflict reached through overlapping walks (later-sibling and
     /// call-boundary checks) is diagnosed once, not cascaded.
     reported_borrow_conflicts: HashSet<(SourceSpan, SymbolId)>,
+    /// Nominal display names by symbol, including interned `Option[T]`
+    /// specializations (P3.08), for readable synthetic enum names.
+    nominal_names: HashMap<SymbolId, String>,
+    /// Payload variants of interned `Option[T]` specializations by
+    /// synthetic symbol, merged into the layout pass before it runs.
+    synthetic_enum_payloads: HashMap<SymbolId, Vec<Vec<Type>>>,
+    /// Canonical payload type -> interned specialization symbol.
+    option_intern: HashMap<Type, SymbolId>,
+    /// Interned specialization symbol -> canonical payload type.
+    option_payload_by_symbol: HashMap<SymbolId, Type>,
+    /// First synthetic symbol index (the resolution table size).
+    synthetic_base: usize,
+    /// Next synthetic symbol index to allocate.
+    next_synthetic: usize,
 }
 
 impl<'a, 'm> TypeChecker<'a, 'm> {
@@ -464,6 +490,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             in_ensures: false,
             default_expansion_rejected: false,
             reported_borrow_conflicts: HashSet::new(),
+            nominal_names: HashMap::new(),
+            synthetic_enum_payloads: HashMap::new(),
+            option_intern: HashMap::new(),
+            option_payload_by_symbol: HashMap::new(),
+            synthetic_base: resolution.symbols().len(),
+            next_synthetic: resolution.symbols().len(),
         }
     }
 
@@ -518,6 +550,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.enum_symbols
                     .insert(enumeration.name.name.clone(), symbol);
             }
+        }
+        // Display names are available before any field/payload type is
+        // resolved so interned `Option[T]` specializations created
+        // during that resolution get readable names (`Option[int]`,
+        // `Option[SomeStruct]`, ...) from the start.
+        for (name, symbol) in &self.struct_symbols {
+            self.nominal_names.insert(*symbol, name.clone());
+        }
+        for (name, symbol) in &self.enum_symbols {
+            self.nominal_names.insert(*symbol, name.clone());
         }
         let mut field_types_by_symbol = HashMap::new();
         for structure in &module.structs {
@@ -629,12 +671,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             enum_payloads_by_symbol.insert(symbol, payloads);
             enum_discriminants_by_symbol.insert(symbol, discriminants);
         }
+        // Specializations interned while resolving field/payload types
+        // above participate in the layout pass exactly like declared
+        // enums, so recursive layouts through them are detected here.
+        enum_payloads_by_symbol.extend(self.synthetic_enum_payloads.clone());
         let mut nominal_names: HashMap<SymbolId, String> = HashMap::new();
         for (name, symbol) in &self.struct_symbols {
             nominal_names.insert(*symbol, name.clone());
         }
         for (name, symbol) in &self.enum_symbols {
             nominal_names.insert(*symbol, name.clone());
+        }
+        for (symbol, name) in &self.nominal_names {
+            nominal_names.entry(*symbol).or_insert_with(|| name.clone());
         }
         let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
         let mut struct_infos = Vec::new();
@@ -833,7 +882,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 layout,
             });
         }
+        // Preserve specializations interned while resolving struct
+        // field and enum payload types above: assigning the declared
+        // enums must not drop their metadata (later interns of the same
+        // payload return the existing symbol without re-pushing it).
+        let mut synthetics: Vec<EnumInfo> = self
+            .info
+            .enums
+            .iter()
+            .filter(|info| self.option_payload(info.symbol).is_some())
+            .cloned()
+            .collect();
+        enum_infos.append(&mut synthetics);
         self.info.enums = enum_infos;
+        // Struct/enum copyability is complete now, so provisional
+        // `Option[T]` copyable flags (computed while some payload layout
+        // was still unresolved) become exact before bodies are checked.
+        self.finalize_synthetic_enums();
 
         for function in &module.functions {
             self.declare_function_signature(function);
@@ -904,6 +969,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.check_block(&test.body);
             self.check_borrow_overlaps_block(&test.body);
         }
+        self.finalize_synthetic_enums();
+        self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
     }
 
     fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
@@ -1113,6 +1180,77 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 element: array_element,
                 length: array.length,
             };
+        }
+        // Compiler-known `Option[T]` application (ADR-016, P3.08). An
+        // existing user struct/enum named `Option` shadows the fallback
+        // in type position and never takes type arguments; every other
+        // name with `[...]` arguments is rejected rather than treated
+        // as a general generic application.
+        if ty.name.name == "Option"
+            && !self.struct_symbols.contains_key("Option")
+            && !self.enum_symbols.contains_key("Option")
+        {
+            let Some(args) = &ty.type_args else {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option` alone is not a concrete type; write `Option[T]` \
+                     with one payload type, such as `Option[int]`",
+                    ty.span,
+                );
+                return Type::Error;
+            };
+            if args.len() != 1 {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`Option` expects exactly one payload type argument, found {}",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            let arg = &args[0];
+            if arg.array.is_none() && arg.type_args.is_none() && arg.name.name == "void" {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option[T]` payload cannot be `void`",
+                    arg.span,
+                );
+                return Type::Error;
+            }
+            let payload = self.resolve_type(arg, false);
+            if payload.is_error() {
+                return Type::Error;
+            }
+            return self.intern_option(payload, ty.span);
+        }
+        if let Some(args) = &ty.type_args {
+            for arg in args {
+                let _ = self.resolve_type(arg, false);
+            }
+            if ty.name.name == "Option" {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option` is declared as a user type here and does not take \
+                     type arguments; use the declared type or rename it",
+                    ty.span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "type `{}` does not take type arguments; only the \
+                         compiler-known `Option[T]` does",
+                        ty.name.name
+                    ),
+                    ty.span,
+                );
+            }
+            return Type::Error;
         }
         match Primitive::from_name(&ty.name.name) {
             Some(Primitive::Void) if !allow_void => {
@@ -2442,7 +2580,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         let mut seen: HashMap<usize, SourceSpan> = HashMap::new();
         for arm in arms {
-            let qualifier = self
+            let mut qualifier = self
                 .resolution
                 .symbol_at(arm.enum_name.span)
                 .filter(|symbol| {
@@ -2451,6 +2589,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(*symbol)
                         .is_some_and(|info| info.kind == SymbolKind::Enum)
                 });
+            // Fallback `Option` arms (ADR-016): only a qualifier with
+            // no resolved symbol at all (true absence, shared with
+            // construction detection via `is_option_fallback_name`)
+            // denotes the matched specialization itself. `qualifier`
+            // being `None` is NOT enough: the filter above also yields
+            // `None` for a resolved non-enum symbol — a parameter,
+            // local or match binding named `Option` — and that lexical
+            // shadow must keep the ordinary `(Some, None)` diagnostic
+            // path below (`E2022`, not a fallback arm).
+            if qualifier.is_none()
+                && self.is_option_fallback_name(&arm.enum_name)
+                && let Some(expected) = enum_symbol
+                && self.option_payload(expected).is_some()
+            {
+                qualifier = Some(expected);
+            }
             // Payload types from the qualifier's own variant when it
             // names one, so bindings keep their types even when the
             // qualifier is the wrong enum for this scrutinee.
@@ -3028,7 +3182,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // argument in turn (like a struct literal), so no
                 // argument stays live across a later one.
                 if let ExprKind::Member { object, .. } = &callee.kind
-                    && self.enum_construction_symbol(object).is_some()
+                    && (self.enum_construction_symbol(object).is_some()
+                        || self.option_fallback_ident(object).is_some())
                 {
                     for arg in args {
                         self.check_borrow_overlaps_expr(arg);
@@ -3731,6 +3886,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             .map(|variant| variant.payload.len())
                     });
                 }
+                if self.option_fallback_ident(object).is_some() {
+                    return match field.name.as_str() {
+                        "Some" => Some(1),
+                        "None" => Some(0),
+                        _ => None,
+                    };
+                }
                 // Qualified module calls truncate overlap operands by
                 // the exported signature's arity, like local functions.
                 if self.module_receiver_symbol(object).is_some() {
@@ -3793,7 +3955,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Binary { op, left, right } => {
                 self.infer_binary(*op, left, right, expected, expr.span)
             }
-            ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span, expected),
             ExprKind::Member { object, field } => {
                 // `Enum.Variant` construction: the object is the enum
                 // type name itself, not a value, so it is never inferred
@@ -3801,6 +3963,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
+                if self.option_fallback_ident(object).is_some() {
+                    return self.infer_option_construction(object, field, &[], expr.span, expected);
                 }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
@@ -4021,6 +4186,204 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             .then_some(symbol)
     }
 
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `Option` name (ADR-016): spelled `Option`, with no resolved
+    /// visible binding (resolution records a symbol for every user
+    /// declaration or lexical shadow, and suppresses only this fallback
+    /// when nothing is visible) and no user struct/enum type of that
+    /// name. A resolved symbol of any kind — local, parameter, module
+    /// function/struct/enum or import qualifier — means the name keeps
+    /// its ordinary meaning and is never an option construction.
+    fn option_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_option_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns whether `ident` is the fallback `Option` name (ADR-016):
+    /// spelled `Option`, with **no resolved symbol at all** in
+    /// resolution, and no user struct/enum type of that name. True
+    /// absence is essential: a resolved-but-non-enum symbol (a
+    /// parameter, local or match binding named `Option` shadowing the
+    /// fallback) is not absence — filtering it away and then treating
+    /// the qualifier as the fallback would silently reinterpret a
+    /// lexical shadow. Shared by construction detection here and the
+    /// `match` qualifier check in [`Self::check_match`], whose names
+    /// are bare identifiers rather than expressions.
+    fn is_option_fallback_name(&self, ident: &Ident) -> bool {
+        ident.name == "Option"
+            && self.resolution.symbol_at(ident.span).is_none()
+            && !self.enum_symbols.contains_key("Option")
+            && !self.struct_symbols.contains_key("Option")
+    }
+
+    /// Returns the canonical payload type when `symbol` is an interned
+    /// `Option[T]` specialization, else `None` (ordinary user enums and
+    /// unknown symbols have no option payload).
+    fn option_payload(&self, symbol: SymbolId) -> Option<Type> {
+        self.option_payload_by_symbol.get(&symbol).copied()
+    }
+
+    /// Returns the payload type when `ty` is an `Option[T]` type.
+    fn option_spec_payload(&self, ty: Type) -> Option<Type> {
+        match ty {
+            Type::Enum(symbol) => self.option_payload(symbol),
+            _ => None,
+        }
+    }
+
+    /// Readable type name using the early nominal table, for naming
+    /// interned specializations before `TypeInfo` structs/enums exist.
+    fn display_with_nominal(&self, ty: Type) -> String {
+        match ty {
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+            Type::Struct(symbol) | Type::Enum(symbol) => self
+                .nominal_names
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_else(|| ty.name()),
+            Type::Array { element, length } => {
+                format!(
+                    "[{}; {length}]",
+                    self.display_with_nominal(element.to_type())
+                )
+            }
+            Type::Error => "<error>".to_owned(),
+        }
+    }
+
+    /// Copyability of a payload type for a (possibly provisional)
+    /// specialization flag. Struct and user-enum copyability come from
+    /// their checked flags; nested specializations recurse through
+    /// their own payload (a finite chain, since each payload type
+    /// existed before the specialization wrapping it was interned).
+    /// Missing metadata (a struct whose fields are still resolving)
+    /// provisionally counts as non-Copy and is corrected by
+    /// [`Self::finalize_synthetic_enums`] once all layouts are known.
+    fn synthetic_copyable(&self, ty: Type) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => self
+                .info
+                .struct_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
+            Type::Enum(symbol) => match self.option_payload(symbol) {
+                Some(payload) => self.synthetic_copyable(payload),
+                None => self
+                    .info
+                    .enum_by_symbol(symbol)
+                    .is_some_and(|info| info.copyable),
+            },
+            Type::Array { element, .. } => self.synthetic_copyable(element.to_type()),
+            Type::Error => true,
+        }
+    }
+
+    /// Recomputes every interned specialization's `copyable` flag from
+    /// now-complete checked metadata. Layout/offsets are slot-based
+    /// (ADR-012) and were already exact at intern time.
+    fn finalize_synthetic_enums(&mut self) {
+        let payloads: Vec<(SymbolId, Type)> = self
+            .option_payload_by_symbol
+            .iter()
+            .map(|(symbol, payload)| (*symbol, *payload))
+            .collect();
+        for (symbol, payload) in payloads {
+            let copyable = self.synthetic_copyable(payload);
+            if let Some(info) = self
+                .info
+                .enums
+                .iter_mut()
+                .find(|info| info.symbol == symbol)
+            {
+                info.copyable = copyable;
+            }
+        }
+    }
+
+    /// Interns the concrete `Option[payload]` specialization (ADR-016):
+    /// each distinct canonical payload gets exactly one synthetic enum
+    /// symbol past the resolution table, with `None` (tag 0) and
+    /// `Some(T)` (tag 1) variants laid out by the ordinary ADR-012
+    /// rules. `void` and error payloads were already diagnosed by the
+    /// caller and never intern here.
+    fn intern_option(&mut self, payload: Type, span: SourceSpan) -> Type {
+        if payload.is_error() {
+            return Type::Error;
+        }
+        if payload.is_void() {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                "`Option[T]` payload cannot be `void`",
+                span,
+            );
+            return Type::Error;
+        }
+        if let Some(symbol) = self.option_intern.get(&payload).copied() {
+            return Type::Enum(symbol);
+        }
+        let variants_payload: Vec<Vec<Type>> = vec![Vec::new(), vec![payload]];
+        let (layout, payload_offset, offsets) = match enum_layout_from_payloads(&variants_payload) {
+            Ok(result) => result,
+            Err(LayoutCheckError::Layout(message)) => {
+                let name = format!("Option[{}]", self.display_with_nominal(payload));
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!("type `{name}` has an invalid layout: {message}"),
+                    span,
+                );
+                return Type::Error;
+            }
+            Err(LayoutCheckError::Cycle { .. }) => {
+                // Slot-based enum layout cannot cycle; unreachable in
+                // practice, but fail closed with a user diagnostic.
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "type `Option[T]` has a recursive payload layout",
+                    span,
+                );
+                return Type::Error;
+            }
+        };
+        let symbol = SymbolId::from_index(self.next_synthetic);
+        self.next_synthetic += 1;
+        let name = format!("Option[{}]", self.display_with_nominal(payload));
+        let copyable = self.synthetic_copyable(payload);
+        self.option_intern.insert(payload, symbol);
+        self.option_payload_by_symbol.insert(symbol, payload);
+        self.synthetic_enum_payloads
+            .insert(symbol, variants_payload);
+        self.nominal_names.insert(symbol, name.clone());
+        self.info.enums.push(EnumInfo {
+            symbol,
+            name,
+            variants: vec![
+                EnumVariantInfo {
+                    name: "None".to_owned(),
+                    discriminant: 0,
+                    payload: Vec::new(),
+                    span,
+                },
+                EnumVariantInfo {
+                    name: "Some".to_owned(),
+                    discriminant: 1,
+                    payload: vec![EnumPayloadFieldInfo {
+                        ty: payload,
+                        offset: offsets[1][0],
+                        span,
+                    }],
+                    span,
+                },
+            ],
+            copyable,
+            payload_offset,
+            layout,
+        });
+        Type::Enum(symbol)
+    }
+
     /// Returns the import symbol when `object` is exactly a name that
     /// resolved to an import qualifier (ADR-015), else `None`. Lexical
     /// bindings shadow the qualifier in resolution, so a local receiver
@@ -4203,6 +4566,150 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         Type::Enum(enum_symbol)
+    }
+
+    /// Checks one fallback option construction (ADR-016):
+    /// `Option.Some(expr)` infers its specialization from the argument
+    /// when no expected option type is present and checks the argument
+    /// against the payload when one is; `Option.None` (bare or with
+    /// `()`) always requires a concrete expected `Option[T]` and
+    /// reports its absence as `E2006` with annotation guidance. Wrong
+    /// arity is `E2010` and payload mismatches are `E2005` through the
+    /// ordinary expected-type path, exactly as for enum construction.
+    /// No implicit wrapping or unwrapping is ever performed.
+    fn infer_option_construction(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
+        match field.name.as_str() {
+            "Some" => {
+                let expected_payload = expected.and_then(|ty| self.option_spec_payload(ty));
+                if args.len() != 1 {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!("`Option.Some` expects 1 argument, found {}", args.len()),
+                        span,
+                    );
+                    for (index, arg) in args.iter().enumerate() {
+                        let arg_expected = if index == 0 { expected_payload } else { None };
+                        let _ = self.infer_expr(arg, arg_expected);
+                    }
+                    return match expected {
+                        Some(ty) if self.option_spec_payload(ty).is_some() => {
+                            self.info.record_expr(object.span, ty);
+                            ty
+                        }
+                        _ => {
+                            self.info.record_expr(object.span, Type::Error);
+                            Type::Error
+                        }
+                    };
+                }
+                let arg = &args[0];
+                // Payload arguments are plain values, exactly as for
+                // enum construction: explicit `mut`/`move` wrappers are
+                // `E2010` while the operand is still inferred.
+                let (operand, spelling) = match &arg.kind {
+                    ExprKind::MutArg(inner) => (inner.as_ref(), "mut"),
+                    ExprKind::MoveArg(inner) => (inner.as_ref(), "move"),
+                    _ => (arg, ""),
+                };
+                if !spelling.is_empty() {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!(
+                            "`Option.Some` does not accept a `{spelling}` argument; \
+                             the payload is a plain value"
+                        ),
+                        arg.span,
+                    );
+                }
+                if let (Some(spec), Some(payload_ty)) = (expected, expected_payload) {
+                    let _ = self.infer_expr(operand, Some(payload_ty));
+                    if !spelling.is_empty()
+                        && let Some(ty) = self.info.expr_type(operand.span)
+                    {
+                        self.info.record_expr(arg.span, ty);
+                    }
+                    self.info.record_expr(object.span, spec);
+                    return spec;
+                }
+                let payload_ty = self.infer_expr(operand, None);
+                if !spelling.is_empty()
+                    && let Some(ty) = self.info.expr_type(operand.span)
+                {
+                    self.info.record_expr(arg.span, ty);
+                }
+                if payload_ty.is_error() {
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                if payload_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        "`Option.Some` payload cannot be `void`",
+                        operand.span,
+                    );
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                let spec = self.intern_option(payload_ty, object.span);
+                self.info.record_expr(object.span, spec);
+                spec
+            }
+            "None" => {
+                if !args.is_empty() {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!("`Option.None` expects 0 arguments, found {}", args.len()),
+                        span,
+                    );
+                    for arg in args {
+                        let _ = self.infer_expr(arg, None);
+                    }
+                }
+                match expected {
+                    Some(ty) if self.option_spec_payload(ty).is_some() => {
+                        self.info.record_expr(object.span, ty);
+                        ty
+                    }
+                    Some(Type::Error) => {
+                        self.info.record_expr(object.span, Type::Error);
+                        Type::Error
+                    }
+                    _ => {
+                        self.error(
+                            DiagnosticCode::UNKNOWN_TYPE,
+                            "`Option.None` requires a concrete expected type \
+                             `Option[T]`; annotate the binding or context, for \
+                             example `let x: Option[int] = Option.None`",
+                            span,
+                        );
+                        self.info.record_expr(object.span, Type::Error);
+                        Type::Error
+                    }
+                }
+            }
+            other => {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!(
+                        "`Option` has no variant `{other}`; use `Option.Some(value)` \
+                         (tag 1) or `Option.None` (tag 0)"
+                    ),
+                    field.span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                self.info.record_expr(object.span, Type::Error);
+                Type::Error
+            }
+        }
     }
 
     fn infer_struct_literal(
@@ -4473,8 +4980,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 
     fn resolve_name_value(&mut self, ident: &Ident) -> Type {
         let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
-            // Resolution should have reported this; keep the checker usable on
-            // partial resolution tables.
+            // Bare fallback `Option` (ADR-016): resolution deliberately
+            // records nothing for the unshadowed name, so the checker
+            // reports it here instead of a generic undefined name. Any
+            // user declaration named `Option` resolves above.
+            if self.is_option_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Option` alone is not a concrete type or value; write \
+                     `Option[T]` as a type or `Option.Some(...)` / \
+                     `Option.None` as a value",
+                    ident.span,
+                );
+            }
+            // Resolution should have reported other missing names; keep
+            // the checker usable on partial resolution tables.
             return Type::Error;
         };
         let Some(kind) = self
@@ -4922,7 +5442,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    fn infer_call(&mut self, callee: &Expr, args: &[Expr], span: SourceSpan) -> Type {
+    fn infer_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
         match &callee.kind {
             ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
             ExprKind::Member { object, field } => {
@@ -4931,6 +5457,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
+                // `Option.Some(...)` / `Option.None(...)` fallback
+                // construction (ADR-016): the expected type, when one is
+                // present, determines a `None` payload and checks a
+                // `Some` payload exactly.
+                if self.option_fallback_ident(object).is_some() {
+                    return self.infer_option_construction(object, field, args, span, expected);
                 }
                 // `qualifier.export(args...)` on an imported module is an
                 // ordinary direct call to the exported function, never a
@@ -5058,6 +5591,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     ) -> Type {
         self.info.record_expr(callee_span, Type::Error);
         let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
+            // Bare fallback `Option(...)` call: resolution records no
+            // symbol for the unshadowed name (ADR-016), so diagnose the
+            // missing specialization here rather than silently.
+            if self.is_option_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Option` alone is not callable or a concrete type; write \
+                     `Option[T]` as a type or `Option.Some(...)` / \
+                     `Option.None` as a value",
+                    ident.span,
+                );
+            }
             for arg in args {
                 let _ = self.infer_expr(arg, None);
             }
