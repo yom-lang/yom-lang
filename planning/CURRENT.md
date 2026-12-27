@@ -12,7 +12,7 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 [P3.27 math](phase-03/P3.27.json), [P3.28 testing](phase-03/P3.28.json),
 [P3.29 string](phase-03/P3.29.json). Individual and combined independent reviews passed.
 
-**Next:** [P3.09 Result](phase-03/P3.09.json) — reuse the Option specialization machinery for success and error payloads.
+**In progress:** [P3.09 Result](phase-03/P3.09.json) — reuse the Option specialization machinery for success and error payloads under [ADR-016](../docs/ADR-016.md).
 
 **Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
 
