@@ -93,7 +93,7 @@ Owner-approved application improvements, in scheduling order:
    basic VS Code support confined to `editors/vscode/`, using the existing
    CLI and schema v1. Final integration and review wait for P3.22 acceptance
    and editor checks against the seven updated examples.
-3. After P3.10 and P3.22, [P3.23](../planning/phase-03/P3.23.json):
+3. After P3.10, P3.22 and P3.30, [P3.23](../planning/phase-03/P3.23.json):
    `read_line` and `parse_int` with recoverable errors.
 
 For each package, revisit all seven examples, simplify where useful and

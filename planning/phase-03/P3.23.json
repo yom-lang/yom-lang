@@ -2,20 +2,39 @@
   "id": "P3.23",
   "phase": 3,
   "title": "Interactive applications",
-  "status": "pending",
-  "dependencies": ["P3.10", "P3.22"],
+  "status": "ready",
+  "design_review_2": "ACCEPT by independent inspection against c6a7da3. B1–B7 resolved; implementation validation and review required separately.",
+  "design_review_1": "CHANGES_REQUESTED B1–B7: nominal merge, catalog shapes, private operations, streams, error mapping, contract/handling rules and bounded evidence. Revised for re-review.",
+  "baseline": "c6a7da3; P2 approved, P3.10, P3.22 and P3.30 accepted.",
+  "allowed_files": [
+    "stdlib/std/{io,convert}.yom",
+    "crates/yom-{diagnostics,resolve,types,hir,mir,ownership,codegen,driver,cli,runtime}/src/**",
+    "crates/yom-*/tests/** (interactive, runtime, catalog and directly affected controls)",
+    "examples/interactive/**", "fixtures/phase-3/interactive/**",
+    "docs/{LANGUAGE,GRAMMAR,TYPE_SYSTEM,IR,RUNTIME,DIAGNOSTICS,STDLIB,TOOLCHAIN,TESTING,MEMORY_MODEL}.md",
+    "docs/stdlib/{io,convert}.md"
+  ],
+  "inputs": ["Unmodified imported Yom programs, stdin byte streams, signed decimal strings per ADR-020."],
+  "outputs": ["Typed success or InputError, deterministic transcripts, diagnostic parity and ordinary cleanup."],
+  "dependencies": ["P3.10", "P3.22", "P3.30"],
   "required_phase_gate": "P2",
-  "specifications": ["docs/STDLIB.md", "docs/TYPE_SYSTEM.md", "docs/CONTRACTS.md", "docs/RUNTIME.md", "planning/milestone-2/LIBRARY-01.md"],
+  "specifications": ["docs/ADR-020.md", "docs/ADR-015.md", "docs/ADR-016.md", "docs/ADR-018.md", "docs/ADR-019.md", "docs/STDLIB.md", "docs/TYPE_SYSTEM.md", "docs/CONTRACTS.md", "docs/RUNTIME.md", "planning/milestone-2/LIBRARY-01.md"],
   "scope": ["Recoverable read_line() and parse_int(text) using the Phase 3 error model", "Exercise interactive use with deterministic scripted input."],
   "out_of_scope": ["File persistence, networking, arbitrary numeric formats and unapproved semantic changes"],
-  "deliverables": ["Reviewed API decisions", "Implementation, documented interactive examples and paired interpreter/native input tests"],
+  "deliverables": ["Reviewed API decisions", "Implementation, docs/stdlib/io.md and convert.md, examples/interactive/README.md with transcripts and before/after readability and length comparison against fixed examples; paired interpreter/native input tests"],
   "acceptance_criteria": [
     "Distinguish an empty line from EOF and I/O failure. Ordinary input errors do not trigger contract failures.",
     "Parse signed int bounds; reject overflow, empty input, a sign alone and trailing garbage without silent defaults.",
     "Exercise Result propagation and normal cleanup. Keep the seven fixed-input baselines runnable unattended and compare example readability and output across backends."
   ],
-  "fixtures": ["Calculator and grades with scripted valid input, invalid numbers and EOF", "Empty line, LF and CRLF, signed boundaries and one past each bound"],
-  "unresolved_semantics": ["Before dispatch, propose ADR for exact signatures, typed errors, encoding, line limits, whitespace and sign handling, and integration before P5.10. Refine files and transcript expectations."],
-  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "fixtures": [
+    "examples/interactive/calculator.yom: safe integer division. 12\\n3\\n -> Dividend:\\nDivisor:\\n4\\n; 12\\n0\\n -> Dividend:\\nDivisor:\\ndivision by zero\\n; guard MIN/-1. x\\n -> Dividend:\\ninvalid integer\\n; EOF after first valid line -> Dividend:\\nDivisor:\\nend of input\\n.",
+    "examples/interactive/student_grades.yom: +90\\r\\n -> Score:\\nA\\n; 101 -> Score:\\nout of range\\n; empty line -> Score:\\ninvalid integer\\n; EOF -> Score:\\nend of input\\n. Handled errors exit 0.",
+    "fixtures/phase-3/interactive/{lines,parse,combined}.yom: exact success/error tags or names and zero allocation delta. Cover ADR-020 boundaries, repeated reads and recovery, injected I/O errors, int extremes and one past, invalid syntax priority, reuse, both import orders, Option/Result identity, shadowing, purity and ignored results.",
+    "Linux x86-64: crates/yom-driver/src/modules/interactive.rs uses analyze_path and runs the two tables once each via lines/parse, identity and negative controls via combined and small source variants, plus both examples. Measure live_allocations before and after a helper returns and drops all temporaries. Inject failing Read and native stdin error (e.g. directory fd on Linux); observe Io. Use explicit higher interpreter step budget for long decimals.",
+    "crates/yom-cli/tests/interactive.rs: spawn real CLI with pipes, drain concurrently, require Score: newline before writing +90 newline; verify output/status and EOF in yom test with parent input held open. Bound subprocess I/O and wait (30s per case, kill/reap on timeout, close pipes). Preserve seven unattended fixed examples."
+  ],
+  "unresolved_semantics": [],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test core_applications", "rbuild cargo test --locked -p yom-driver -p yom-cli -p yom-runtime -p yom-types -p yom-mir -p yom-codegen -p yom-ownership", "rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"],
   "review_required": true
 }

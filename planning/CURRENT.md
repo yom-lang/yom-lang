@@ -28,7 +28,7 @@ under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`
 and `else if` accepted after all six validation gates and independent review.
 **Completed:** [P3.24](phase-03/P3.24.json) — basic VS Code extension accepted in round 2 on Linux VS Code 1.151.1.
 
-**Next:** [P3.23 interactive applications](phase-03/P3.23.json) — recoverable input and integer parsing.
+**Ready:** [P3.23 interactive applications](phase-03/P3.23.json) — [ADR-020](../docs/ADR-020.md) accepted in design review round 2 for `std.io` and `std.convert`.
 
 **Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
 
