@@ -1,0 +1,4 @@
+import std.testing
+
+test "wrong arity":
+    testing.assert_eq_int(3)

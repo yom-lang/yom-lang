@@ -1,0 +1,9 @@
+import std.string
+
+fn byte_len(text: string) -> int:
+    return 999
+
+fn main():
+    print(byte_len("é"))
+    print(string.byte_len("é"))
+    print(string.concat("a", "b"))

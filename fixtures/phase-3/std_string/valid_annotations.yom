@@ -1,0 +1,12 @@
+import std.string
+
+fn shout(text: string) -> string:
+    return string.concat(text, "!")
+
+fn main():
+    let greeting: string = "héllo"
+    let names: [string; 2] = ["😀", "é"]
+    print(shout(greeting))
+    print(string.byte_len(names[0]))
+    print(string.byte_len(names[1]))
+    print(greeting)

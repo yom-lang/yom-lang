@@ -1,0 +1,20 @@
+import std.string
+
+fn main():
+    let left = "héllo😀"
+    let right = "!"
+    let combined = string.concat(left, right)
+    print(combined)
+    print(left)
+    print(right)
+    print(string.byte_len(left))
+    print(string.byte_len(right))
+    print(string.is_empty(right))
+    let empty = ""
+    print(string.byte_len(empty))
+    print(string.is_empty(empty))
+    print(string.concat(empty, empty) == "")
+    print(string.concat(empty, right))
+    print(string.concat(left, left))
+    print(string.byte_len(string.concat(left, left)))
+    print(left)

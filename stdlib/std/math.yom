@@ -1,10 +1,12 @@
-# Bundled standard module `std.math` (ADR-015, P3.26).
+# Bundled standard module `std.math` (ADR-015, P3.26; clamp per
+# ADR-017, P3.27).
 #
-# Integer minimum and maximum implemented in Yom itself, by comparison
-# only (never subtraction), so every value in the `int` range behaves
-# correctly, including the extreme limits and equal arguments. `less`
-# is a private helper: visible inside this module only, it is not a
-# public export and cannot be reached as `math.less(...)`.
+# Integer minimum, maximum and clamp implemented in Yom itself, by
+# comparison only (never subtraction), so every value in the `int`
+# range behaves correctly, including the extreme limits and equal
+# arguments. `less` is a private helper: visible inside this module
+# only, it is not a public export and cannot be reached as
+# `math.less(...)`.
 
 pub fn min(a: int, b: int) -> int:
     if less(a, b):
@@ -15,6 +17,12 @@ pub fn max(a: int, b: int) -> int:
     if less(b, a):
         return a
     return b
+
+pub fn clamp(value: int, low: int, high: int) -> int:
+    requires low <= high
+    ensures result >= low
+    ensures result <= high
+    return min(max(value, low), high)
 
 fn less(a: int, b: int) -> bool:
     return a < b

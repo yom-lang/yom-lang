@@ -1,0 +1,14 @@
+# Bundled standard module `std.testing` (ADR-017, P3.28).
+#
+# Integer assertion helpers implemented in Yom itself on top of the
+# native `assert` statement. A failed helper raises the ordinary
+# `assertion failed` trap at the `assert` line in this file, which the
+# built-in test runner reports as a normal test failure; a passing
+# helper simply returns void. There is no second test runner and no
+# interception of failures.
+
+pub fn assert_eq_int(actual: int, expected: int):
+    assert actual == expected
+
+pub fn assert_ne_int(actual: int, expected: int):
+    assert actual != expected
