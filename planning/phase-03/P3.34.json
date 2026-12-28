@@ -1,0 +1,19 @@
+{
+  "id": "P3.34",
+  "phase": 3,
+  "title": "Cross-language benchmark methodology and harness",
+  "status": "pending",
+  "dependencies": ["P3.17", "P3.18", "P3.19"],
+  "required_phase_gate": "P2",
+  "specifications": ["planning/benchmarks.md", "docs/TESTING.md", "docs/CONTRACTS.md"],
+  "scope": ["External monotonic process timing, output validation and reproducible sample capture"],
+  "out_of_scope": ["std.time implementation", "Compiler optimizations", "Alpha 1 gating"],
+  "allowed_files": ["benchmarks/runner/**", "benchmarks/README.md"],
+  "inputs": ["Approved baseline protocol and remote toolchain inventory"],
+  "outputs": ["Versioned workload manifest and sample format"],
+  "fixtures": ["Known stdout, wrong stdout, nonzero exit, timeout, unavailable metric and controlled timer"],
+  "deliverables": ["Portable harness, usage guide and remote smoke evidence"],
+  "acceptance_criteria": ["Separate build, startup and run measurements; reject bad samples and preserve raw data", "Review commands and tool availability before dispatch"],
+  "validation_commands": ["rbuild python3 -m unittest discover -s benchmarks/runner"],
+  "review_required": true
+}

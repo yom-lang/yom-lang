@@ -41,6 +41,15 @@ only independent file sets with agreed interfaces. P3.26 includes the
 first `std.math` calls as loader conformance examples. Later modules need
 their own work orders.
 
+The [Phase 3 baseline](../benchmarks.md) uses an external monotonic clock.
+For a future in-program timer example, scope `std.time` around elapsed
+durations, checked unit conversions and duration arithmetic in Yom, with
+narrow native clock reads. Keep monotonic instants separate from wall-clock
+timestamps: a system clock adjustment must not change elapsed time. Test
+with a controlled clock, including equal readings, wall-clock rollback and
+overflow. Calendar arithmetic, formatting and time zones need separate
+use cases and API review.
+
 ## Original application audit
 
 Milestone 2 planning deliverable from `docs/WORKING_PLAN.md`. It derives the

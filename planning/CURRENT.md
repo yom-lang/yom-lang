@@ -7,6 +7,10 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 still needs P3.17–19. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
+**Planned:** [Cross-language baseline](benchmarks.md) P3.34–37 starts after
+P3.17–19 acceptance alongside Windows work. External timing needs no `std.time`;
+the benchmark report does not gate Alpha 1.
+
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
 

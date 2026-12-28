@@ -152,6 +152,10 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.31 | Multiline contracts | [Transfer findings](ADR-025.md): preserve expression semantics, indentation and spans |
 | P3.32 | Result-aware postconditions | Check selected clauses on explicit and propagated outcomes without consuming them |
 | P3.33 | Contract failure details | Explain failed comparisons without re-evaluation or default value disclosure |
+| P3.34 | External benchmark harness | [Baseline protocol](../planning/benchmarks.md) after P3.17–19 |
+| P3.35 | Equivalent workloads | Check identical results across Yom, C, Rust, Go and Python |
+| P3.36 | Native performance baseline | Compare within each Linux and Windows x86-64 host after P3.21 |
+| P3.37 | Performance analysis | Prioritize measured bottlenecks and follow-up experiments |
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
 P3.17–19 share one implementation and review after P3.16 under

@@ -1,0 +1,19 @@
+{
+  "id": "P3.36",
+  "phase": 3,
+  "title": "Linux and Windows performance baseline",
+  "status": "pending",
+  "dependencies": ["P3.35", "P3.21"],
+  "required_phase_gate": "P2",
+  "specifications": ["planning/benchmarks.md", "planning/releases/windows-builder.md", "docs/TESTING.md"],
+  "scope": ["Collect repeated native x86-64 measurements on both platforms"],
+  "out_of_scope": ["Cross-host rankings", "Release gates"],
+  "allowed_files": ["benchmarks/reports/**", ".github/workflows/benchmarks.yml"],
+  "inputs": ["Accepted workload matrix and native compiler revision"],
+  "outputs": ["Per-host baseline and raw evidence references"],
+  "fixtures": ["P3.35 measured cases and startup control"],
+  "deliverables": ["Reproducible Linux and Windows report with environment and sample metadata"],
+  "acceptance_criteria": ["Review workflow and pin commands before dispatch", "Verify outputs, raw samples, spread, missing metrics and revision-linked jobs on both platforms"],
+  "validation_commands": ["rbuild python3 benchmarks/runner/run.py --baseline", "GitHub Actions windows-2025: python benchmarks/runner/run.py --baseline"],
+  "review_required": true
+}

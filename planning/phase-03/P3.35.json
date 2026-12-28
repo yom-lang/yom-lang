@@ -1,0 +1,19 @@
+{
+  "id": "P3.35",
+  "phase": 3,
+  "title": "Equivalent cross-language workloads",
+  "status": "pending",
+  "dependencies": ["P3.34"],
+  "required_phase_gate": "P2",
+  "specifications": ["planning/benchmarks.md", "docs/TESTING.md", "docs/CONTRACTS.md"],
+  "scope": ["Yom, C, Rust, Go and Python implementations with equivalent inputs and checks"],
+  "out_of_scope": ["Performance rankings", "New language features"],
+  "allowed_files": ["benchmarks/workloads/**"],
+  "inputs": ["Accepted P3.34 manifest and runner"],
+  "outputs": ["Workload sources, input sets and expected outputs"],
+  "fixtures": ["Minimal startup, Fibonacci, prime sieve, matrix multiplication, array sort, string processing, bank transfer, resource cleanup and Result propagation"],
+  "deliverables": ["Reviewed algorithm and safety equivalence matrix", "Small and measured cases with known answers"],
+  "acceptance_criteria": ["Pin exact inputs, outputs and toolchains before dispatch", "Verify all implementations remotely; document semantic differences and resolve unsupported cases before comparison"],
+  "validation_commands": ["rbuild python3 benchmarks/runner/run.py --verify"],
+  "review_required": true
+}

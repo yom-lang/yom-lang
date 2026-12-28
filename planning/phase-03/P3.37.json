@@ -1,0 +1,19 @@
+{
+  "id": "P3.37",
+  "phase": 3,
+  "title": "Performance analysis and optimization roadmap",
+  "status": "pending",
+  "dependencies": ["P3.36"],
+  "required_phase_gate": "P2",
+  "specifications": ["planning/benchmarks.md", "docs/CORE.md", "docs/ADR-002.md"],
+  "scope": ["Analyze baseline variance, costs and reproducible follow-up experiments"],
+  "out_of_scope": ["Compiler changes", "Weakening safety checks"],
+  "allowed_files": ["benchmarks/reports/**"],
+  "inputs": ["Accepted P3.36 baseline and raw samples"],
+  "outputs": ["Evidence-linked priorities and open questions"],
+  "fixtures": ["Per-host raw samples and controls from P3.36"],
+  "deliverables": ["Ranked follow-up experiments with uncertainty and correctness criteria"],
+  "acceptance_criteria": ["Reproduce summary statistics from recorded samples", "Separate observations from hypotheses; identify any need for in-process timing"],
+  "validation_commands": ["rbuild python3 benchmarks/runner/run.py --summarize benchmarks/reports"],
+  "review_required": true
+}
