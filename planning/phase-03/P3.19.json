@@ -2,7 +2,8 @@
   "id": "P3.19",
   "phase": 3,
   "title": "Contract expression purity enforcement",
-  "status": "in_progress",
+  "status": "testing",
+  "integration": "Combined d6a9e9b integrated as 1c7f357. Preserved selector validation and helper eligibility; joined regression uses a helper in both a resource invariant and guarded predicate.",
   "design_review": "ADR-024 and combined dispatch amendment accepted at 19aec76 and 819efb6. P3.16 accepted at c2b79a2, P2 approved.",
   "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.17 and P3.18. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [

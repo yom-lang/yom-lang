@@ -40,13 +40,13 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) independently accepted at c2b79a2.
 
-**In progress:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) share one implementation and review under [ADR-024](../docs/ADR-024.md).
+**Testing:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) integrated at 1c7f357 for combined validation and review under [ADR-024](../docs/ADR-024.md).
 
 **Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
 
 **Completed:** [P3.32 outcome guards](phase-03/P3.32.json) independently accepted at 7970559. All 41 focused tests and Linux debug and release workspace gates passed.
 
-**Testing:** [P3.33 failure details](phase-03/P3.33.json) integrated with multiline guarded transfer regressions at 03d63cd under [ADR-025](../docs/ADR-025.md).
+**Independent review:** [P3.33 failure details](phase-03/P3.33.json) and combined [ADR-025](../docs/ADR-025.md) transfer regressions passed Linux debug, release and C runtime sanitizer checks at ab42225.
 
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
