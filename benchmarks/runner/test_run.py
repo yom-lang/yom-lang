@@ -389,7 +389,7 @@ class EnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cpuinfo = Path(tmp) / "cpuinfo"
             cpuinfo.write_text(
-                "processor\t: 0\nmodel name\t: Fake CPU X\nflags\t\t: fpu\n",
+                "processor\t: 0\nmodel\t: 1\nmodel name\t: Fake CPU X\nflags\t\t: fpu\n",
                 encoding="utf-8",
             )
             self.assertEqual(

@@ -1,15 +1,20 @@
-"""Generate the Linux manifests from the workload contract and independent answers."""
+"""Generate host-native manifests with independent expected answers."""
 
+import argparse
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import subprocess
+import sys
 
 
 ROOT = Path("benchmarks/workloads")
 OUT = Path("target/benchmarks")
-YOM = "target/release/yom"
+WINDOWS = os.name == "nt"
+SUFFIX = ".exe" if WINDOWS else ""
+YOM = str(Path("target/release") / ("yom" + SUFFIX))
 CASES = [
     ("fib", 10, 32),
     ("sieve", 2, 20000),
@@ -57,9 +62,13 @@ def version(*argv):
 
 def command(tool, program):
     source = str(ROOT / tool / program)
-    exe = str(OUT / f"{tool}-{program}")
+    exe = str(OUT / f"{tool}-{program}{SUFFIX}")
     if tool == "python":
-        return ["python3", "-B", source + ".py"], None
+        return [sys.executable, "-B", source + ".py"], None
+    if tool == "c" and WINDOWS:
+        return [exe], ["cl.exe", "/nologo", "/std:c11", "/O2", "/W4",
+                       source + ".c", f"/Fo{OUT / (program + '.obj')}",
+                       f"/Fe{exe}", "/link", "/INCREMENTAL:NO"]
     build = {
         "yom": [YOM, "build", source + ".yom", "-o", exe],
         "c": ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2",
@@ -84,8 +93,9 @@ def prepare(small, tools):
                 # Each compiled suite is built once, on its first entry.
                 "build_argv": build if index <= 1 else None,
                 "flags": {
-                    "yom": ["release compiler", "native default", "contracts enabled"],
-                    "rust": ["-O", "explicit checks"], "c": ["-O2", "explicit checks"],
+                    "yom": ["release compiler", "Cranelift unoptimized default", "contracts enabled"],
+                    "rust": ["-O", "explicit checks"],
+                    "c": ["/O2" if WINDOWS else "-O2", "explicit checks"],
                     "go": ["default build"], "python": ["-B"],
                 }[tool],
                 "stdin": f"{index}\n{a if small else b}\n" if index else None,
@@ -103,10 +113,19 @@ def prepare(small, tools):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--without-yom", action="store_true",
+                        help="explicit peer-only Windows run while P3.21 is pending")
+    args = parser.parse_args()
+    if args.without_yom and not WINDOWS:
+        parser.error("--without-yom is only for Windows pre-port comparisons")
     OUT.mkdir(parents=True, exist_ok=True)
-    tools = {"yom": version(YOM, "--version"), "c": version("cc", "--version"),
-             "rust": version("rustc", "--version"), "go": version("go", "version"),
-             "python": platform.python_version()}
+    tools = {} if args.without_yom else {"yom": version(YOM, "--version")}
+    tools.update({
+        "c": "MSVC " + os.environ["VCToolsVersion"] if WINDOWS else version("cc", "--version"),
+        "rust": version("rustc", "--version"), "go": version("go", "version"),
+        "python": platform.python_version(),
+    })
     print(tools)
     prepare(True, tools)
     prepare(False, tools)

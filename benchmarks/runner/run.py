@@ -691,7 +691,7 @@ def execute_verify(manifest, execute_fn):
 def _cpu_model(*, cpuinfo_path="/proc/cpuinfo", _processor=platform.processor):
     """Best-effort actual CPU model, or the literal ``"unavailable"``.
 
-    Linux: the first ``model name``/``Model`` value in ``/proc/cpuinfo``.
+    Linux: prefer ``model name`` over a nonnumeric ``Model`` fallback.
     Elsewhere: ``platform.processor()``.  The runner cannot identify the
     CPU reliably on every platform/VM, so it says so explicitly instead
     of masquerading the architecture (``platform.machine()``) as a model;
@@ -704,12 +704,18 @@ def _cpu_model(*, cpuinfo_path="/proc/cpuinfo", _processor=platform.processor):
         )
     except OSError:
         cpuinfo = ""
+    fallback = ""
     for line in cpuinfo.splitlines():
         key, separator, value = line.partition(":")
-        if separator and key.strip().lower() in ("model name", "model"):
-            model = value.strip()
-            if model:
-                return model
+        model = value.strip()
+        if not separator or not model:
+            continue
+        if key.strip().lower() == "model name":
+            return model
+        if key.strip().lower() == "model" and not model.isdecimal():
+            fallback = model
+    if fallback:
+        return fallback
     processor = (_processor() or "").strip()
     return processor or "unavailable"
 
