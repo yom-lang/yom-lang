@@ -10,9 +10,10 @@ use yom_source::SourceSpan;
 use yom_types::{ConstValue, Primitive, Type, TypeInfo};
 
 use crate::{
-    CallTarget, HirBlock, HirContractClause, HirEnum, HirEnumField, HirEnumVariant, HirExpr,
-    HirExprKind, HirField, HirFunction, HirImport, HirInvariant, HirLValue, HirModule, HirParam,
-    HirStmt, HirStmtKind, HirStruct, HirTest,
+    CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
+    HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFunction, HirImport,
+    HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt, HirStmtKind,
+    HirStruct, HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.
@@ -547,10 +548,48 @@ impl Lowerer<'_> {
                 result_symbol = collect_result_symbol(&clause.expr, self.resolution);
             }
             let expr = self.lower_expr(&clause.expr)?;
+            // Guarded `ensures` selector (P3.32, ADR-025): the checker
+            // has already rejected unknown tags and non-`Result`
+            // returns with `E2027`, so re-adopt the return
+            // specialization fail-closed (exactly like `?`
+            // propagation) and carry its symbol as selector metadata
+            // for MIR dispatch and module-merge relocation.
+            let selector = match &clause.selector {
+                None => None,
+                Some(selector) => {
+                    if clause.kind != ContractKind::Ensures {
+                        return Err(self.internal(
+                            selector.span,
+                            "outcome selector on a non-`ensures` clause in checked AST",
+                        ));
+                    }
+                    let tag = match selector.tag.name.as_str() {
+                        "Ok" => HirResultTag::Ok,
+                        "Err" => HirResultTag::Err,
+                        other => {
+                            return Err(self.internal(
+                                selector.span,
+                                format!("unknown `Result` selector tag `{other}` in checked AST"),
+                            ));
+                        }
+                    };
+                    let (enum_symbol, _, _, _) = self.result_specialization(
+                        return_type,
+                        selector.span,
+                        "guarded `ensures` return",
+                    )?;
+                    Some(HirContractSelector {
+                        tag,
+                        enum_symbol,
+                        span: selector.span,
+                    })
+                }
+            };
             contracts.push(HirContractClause {
                 owner: symbol,
                 ordinal,
                 kind: clause.kind,
+                selector,
                 expr,
                 span: clause.span,
             });

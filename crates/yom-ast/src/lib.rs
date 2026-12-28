@@ -231,11 +231,31 @@ pub enum ContractKind {
     Ensures,
 }
 
+/// An outcome selector on an `ensures` clause (`ensures Result.Ok: expr`
+/// or `ensures Result.Err: expr`, P3.32, ADR-025): the predicate runs
+/// only when the function's actual `Result` return carries this tag.
+/// The selector is contextual syntax, not a value lookup, so the tag
+/// spelling is preserved verbatim here (including an unknown tag, which
+/// the checker later rejects with `E2027` after the parser's syntax
+/// checks); no payload is bound, moved or extracted by a selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultSelector {
+    /// The tag identifier after `Result.` (`Ok`, `Err`, or an unknown
+    /// name reported by the checker).
+    pub tag: Ident,
+    /// The span from `Result` through the tag, excluding the colon.
+    pub span: SourceSpan,
+}
+
 /// A contract clause (`requires expr` or `ensures expr`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContractClause {
     /// Whether this is a precondition or postcondition.
     pub kind: ContractKind,
+    /// The optional `Result.<tag>:` outcome selector guarding an
+    /// `ensures` predicate (P3.32, ADR-025); `None` for an unconditional
+    /// clause and for every `requires` clause.
+    pub selector: Option<ResultSelector>,
     /// The predicate expression.
     pub expr: Expr,
     /// The span from the clause keyword through the end of the expression,
@@ -734,6 +754,7 @@ mod tests {
             receiver: None,
             contracts: vec![super::ContractClause {
                 kind: super::ContractKind::Requires,
+                selector: None,
                 expr: Expr::new(ExprKind::BoolLit(true), span(24, 24)),
                 span: span(24, 24),
             }],

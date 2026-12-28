@@ -577,6 +577,12 @@ impl Resolver {
         allow_result: bool,
         result_symbol: &mut Option<SymbolId>,
     ) {
+        // An outcome selector (`Result.<tag>:` on `ensures`, P3.32,
+        // ADR-025) is contextual syntax, not a value lookup: `Result`
+        // and the tag are never resolved as names here (a user enum or
+        // binding named `Result` does not change the selector), and
+        // ordinary resolution below still applies inside the predicate
+        // of every clause, selected or not.
         self.resolve_contract_expr(&clause.expr, allow_result, result_symbol);
     }
 

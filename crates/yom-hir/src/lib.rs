@@ -141,6 +141,33 @@ pub struct HirInvariant {
     pub span: SourceSpan,
 }
 
+/// The outcome tag selected by a guarded `ensures` clause (P3.32,
+/// ADR-025): the predicate runs only when the actual `Result` return
+/// carries this tag. Unknown tags never reach HIR (the checker rejects
+/// them with `E2027`); lowering fails closed on any other spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HirResultTag {
+    /// `Result.Ok:`.
+    Ok,
+    /// `Result.Err:`.
+    Err,
+}
+
+/// Selector metadata on a guarded `ensures` clause (P3.32, ADR-025),
+/// carried from the AST selector through HIR lowering and the bundled
+/// module merge (which relocates `enum_symbol` like every other symbol).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HirContractSelector {
+    /// The selected outcome tag.
+    pub tag: HirResultTag,
+    /// The enclosing function's checked `Result[T, E]` specialization
+    /// symbol (the same symbol as the function's return type).
+    pub enum_symbol: SymbolId,
+    /// The selector span from `Result` through the tag, excluding the
+    /// colon.
+    pub span: SourceSpan,
+}
+
 /// A typed function contract clause with owner identity and stable ordinal.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HirContractClause {
@@ -151,6 +178,10 @@ pub struct HirContractClause {
     pub ordinal: usize,
     /// Precondition or postcondition.
     pub kind: ContractKind,
+    /// The optional `Result.<tag>:` outcome selector guarding this
+    /// clause (P3.32, ADR-025); `None` runs the predicate on every
+    /// normal return, as before.
+    pub selector: Option<HirContractSelector>,
     /// The typed predicate expression (type `bool`).
     pub expr: HirExpr,
     /// The clause span from keyword through expression end, excluding newline.

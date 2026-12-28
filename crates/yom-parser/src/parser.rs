@@ -3,7 +3,7 @@
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
     Function, Ident, Import, InvariantClause, MatchArm, Module, Param, ParamMode, Receiver,
-    ReceiverMode, Stmt, StmtKind, StructDecl, Test, TypeExpr,
+    ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -720,6 +720,12 @@ impl<'a> Parser<'a> {
     fn parse_invariant_clause(&mut self) -> InvariantClause {
         self.suppress_cascades = false;
         let start = self.bump().span;
+        // Outcome selectors are `ensures`-only syntax (P3.32, ADR-025);
+        // in an invariant they are one `E1101`, with the predicate still
+        // parsed for bounded recovery.
+        self.consume_rejected_result_selector(
+            "`Result.<tag>:` outcome selectors are only allowed in `ensures` clauses",
+        );
         let expr =
             if self.check(&TokenKind::Newline) || self.check(&TokenKind::Dedent) || self.at_eof() {
                 let span = self.current().span;
@@ -1288,9 +1294,134 @@ impl<'a> Parser<'a> {
         (contracts, Block { statements, span })
     }
 
+    /// Returns whether the tokens at the current position spell an
+    /// outcome selector head `Result.<identifier>:` (P3.32, ADR-025).
+    /// Only this exact shape is contextual selector syntax; every other
+    /// `Result.`-headed form (a constructor call such as
+    /// `Result.Ok(value)`, a unit variant, a member comparison) is an
+    /// ordinary expression and is parsed as one.
+    fn at_result_selector(&self) -> bool {
+        matches!(&self.peek(0).kind, TokenKind::Identifier(name) if name == "Result")
+            && matches!(self.peek(1).kind, TokenKind::Dot)
+            && matches!(self.peek(2).kind, TokenKind::Identifier(_))
+            && matches!(self.peek(3).kind, TokenKind::Colon)
+    }
+
+    /// Returns the offset of the closing `)` when the tokens at the
+    /// current position spell a payload pattern `Result.<tag>(...):`
+    /// (P3.32, ADR-025): a selector head whose tag is followed by a
+    /// parenthesised payload and a colon. Selectors never bind a
+    /// payload, so this shape is rejected with `E1101` instead of
+    /// being read as a constructor call followed by a stray colon.
+    /// A call in an ordinary predicate (`Result.Ok(5) == result`)
+    /// never matches because no colon follows its closing paren.
+    fn result_payload_pattern_close(&self) -> Option<usize> {
+        if !matches!(&self.peek(0).kind, TokenKind::Identifier(name) if name == "Result")
+            || !matches!(self.peek(1).kind, TokenKind::Dot)
+            || !matches!(self.peek(2).kind, TokenKind::Identifier(_))
+            || !matches!(self.peek(3).kind, TokenKind::LParen)
+        {
+            return None;
+        }
+        let mut depth = 0usize;
+        for offset in 3..self.tokens.len() {
+            match &self.peek(offset).kind {
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return matches!(self.peek(offset + 1).kind, TokenKind::Colon)
+                            .then_some(offset);
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The tag spelling at the current selector head, for diagnostics.
+    fn result_selector_tag_name(&self) -> String {
+        match &self.peek(2).kind {
+            TokenKind::Identifier(name) => name.clone(),
+            _ => "<error>".to_owned(),
+        }
+    }
+
+    /// Consumes a `Result.<tag>:` selector head at the current position
+    /// and returns it as metadata (span from `Result` through the tag,
+    /// excluding the colon). The tag spelling is preserved verbatim,
+    /// including unknown tags: rejecting those is the checker's `E2027`
+    /// job, after the parser's syntax errors (such as a missing
+    /// predicate) have taken priority.
+    fn eat_result_selector(&mut self) -> Option<ResultSelector> {
+        if !self.at_result_selector() {
+            return None;
+        }
+        let result = self.bump();
+        self.bump();
+        let tag_token = self.bump();
+        self.bump();
+        let (name, tag_span) = match tag_token.kind.clone() {
+            TokenKind::Identifier(name) => (name, tag_token.span),
+            _ => ("<error>".to_owned(), tag_token.span),
+        };
+        Some(ResultSelector {
+            span: self.join(result.span, tag_span),
+            tag: Ident::new(name, tag_span),
+        })
+    }
+
+    /// Consumes and rejects a selector head (plain or payload pattern)
+    /// at the current position with one `E1101` diagnostic, leaving the
+    /// following predicate to be parsed for bounded recovery. Returns
+    /// whether a selector head was consumed.
+    fn consume_rejected_result_selector(&mut self, message: impl Into<String>) -> bool {
+        let message = message.into();
+        if let Some(selector) = self.eat_result_selector() {
+            self.diagnostic(DiagnosticCode::SYNTAX_ERROR, message, selector.span);
+            return true;
+        }
+        let Some(close_offset) = self.result_payload_pattern_close() else {
+            return false;
+        };
+        let start = self.current().span;
+        let mut end = start;
+        for _ in 0..=close_offset {
+            end = self.bump().span;
+        }
+        self.bump();
+        self.diagnostic(DiagnosticCode::SYNTAX_ERROR, message, self.join(start, end));
+        true
+    }
+
     fn parse_contract_clause(&mut self, kind: ContractKind) -> ContractClause {
         self.suppress_cascades = false;
         let start = self.bump().span;
+        // Outcome selectors (P3.32, ADR-025) are `ensures`-only syntax:
+        // consuming one here leaves the missing-predicate check below
+        // (`E1104`) in priority over any later `E2027` tag/return-type
+        // rejection, exactly as ADR-025 specifies.
+        let mut selector = None;
+        match kind {
+            ContractKind::Ensures => {
+                if self.result_payload_pattern_close().is_some() {
+                    self.consume_rejected_result_selector(format!(
+                        "`Result.{tag}:` selectors never bind a payload; write \
+                         `Result.{tag}:` before the predicate with no payload pattern",
+                        tag = self.result_selector_tag_name(),
+                    ));
+                } else {
+                    selector = self.eat_result_selector();
+                }
+            }
+            ContractKind::Requires => {
+                self.consume_rejected_result_selector(
+                    "`Result.<tag>:` outcome selectors are only allowed in `ensures` clauses",
+                );
+            }
+        }
         let expr =
             if self.check(&TokenKind::Newline) || self.check(&TokenKind::Dedent) || self.at_eof() {
                 let span = self.current().span;
@@ -1306,7 +1437,12 @@ impl<'a> Parser<'a> {
             };
         let span = self.clause_span(start, &expr);
         self.expect_statement_newline("after contract clause");
-        ContractClause { kind, expr, span }
+        ContractClause {
+            kind,
+            selector,
+            expr,
+            span,
+        }
     }
 
     fn parse_statement(&mut self) -> Stmt {

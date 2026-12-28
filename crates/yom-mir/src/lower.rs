@@ -6,7 +6,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
     AssignOp, BinaryOp as HirBinaryOp, CallTarget, ConstValue, ContractKind, HirBlock,
     HirContractClause, HirExpr, HirExprKind, HirFunction, HirInvariant, HirLValue, HirMatchArm,
-    HirModule, HirStmt, HirStmtKind, HirTest, ParamMode,
+    HirModule, HirResultTag, HirStmt, HirStmtKind, HirTest, ParamMode,
 };
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -787,6 +787,110 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    /// Lowers one postcondition clause on the shared exit path
+    /// (P3.32, ADR-025). An unconditional clause is the ordinary
+    /// `lower_contract_check`. A guarded clause (`Result.Ok:` /
+    /// `Result.Err:`) first branches on the snapshotted return slot's
+    /// stored tag with the existing `EnumDispatch` terminator — both
+    /// variant edges present, no `EnumUnpack`, so nothing is extracted,
+    /// dropped or consumed and the payload still transfers to the
+    /// caller exactly once — then runs the predicate only on the
+    /// matching edge and bypasses it on the other, rejoining before
+    /// the next clause. A non-matching predicate is therefore never
+    /// evaluated (its `old(...)` captures were still taken eagerly at
+    /// entry with every other clause's, and it was fully type-checked),
+    /// while selected predicates run exactly once in source order,
+    /// after ordinary body cleanup and before exit invariants and
+    /// still-owned `take` drops, exactly like unconditional clauses.
+    /// The dispatch also discharges the callee's outgoing outcome for
+    /// mandatory Result handling (ADR-019): the value is already
+    /// committed to this return (or to a contract abort), and the
+    /// caller receives a fresh obligation for the value it gets back.
+    fn lower_ensures_clause(
+        &mut self,
+        clause: &HirContractClause,
+    ) -> Result<(), Box<Diagnostic>> {
+        let Some(selector) = clause.selector else {
+            return self.lower_contract_check(clause, TrapKind::PostconditionFailed);
+        };
+        self.ensure_open(clause.span);
+        let result_local = self.result_local.ok_or_else(|| {
+            self.internal(clause.span, "guarded ensures clause without a result local")
+        })?;
+        let enumeration = self
+            .module
+            .enums
+            .iter()
+            .find(|enumeration| enumeration.symbol == selector.enum_symbol)
+            .ok_or_else(|| {
+                self.internal(
+                    clause.span,
+                    format!(
+                        "guarded ensures clause has unknown Result symbol {}",
+                        selector.enum_symbol
+                    ),
+                )
+            })?;
+        let variant_index = |name: &str| {
+            enumeration
+                .variants
+                .iter()
+                .position(|variant| variant.name == name)
+                .ok_or_else(|| {
+                    self.internal(
+                        clause.span,
+                        format!(
+                            "guarded ensures Result symbol `{}` has no `{name}` variant",
+                            enumeration.name
+                        ),
+                    )
+                })
+        };
+        let ok_variant = variant_index("Ok")?;
+        let err_variant = variant_index("Err")?;
+        let matching_block = self.new_block(clause.span);
+        let bypass_block = self.new_block(clause.span);
+        let join_block = self.new_block(clause.span);
+        let (ok_target, err_target) = match selector.tag {
+            HirResultTag::Ok => (matching_block, bypass_block),
+            HirResultTag::Err => (bypass_block, matching_block),
+        };
+        self.terminate(
+            TerminatorKind::EnumDispatch {
+                object: Operand::Local(result_local),
+                enum_symbol: selector.enum_symbol,
+                edges: vec![
+                    EnumEdge {
+                        variant_index: ok_variant,
+                        target: ok_target,
+                    },
+                    EnumEdge {
+                        variant_index: err_variant,
+                        target: err_target,
+                    },
+                ],
+            },
+            clause.span,
+        );
+        self.set_current(matching_block);
+        self.lower_contract_check(clause, TrapKind::PostconditionFailed)?;
+        self.terminate(
+            TerminatorKind::Goto {
+                target: join_block,
+            },
+            clause.span,
+        );
+        self.set_current(bypass_block);
+        self.terminate(
+            TerminatorKind::Goto {
+                target: join_block,
+            },
+            clause.span,
+        );
+        self.set_current(join_block);
+        Ok(())
+    }
+
     fn emit_invariant_check_expr(
         &mut self,
         expr: &HirExpr,
@@ -894,7 +998,7 @@ impl<'a> FunctionLowerer<'a> {
             self.set_current(entry);
             let ensures = std::mem::take(&mut self.ensures);
             for clause in &ensures {
-                self.lower_contract_check(clause, TrapKind::PostconditionFailed)?;
+                self.lower_ensures_clause(clause)?;
             }
             if let (Some(struct_symbol), Some(receiver)) = (self.owner_struct, self.receiver_local)
             {

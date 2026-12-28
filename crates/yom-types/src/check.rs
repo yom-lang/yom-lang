@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
     AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
-    Ident, MatchArm, Module, ParamMode, Stmt, StmtKind, TypeExpr, UnaryOp,
+    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -1903,10 +1903,95 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn check_contract_clause(&mut self, clause: &ContractClause) {
+        // Outcome selectors (P3.32, ADR-025) are validated before the
+        // predicate: an invalid selector emits one `E2027` and suppresses
+        // the predicate's secondary checks for that clause only, while
+        // every other clause is still checked independently. A valid
+        // selector (or no selector) checks the predicate normally, so a
+        // non-matching clause can never hide a static error.
+        if let Some(selector) = &clause.selector
+            && self.reject_invalid_result_selector(clause.kind, selector)
+        {
+            return;
+        }
         let previous = self.in_ensures;
         self.in_ensures = clause.kind == ContractKind::Ensures;
         self.check_predicate(&clause.expr, "contract");
         self.in_ensures = previous;
+    }
+
+    /// Validates an `ensures` outcome selector (P3.32, ADR-025) against
+    /// the enclosing function's checked return type (`current_return`,
+    /// set by `check_function_body` before its clauses). Returns `true`
+    /// when the clause was rejected and its predicate must be suppressed.
+    ///
+    /// Precedence (ADR-025): an unknown tag is rejected first, with one
+    /// `E2027` spanning `Result` through the tag; only a known tag then
+    /// requires the return type to be a compiler-interned `Result[T, E]`
+    /// specialization — a user enum named `Result` never qualifies. When
+    /// the return type already failed resolution (`Type::Error`) the
+    /// dependent return-type rejection is suppressed instead, and the
+    /// predicate is checked normally (its own `result` uses already see
+    /// the error type). A selector on a non-`ensures` clause cannot be
+    /// produced by the parser (it reports `E1101` there); reject it here
+    /// too so hand-built ASTs fail closed instead of silently ignoring
+    /// the guard in lowering.
+    fn reject_invalid_result_selector(
+        &mut self,
+        kind: ContractKind,
+        selector: &ResultSelector,
+    ) -> bool {
+        if kind != ContractKind::Ensures {
+            self.error(
+                DiagnosticCode::SYNTAX_ERROR,
+                "`Result.<tag>:` outcome selectors are only allowed in `ensures` clauses",
+                selector.span,
+            );
+            return true;
+        }
+        if selector.tag.name != "Ok" && selector.tag.name != "Err" {
+            self.error(
+                DiagnosticCode::INVALID_RESULT_SELECTOR,
+                format!(
+                    "unknown `Result` outcome selector `Result.{}`; the allowed \
+                     tags are `Result.Ok` and `Result.Err`",
+                    selector.tag.name
+                ),
+                selector.span,
+            );
+            return true;
+        }
+        let return_ty = self.current_return;
+        if return_ty.is_error() {
+            return false;
+        }
+        if self.result_spec_pair(return_ty).is_some() {
+            return false;
+        }
+        let display = self.display_type(return_ty);
+        let lookalike = match return_ty {
+            Type::Enum(symbol) => self
+                .info
+                .enum_by_symbol(symbol)
+                .is_some_and(|info| info.name == "Result"),
+            _ => false,
+        };
+        self.error(
+            DiagnosticCode::INVALID_RESULT_SELECTOR,
+            format!(
+                "`Result.{tag}:` selectors require the function to return a \
+                 compiler-known `Result[T, E]`, found `{display}`{lookalike}; \
+                 use an unconditional `ensures` clause instead",
+                tag = selector.tag.name,
+                lookalike = if lookalike {
+                    " (a user enum named `Result` is not the compiler-known `Result[T, E]`)"
+                } else {
+                    ""
+                },
+            ),
+            selector.span,
+        );
+        true
     }
 
     fn check_predicate(&mut self, expr: &Expr, label: &str) {

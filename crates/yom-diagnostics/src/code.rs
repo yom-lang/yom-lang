@@ -136,6 +136,10 @@ impl DiagnosticCode {
     /// uninitialized resource binding, or whole-owner replacement
     /// through a mutable borrow.
     pub const INVALID_RESOURCE: Self = Self::new("E2026");
+    /// An outcome selector on an `ensures` clause (`Result.Ok:` /
+    /// `Result.Err:`) names an unknown tag, or the enclosing function
+    /// does not return a compiler-known `Result[T, E]` (ADR-025, P3.32).
+    pub const INVALID_RESULT_SELECTOR: Self = Self::new("E2027");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -198,7 +202,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 46] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 47] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -244,6 +248,7 @@ mod tests {
         DiagnosticCode::UNKNOWN_MODULE,
         DiagnosticCode::UNHANDLED_RESULT,
         DiagnosticCode::INVALID_RESOURCE,
+        DiagnosticCode::INVALID_RESULT_SELECTOR,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -291,6 +296,10 @@ mod tests {
         assert!(
             unique.contains("E2026"),
             "E2026 allocated for invalid resource declarations and uses"
+        );
+        assert!(
+            unique.contains("E2027"),
+            "E2027 allocated for invalid Result outcome selectors"
         );
     }
 

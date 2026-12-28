@@ -206,4 +206,26 @@ subexpression span, and the shared `E1108` nesting/node budgets
 apply across continuations. Rejected programs produce no artifact
 and both backends agree.
 
+Codes added by P3.32 (ADR-025): `E2027` (error) — an invalid
+`ensures` outcome selector (`Result.<tag>:`): either the tag is not
+`Ok`/`Err` (the message lists the allowed tags) or the enclosing
+function does not return a compiler-known `Result[T, E]` — a user enum
+named `Result` is called out as a lookalike, and the message suggests
+an unconditional `ensures` clause instead. The span is `Result`
+through the tag, excluding the colon; exactly one `E2027` is emitted
+for the clause and its predicate's secondary checks are suppressed,
+while other clauses are checked independently, and no dependent
+`E2027` is added when the return type already failed resolution.
+Reused codes, in precedence order: `E1104` — a selector (known or
+unknown tag) with no predicate expression, reported before any
+`E2027`; `E1101` — a selector head in `requires` or a structure/loop
+`invariant`, or a payload pattern such as `Result.Ok(value):`
+(selectors never bind payloads). Ordinary name resolution still
+applies inside every predicate, and valid selectors keep hiding no
+static error (`E2013`/`E2012`/`E2005` and friends are still reported
+for non-matching clauses). `E2025` is unchanged: a guard discharges
+only the callee's outgoing outcome, so an ignored guarded call or an
+unrelated pending local at the caller is still rejected with no
+artifact, in human and JSON rendering alike.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

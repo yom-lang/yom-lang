@@ -838,6 +838,13 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
         remap_type(&mut function.return_type, map);
         for clause in &mut function.contracts {
             clause.owner = map(clause.owner);
+            // P3.32 (ADR-025): a guarded clause's selector names the
+            // function's `Result[T, E]` specialization, so it relocates
+            // with the return type through the same map (offset for
+            // source enums, structural key for compiler enums).
+            if let Some(selector) = &mut clause.selector {
+                selector.enum_symbol = map(selector.enum_symbol);
+            }
             remap_expr(&mut clause.expr, map);
         }
         if let Some(symbol) = &mut function.result_symbol {
@@ -1756,6 +1763,150 @@ mod tests {
         assert_eq!(*struct_symbol, sym(15));
         assert_eq!(object.kind, HirExprKind::Local(sym(18)));
         assert_eq!(object.ty, Type::Struct(sym(15)));
+    }
+
+    #[test]
+    fn synthetic_non_entry_guarded_clause_relocates_on_merge() {
+        // P3.32 (ADR-025): a guarded `ensures` clause in a non-entry
+        // module keeps its selector through the HIR merge, and the
+        // selector's `Result[T, E]` symbol relocates exactly like the
+        // function's return type — structurally by canonical key for
+        // the compiler-known specialization, never by the exporter's
+        // local symbol number.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            ConstValue, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
+            HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirFunction, HirModule,
+            HirResultTag,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::{CanonicalType, Layout, Primitive, Type};
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+
+        let result_symbol = sym(20);
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: vec![HirEnum {
+                symbol: result_symbol,
+                name: "Result[int, string]".to_owned(),
+                is_pub: false,
+                variants: vec![
+                    HirEnumVariant {
+                        name: "Ok".to_owned(),
+                        discriminant: 0,
+                        payload: vec![HirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                            span: span(),
+                        }],
+                        span: span(),
+                    },
+                    HirEnumVariant {
+                        name: "Err".to_owned(),
+                        discriminant: 1,
+                        payload: vec![HirEnumField {
+                            ty: Type::Primitive(Primitive::String),
+                            offset: 8,
+                            span: span(),
+                        }],
+                        span: span(),
+                    },
+                ],
+                copyable: false,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+                span: span(),
+            }],
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "attempt".to_owned(),
+                is_pub: true,
+                receiver: None,
+                owner_struct: None,
+                destruction_hook_for: None,
+                params: Vec::new(),
+                return_type: Type::Enum(result_symbol),
+                contracts: vec![HirContractClause {
+                    owner: sym(6),
+                    ordinal: 0,
+                    kind: ContractKind::Ensures,
+                    selector: Some(HirContractSelector {
+                        tag: HirResultTag::Err,
+                        enum_symbol: result_symbol,
+                        span: span(),
+                    }),
+                    expr: HirExpr {
+                        kind: HirExprKind::Literal(ConstValue::Bool(true)),
+                        ty: Type::bool(),
+                        span: span(),
+                    },
+                    span: span(),
+                }],
+                result_symbol: None,
+                body: HirBlock {
+                    statements: Vec::new(),
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let mut enum_keys = HashMap::new();
+        enum_keys.insert(
+            result_symbol,
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+                Box::new(CanonicalType::Primitive(Primitive::String)),
+            ),
+        );
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys,
+            }],
+            &HashMap::new(),
+        );
+
+        // The compiler-known enum is allocated fresh past every
+        // ordinary range (entry 10 + exporter 20), and both the
+        // return type and the selector follow it.
+        assert_eq!(merged.enums.len(), 1);
+        assert_eq!(merged.enums[0].symbol, sym(30));
+        assert_eq!(merged.functions.len(), 1);
+        let function = &merged.functions[0];
+        assert_eq!(function.symbol, sym(16));
+        assert_eq!(function.return_type, Type::Enum(sym(30)));
+        let clause = &function.contracts[0];
+        assert_eq!(clause.owner, sym(16));
+        let selector = clause.selector.expect("guarded clause keeps its selector");
+        assert_eq!(selector.tag, HirResultTag::Err);
+        assert_eq!(selector.enum_symbol, sym(30));
+        assert_eq!(selector.span, span());
     }
 }
 

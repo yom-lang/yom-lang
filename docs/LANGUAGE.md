@@ -369,6 +369,38 @@ and nothing after it on that path runs. The payoff is that the common
 "return the error unchanged" case needs no repeated `match` arms and
 no manual cleanup bookkeeping at each call site.
 
+## Outcome-specific postconditions (P3.32)
+
+A function returning a `Result` can state different postconditions for
+success and failure instead of predicting the return tag inside one
+clause:
+
+```yom
+ensures Result.Ok: sender.balance == old(sender.balance) - amount
+ensures Result.Ok: receiver.balance == old(receiver.balance) + amount
+ensures Result.Err: sender.balance == old(sender.balance)
+ensures Result.Err: receiver.balance == old(receiver.balance)
+```
+
+Only canonical `Result[T, E]` returns qualify (including
+`Result[void, E]`); a user enum named `Result` does not. The selector
+binds no payload and never moves or consumes the result — it only
+observes the returned tag, after ordinary cleanup, in source order
+among the other `ensures` clauses, on explicit returns and on `?`
+`Err` exits alike. A non-matching predicate is not evaluated (even if
+evaluating it would trap), but it is still fully type-checked and its
+`old(...)` captures are still taken at entry, exactly like every
+other clause. Unconditional clauses keep running on every normal
+return, and a guard never discharges the caller's own obligation to
+handle the returned `Result` (`E2025` still applies at the call site).
+An unknown tag or a non-`Result` return is `E2027`; a selector in
+`requires`/`invariant` or with a payload pattern is `E1101`. The one
+new beginner rule is that `Result.Ok:`/`Result.Err:` at the head of an
+`ensures` clause is a guard on the clause, not a constructor call —
+the colon is what makes it a selector. Note the guards alone do not
+forbid an incorrect refusal with unchanged balances; require the
+success/error outcome itself separately when that matters.
+
 ## Mandatory Result handling (P3.30)
 
 A `Result` describes a recoverable outcome, so the compiler rejects
