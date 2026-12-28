@@ -25,5 +25,6 @@ Neither operation consumes the input.
 - `count(data, value: u8) -> int` counts occurrences.
 - `slice(data, start: int, end: int) -> buffer` copies `[start, end)`.
   The caller must ensure `0 <= start <= end <= buffer_len(data)`.
-  Invalid bounds trap. A byte slice can split a UTF-8 character.
+  Invalid bounds trap at the bundled helper's own source location.
+  A byte slice can split a UTF-8 character.
 - `concat(left: buffer, right: buffer) -> buffer` copies both inputs.

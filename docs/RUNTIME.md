@@ -232,10 +232,12 @@ the MIR interpreter with matching allocation and trap behavior:
   a fresh validated string when the buffer is empty or valid UTF-8 with
   no embedded NUL. Invalid nonempty input produces an empty private
   sentinel that the `std.bytes.decode_utf8` Yom wrapper turns into
-  `Option.None`; valid empty input becomes `Option.Some("")`.
+  `Option.None`; valid empty input becomes `Option.Some("")`. A NULL
+  buffer or non-null length with NULL data traps as a bounds failure
+  (kind 5).
 - `YomBuffer *yom_encode_utf8(const char *text, line, column)` copies
   UTF-8 text into a fresh owned buffer with ordinary buffer capacity
-  allocation accounting.
+  allocation accounting; a NULL text pointer traps as kind 5.
 - `int64_t yom_write_stream(const char *text, int64_t diagnostic)` writes
   all bytes and flushes either stdout (`diagnostic == 0`) or stderr
   (otherwise), returning the byte count or `-1` on a stream failure.

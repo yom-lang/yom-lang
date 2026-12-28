@@ -192,9 +192,9 @@ trusted private operations, bound by resolved identity only inside
 their catalog modules: `__byte_at` is granted to `std.string`,
 `std.convert`, `std.path`, `std.csv` and `std.json`, while `__slice`
 is granted to `std.string`, `std.path`, `std.csv` and `std.json`.
-`__byte_at(text, index) -> int` is the checked byte
-at a byte index, and `__slice(text, start, end) -> string`, the
-checked byte-range slice. Both take plain read arguments evaluated
+`__byte_at(text, index) -> int` returns the checked byte at a byte
+index, and `__slice(text, start, end) -> string` returns the checked
+byte-range slice. Both take plain read arguments evaluated
 once, reject wrong arity or modes like every builtin call, and
 check against the string's actual byte length at runtime — the
 lengths cached in Yom loops only bound the scanning and are never

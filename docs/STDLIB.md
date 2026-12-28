@@ -38,7 +38,7 @@ does not by itself satisfy the release requirement. Reuse language-level
 `Option`, `Result`, `test` and `assert`; avoid duplicate type identities
 or a second test runner. See the [early delivery plan](../planning/milestone-2/LIBRARY-01.md#early-delivery-plan).
 
-## Pre-release catalog (P3.40, undergoing validation)
+## Pre-release catalog (P3.40, accepted at `ea2b833`)
 
 Use `import std.NAME` and call `NAME.function(...)`. All 18 modules
 below are embedded in the compiler. The links document the current

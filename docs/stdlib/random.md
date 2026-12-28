@@ -63,7 +63,10 @@ state into the next draw, as in the example above.
 `new_state(seed)` maps any `int` seed to a valid state: a seed
 already in `1..2147483646` is used unchanged (so `new_state(1)`
 is `1` and the example above is reproducible by hand); any other
-seed is reduced modulo 2147483646 into the same range. Seeds that
+seed is reduced modulo 2147483646 into the same range, with residue
+zero mapped to `2147483646` (so `new_state(0)` and
+`new_state(2147483646)` both give `2147483646`, `new_state(2147483647)`
+gives `1`, and `new_state(-1)` gives `2147483645`). Seeds that
 differ by a multiple of 2147483646 therefore produce the same
 sequence — that is expected for a 31-bit state.
 
