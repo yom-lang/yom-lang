@@ -34,7 +34,7 @@ and `else if` accepted after all six validation gates and independent review.
 
 **In progress:** [P3.15 destructor validation](phase-03/P3.15.json) and [P3.31 multiline clauses](phase-03/P3.31.json) in separate worktrees.
 
-**Design changes requested:** [P3.32 outcome guards](phase-03/P3.32.json) and [P3.33 failure details](phase-03/P3.33.json) under [ADR-025](../docs/ADR-025.md).
+**In progress:** [P3.32 outcome guards](phase-03/P3.32.json) and [P3.33 failure details](phase-03/P3.33.json) in separate worktrees after [ADR-025](../docs/ADR-025.md) round 2 acceptance. Integrate P3.31, P3.32 and P3.33 in order.
 
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
