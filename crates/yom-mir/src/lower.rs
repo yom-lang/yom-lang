@@ -1730,7 +1730,7 @@ impl<'a> FunctionLowerer<'a> {
             return Err(self.internal(span, "match scrutinee is not an enum in HIR"));
         };
         let shell = self.temp_local(scrutinee.ty, span, "$match_shell");
-        if self.is_copy_type(scrutinee.ty) {
+        if self.is_copy_type(scrutinee.ty) && !Self::transfer_fresh_enum(scrutinee, "dispatch") {
             let Some(operand) = self.lower_expr(scrutinee)? else {
                 return Err(self.internal(span, "void match scrutinee"));
             };
@@ -1894,7 +1894,7 @@ impl<'a> FunctionLowerer<'a> {
         let return_ty = Type::Enum(return_enum);
         let err_ty = self.enum_payload_type(operand_enum, err_variant, 0, span)?;
         let shell = self.temp_local(operand_ty, span, "$try_shell");
-        if self.is_copy_type(operand_ty) {
+        if self.is_copy_type(operand_ty) && !Self::transfer_fresh_enum(operand, "dispatch") {
             let Some(operand_operand) = self.lower_expr(operand)? else {
                 return Err(self.internal(span, "void `?` operand"));
             };
@@ -2325,7 +2325,7 @@ impl<'a> FunctionLowerer<'a> {
             }
             let return_type = self.return_type;
             let handle = if needs_drop_type(return_type) {
-                if self.is_copy_type(return_type) {
+                if self.is_copy_type(return_type) && !Self::transfer_fresh_enum(expr, "produce") {
                     let Some(operand) = self.lower_expr(expr)? else {
                         return Err(self.internal(span, "void return value"));
                     };
@@ -2410,7 +2410,7 @@ impl<'a> FunctionLowerer<'a> {
                 .lower_expr(expr)?
                 .ok_or_else(|| self.internal(span, "void value in store"));
         }
-        if self.is_copy_type(target_ty) {
+        if self.is_copy_type(target_ty) && !Self::transfer_fresh_enum(expr, "produce") {
             let Some(operand) = self.lower_expr(expr)? else {
                 return Err(self.internal(span, "void value in store"));
             };
@@ -2515,6 +2515,22 @@ impl<'a> FunctionLowerer<'a> {
         // never rechecked.
         self.emit_struct_invariants(struct_symbol, dest, expr.span)?;
         Ok(Some(Operand::Local(dest)))
+    }
+
+    // Experiment: these two producers always create an owned temporary.
+    // Named bindings, field/index borrows and explicit clones are not candidates.
+    fn transfer_fresh_enum(expr: &HirExpr, site: &str) -> bool {
+        matches!(expr.ty, Type::Enum(_))
+            && matches!(
+                expr.kind,
+                HirExprKind::EnumLit { .. }
+                    | HirExprKind::Call {
+                        target: CallTarget::Function(_),
+                        ..
+                    }
+            )
+            && std::env::var("YOM_EXPERIMENT_TRANSFER")
+                .is_ok_and(|mode| mode == "both" || mode == site)
     }
 
     fn lower_owned(&mut self, expr: &HirExpr, expected: Type) -> Result<LocalId, Box<Diagnostic>> {
