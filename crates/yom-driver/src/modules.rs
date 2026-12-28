@@ -922,6 +922,21 @@ fn remap_stmt(stmt: &mut HirStmt, map: &dyn Fn(SymbolId) -> SymbolId) {
             }
             remap_block(body, map);
         }
+        HirStmtKind::With {
+            symbol,
+            ty,
+            value,
+            body,
+            ..
+        } => {
+            // Both the initializer and the suite relocate (P3.12,
+            // ADR-023), including the scoped binding symbol and its
+            // checked type, exactly like a `let` binding.
+            *symbol = map(*symbol);
+            remap_type(ty, map);
+            remap_expr(value, map);
+            remap_block(body, map);
+        }
         HirStmtKind::Match { scrutinee, arms } => {
             remap_expr(scrutinee, map);
             for arm in arms {
@@ -1578,6 +1593,169 @@ mod tests {
         assert_eq!(hook.name, "fake.mod.Ticket.close");
         assert_eq!(hook.params[0].symbol, sym(17));
         assert_eq!(hook.params[0].ty, Type::Struct(sym(15)));
+    }
+
+    #[test]
+    fn synthetic_non_entry_with_block_relocates_on_merge() {
+        // ADR-023: a `with` block in a non-entry module keeps its
+        // scoped binding identity when the module is offset into
+        // the merged symbol space — the binding symbol, its checked
+        // type, the initializer (call target and argument) and
+        // every suite reference all remap.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            CallTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirStmt,
+            HirStmtKind,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::Type;
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+        fn expr(ty: Type, kind: HirExprKind) -> HirExpr {
+            HirExpr {
+                kind,
+                ty,
+                span: span(),
+            }
+        }
+
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "run".to_owned(),
+                is_pub: false,
+                receiver: None,
+                owner_struct: None,
+                destruction_hook_for: None,
+                params: Vec::new(),
+                return_type: Type::void(),
+                contracts: Vec::new(),
+                result_symbol: None,
+                body: HirBlock {
+                    statements: vec![HirStmt {
+                        kind: HirStmtKind::With {
+                            symbol: sym(8),
+                            name: "ticket".to_owned(),
+                            ty: Type::Struct(sym(5)),
+                            value: expr(
+                                Type::Struct(sym(5)),
+                                HirExprKind::Call {
+                                    target: CallTarget::Function(sym(9)),
+                                    args: vec![expr(Type::int(), HirExprKind::Local(sym(10)))],
+                                },
+                            ),
+                            body: HirBlock {
+                                statements: vec![
+                                    HirStmt {
+                                        kind: HirStmtKind::Expr(expr(
+                                            Type::int(),
+                                            HirExprKind::Local(sym(8)),
+                                        )),
+                                        span: span(),
+                                    },
+                                    HirStmt {
+                                        kind: HirStmtKind::Expr(expr(
+                                            Type::Struct(sym(5)),
+                                            HirExprKind::Member {
+                                                object: Box::new(expr(
+                                                    Type::Struct(sym(5)),
+                                                    HirExprKind::Local(sym(8)),
+                                                )),
+                                                field: "id".to_owned(),
+                                                struct_symbol: sym(5),
+                                                field_index: 0,
+                                            },
+                                        )),
+                                        span: span(),
+                                    },
+                                ],
+                                span: span(),
+                            },
+                        },
+                        span: span(),
+                    }],
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys: HashMap::new(),
+            }],
+            &HashMap::new(),
+        );
+
+        assert_eq!(merged.functions.len(), 1);
+        let function = &merged.functions[0];
+        assert_eq!(function.symbol, sym(16));
+        let HirStmtKind::With {
+            symbol,
+            ty,
+            value,
+            body,
+            ..
+        } = &function.body.statements[0].kind
+        else {
+            panic!("expected the merged statement to stay a `with` block");
+        };
+        assert_eq!(*symbol, sym(18));
+        assert_eq!(*ty, Type::Struct(sym(15)));
+        assert_eq!(value.ty, Type::Struct(sym(15)));
+        let HirExprKind::Call { target, args } = &value.kind else {
+            panic!("initializer must stay a call");
+        };
+        assert_eq!(*target, CallTarget::Function(sym(19)));
+        let HirExprKind::Local(argument) = &args[0].kind else {
+            panic!("call argument must stay a local");
+        };
+        assert_eq!(*argument, sym(20));
+        let HirStmtKind::Expr(first) = &body.statements[0].kind else {
+            panic!("first suite statement must stay an expression");
+        };
+        assert_eq!(first.kind, HirExprKind::Local(sym(18)));
+        let HirStmtKind::Expr(second) = &body.statements[1].kind else {
+            panic!("second suite statement must stay an expression");
+        };
+        let HirExprKind::Member {
+            object,
+            struct_symbol,
+            ..
+        } = &second.kind
+        else {
+            panic!("second suite statement must stay a member access");
+        };
+        assert_eq!(*struct_symbol, sym(15));
+        assert_eq!(object.kind, HirExprKind::Local(sym(18)));
+        assert_eq!(object.ty, Type::Struct(sym(15)));
     }
 }
 

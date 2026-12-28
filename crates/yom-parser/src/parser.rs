@@ -1405,6 +1405,11 @@ impl<'a> Parser<'a> {
                     span,
                 }
             }
+            TokenKind::Identifier(name)
+                if name == "with" && matches!(self.peek(1).kind, TokenKind::Identifier(_)) =>
+            {
+                self.parse_with()
+            }
             TokenKind::Identifier(_) if self.statement_has_top_level_assignment() => {
                 self.parse_assignment()
             }
@@ -1752,6 +1757,59 @@ impl<'a> Parser<'a> {
                 invariants,
                 body,
             },
+            span,
+        }
+    }
+
+    /// Parses `with name = initializer:` followed by its indented
+    /// suite (P3.12, ADR-023). `with` is recognised contextually:
+    /// only at statement start before an identifier (the entry guard
+    /// in `parse_statement`); everywhere else it stays an ordinary
+    /// identifier. The suite is one ordinary [`parse_block`] level
+    /// toward the shared 128-level block bound. A missing `=` or
+    /// `:`, a missing initializer, and a missing suite recover from
+    /// the already-diagnosed token so the suite (when present) still
+    /// parses and no cascade of further header diagnostics follows.
+    fn parse_with(&mut self) -> Stmt {
+        let start = self.bump().span;
+        let name = self.expect_identifier("a binding name after `with`");
+        let missing_eq = self.eat(&TokenKind::Eq).is_none();
+        if missing_eq {
+            self.unexpected("`=` after `with` binding name");
+        }
+        // An initializer is missing when the next token cannot start
+        // one (the header colon, the newline ending the header, or
+        // the end of the enclosing block/file). With the `=` present
+        // the expression parser reports that as `E1104`; with the
+        // `=` already reported missing, a synthetic error expression
+        // keeps recovery to the one `E1101`.
+        let initializer_missing = matches!(
+            self.current().kind,
+            TokenKind::Colon
+                | TokenKind::Newline
+                | TokenKind::Dedent
+                | TokenKind::Indent
+                | TokenKind::Eof
+        );
+        let value = if initializer_missing && missing_eq {
+            let span = self.current().span;
+            let empty = self.make_span(span.start(), span.start());
+            self.error_expression(empty)
+        } else {
+            self.parse_expr()
+        };
+        if initializer_missing {
+            // The colon expectation below would only cascade the
+            // missing-initializer (or missing-`=`) diagnostic; the
+            // suite parser still runs and reports a genuinely
+            // missing suite itself.
+            self.suppress_cascades = true;
+        }
+        self.expect_kind(&TokenKind::Colon, "`:` after `with` initializer");
+        let body = self.parse_block();
+        let span = self.join(start, body.span);
+        Stmt {
+            kind: StmtKind::With { name, value, body },
             span,
         }
     }

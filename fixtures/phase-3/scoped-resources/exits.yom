@@ -1,0 +1,41 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+        self.id = 0
+
+fn boom() -> Result[int, string]:
+    return Result.Err("boom")
+
+fn boom_id() -> Result[int, string]:
+    return Result.Err("no id")
+
+fn first() -> int:
+    ensures result > 0
+    with ticket = Ticket { id: 1 }:
+        return ticket.id
+
+fn second(code: int) -> Result[int, string]:
+    ensures code >= 0
+    with ticket = Ticket { id: 2 }:
+        let value = boom()?
+        return Result.Ok(value)
+
+fn third(code: int) -> Result[int, string]:
+    ensures code >= 0
+    with ticket = Ticket { id: boom_id()? }:
+        return Result.Ok(ticket.id)
+
+fn main():
+    print(first())
+    match second(0):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(9)
+    match third(0):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(8)

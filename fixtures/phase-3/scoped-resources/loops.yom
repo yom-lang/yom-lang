@@ -1,0 +1,15 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn main():
+    with outer = Ticket { id: 1 }:
+        var i = 0
+        while i < 2:
+            with iter = Ticket { id: 2 + i }:
+                i += 1
+                if i == 1:
+                    continue
+                break

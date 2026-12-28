@@ -587,6 +587,14 @@ struct TypeChecker<'a, 'm> {
     /// symbol (P3.01). Used to tell an owned `take` parameter from a
     /// borrowed read/`mut` one when a value is moved or mutated through.
     current_param_modes: HashMap<SymbolId, ParamMode>,
+    /// Resolved symbols introduced by `with` bindings in the current
+    /// function (P3.12, ADR-023). A use resolving to one of these
+    /// symbols is a whole-owner use of a scoped owner, which the
+    /// checker rejects at the transfer sites before lowering; uses
+    /// resolving to any other symbol (an outer or inner binding of
+    /// the same spelling) are unaffected. Cleared per function in
+    /// `begin_context`.
+    scoped_symbols: HashSet<SymbolId>,
     current_return: Type,
     loop_depth: usize,
     current_self_struct: Option<SymbolId>,
@@ -643,6 +651,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             field_defaults: HashMap::new(),
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
+            scoped_symbols: HashSet::new(),
             current_return: Type::void(),
             loop_depth: 0,
             current_self_struct: None,
@@ -706,6 +715,62 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ),
             span,
         );
+    }
+
+    /// Returns the source name and span when `expr` is (through any
+    /// explicit `mut`/`move` argument wrapper) a plain name resolving
+    /// to a `with`-scoped symbol of the current function (P3.12,
+    /// ADR-023). Parenthesised names need no unwrapping here: the
+    /// parser returns the inner expression directly. Identity is by
+    /// resolved symbol, never by spelling, so an outer or inner
+    /// binding that merely shares the scoped binding's name is not
+    /// matched.
+    fn scoped_name(&self, expr: &Expr) -> Option<(String, SourceSpan)> {
+        let operand = unwrap_argument(expr);
+        let ExprKind::Name(ident) = &operand.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.scoped_symbols
+            .contains(&symbol)
+            .then(|| (ident.name.clone(), ident.span))
+    }
+
+    /// Reports `E2026` for a whole-owner transfer of a scoped (`with`)
+    /// resource (P3.12, ADR-023) at `span`. `action` is the full
+    /// clause before the semicolon, naming the binding and the move;
+    /// the advice always offers borrowing to read or an ordinary
+    /// owner instead.
+    fn error_scoped_transfer(&mut self, action: String, span: SourceSpan) {
+        self.error(
+            DiagnosticCode::INVALID_RESOURCE,
+            format!(
+                "cannot {action}; a `with` owner cannot be moved or \
+                 replaced — borrow it to read it, or use an ordinary \
+                 owner instead"
+            ),
+            span,
+        );
+    }
+
+    /// Returns the source name and span when `expr` (through any
+    /// explicit `mut`/`move` wrapper) is a plain name of a borrowed
+    /// parameter or receiver — read or `mut`, `self` included —
+    /// which cannot be acquired by a `with` binding (P3.12,
+    /// ADR-023). A `take` parameter owns its value and is a legal
+    /// acquisition source, as is any ordinary local.
+    fn borrowed_acquisition_source(&self, expr: &Expr) -> Option<(String, SourceSpan)> {
+        let operand = unwrap_argument(expr);
+        let ExprKind::Name(ident) = &operand.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        let info = self.resolution.symbols().get(symbol)?;
+        if info.kind == SymbolKind::Parameter && self.param_mode_of(symbol) != ParamMode::Take {
+            Some((ident.name.clone(), ident.span))
+        } else {
+            None
+        }
     }
 
     /// Rejects a struct or enum declaration whose name is a built-in
@@ -1280,6 +1345,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.current_return = return_type;
         self.local_types.clear();
         self.current_param_modes.clear();
+        self.scoped_symbols.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
         self.in_ensures = false;
@@ -2676,6 +2742,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                     self.collect_block_roots(body, roots);
                 }
+                StmtKind::With { value, body, .. } => {
+                    roots.push(value);
+                    self.collect_block_roots(body, roots);
+                }
                 StmtKind::Match { scrutinee, arms } => {
                     roots.push(scrutinee);
                     for arm in arms {
@@ -2828,6 +2898,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         return Some(span);
                     }
                 }
+                StmtKind::With { value, body, .. } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_block(body, costs, total) {
+                        return Some(span);
+                    }
+                }
                 StmtKind::Match { scrutinee, arms } => {
                     if let Some(span) = self.count_expansion_in_expr(scrutinee, costs, total) {
                         return Some(span);
@@ -2962,9 +3040,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let annotation = ty
                     .as_ref()
                     .map(|type_expr| self.resolve_type(type_expr, false));
-                let value_ty = value
-                    .as_ref()
-                    .map(|value| self.infer_expr(value, annotation));
+                let value_ty = value.as_ref().map(|value| {
+                    // A whole scoped (`with`) owner as an initializer
+                    // would move it out of its block (P3.12,
+                    // ADR-023): reject with `E2026` at the owner use
+                    // (checked through parentheses, which the parser
+                    // has already stripped) and infer without the
+                    // expected type so no mismatch cascades.
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!(
+                            "move scoped resource `{source}` into binding `{}`",
+                            name.name
+                        );
+                        self.error_scoped_transfer(action, span);
+                        self.infer_expr(value, None)
+                    } else {
+                        self.infer_expr(value, annotation)
+                    }
+                });
                 let binding_ty = match annotation {
                     Some(annotation) if annotation.is_error() => Type::Error,
                     Some(_) if value_ty.is_some_and(|ty| ty.is_error()) => Type::Error,
@@ -3046,17 +3139,32 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                 }
                 (return_type, Some(value)) if return_type.is_void() => {
-                    let value_ty = self.infer_expr(value, None);
-                    if !value_ty.is_error() {
-                        self.error(
-                            DiagnosticCode::TYPE_MISMATCH,
-                            "void function cannot return a value",
-                            value.span,
-                        );
+                    // Returning a whole scoped owner is the more
+                    // specific `E2026` (P3.12, ADR-023); otherwise the
+                    // ordinary void-return mismatch applies.
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!("return scoped resource `{source}`");
+                        self.error_scoped_transfer(action, span);
+                        let _ = self.infer_expr(value, None);
+                    } else {
+                        let value_ty = self.infer_expr(value, None);
+                        if !value_ty.is_error() {
+                            self.error(
+                                DiagnosticCode::TYPE_MISMATCH,
+                                "void function cannot return a value",
+                                value.span,
+                            );
+                        }
                     }
                 }
                 (return_type, Some(value)) => {
-                    let _ = self.infer_expr(value, Some(return_type));
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!("return scoped resource `{source}`");
+                        self.error_scoped_transfer(action, span);
+                        let _ = self.infer_expr(value, None);
+                    } else {
+                        let _ = self.infer_expr(value, Some(return_type));
+                    }
                 }
             },
             StmtKind::Assert { condition } => {
@@ -3086,6 +3194,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_block(body);
                 self.loop_depth -= 1;
             }
+            StmtKind::With { name, value, body } => {
+                self.check_with(name, value, body);
+            }
             StmtKind::Match { scrutinee, arms } => {
                 self.check_match(scrutinee, arms, statement.span);
             }
@@ -3108,6 +3219,110 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
             }
         }
+    }
+
+    /// Checks a `with` statement (P3.12, ADR-023): the initializer
+    /// is evaluated once in the enclosing scope and must be an owned
+    /// direct resource — a literal, a call returning one (through
+    /// `?` as well), or a transfer from an ordinary owned name
+    /// (including a `take` parameter), exactly as for an initialized
+    /// local. The mutable scoped symbol is registered before the
+    /// suite is checked so whole-owner transfer sites inside the
+    /// suite can reject it by resolved identity. Diagnostics:
+    ///
+    /// * acquiring a whole outer scoped owner is the scoped-transfer
+    ///   `E2026` at the source name (the shared check's nested-
+    ///   acquisition site);
+    /// * a non-resource initializer (ordinary structs — `close`
+    ///   method or not — included) is `E2026` at the initializer
+    ///   suggesting `let`, and a `void` initializer is `E2026`
+    ///   explaining that no resource is produced and suggesting
+    ///   calling it separately (this defect is diagnosed before
+    ///   the borrowed-source one, so a borrowed non-resource is
+    ///   not also a borrowed acquisition);
+    /// * acquiring a resource from a read/`mut` parameter or
+    ///   receiver is the existing use-after-move `E2001` at the
+    ///   source name;
+    /// * when checking the initializer already emitted an error, or
+    ///   it inferred the error type, no acquisition diagnostic is
+    ///   added — the original error (for example `clone(owner)` or
+    ///   `owner.close()`, both `E2026` from ADR-021) stands alone,
+    ///   even when its recovered type is `void`.
+    fn check_with(&mut self, name: &Ident, value: &Expr, body: &Block) {
+        let scoped_source = self.scoped_name(value);
+        let mark = self.diagnostics.len();
+        let init_ty = self.infer_expr(value, None);
+        let init_had_error = self
+            .diagnostics
+            .iter()
+            .skip(mark)
+            .any(|diagnostic| diagnostic.severity == Severity::Error);
+        if let Some((source, span)) = scoped_source {
+            let action = format!(
+                "move scoped resource `{source}` into another `with` \
+                 block for `{}`",
+                name.name
+            );
+            self.error_scoped_transfer(action, span);
+        } else if !init_had_error && !init_ty.is_error() {
+            // The non-resource defect is diagnosed first: an owned
+            // ordinary value would be rejected the same way, so a
+            // borrowed non-resource source is not additionally a
+            // borrowed-acquisition error. Only a resource-typed
+            // borrowed source reaches the `E2001` below.
+            if !self.is_resource_ty(init_ty) {
+                if init_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "`with` binding `{}` requires a resource \
+                             initializer, but the expression produces no \
+                             resource (type `void`); call it separately \
+                             instead of binding it with `with`",
+                            name.name
+                        ),
+                        value.span,
+                    );
+                } else {
+                    let ty_display = self.display_type(init_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "`with` binding `{}` requires a resource \
+                             initializer, found `{ty_display}`; use \
+                             `let {} = ...` for an ordinary value",
+                            name.name, name.name
+                        ),
+                        value.span,
+                    );
+                }
+            } else if let Some((source, span)) = self.borrowed_acquisition_source(value) {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!(
+                        "cannot acquire borrowed resource `{source}` for \
+                         `with` binding `{}`; a read or `mut` parameter or \
+                         receiver is only borrowed for the call — use \
+                         `{source}` directly without `with` instead",
+                        name.name
+                    ),
+                    span,
+                );
+            }
+        }
+        let binding_ty = if init_ty.is_error() || init_ty.is_void() {
+            // Recovery type: a void (or failed) initializer must not
+            // cascade further diagnostics from uses in the suite.
+            Type::Error
+        } else {
+            init_ty
+        };
+        if let Some(symbol) = self.resolution.symbol_at(name.span) {
+            self.local_types.insert(symbol, binding_ty);
+            self.info.record_symbol(symbol, binding_ty);
+            self.scoped_symbols.insert(symbol);
+        }
+        self.check_block(body);
     }
 
     /// Checks a `match` statement (P3.07, ADR-013): the scrutinee is
@@ -3353,14 +3568,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         value: &Expr,
         statement_span: SourceSpan,
     ) {
+        let target_is_scoped = op == AssignOp::Assign && self.scoped_name(target).is_some();
         let target_ty = self.infer_assignment_target(target, op);
         self.info.record_expr(target.span, target_ty);
         match op {
             AssignOp::Assign => {
-                // An `Error` target type is passed through as the
-                // recovery context (the annotation already failed), so
-                // nested inference does not cascade a second diagnostic.
-                let _ = self.infer_expr(value, Some(target_ty));
+                if target_is_scoped {
+                    // Whole replacement of a scoped owner is already
+                    // reported at the target by
+                    // `infer_assignment_target` (P3.12, ADR-023); a
+                    // self-assignment reports just the target, so the
+                    // right-hand side gets no second scoped-transfer
+                    // diagnostic. It is still inferred (with no
+                    // expected type) for its own internal checks.
+                    let _ = self.infer_expr(value, None);
+                } else if let Some((source, span)) = self.scoped_name(value) {
+                    let action = format!("move scoped resource `{source}` by assignment");
+                    self.error_scoped_transfer(action, span);
+                    let _ = self.infer_expr(value, None);
+                } else {
+                    // An `Error` target type is passed through as the
+                    // recovery context (the annotation already failed),
+                    // so nested inference does not cascade a second
+                    // diagnostic.
+                    let _ = self.infer_expr(value, Some(target_ty));
+                }
             }
             AssignOp::AddAssign | AssignOp::SubAssign => {
                 if !target_ty.is_error() && !target_ty.is_numeric() {
@@ -3417,6 +3649,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         "cannot reassign the receiver `self`; assign to a field instead",
                         ident.span,
                     );
+                } else if op == AssignOp::Assign
+                    && symbol.is_some_and(|symbol| self.scoped_symbols.contains(&symbol))
+                {
+                    // ADR-023: a `with` binding is mutable only for
+                    // field updates and checked `mut` loans; replacing
+                    // the whole owner (a self-assignment included) is
+                    // reported here, at the target, with `E2026`.
+                    let action = format!("replace scoped resource `{}`", ident.name);
+                    self.error_scoped_transfer(action, ident.span);
                 } else if op == AssignOp::Assign
                     && self.is_resource_ty(target_ty)
                     && symbol.is_some_and(|symbol| self.param_mode_of(symbol) == ParamMode::Mut)
@@ -3738,6 +3979,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 condition, body, ..
             } => {
                 self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::With { value, body, .. } => {
+                self.check_borrow_overlaps_expr(value);
                 self.check_borrow_overlaps_block(body);
             }
             StmtKind::Match { scrutinee, arms } => {
@@ -6607,7 +6852,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// `mut` requires a mutable binding (`var` local, `mut` parameter or
     /// `mut self`), otherwise `E2004`; `move` requires an owned binding
     /// (any local, or a `take` parameter) and moving out of a borrowed
-    /// parameter or a partial move is `E2001`.
+    /// parameter or a partial move is `E2001`. A correctly-spelled
+    /// `move` of a whole scoped (`with`) owner is `E2026` (P3.12).
     fn check_call_argument(
         &mut self,
         arg: &Expr,
@@ -6637,6 +6883,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.error(DiagnosticCode::INVALID_CALL, message, arg.span);
         } else if actual != ParamMode::Read {
             self.check_argument_target(arg, actual);
+            // A correctly-spelled `move` of a whole scoped (`with`)
+            // owner would consume it out of its block (P3.12,
+            // ADR-023): reject with `E2026` at the whole argument
+            // (modifier included, like the target checks above).
+            // This is the one shared consuming-argument site, so it
+            // covers plain functions, methods and module calls, and
+            // nested calls reach it through their own inference.
+            // A mode mismatch above keeps its single `E2010`.
+            if actual == ParamMode::Take
+                && let Some((source, _)) = self.scoped_name(arg)
+            {
+                let action = format!("pass scoped resource `{source}` as a `move` argument");
+                self.error_scoped_transfer(action, arg.span);
+                let _ = self.infer_expr(arg, None);
+                return;
+            }
         }
         let _ = self.infer_expr(arg, expected);
     }
@@ -7658,6 +7920,11 @@ fn statement_always_returns(statement: &Stmt) -> bool {
             else_block: Some(else_block),
             ..
         } => block_always_returns(then_block) && block_always_returns(else_block),
+        // A `with` suite definitely returns when the suite does
+        // (P3.12, ADR-023): the scoped owner is cleaned up on the
+        // shared return path from inside the suite exactly as on
+        // fallthrough.
+        StmtKind::With { body, .. } => block_always_returns(body),
         // A `match` definitely returns when every arm does (ADR-013);
         // an empty arm list never counts.
         StmtKind::Match { arms, .. } => {

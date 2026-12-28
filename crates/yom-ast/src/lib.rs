@@ -399,6 +399,18 @@ pub enum StmtKind {
         /// The loop body.
         body: Block,
     },
+    /// `with name = initializer:` followed by an indented suite
+    /// (P3.12, ADR-023): the initializer evaluates once in the
+    /// enclosing scope into a mutable binding that lives only in the
+    /// suite block and cannot be moved or replaced there.
+    With {
+        /// The scoped binding name.
+        name: Ident,
+        /// The initializer expression, evaluated in the enclosing scope.
+        value: Expr,
+        /// The suite block introducing the binding.
+        body: Block,
+    },
     /// `match scrutinee:` with one `case Enum.Variant(bindings):` arm per
     /// variant (P3.07, ADR-013). Exhaustiveness and ownership are checked
     /// in later passes; the AST preserves them in source order.

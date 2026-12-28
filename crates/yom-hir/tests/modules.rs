@@ -152,6 +152,10 @@ fn main_calls(hir: &HirModule) -> Vec<(CallTarget, usize)> {
                     walk_expr(condition, calls);
                     walk_block(body, calls);
                 }
+                HirStmtKind::With { value, body, .. } => {
+                    walk_expr(value, calls);
+                    walk_block(body, calls);
+                }
                 HirStmtKind::Match { scrutinee, arms } => {
                     walk_expr(scrutinee, calls);
                     for arm in arms {

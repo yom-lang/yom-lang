@@ -527,6 +527,75 @@ aliases the ticket and both copies could release it; with `resource`,
 the same program moves (a later `show(first)` is a use-after-move) and
 the single cleanup is guaranteed by the declaration the reader can see.
 
+## Scoped resources: releasing at the end of the block (P3.12)
+
+A plain local releases its resource at the end of the enclosing
+function, even when the ticket is needed only for the next few
+lines. `with` (ADR-023) scopes the owner to one suite instead, so
+indentation itself shows when the resource closes:
+
+```yom
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn main():
+    with ticket = Ticket { id: 7 }:
+        print(ticket.id)
+    print(9)
+```
+
+This prints `7`, `7`, `9`: the second `7` is the scoped close at
+the end of the suite (a plain `let` in the same program prints
+`7`, `9`, `7` instead). The one new rule a beginner must learn is
+that a `with` owner is pinned to its block — unlike a plain local
+it cannot be moved, returned, passed to a `take` consumer, stored
+in another binding or replaced (`E2026` at that use; a
+self-assignment reports only its target), even on the last path
+out of the block. Borrow it to read it, mutate its fields, call
+its `mut` methods, or lend it with a checked `mut` loan; use an
+ordinary `let`/`var` owner instead when another function must
+take it. Factoring the block into a helper can shorten a
+lifetime but cannot enforce that the helper never transfers the
+owner; `with` can.
+
+- The initializer evaluates once in the enclosing scope and must
+  produce an owned direct resource: a resource literal, a call
+  returning one, or a transfer from an ordinary owned name
+  (including a `take` parameter) — exactly what an initialized
+  local accepts. Acquiring that way invalidates the source name
+  as usual. Acquiring from a read or `mut` parameter or receiver
+  (`self` included) is `E2001` at the source name — use the
+  borrowed value directly inside the block instead — and a
+  non-resource initializer (an ordinary struct, `close` method
+  or not) is `E2026` suggesting `let`, while a `void` initializer
+  explains that it produces no resource and suggests calling it
+  separately. An initializer that already failed inside (for
+  example `clone(owner)` or `owner.close()`) keeps only that
+  original `E2026`.
+- The binding is a mutable local visible only in the suite, with
+  the ordinary duplicate-name rule in that scope; nested blocks
+  may shadow it under their own values, and after the suite the
+  name is unbound again (or denotes a distinct outer binding of
+  the same spelling). Reads, field updates, mutating methods
+  and checked `mut` loans work as for any mutable owner; whole
+  replacement is the one `var` operation the binding refuses.
+- Cleanup follows the ordinary scope rules with no new runtime
+  path: initializer temporaries finish before the first suite
+  statement; on fallthrough, `return`, `?` propagation, `break`
+  and `continue` the live suite locals drop in reverse order and
+  the scoped owner then closes exactly once before any outer
+  scope. An inner loop's `break`/`continue` never closes an
+  enclosing `with` owner, and each loop iteration acquires a
+  fresh one. A `?` inside the initializer exits before
+  acquisition, so no hook runs for the absent owner. Return
+  values are evaluated (snapshotted) before cleanup, and
+  postconditions run after the scoped owner has closed — a
+  still-owned `take` parameter remains readable by `ensures`
+  until its own later drop.
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new

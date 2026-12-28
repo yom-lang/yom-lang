@@ -155,6 +155,29 @@ ordinary method call and is rejected semantically with `E2026`
 (ADR-021), never by the grammar. A malformed head such as a bare
 `resource:` is an ordinary syntax error (`E1101`).
 
+## Phase 3 syntax additions (P3.12 scoped resource blocks, ADR-023)
+
+```ebnf
+statement = "with" IDENT "=" expr ":" block ;
+```
+
+`with` is a contextual identifier, not a keyword: it is recognised
+only at statement start immediately before an identifier (the
+binding name). Everywhere else it stays an ordinary identifier —
+a variable named `with`, an assignment target `with = ...` (or
+`with.field = ...`), a call `with()`, a parameter or a function
+named `with` all keep their existing meaning. There is no type
+annotation, binding list, optional body or `as` form. The suite is
+one ordinary indented block level toward the shared 128-level
+block bound, so 128 nested `with` suites parse and the 129th
+reports `E1108` once and recovers at EOF. A missing `=` or `:`
+after the initializer is `E1101`, a missing initializer
+expression is `E1104`, and a missing indented suite is `E1102`;
+recovery keeps the suite (when one is present) and the following
+statements. Whether the initializer actually produces an owned
+direct resource, and whether the scoped owner is moved out of the
+suite, are semantic checks (`E2026`/`E2001`), not parser rules.
+
 ## Phase 3 syntax additions (P3.26 bundled imports, ADR-015)
 
 No grammar change: `import = "import" path NEWLINE` and member-call

@@ -1,0 +1,13 @@
+import std.math
+
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn main():
+    with ticket = Ticket { id: math.min(7, 3) }:
+        print(math.max(ticket.id, 10))
+        print(ticket.id)
+    print(math.min(9, 4))

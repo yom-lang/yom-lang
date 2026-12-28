@@ -159,4 +159,33 @@ construction) is `E9000` from the verifier. `E2026` fails the command
 like other errors (no artifact); human and JSON rendering carry the
 same code and spans.
 
+Codes added/extended by P3.12 (ADR-023; no new code allocated):
+`E2026` (error) — a scoped-resource violation: a non-resource
+`with` initializer (including an ordinary struct with a `close`
+method) at the whole initializer, naming the proposed binding and
+suggesting `let <name>`; a `void` initializer at the whole
+initializer, explaining that it produces no resource and
+suggesting calling it separately; and a whole-owner transfer of a
+scoped binding (initialized binding, assignment value, return,
+nested `with` acquisition, or a correctly-spelled `move` argument
+to a function, method or nested call) at the offending owner use
+(the whole `move <name>` argument for a consuming call, the
+target binding for whole replacement — a self-assignment reports
+just the target), naming the binding and advising borrowing to
+read or using an ordinary owner. `E2001` (use after move) —
+acquiring a `with` binding from a read/`mut` parameter or
+receiver (`self` included) at the source name, identifying the
+borrowed source and suggesting using it directly without `with`,
+and reusing an acquisition source after the transfer. Parser
+codes: `E1101` for a missing `=` or `:` in the header, `E1104`
+for a missing initializer expression, `E1102` for a missing
+indented suite, and `E1108` once past the shared 128 block-level
+bound, each with bounded recovery. When checking an initializer
+already emitted an error (or inferred the error type), no
+acquisition diagnostic is added, so `clone(owner)` and
+`owner.close()` initializers report only their original `E2026`.
+`E2026`/`E2001` scoped rejections fail the command like other
+errors (no artifact); human and JSON rendering carry the same
+code, spans and advice, and neither is ever an internal `E9000`.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

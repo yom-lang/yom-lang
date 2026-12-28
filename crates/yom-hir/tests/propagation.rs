@@ -103,6 +103,10 @@ fn find_in_block(block: &HirBlock, found: &mut Vec<HirExpr>) {
                 find_propagations(condition, found);
                 find_in_block(body, found);
             }
+            HirStmtKind::With { value, body, .. } => {
+                find_propagations(value, found);
+                find_in_block(body, found);
+            }
             HirStmtKind::Match { scrutinee, arms } => {
                 find_propagations(scrutinee, found);
                 for arm in arms {

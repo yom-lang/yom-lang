@@ -1168,6 +1168,65 @@ impl<'a> FunctionLowerer<'a> {
                 self.terminate(TerminatorKind::Goto { target: exit_id }, statement.span);
                 self.set_current(exit_id);
             }
+            HirStmtKind::With {
+                symbol,
+                name,
+                ty,
+                value,
+                body,
+            } => {
+                // A scoped resource block (P3.12, ADR-023) is an
+                // ordinary lexical block whose first local is the
+                // specially checked scoped owner: the initializer
+                // evaluates (and its temporaries finish) before the
+                // first suite statement, the suite runs in its own
+                // nested scope, and on fallthrough the suite locals
+                // drop in reverse order before the scoped owner —
+                // exactly the drop order `lower_block` produces for
+                // nested blocks. Returns, propagated errors, break
+                // and continue inside the suite drop every live
+                // scope in reverse order through the shared exit
+                // paths (`lower_return`, the `?` Err edge, and the
+                // loop-control drop), so the owner is released
+                // exactly once (guarded by its drop flag) and an
+                // inner loop control never closes an enclosing
+                // owner. An initializer `?` exits before the owner
+                // is initialized: its drop flag is still false, so
+                // the guarded drop on that edge is a no-op and no
+                // hook runs on the absent owner. No new instruction
+                // or ABI: whole-owner transfer was rejected before
+                // lowering, so the local lowers like any mutable
+                // initialized local.
+                if self.symbols.contains_key(symbol) {
+                    return Err(self.internal(
+                        statement.span,
+                        format!("duplicate local symbol for `{name}`"),
+                    ));
+                }
+                if ty.is_error() || ty.is_void() {
+                    return Err(self.internal(statement.span, format!("invalid local type `{ty}`")));
+                }
+                let local =
+                    self.add_local(*ty, name, Some(statement.span), LocalFlags::local(true));
+                self.symbols.insert(*symbol, local);
+                self.scopes.push(Vec::new());
+                if needs_drop_type(*ty)
+                    && let Some(scope) = self.scopes.last_mut()
+                {
+                    scope.push(local);
+                }
+                self.initialize_local(local, *ty, value, statement.span)?;
+                if !self.current_terminated() {
+                    self.emit_drop_temps(statement.span);
+                }
+                self.lower_block(body)?;
+                if self.current_terminated() {
+                    self.scopes.pop();
+                } else {
+                    let scope = self.scopes.pop().unwrap_or_default();
+                    self.emit_drop_list(&scope, statement.span);
+                }
+            }
             HirStmtKind::Match { scrutinee, arms } => {
                 self.lower_match(scrutinee, arms, statement.span)?;
             }

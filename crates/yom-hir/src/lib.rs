@@ -280,6 +280,23 @@ pub enum HirStmtKind {
         /// The optional else block.
         else_block: Option<HirBlock>,
     },
+    /// A scoped resource block (P3.12, ADR-023): the typed
+    /// initializer evaluated in the enclosing scope into the mutable
+    /// scoped binding, then the suite block that binding lives in.
+    /// The binding symbol and checked type travel with the node so
+    /// module relocation remaps both like a `let` binding.
+    With {
+        /// The scoped binding's resolved symbol.
+        symbol: SymbolId,
+        /// The binding name.
+        name: String,
+        /// The checked binding (resource) type.
+        ty: Type,
+        /// The typed initializer expression.
+        value: HirExpr,
+        /// The suite block.
+        body: HirBlock,
+    },
     /// A while loop.
     While {
         /// The typed boolean condition.

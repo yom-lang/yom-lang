@@ -740,6 +740,22 @@ impl Resolver {
                 }
                 self.resolve_block(body, true);
             }
+            StmtKind::With { name, value, body } => {
+                // The initializer resolves in the enclosing scope
+                // before the binding exists (P3.12, ADR-023), exactly
+                // like a `let` initializer. The mutable binding then
+                // lives only in the suite scope: a same-scope
+                // redeclaration in the suite is the usual duplicate
+                // (`E2003`), nested blocks may shadow it under their
+                // own symbols, and the name is unbound again after
+                // the suite (or denotes the distinct outer binding
+                // of the same spelling).
+                self.resolve_expr(value);
+                self.scopes.push_scope();
+                self.declare(name, SymbolKind::Local, true, true);
+                self.resolve_block(body, false);
+                self.scopes.pop_scope();
+            }
             StmtKind::Match { scrutinee, arms } => {
                 // The scrutinee is evaluated once before any arm scope
                 // opens (P3.07, ADR-013). Each arm then opens one scope

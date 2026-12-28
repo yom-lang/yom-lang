@@ -185,6 +185,14 @@ fn render_statement(statement: &Stmt, indent: usize, output: &mut String) {
             }
             render_block(body, indent + 2, output);
         }
+        StmtKind::With { name, value, body } => {
+            output.push_str(&format!(
+                "{pad}with {} = {}\n",
+                name.name,
+                render_expr(value)
+            ));
+            render_block(body, indent + 2, output);
+        }
         StmtKind::Match { scrutinee, arms } => {
             output.push_str(&format!("{pad}match {}\n", render_expr(scrutinee)));
             for arm in arms {

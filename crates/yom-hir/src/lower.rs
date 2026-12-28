@@ -686,6 +686,17 @@ impl Lowerer<'_> {
                     .map(|block| self.lower_block(block))
                     .transpose()?,
             },
+            StmtKind::With { name, value, body } => {
+                let symbol = self.symbol_at(name, "scoped binding")?;
+                let ty = self.symbol_type(symbol, name.span)?;
+                HirStmtKind::With {
+                    symbol,
+                    name: name.name.clone(),
+                    ty,
+                    value: self.lower_expr(value)?,
+                    body: self.lower_block(body)?,
+                }
+            }
             StmtKind::While {
                 condition,
                 invariants,

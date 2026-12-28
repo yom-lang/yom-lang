@@ -30,7 +30,7 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.23 interactive applications](phase-03/P3.23.json) — `std.io.read_line` and `std.convert.parse_int` passed all six Linux gates and independent re-review under [ADR-020](../docs/ADR-020.md).
 
-**In progress:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — [ADR-023](../docs/ADR-023.md) accepted in design review round 2.
+**Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
 **Completed:** [P3.11 resource declarations](phase-03/P3.11.json) — all six Linux gates passed and independent review accepted round 3 under [ADR-021](../docs/ADR-021.md).
 

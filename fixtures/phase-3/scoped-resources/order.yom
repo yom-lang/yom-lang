@@ -1,0 +1,19 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn make() -> Ticket:
+    print(1)
+    return Ticket { id: 2 }
+
+fn set_id(mut ticket: Ticket, id: int):
+    ticket.id = id
+
+fn main():
+    with ticket = make():
+        set_id(mut ticket, 3)
+        with inner = Ticket { id: 4 }:
+            let local = Ticket { id: 5 }
+    print(9)
