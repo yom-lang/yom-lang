@@ -1,0 +1,20 @@
+{
+  "id": "P3.31",
+  "phase": 3,
+  "title": "Multiline contract expressions",
+  "status": "pending",
+  "dependencies": ["P3.19"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-025.md", "docs/CONTRACTS.md", "docs/GRAMMAR.md", "docs/ADR-002.md"],
+  "scope": ["Continue incomplete contract predicates across physical lines without changing suite boundaries"],
+  "out_of_scope": ["General statement continuation", "Changes to contract evaluation or purity"],
+  "allowed_files": ["crates/yom-{lexer,parser}/src/**", "crates/yom-{lexer,parser,driver}/tests/multiline_contracts.rs", "fixtures/phase-3/multiline-contracts/**", "docs/{GRAMMAR,LANGUAGE,CONTRACTS,DIAGNOSTICS}.md"],
+  "inputs": ["30538e0 transfer fixture and original E1003 reproduction in ADR-025"],
+  "outputs": ["Reviewed continuation grammar, diagnostics and stable clause spans"],
+  "unresolved_semantics": ["Review operator continuation versus grouping, comments, blank lines and recovery codes before dispatch"],
+  "fixtures": ["Restore exact split after == at 12 spaces; expect Ok,70,50. Compare one-line and grouped controls.", "Split requires and invariant; trap on second line preserves subexpression location. Reject missing operand and misindent without swallowing next clause. Exercise nesting limits."],
+  "deliverables": ["Implementation, positive and negative fixtures, specification updates and evidence"],
+  "acceptance_criteria": ["Single-line behavior preserved; interpreter and native traces agree", "Independent review accepts the change"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-lexer -p yom-parser -p yom-driver --test multiline_contracts", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "review_required": true
+}

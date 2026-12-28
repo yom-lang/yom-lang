@@ -1,0 +1,20 @@
+{
+  "id": "P3.33",
+  "phase": 3,
+  "title": "Explain failed contract comparisons",
+  "status": "pending",
+  "dependencies": ["P3.32"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-025.md", "docs/ADR-002.md", "docs/CONTRACTS.md", "docs/DIAGNOSTICS.md", "docs/RUNTIME.md"],
+  "scope": ["Opt-in bounded human and structured runtime details for failed top-level integer equalities"],
+  "out_of_scope": ["General object dumps", "Predicate replay", "Static proof or P7.27 inspection"],
+  "allowed_files": ["crates/yom-{mir,codegen,runtime,diagnostics,driver,cli}/src/**", "crates/yom-*/tests/contract_details.rs", "fixtures/phase-3/contract-details/**", "docs/{CONTRACTS,RUNTIME,DIAGNOSTICS,IR}.md"],
+  "inputs": ["P3.32 outcome guards and transfer counterexamples"],
+  "outputs": ["Compatible fatal line plus opt-in scalar comparison evidence and tooling schema"],
+  "unresolved_semantics": ["Review activation, ABI, field encoding, limits, redaction and Windows coordination before dispatch"],
+  "fixtures": ["Wrong debit: left 69, right 70, old sender 100, amount 30. Default stderr unchanged. Compare opt-in structured fields with native and interpreter results.", "Exercise extreme integer operands, unavailable snapshots, short-circuit, arithmetic trap and moved owners. No recomputation, new trap, or extra output for successful checks."],
+  "deliverables": ["Reviewed diagnostic interface, implementation, fixtures and combined ADR-025 validation"],
+  "acceptance_criteria": ["Preserve category, span, first line and abort behavior in debug and release", "Independent review accepts task and integrated transfer batch"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test contract_details --test contracts --test multiline_contracts --test result_contracts", "rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"],
+  "review_required": true
+}

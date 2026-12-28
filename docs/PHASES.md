@@ -149,6 +149,9 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.19 | Contract expression purity enforcement | Reject effects, unsafe calls, suspension and unknown termination |
 | P3.20 | Target abstraction (formerly P8.04) | Separate layout and ABI selection; preserve Linux x86-64 behavior |
 | P3.21 | Windows x86-64 (formerly P8.06) | Build and run native Windows executables; compare conformance with Linux x86-64 |
+| P3.31 | Multiline contracts | [Transfer findings](ADR-025.md): preserve expression semantics, indentation and spans |
+| P3.32 | Result-aware postconditions | Check selected clauses on explicit and propagated outcomes without consuming them |
+| P3.33 | Contract failure details | Explain failed comparisons without re-evaluation or default value disclosure |
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
 P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.

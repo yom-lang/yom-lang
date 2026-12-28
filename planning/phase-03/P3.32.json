@@ -1,0 +1,20 @@
+{
+  "id": "P3.32",
+  "phase": 3,
+  "title": "Result-aware postconditions",
+  "status": "pending",
+  "dependencies": ["P3.31", "P3.18", "P3.30"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-025.md", "docs/ADR-024.md", "docs/ADR-018.md", "docs/ADR-019.md", "docs/CONTRACTS.md", "docs/ADR-002.md"],
+  "scope": ["Select postconditions by actual Result tag while preserving ordinary exit ordering"],
+  "out_of_scope": ["Payload destructuring", "Rollback", "Changing caller Result obligations"],
+  "allowed_files": ["crates/yom-{ast,parser,resolve,types,hir,mir,ownership,diagnostics}/src/**", "crates/yom-driver/src/modules.rs", "crates/yom-*/tests/result_contracts.rs", "fixtures/phase-3/result-contracts/**", "docs/{GRAMMAR,LANGUAGE,CONTRACTS,IR,DIAGNOSTICS}.md"],
+  "inputs": ["P3.18 shared exits and ADR-025 transfer mutations"],
+  "outputs": ["Checked guard syntax and non-consuming lowering for normal returns including ?"],
+  "unresolved_semantics": ["Approve selector syntax, diagnostic precedence and exhaustive walker allowlist before dispatch"],
+  "fixtures": ["100,20,30 -> Ok,70,50. Balanced transfer of 31 fails Ok guard. Balanced mutation before explicit or propagated Err fails Err guard.", "Exercise void and owned payloads; skip nonmatching trapping predicate but type-check it. Reject wrong selector, non-Result return and ignored caller outcome. Verify old, cleanup and source order."],
+  "deliverables": ["Implementation, fixtures, documentation and validation report"],
+  "acceptance_criteria": ["Selected predicates run exactly once in source order; unchanged unconditional checks and E2025", "Independent review accepts the change"],
+  "validation_commands": ["rbuild cargo test --locked -p yom-driver --test result_contracts --test contracts --test error_contracts", "rbuild --profile check", "rbuild cargo test --workspace --release --locked"],
+  "review_required": true
+}

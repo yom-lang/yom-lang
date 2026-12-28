@@ -85,6 +85,10 @@ After the required gate, prioritize read-only, mutable and consuming parameters,
 exclusive access, borrow escape checks, resource cleanup, `Option`, `Result`
 and `?`. Keep predictable ownership without user-written lifetimes.
 
+After P3.19, the [transfer follow-up](ADR-025.md) tracks multiline
+contracts, Result-aware postconditions and clearer failure diagnostics.
+Coordinate with native Windows work; these are not Alpha 1 prerequisites.
+
 Owner-approved application improvements, in scheduling order:
 
 1. Immediately after P3.01, [P3.22](../planning/phase-03/P3.22.json):

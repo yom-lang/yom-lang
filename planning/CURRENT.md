@@ -32,6 +32,8 @@ and `else if` accepted after all six validation gates and independent review.
 
 **In progress:** [P3.13 cleanup control flow](phase-03/P3.13.json) and [P3.14 abort behavior](phase-03/P3.14.json) in isolated worktrees under [ADR-024](../docs/ADR-024.md). Both must pass review and integration before P3.15.
 
+**Pending follow-up:** [Transfer experiment and contract improvements](../docs/ADR-025.md) — [P3.31 multiline clauses](phase-03/P3.31.json), [P3.32 outcome guards](phase-03/P3.32.json), [P3.33 failure details](phase-03/P3.33.json). Design decisions remain open.
+
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
 **Completed:** [P3.11 resource declarations](phase-03/P3.11.json) — all six Linux gates passed and independent review accepted round 3 under [ADR-021](../docs/ADR-021.md).
