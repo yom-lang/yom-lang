@@ -983,6 +983,14 @@ fn simulate_output_resolution(output: &Path) -> Option<PathBuf> {
                     return None;
                 }
                 if !prospective_stack.is_empty() {
+                    // On Windows a new file beneath a confirmed missing
+                    // directory cannot already alias the source. Only accept
+                    // the original final component, never a dangling link's
+                    // expansion. The caller rechecks identity after mkdir.
+                    #[cfg(windows)]
+                    if pending.is_empty() && followed == 0 && !can_create_dir {
+                        return Some(resolved.join(part));
+                    }
                     let mut key_stack = prospective_stack.clone();
                     key_stack.push(part.clone());
                     if can_create_dir {

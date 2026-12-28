@@ -118,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --workspace --locked
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
 
       - name: Debug build and test (Windows x64 MSVC)
         if: runner.os == 'Windows'
@@ -145,7 +145,7 @@ jobs:
           rustc -vV
           cargo -V
           cargo build --workspace --locked
-          cargo test --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
 
       - name: Release build and test (Linux)
         if: runner.os == 'Linux'

@@ -3,6 +3,7 @@
   "phase": 3,
   "title": "Windows x86-64",
   "status": "testing",
+  "fourth_integrated_run": "357b703794a18db0d92912b38f49e3cd5efecc7a https://github.com/yom-lang/yom-lang/actions/runs/52322541958 Linux 161820681567 passed, Windows 161820681015 debug CLI failed on valid nesting (100) and missing default target parents. Comparison 161827124849 skipped. Scope: match Linux CLI main stack reserve on MSVC and permit a fresh final filename only beneath confirmed prospective directories.",
   "third_integrated_run": "6bf9db85044860c16025cd6f6b5082e037af5959 https://github.com/yom-lang/yom-lang/actions/runs/52322011491 Linux 161818893748 and Windows 161818894381 stopped at rustfmt import ordering. Comparison 161819919347 skipped.",
   "second_integrated_run": "739c7f8c647256476910f12ab4f34569992423c6: https://github.com/yom-lang/yom-lang/actions/runs/52319958052 benchmarks passed Linux 161811875618 and Windows 161811876027. https://github.com/yom-lang/yom-lang/actions/runs/52319958014 Linux 161811874778 reached observation script (invalid Windows prefix literal); Windows 161811875186 stopped at lint (Unix-only imports and file creation mode). Comparison 161818003140 skipped.",
   "first_native_benchmarks": "PASS https://github.com/yom-lang/yom-lang/actions/runs/52319032233 at 7978b353c551305e3da3104e0fb3efadadd503e1. Ubuntu 24.04 job 161808711380 artifact 18058588761 (GCC 13.3, Python 3.11.18); Windows 2025 job 161808711725 artifact 18061095599 (MSVC 14.52.37025, Python 3.11.9). Both: rustc 1.101.0, Go 1.27.5, Yom 0.1.0. Both sizes and grammar verified; 495 timed samples per host. Exploratory unoptimized Yom codegen; not P3.36 or full conformance.",
@@ -26,7 +27,7 @@
     "crates/yom-runtime/build.rs", "crates/yom-runtime/src/{lib.rs,target.rs,runtime.c}", "crates/yom-runtime/tests/**/*.rs",
     "crates/yom-codegen/src/{target,lib,abi,emit}.rs", "crates/yom-codegen/tests/**/*.rs",
     "crates/yom-driver/src/{linker,pipeline,target,test_runner}.rs", "crates/yom-driver/src/modules/{interactive,std_string,std_math}.rs (test code only)", "crates/yom-driver/tests/**/*.rs",
-    "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**/*.rs",
+    "crates/yom-cli/src/lib.rs", "crates/yom-cli/build.rs", "crates/yom-cli/tests/**/*.rs",
     ".github/workflows/windows-native.yml", "scripts/conformance/**",
     ".github/workflows/benchmarks.yml and benchmarks/workloads/README.md (enable exploratory native Yom on both hosted runners; no formal P3.36 baseline)",
     "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING,CONTRACTS}.md", "planning/releases/windows-builder.md"
