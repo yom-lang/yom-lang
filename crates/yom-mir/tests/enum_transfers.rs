@@ -102,7 +102,7 @@ fn lowered(source: &str) -> MirModule {
     module
 }
 
-fn target<'a>(module: &'a MirModule) -> &'a MirFunction {
+fn target(module: &MirModule) -> &MirFunction {
     module
         .functions
         .iter()
@@ -133,7 +133,10 @@ fn flow_into(function: &MirFunction, dest: LocalId) -> Vec<(bool, LocalId)> {
                     dest: found,
                     source: Operand::Local(source),
                 } if *found == dest => flows.push((false, *source)),
-                InstructionKind::Move { dest: found, source } if *found == dest => {
+                InstructionKind::Move {
+                    dest: found,
+                    source,
+                } if *found == dest => {
                     flows.push((true, *source));
                 }
                 _ => {}
@@ -176,10 +179,7 @@ fn definition_kind(function: &MirFunction, local: LocalId) -> &'static str {
                 InstructionKind::EnumAlloc { dest, .. } if *dest == local => Some("enum"),
                 InstructionKind::Call {
                     dest: Some(dest), ..
-                } if *dest == local =>
-                {
-                    Some("call")
-                }
+                } if *dest == local => Some("call"),
                 InstructionKind::FieldLoad { dest, .. } if *dest == local => Some("field"),
                 InstructionKind::IndexLoad { dest, .. } if *dest == local => Some("index"),
                 InstructionKind::Clone { dest, .. } if *dest == local => Some("clone"),
@@ -234,7 +234,11 @@ fn field_store_value(function: &MirFunction) -> LocalId {
             }
         }
     }
-    assert_eq!(values.len(), 1, "exactly one struct field store: {values:?}");
+    assert_eq!(
+        values.len(),
+        1,
+        "exactly one struct field store: {values:?}"
+    );
     values[0]
 }
 
@@ -440,12 +444,7 @@ fn propagate_moves_non_copy_values() {
             "named",
         ),
     ] {
-        let module = lowered(&propagate_source(
-            "Result[int, string]",
-            "",
-            setup,
-            expr,
-        ));
+        let module = lowered(&propagate_source("Result[int, string]", "", setup, expr));
         let function = target(&module);
         let (moved, source) = shell_flow(function, "$try_shell");
         assert!(moved, "{expr}: non-Copy `?` operand must move");

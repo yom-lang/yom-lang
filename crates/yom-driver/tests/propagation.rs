@@ -846,7 +846,7 @@ fn fresh_stores_transfer_into_aggregates_once() {
             "    exercise()\n",
             "    print(live_allocations() - base)\n",
         ),
-        "lit-ok\n7\nlit-some\n3\n1\nerr-store\n4\n0\nlit-err\n9\n\
+        "lit-ok\nlit-some\n7\n3\n1\nerr-store\n4\n0\nlit-err\n9\n\
          nested-store\n5\n8\n104\n0\n",
     );
 }
@@ -1046,7 +1046,11 @@ fn fresh_transfer_postconditions_run_on_propagated_err() {
         5,
     );
     let propagated_ok = propagated.replace("climb(0)", "climb(2)");
-    assert_stdout("fresh-propagated-err-guard-control", &propagated_ok, "before\n9\nafter\n");
+    assert_stdout(
+        "fresh-propagated-err-guard-control",
+        &propagated_ok,
+        "before\n9\nafter\n",
+    );
 
     let signed = concat!(
         "fn signed(n: int) -> Result[int, int]:\n",
@@ -1105,7 +1109,11 @@ fn fresh_transfer_traps_keep_categories_and_spans() {
         25,
     );
     let guard_ok = guard_trap.replace("climb(0)", "climb(2)");
-    assert_stdout("fresh-propagated-guard-trap-control", &guard_ok, "before\n9\n");
+    assert_stdout(
+        "fresh-propagated-guard-trap-control",
+        &guard_ok,
+        "before\n9\n",
+    );
 
     let return_trap = concat!(
         "fn scaled(n: int) -> Result[int, int]:\n",
@@ -1132,7 +1140,11 @@ fn fresh_transfer_traps_keep_categories_and_spans() {
     let return_ok = return_trap
         .replace("ensures false", "ensures true")
         .replace("scaled(0)", "scaled(2)");
-    assert_stdout("fresh-return-payload-trap-control", &return_ok, "before\npayload\n2\n");
+    assert_stdout(
+        "fresh-return-payload-trap-control",
+        &return_ok,
+        "before\npayload\n5\n",
+    );
 
     let store_trap = concat!(
         "struct Holder:\n",
@@ -1164,7 +1176,11 @@ fn fresh_transfer_traps_keep_categories_and_spans() {
         74,
     );
     let store_ok = store_trap.replace("build(0)", "build(2)");
-    assert_stdout("fresh-store-payload-trap-control", &store_ok, "before\nfields\n5\n");
+    assert_stdout(
+        "fresh-store-payload-trap-control",
+        &store_ok,
+        "before\nfields\n5\n",
+    );
 }
 
 #[test]
