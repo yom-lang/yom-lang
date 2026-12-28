@@ -18,7 +18,7 @@ use yom_mir::{
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
-use crate::abi::{RuntimeSymbols, machine_type_for_target};
+use crate::abi::{RuntimeSymbols, declare_runtime_init, machine_type_for_target};
 use crate::{
     CodegenError, EntryPoint, Target, contract_clause_code, declare_main, is_entry_int_type,
     main_signature, signature_for_function, trap_code, trap_location, trap_user_code,
@@ -258,6 +258,19 @@ impl<'a> CodegenContext<'a> {
             let entry = builder.create_block();
             builder.switch_to_block(entry);
             builder.append_block_params_for_function_params(entry);
+            // ADR-026 (Windows only): `yom_runtime_init()` is the FIRST
+            // call in every generated main/test wrapper, before the callee
+            // (whose direct `puts` calls count as I/O) or any other
+            // runtime helper runs, so the CRT streams are in binary mode
+            // before any translated I/O. Declared lazily here so Linux
+            // objects and Windows library objects (`EntryPoint::None`)
+            // carry no such import and Linux wrapper bytes are unchanged.
+            if self.target == Target::WindowsX86_64 {
+                let target = self.target;
+                let init_id = declare_runtime_init(&mut self.module, target)?;
+                let init_ref = self.module.declare_func_in_func(init_id, builder.func);
+                builder.ins().call(init_ref, &[]);
+            }
             let callee_ref = self.module.declare_func_in_func(callee_id, builder.func);
             let call = builder.ins().call(callee_ref, &[]);
             let exit_code = match callee_return {

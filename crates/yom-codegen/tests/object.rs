@@ -1,9 +1,11 @@
-//! Cranelift object-emission tests: ELF output, entry wrappers and error paths.
+//! Cranelift object-emission tests: host-native output (ELF on Linux,
+//! COFF on Windows), entry wrappers and error paths. Format assertions
+//! follow [`Target::host`] so the same suite runs on both release hosts.
 
 mod common;
 
 use common::{empty_verified, single_file_map, verified_with_sources};
-use yom_codegen::{CodegenError, EntryPoint, emit_object};
+use yom_codegen::{CodegenError, EntryPoint, ObjectFormat, Target, emit_object};
 use yom_diagnostics::DiagnosticCode;
 use yom_mir::{
     BasicBlock, ConstValue, InstructionKind, LocalId, MirFunction, MirLocal, MirModule, Terminator,
@@ -21,6 +23,28 @@ fn assert_elf64_x86_64(bytes: &[u8]) {
     assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 62, "EM_X86_64");
 }
 
+fn assert_coff64_amd64(bytes: &[u8]) {
+    assert!(bytes.len() >= 20, "COFF header should fit");
+    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 0x8664, "COFF AMD64");
+    let sections = u16::from_le_bytes([bytes[2], bytes[3]]);
+    // An empty object may carry no sections; the COFF maximum is 96.
+    assert!(sections <= 96, "section count {sections}");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 0);
+}
+
+/// Asserts `bytes` is a well-formed object in the compiling host's format
+/// (emit_object targets the host default). Panics on unsupported hosts,
+/// where emission must already have failed before reaching an assertion.
+fn assert_host_object(bytes: &[u8]) {
+    match Target::host() {
+        Some(host) => match host.object_format() {
+            ObjectFormat::Elf => assert_elf64_x86_64(bytes),
+            ObjectFormat::Coff => assert_coff64_amd64(bytes),
+        },
+        None => panic!("unsupported host: no object may be emitted"),
+    }
+}
+
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -28,10 +52,10 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 #[test]
-fn emits_elf_object_for_minimal_main_function() {
+fn emits_host_object_for_minimal_main_function() {
     let (sources, verified) = verified_with_sources("fn main() -> int:\n    return 0\n");
     let artifact = emit_object(&verified, EntryPoint::Main, &sources).expect("object emits");
-    assert_elf64_x86_64(&artifact.bytes);
+    assert_host_object(&artifact.bytes);
     assert!(contains_bytes(&artifact.bytes, b"yom_fn_main"));
     assert!(contains_bytes(&artifact.bytes, b"main"));
 }
@@ -62,7 +86,7 @@ fn emits_objects_for_all_phase1_fixtures() {
         let (sources, verified) = verified_with_sources(source);
         let artifact = emit_object(&verified, EntryPoint::Main, &sources)
             .unwrap_or_else(|error| panic!("object failed for source:\n{source}\n{error}"));
-        assert_elf64_x86_64(&artifact.bytes);
+        assert_host_object(&artifact.bytes);
     }
 }
 
@@ -80,7 +104,7 @@ fn emits_test_entry_wrapper_objects() {
     for index in 0..2 {
         let artifact =
             emit_object(&verified, EntryPoint::Test(index), &sources).expect("test object emits");
-        assert_elf64_x86_64(&artifact.bytes);
+        assert_host_object(&artifact.bytes);
         assert!(contains_bytes(
             &artifact.bytes,
             format!("yom_test_{index}").as_bytes()
@@ -96,7 +120,7 @@ fn entry_none_emits_library_object_without_wrapper() {
     let (sources, verified) = verified_with_sources("fn helper() -> int:\n    return 7\n");
     let artifact =
         emit_object(&verified, EntryPoint::None, &sources).expect("library object emits");
-    assert_elf64_x86_64(&artifact.bytes);
+    assert_host_object(&artifact.bytes);
     assert!(contains_bytes(&artifact.bytes, b"yom_fn_helper"));
 }
 
@@ -116,7 +140,7 @@ fn empty_module_can_emit_object_without_entry() {
     let sources = single_file_map();
     let verified = empty_verified();
     let artifact = emit_object(&verified, EntryPoint::None, &sources).expect("empty object emits");
-    assert_elf64_x86_64(&artifact.bytes);
+    assert_host_object(&artifact.bytes);
     assert!(emit_object(&verified, EntryPoint::Main, &sources).is_err());
 }
 
@@ -169,7 +193,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
 }
 
 #[test]
-fn object_emission_is_deterministic_for_same_input() {
+fn host_objects_emit_repeatedly_with_the_host_format() {
     let (sources, verified) = verified_with_sources(concat!(
         "fn add(a: int, b: int) -> int:\n",
         "    return a + b\n",
@@ -178,7 +202,14 @@ fn object_emission_is_deterministic_for_same_input() {
     ));
     let first = emit_object(&verified, EntryPoint::Main, &sources).expect("first");
     let second = emit_object(&verified, EntryPoint::Main, &sources).expect("second");
-    assert_eq!(first.bytes, second.bytes);
+    assert_host_object(&first.bytes);
+    assert_host_object(&second.bytes);
+    if Target::host() == Some(Target::LinuxX86_64) {
+        // Byte-identical ELF is the preserved Linux determinism
+        // guarantee; COFF repeated bytes are not part of the format
+        // contract asserted here.
+        assert_eq!(first.bytes, second.bytes);
+    }
 }
 
 #[test]

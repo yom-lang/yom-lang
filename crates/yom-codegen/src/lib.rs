@@ -1,12 +1,20 @@
 //! Native code generation for Yom using pinned Cranelift.
 //!
 //! Codegen accepts only the opaque [`VerifiedMir`] token
-//! and emits an ELF object for `x86_64-unknown-linux-gnu`. It never accepts
-//! raw MIR and performs no linking; `yom-driver` links the object with the
-//! minimal runtime archive. Target facts (layout, calling convention,
-//! object format and file naming) live in the [`target`] module; only the
-//! default Linux target can emit today, and other described targets are
-//! rejected before any object is produced.
+//! and emits a host-native relocatable object: ELF for
+//! `x86_64-unknown-linux-gnu`, COFF for `x86_64-pc-windows-msvc`. It never
+//! accepts raw MIR and performs no linking; `yom-driver` links the object
+//! with the minimal runtime archive. Target facts (layout, calling
+//! convention, object format and file naming) live in the [`target`]
+//! module. Emission is host-only (ADR-026): [`Target::host`] selects the
+//! compiling host's target and [`emit_object_for_target`] requires
+//! `Target::host() == Some(selected)` through
+//! [`Target::native_emission_supported`] before asking Cranelift for an
+//! ISA, so a foreign descriptor produces no artifact — on either host,
+//! and on an unsupported host for every descriptor. The finished ISA's
+//! facts (triple, pointer width, endianness, calling convention) and the
+//! emitted bytes' object format are both verified against the selected
+//! descriptor. On a Linux host the emitted ELF objects are unchanged.
 
 mod abi;
 mod emit;
@@ -38,8 +46,8 @@ pub enum EntryPoint {
     None,
 }
 
-/// An emitted relocatable object (ELF for Linux x86-64, the only target
-/// that can emit today).
+/// An emitted relocatable object (ELF on a Linux host, COFF on a Windows
+/// host — always the selected host target's format).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectArtifact {
     /// The complete object file bytes.
@@ -49,7 +57,8 @@ pub struct ObjectArtifact {
 /// An internal failure while lowering verified MIR to an object file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodegenError {
-    /// The pinned Cranelift build cannot target x86-64 Linux.
+    /// The selected target is not the compiling host's target, the host is
+    /// unsupported, or the pinned Cranelift build cannot target it.
     UnsupportedTarget(String),
     /// The requested entry point or test does not exist.
     MissingEntryPoint(String),
@@ -91,13 +100,17 @@ impl fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
-/// Emits a Linux x86-64 ELF object from verified MIR.
+/// Emits a host-native object from verified MIR.
 ///
-/// This is the original entry point and behaves exactly as before: it emits
-/// for [`Target::DEFAULT`]. `entry` selects the optional C-ABI `main`
-/// wrapper; `sources` is used only to map trap spans to 1-based line/column
-/// locations for runtime fatal messages. The API accepts only
-/// [`VerifiedMir`], so unverified MIR cannot reach codegen.
+/// This is the original entry point: it emits for [`Target::DEFAULT`],
+/// which is the host target on a supported host (so on Linux it emits the
+/// same ELF objects as before, and on Windows x86-64 MSVC it emits COFF).
+/// On an unsupported host it fails with
+/// [`CodegenError::UnsupportedTarget`] and produces no artifact. `entry`
+/// selects the optional C-ABI `main` wrapper; `sources` is used only to
+/// map trap spans to 1-based line/column locations for runtime fatal
+/// messages. The API accepts only [`VerifiedMir`], so unverified MIR
+/// cannot reach codegen.
 pub fn emit_object(
     verified: &VerifiedMir,
     entry: EntryPoint,
@@ -108,13 +121,19 @@ pub fn emit_object(
 
 /// Emits an object from verified MIR for an explicitly selected `target`.
 ///
-/// Targets whose native emission is not enabled (Windows x86-64 today) are
-/// rejected with [`CodegenError::UnsupportedTarget`] before Cranelift is
-/// asked for an ISA, so no artifact is produced for them. For enabled
-/// targets the Cranelift target name comes from the target descriptor
-/// instead of a hard-coded triple, and the finished ISA's actual facts
-/// (triple, pointer width, endianness and default calling convention) are
-/// verified against the descriptor before any object construction.
+/// Host-only (ADR-026): unless `Target::host() == Some(target)` — checked
+/// through the shared [`Target::native_emission_supported`] predicate —
+/// the selected target is rejected with
+/// [`CodegenError::UnsupportedTarget`] before Cranelift is asked for an
+/// ISA, so no artifact is produced. A foreign descriptor is rejected on a
+/// supported host and every descriptor is rejected on an unsupported
+/// host; a matching injected runtime archive (a driver concern) cannot
+/// authorize a foreign target here. For the host target the Cranelift
+/// target name comes from the target descriptor instead of a hard-coded
+/// triple, the finished ISA's actual facts (triple, pointer width,
+/// endianness and default calling convention) are verified against the
+/// descriptor before any object construction, and the emitted bytes are
+/// verified to carry the descriptor's object format before returning.
 pub fn emit_object_for_target(
     verified: &VerifiedMir,
     entry: EntryPoint,
@@ -122,10 +141,19 @@ pub fn emit_object_for_target(
     target: Target,
 ) -> Result<ObjectArtifact, CodegenError> {
     if !target.native_emission_supported() {
-        return Err(CodegenError::UnsupportedTarget(format!(
-            "target `{}` is described but native emission is not enabled",
-            target.triple()
-        )));
+        return Err(CodegenError::UnsupportedTarget(match Target::host() {
+            Some(host) => format!(
+                "target `{}` is described but native emission is not enabled on \
+                 this host (host target is `{}`); cross-compilation is not supported",
+                target.triple(),
+                host.triple()
+            ),
+            None => format!(
+                "target `{}` is described but native emission is not enabled on \
+                 this host (unsupported host)",
+                target.triple()
+            ),
+        }));
     }
     let isa_builder = isa::lookup_by_name(target.triple())
         .map_err(|error| CodegenError::UnsupportedTarget(error.to_string()))?;
@@ -154,7 +182,35 @@ pub fn emit_object_for_target(
     let bytes = product
         .emit()
         .map_err(|error| CodegenError::Object(error.to_string()))?;
+    verify_object_format_matches(target, &bytes)?;
     Ok(ObjectArtifact { bytes })
+}
+
+/// Verifies that finished object `bytes` carry `target`'s object format:
+/// ELF magic for Linux, COFF AMD64 machine (`0x8664`) with a full 20-byte
+/// file header for Windows. This is the post-emission half of the ADR-026
+/// format check: the ISA triple check (`verify_isa_matches_target`) pins
+/// the format Cranelift was asked for before construction; this pins the
+/// format actually produced, and fails before any artifact reaches the
+/// caller.
+pub(crate) fn verify_object_format_matches(
+    target: Target,
+    bytes: &[u8],
+) -> Result<(), CodegenError> {
+    let is_coff_amd64 = bytes.len() >= 20 && u16::from_le_bytes([bytes[0], bytes[1]]) == 0x8664;
+    let matches = match target.object_format() {
+        ObjectFormat::Elf => bytes.starts_with(b"\x7fELF"),
+        ObjectFormat::Coff => is_coff_amd64,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err(CodegenError::Object(format!(
+            "emitted object for target `{}` does not have the expected {:?} object format",
+            target.triple(),
+            target.object_format()
+        )))
+    }
 }
 
 /// Maps a target descriptor's calling convention to Cranelift's.
@@ -362,7 +418,10 @@ mod tests {
     use cranelift_codegen::isa::CallConv;
     use yom_types::{Primitive, Type};
 
-    use super::{CodegenError, Target, abi, call_conv_for_target, verify_isa_matches_target};
+    use super::{
+        CodegenError, Target, abi, call_conv_for_target, verify_isa_matches_target,
+        verify_object_format_matches,
+    };
 
     #[test]
     fn calling_conventions_come_from_the_descriptor() {
@@ -385,8 +444,9 @@ mod tests {
             )
             .is_ok()
         );
-        // Consistency is checkable for Windows facts too; emission itself is
-        // still rejected by the support gate in `emit_object_for_target`.
+        // Consistency is checkable for Windows facts too; emission itself
+        // is gated separately by `Target::host()` in
+        // `emit_object_for_target`.
         assert!(
             verify_isa_matches_target(
                 Target::WindowsX86_64,
@@ -439,6 +499,30 @@ mod tests {
                 "{error}"
             );
             assert!(error.to_string().contains(needle), "{error}");
+        }
+    }
+
+    #[test]
+    fn object_format_checks_accept_only_the_descriptors_format() {
+        // Minimal ELF header bytes and a minimal COFF header whose
+        // machine field is IMAGE_FILE_MACHINE_AMD64 (0x8664 little-endian).
+        let elf = b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0";
+        let mut coff = vec![0u8; 20];
+        coff[0] = 0x64;
+        coff[1] = 0x86;
+        assert!(verify_object_format_matches(Target::LinuxX86_64, elf).is_ok());
+        assert!(verify_object_format_matches(Target::WindowsX86_64, &coff).is_ok());
+        for (target, bytes) in [
+            (Target::LinuxX86_64, &coff[..]),
+            (Target::WindowsX86_64, &elf[..]),
+            (Target::WindowsX86_64, &coff[..19]),
+            (Target::LinuxX86_64, &elf[..3]),
+            (Target::WindowsX86_64, &b""[..]),
+        ] {
+            let error = verify_object_format_matches(target, bytes)
+                .expect_err("wrong object format must be rejected");
+            assert!(matches!(error, CodegenError::Object(_)), "{error}");
+            assert!(error.to_string().contains(target.triple()), "{error}");
         }
     }
 

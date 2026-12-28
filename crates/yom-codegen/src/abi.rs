@@ -91,6 +91,31 @@ fn declare_import(
         .map_err(|error| CodegenError::Module(error.to_string()))
 }
 
+/// Declares the Windows-only `void yom_runtime_init(void)` runtime import
+/// (ADR-026).
+///
+/// The runtime archive provides the definition (it puts the three CRT
+/// streams into binary mode once, before generated code performs any I/O);
+/// codegen only references it. Declared through `declare_import`, so the
+/// signature takes the selected target's C calling convention (Windows
+/// x64) like every other runtime import. Emission declares it lazily,
+/// only while building a Windows entry wrapper, so Linux objects and
+/// Windows library objects (`EntryPoint::None`) carry no such import.
+/// Requesting it for any other target is an internal
+/// `CodegenError::Unsupported`.
+pub(crate) fn declare_runtime_init(
+    module: &mut ObjectModule,
+    target: Target,
+) -> Result<FuncId, CodegenError> {
+    if target != Target::WindowsX86_64 {
+        return Err(CodegenError::Unsupported(format!(
+            "yom_runtime_init is only declared for Windows targets, not `{}`",
+            target.triple()
+        )));
+    }
+    declare_import(module, target, "yom_runtime_init", &[], None)
+}
+
 impl RuntimeSymbols {
     /// Declares the minimal runtime and libc helper imports.
     pub(crate) fn declare(module: &mut ObjectModule, target: Target) -> Result<Self, CodegenError> {
