@@ -1,0 +1,2042 @@
+{
+  "cache_policy": "warm after verification; no compiler cache flush",
+  "controls": [
+    {
+      "argv": [
+        "target/benchmarks/yom-startup"
+      ],
+      "build": {
+        "duration_ns": 114014990,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "target/release/yom",
+        "build",
+        "benchmarks/workloads/yom/startup.yom",
+        "-o",
+        "target/benchmarks/yom-startup"
+      ],
+      "expected_stdout": "",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-startup",
+      "repetitions": 11,
+      "role": "control",
+      "samples_ns": [
+        2013456,
+        2277436,
+        5903673,
+        10291339,
+        1979465,
+        2261025,
+        4336294,
+        1895582,
+        1994845,
+        2418222,
+        3021364
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 10291339,
+        "median_ns": 2277436,
+        "min_ns": 1895582,
+        "spread_ns": 8395757,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": null,
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-startup"
+      ],
+      "build": {
+        "duration_ns": 258885038,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "cc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "benchmarks/workloads/c/startup.c",
+        "-o",
+        "target/benchmarks/c-startup"
+      ],
+      "expected_stdout": "",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-startup",
+      "repetitions": 11,
+      "role": "control",
+      "samples_ns": [
+        1697214,
+        1744916,
+        2233804,
+        3984900,
+        7344078,
+        1740686,
+        10756856,
+        4164478,
+        3241882,
+        3864466,
+        5296200
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 10756856,
+        "median_ns": 3864466,
+        "min_ns": 1697214,
+        "spread_ns": 9059642,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": null,
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-startup"
+      ],
+      "build": {
+        "duration_ns": 623853397,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "rustc",
+        "--edition=2024",
+        "-O",
+        "-D",
+        "warnings",
+        "benchmarks/workloads/rust/startup.rs",
+        "-o",
+        "target/benchmarks/rust-startup"
+      ],
+      "expected_stdout": "",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-startup",
+      "repetitions": 11,
+      "role": "control",
+      "samples_ns": [
+        3384688,
+        3446500,
+        2739823,
+        2064428,
+        2968762,
+        18107225,
+        11709523,
+        3268274,
+        4924797,
+        3729151,
+        2500645
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 18107225,
+        "median_ns": 3384688,
+        "min_ns": 2064428,
+        "spread_ns": 16042797,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": null,
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-startup"
+      ],
+      "build": {
+        "duration_ns": 427025175,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "go",
+        "build",
+        "-o",
+        "target/benchmarks/go-startup",
+        "benchmarks/workloads/go/startup.go"
+      ],
+      "expected_stdout": "",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-startup",
+      "repetitions": 11,
+      "role": "control",
+      "samples_ns": [
+        8612436,
+        10279199,
+        5935995,
+        24034949,
+        4828892,
+        14114443,
+        50044212,
+        27884464,
+        6182184,
+        11780035,
+        109359385
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 109359385,
+        "median_ns": 11780035,
+        "min_ns": 4828892,
+        "spread_ns": 104530493,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": null,
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/startup.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-startup",
+      "repetitions": 11,
+      "role": "control",
+      "samples_ns": [
+        26978360,
+        46205107,
+        39857967,
+        24979435,
+        20499845,
+        39629958,
+        27375805,
+        23001650,
+        20184513,
+        18303712,
+        56994105
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 56994105,
+        "median_ns": 26978360,
+        "min_ns": 18303712,
+        "spread_ns": 38690393,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": null,
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    }
+  ],
+  "environment": {
+    "cpu": "1",
+    "host_id": "f814b275f287",
+    "machine": "x86_64",
+    "python_version": "3.11.2",
+    "release": "6.8.0-151-generic",
+    "system": "Linux"
+  },
+  "failures": [],
+  "interleaving_seed": 20261228,
+  "manifest_path": "benchmarks/workloads/manifest.json",
+  "manifest_schema": 1,
+  "report_schema": 1,
+  "revision": "cf48c387de688ab1522f8b86ba1ac706c1f6cecc",
+  "revision_failure_reason": null,
+  "revision_source": "explicit",
+  "status": "ok",
+  "toolchain_versions": {
+    "c": "cc (Debian 12.2.0-14+deb12u1) 12.2.0",
+    "go": "go version go1.27.5 linux/amd64",
+    "python": "3.11.2",
+    "rust": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "yom": "yom 0.1.0"
+  },
+  "unavailable_metrics": [
+    {
+      "metric": "peak_memory",
+      "reason": "portable stdlib runner does not measure child peak memory"
+    },
+    {
+      "metric": "allocations",
+      "reason": "portable stdlib runner does not count child allocations"
+    },
+    {
+      "metric": "artifact_size",
+      "reason": "manifest does not name a build artifact path to size"
+    },
+    {
+      "metric": "cpu_time",
+      "reason": "runner reports whole-process monotonic elapsed time only"
+    }
+  ],
+  "workloads": [
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": {
+        "duration_ns": 163542164,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "target/release/yom",
+        "build",
+        "benchmarks/workloads/yom/suite.yom",
+        "-o",
+        "target/benchmarks/yom-suite"
+      ],
+      "expected_stdout": "2178309\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-fib",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        102398492,
+        123215839,
+        101947475,
+        101034760,
+        112889707,
+        119139714,
+        203528144,
+        118975138,
+        152370611,
+        173071703,
+        128514797
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 203528144,
+        "median_ns": 119139714,
+        "min_ns": 101034760,
+        "spread_ns": 102493384,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "1\n32\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "323750\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-sieve",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        27187668,
+        21672189,
+        37030539,
+        23684635,
+        32917155,
+        24741955,
+        19065831,
+        26536283,
+        25574297,
+        30291555,
+        315968995
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 315968995,
+        "median_ns": 26536283,
+        "min_ns": 19065831,
+        "spread_ns": 296903164,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "2\n20000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1918683\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-matrix",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        25516114,
+        16532565,
+        19154504,
+        17309304,
+        14763748,
+        13429498,
+        17712959,
+        19739876,
+        18684306,
+        39844456,
+        25452532
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 39844456,
+        "median_ns": 18684306,
+        "min_ns": 13429498,
+        "spread_ns": 26414958,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "3\n10000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "449995\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-sort",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        77042893,
+        87305961,
+        101991746,
+        69876462,
+        63954548,
+        81005942,
+        72141597,
+        70259886,
+        72141418,
+        74197944,
+        71252544
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 101991746,
+        "median_ns": 72141597,
+        "min_ns": 63954548,
+        "spread_ns": 38037198,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "4\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1098890\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-string",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        41210298,
+        29466504,
+        36598614,
+        36647326,
+        30835166,
+        29543696,
+        45794661,
+        33534618,
+        35913418,
+        35755661,
+        51131543
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 51131543,
+        "median_ns": 35913418,
+        "min_ns": 29466504,
+        "spread_ns": 21665039,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "5\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "99800003\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-transfer",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        8755711,
+        12304525,
+        14630353,
+        7568516,
+        8994591,
+        8887726,
+        18434897,
+        7866668,
+        43300027,
+        10699464,
+        11491804
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 43300027,
+        "median_ns": 10699464,
+        "min_ns": 7568516,
+        "spread_ns": 35731511,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "6\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4799775\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-cleanup",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        7526475,
+        9841762,
+        8097457,
+        6987604,
+        6048258,
+        9504829,
+        9795860,
+        7062907,
+        212282206,
+        10542918,
+        9392075
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 212282206,
+        "median_ns": 9392075,
+        "min_ns": 6048258,
+        "spread_ns": 206233948,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "7\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/yom-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4139640\n",
+      "flags": [
+        "release compiler",
+        "native default",
+        "contracts enabled"
+      ],
+      "id": "yom-result",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        34868649,
+        63653196,
+        48178491,
+        48250864,
+        48985152,
+        64471758,
+        45851304,
+        37146705,
+        154782162,
+        43878229,
+        40973949
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 154782162,
+        "median_ns": 48178491,
+        "min_ns": 34868649,
+        "spread_ns": 119913513,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "8\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "yom",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": {
+        "duration_ns": 386481513,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "cc",
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+        "benchmarks/workloads/c/suite.c",
+        "-o",
+        "target/benchmarks/c-suite"
+      ],
+      "expected_stdout": "2178309\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-fib",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        26646837,
+        28617842,
+        47083030,
+        30084828,
+        33520397,
+        34809766,
+        24662953,
+        26093277,
+        183114013,
+        24562698,
+        23531100
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 183114013,
+        "median_ns": 28617842,
+        "min_ns": 23531100,
+        "spread_ns": 159582913,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "1\n32\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "323750\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-sieve",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        6996495,
+        9911115,
+        3664699,
+        4259591,
+        7404600,
+        6838438,
+        4708507,
+        25024696,
+        23491769,
+        10698024,
+        5765388
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 25024696,
+        "median_ns": 6996495,
+        "min_ns": 3664699,
+        "spread_ns": 21359997,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "2\n20000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1918683\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-matrix",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        6107631,
+        4377215,
+        7218783,
+        5246209,
+        8172729,
+        11081739,
+        4363675,
+        3601566,
+        94089326,
+        7688240,
+        16184692
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 94089326,
+        "median_ns": 7218783,
+        "min_ns": 3601566,
+        "spread_ns": 90487760,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "3\n10000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "449995\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-sort",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        31988819,
+        19193505,
+        27264161,
+        35854725,
+        28195066,
+        38973943,
+        27425486,
+        21244993,
+        22419838,
+        25176051,
+        175455844
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 175455844,
+        "median_ns": 27425486,
+        "min_ns": 19193505,
+        "spread_ns": 156262339,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "4\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1098890\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-string",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        11343549,
+        10670004,
+        23305671,
+        15980574,
+        12354397,
+        15969363,
+        12938359,
+        12265284,
+        53269024,
+        18003211,
+        14028100
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 53269024,
+        "median_ns": 14028100,
+        "min_ns": 10670004,
+        "spread_ns": 42599020,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "5\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "99800003\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-transfer",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        2476984,
+        3602196,
+        2946651,
+        4207990,
+        4828352,
+        3298165,
+        2373730,
+        2734744,
+        2671351,
+        2554317,
+        2372460
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 4828352,
+        "median_ns": 2734744,
+        "min_ns": 2372460,
+        "spread_ns": 2455892,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "6\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4799775\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-cleanup",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        8567534,
+        8361596,
+        30554395,
+        3297335,
+        4795481,
+        5038870,
+        4028082,
+        2809486,
+        6560338,
+        6133652,
+        6361880
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 30554395,
+        "median_ns": 6133652,
+        "min_ns": 2809486,
+        "spread_ns": 27744909,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "7\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/c-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4139640\n",
+      "flags": [
+        "-O2",
+        "explicit checks"
+      ],
+      "id": "c-result",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        3306455,
+        12494563,
+        27850594,
+        4405436,
+        3445850,
+        3635887,
+        3004253,
+        4312493,
+        3399369,
+        7073137,
+        50518070
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 50518070,
+        "median_ns": 4312493,
+        "min_ns": 3004253,
+        "spread_ns": 47513817,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "8\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "c",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": {
+        "duration_ns": 854405653,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "rustc",
+        "--edition=2024",
+        "-O",
+        "-D",
+        "warnings",
+        "benchmarks/workloads/rust/suite.rs",
+        "-o",
+        "target/benchmarks/rust-suite"
+      ],
+      "expected_stdout": "2178309\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-fib",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        30268824,
+        23169425,
+        24156374,
+        26874866,
+        21520074,
+        34104179,
+        32388295,
+        22755280,
+        29424883,
+        62684540,
+        24638061
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 62684540,
+        "median_ns": 26874866,
+        "min_ns": 21520074,
+        "spread_ns": 41164466,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "1\n32\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "323750\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-sieve",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        11261936,
+        10120602,
+        7356978,
+        16059407,
+        3367388,
+        4416446,
+        14789900,
+        15274987,
+        17622417,
+        5085873,
+        22069324
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 22069324,
+        "median_ns": 11261936,
+        "min_ns": 3367388,
+        "spread_ns": 18701936,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "2\n20000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1918683\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-matrix",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        5700805,
+        7956560,
+        5358762,
+        3537094,
+        15571898,
+        6351510,
+        7915579,
+        6489065,
+        3280064,
+        2889949,
+        7890078
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 15571898,
+        "median_ns": 6351510,
+        "min_ns": 2889949,
+        "spread_ns": 12681949,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "3\n10000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "449995\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-sort",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        17024014,
+        13576763,
+        17914967,
+        11559537,
+        23832731,
+        11896169,
+        14018960,
+        19878992,
+        16502923,
+        16745193,
+        14643444
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 23832731,
+        "median_ns": 16502923,
+        "min_ns": 11559537,
+        "spread_ns": 12273194,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "4\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1098890\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-string",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        44430510,
+        9536460,
+        8840694,
+        6131802,
+        13775581,
+        20181073,
+        8525883,
+        5016730,
+        7462502,
+        13956177,
+        7867538
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 44430510,
+        "median_ns": 8840694,
+        "min_ns": 5016730,
+        "spread_ns": 39413780,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "5\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "99800003\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-transfer",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        4877474,
+        3045925,
+        10004728,
+        4694527,
+        6281697,
+        2834948,
+        3195791,
+        25052737,
+        9655704,
+        14512149,
+        4078794
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 25052737,
+        "median_ns": 4877474,
+        "min_ns": 2834948,
+        "spread_ns": 22217789,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "6\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4799775\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-cleanup",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        2716572,
+        2778185,
+        8837324,
+        5911354,
+        5772618,
+        4491589,
+        4694107,
+        4543612,
+        3244963,
+        2147961,
+        3778012
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 8837324,
+        "median_ns": 4491589,
+        "min_ns": 2147961,
+        "spread_ns": 6689363,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "7\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/rust-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4139640\n",
+      "flags": [
+        "-O",
+        "explicit checks"
+      ],
+      "id": "rust-result",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        4897665,
+        3797264,
+        5144144,
+        3495962,
+        2492564,
+        5824680,
+        7718912,
+        2939381,
+        5404784,
+        8497631,
+        6197185
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 8497631,
+        "median_ns": 5144144,
+        "min_ns": 2492564,
+        "spread_ns": 6005067,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "8\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "rust",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": {
+        "duration_ns": 451481615,
+        "exit_code": 0,
+        "status": "ok"
+      },
+      "build_argv": [
+        "go",
+        "build",
+        "-o",
+        "target/benchmarks/go-suite",
+        "benchmarks/workloads/go/suite.go"
+      ],
+      "expected_stdout": "2178309\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-fib",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        27649456,
+        75598958,
+        61551777,
+        41530220,
+        143991894,
+        30026006,
+        55681705,
+        26493152,
+        32747728,
+        92567279,
+        35373917
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 143991894,
+        "median_ns": 41530220,
+        "min_ns": 26493152,
+        "spread_ns": 117498742,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "1\n32\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "323750\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-sieve",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        16955651,
+        35753752,
+        7814946,
+        11180203,
+        8738560,
+        24856559,
+        21818695,
+        10416794,
+        16925201,
+        18018861,
+        8433729
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 35753752,
+        "median_ns": 16925201,
+        "min_ns": 7814946,
+        "spread_ns": 27938806,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "2\n20000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1918683\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-matrix",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        14211007,
+        13826743,
+        26861646,
+        24449044,
+        8956019,
+        9572052,
+        7142040,
+        10044360,
+        42813338,
+        14100934,
+        38852319
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 42813338,
+        "median_ns": 14100934,
+        "min_ns": 7142040,
+        "spread_ns": 35671298,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "3\n10000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "449995\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-sort",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        33899092,
+        16646720,
+        24104732,
+        37747807,
+        22765470,
+        15899221,
+        15504516,
+        13401527,
+        51476486,
+        35487011,
+        36208879
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 51476486,
+        "median_ns": 24104732,
+        "min_ns": 13401527,
+        "spread_ns": 38074959,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "4\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1098890\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-string",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        83757747,
+        61997794,
+        105455927,
+        66195343,
+        97130962,
+        34284786,
+        35146089,
+        89063337,
+        44577125,
+        75279536,
+        35270343
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 105455927,
+        "median_ns": 66195343,
+        "min_ns": 34284786,
+        "spread_ns": 71171141,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "5\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "99800003\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-transfer",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        14668224,
+        6208895,
+        17946508,
+        7334608,
+        18028291,
+        5298300,
+        7016255,
+        17121728,
+        9439117,
+        82434616,
+        9546570
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 82434616,
+        "median_ns": 9546570,
+        "min_ns": 5298300,
+        "spread_ns": 77136316,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "6\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4799775\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-cleanup",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        6552388,
+        12184481,
+        8341095,
+        12282624,
+        5940674,
+        11284617,
+        50785060,
+        7728392,
+        19479406,
+        16149511,
+        79363781
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 79363781,
+        "median_ns": 12184481,
+        "min_ns": 5940674,
+        "spread_ns": 73423107,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "7\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "target/benchmarks/go-suite"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4139640\n",
+      "flags": [
+        "default build"
+      ],
+      "id": "go-result",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        11393960,
+        46052782,
+        13479550,
+        9427307,
+        4432307,
+        6934622,
+        10011939,
+        5771778,
+        6261876,
+        9801841,
+        9942746
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 46052782,
+        "median_ns": 9801841,
+        "min_ns": 4432307,
+        "spread_ns": 41620475,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "8\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "go",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "2178309\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-fib",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        733109988,
+        644913673,
+        650115919,
+        745616929,
+        695786434,
+        686806366,
+        548982055,
+        698041150,
+        552724657,
+        1244263390,
+        783462678
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 1244263390,
+        "median_ns": 695786434,
+        "min_ns": 548982055,
+        "spread_ns": 695281335,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "1\n32\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "323750\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-sieve",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        171375860,
+        237351003,
+        129795087,
+        160783248,
+        118284322,
+        123508580,
+        128477427,
+        141673326,
+        141265051,
+        160695615,
+        133147274
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 237351003,
+        "median_ns": 141265051,
+        "min_ns": 118284322,
+        "spread_ns": 119066681,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "2\n20000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1918683\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-matrix",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        195733810,
+        203659900,
+        137986247,
+        157664120,
+        180324568,
+        208882517,
+        172336306,
+        154829373,
+        161615640,
+        160747878,
+        194422150
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 208882517,
+        "median_ns": 172336306,
+        "min_ns": 137986247,
+        "spread_ns": 70896270,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "3\n10000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "449995\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-sort",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        624276113,
+        636049248,
+        588359313,
+        636888089,
+        605783933,
+        727466503,
+        650120248,
+        657403933,
+        940511156,
+        770368943,
+        677871607
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 940511156,
+        "median_ns": 650120248,
+        "min_ns": 588359313,
+        "spread_ns": 352151843,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "4\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "1098890\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-string",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        100955437,
+        57148880,
+        74606821,
+        68885754,
+        65400823,
+        65774077,
+        59749388,
+        64247649,
+        143489814,
+        77820852,
+        52650340
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 143489814,
+        "median_ns": 65774077,
+        "min_ns": 52650340,
+        "spread_ns": 90839474,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "5\n30000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "99800003\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-transfer",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        75557017,
+        65629732,
+        60485667,
+        64613783,
+        64267090,
+        59625604,
+        82216158,
+        60412864,
+        157429451,
+        569951519,
+        62599486
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 569951519,
+        "median_ns": 64613783,
+        "min_ns": 59625604,
+        "spread_ns": 510325915,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "6\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4799775\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-cleanup",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        102357200,
+        198575718,
+        132962967,
+        108009253,
+        96704106,
+        110152134,
+        118694417,
+        126148779,
+        105544171,
+        144642598,
+        128018680
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 198575718,
+        "median_ns": 118694417,
+        "min_ns": 96704106,
+        "spread_ns": 101871612,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "7\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    },
+    {
+      "argv": [
+        "python3",
+        "-B",
+        "benchmarks/workloads/python/suite.py"
+      ],
+      "build": null,
+      "build_argv": null,
+      "expected_stdout": "4139640\n",
+      "flags": [
+        "-B"
+      ],
+      "id": "python-result",
+      "repetitions": 11,
+      "role": "workload",
+      "samples_ns": [
+        72337955,
+        119082592,
+        57026526,
+        78389894,
+        62321676,
+        52132711,
+        63294443,
+        66324377,
+        58343956,
+        62708060,
+        94780573
+      ],
+      "statistics": {
+        "count": 11,
+        "max_ns": 119082592,
+        "median_ns": 63294443,
+        "min_ns": 52132711,
+        "spread_ns": 66949881,
+        "unit": "ns"
+      },
+      "status": "ok",
+      "stdin": "8\n100000\n",
+      "timeout_seconds": 120,
+      "tool": "python",
+      "warmup_observed": 2,
+      "warmups": 2
+    }
+  ]
+}
