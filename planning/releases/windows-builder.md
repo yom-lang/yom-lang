@@ -15,7 +15,7 @@ Actions → Windows builder readiness → Run workflow, or
 `gh workflow run windows-readiness.yml --ref main`.
 Record the run URL, job ID, SHA, image and tool versions in P3.21.
 The preflight checks the host, MSVC tools, SDK and stable Rust with rustfmt
-and Clippy without checking out or building Yom. P3.19 must also be accepted.
+and Clippy without checking out or building Yom. P3.17–19 must also be accepted.
 Initialize the x64 developer environment again in the actual build step;
 PowerShell process environment changes do not persist between steps.
 

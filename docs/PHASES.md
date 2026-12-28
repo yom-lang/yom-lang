@@ -154,7 +154,9 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.33 | Contract failure details | Explain failed comparisons without re-evaluation or default value disclosure |
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
-P3.21 requires both P3.19 and P3.20 and must complete before Phase 4.
+P3.17–19 share one implementation and review after P3.16 under
+[ADR-024](ADR-024.md), with separate acceptance evidence. P3.21 requires
+all three plus P3.20 and must complete before Phase 4.
 It also gates [Yom v0.1.0-alpha.1](../planning/releases/v0.1.0-alpha.1.md):
 the first preview requires native Windows and Linux x86-64 together.
 

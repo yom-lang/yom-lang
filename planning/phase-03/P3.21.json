@@ -3,10 +3,12 @@
   "phase": 3,
   "title": "Windows x86-64",
   "status": "blocked",
-  "blocked_reason": "P3.19 pending. P2 approved, P3.20 completed and native Windows runner confirmed.",
+  "blocked_reason": "Combined P3.17–19 package pending. P2 approved, P3.20 completed and native Windows runner confirmed.",
   "builder_readiness": "PASS 2026-12-28 https://github.com/yom-lang/yom-lang/actions/runs/52210059162/job/161451634491; PR #1 head 94cc9d01e2e0726aa31d87a584e3cbf3703da652, merge SHA bb12cfb2f0f1b075bb68fb6571ddcd7d824c2097. win25-vs2026 20261213.340.1, MSVC 14.52.37025, SDK 10.0.26100.0, Rust/Cargo 1.101.0 x86_64-pc-windows-msvc. Toolchain only. Refine Windows build and test commands before implementation; current rbuild commands cover Linux only.",
   "release_milestone": "Required for Yom v0.1.0-alpha.1 alongside Linux x86-64; see planning/releases/v0.1.0-alpha.1.md.",
   "dependencies": [
+    "P3.17",
+    "P3.18",
     "P3.19",
     "P3.20"
   ],

@@ -3,6 +3,7 @@
   "phase": 3,
   "title": "Resource contracts",
   "status": "pending",
+  "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.18 and P3.19. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
     "P3.16"
   ],

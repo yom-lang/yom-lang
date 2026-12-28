@@ -3,8 +3,9 @@
   "phase": 3,
   "title": "Contract expression purity enforcement",
   "status": "pending",
+  "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.17 and P3.18. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
-    "P3.18"
+    "P3.16"
   ],
   "required_phase_gate": "P2",
   "specifications": [
@@ -15,7 +16,7 @@
     "docs/PHASES.md"
   ],
   "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-{types,driver}/tests/{checked_predicates,contracts,resources,resource_contracts,everyday}.rs", "fixtures/contracts/invalid/effectful_call_requires.yom", "fixtures/contracts/manifest.json", "fixtures/phase-3/checked-predicates/**", "docs/{CONTRACTS,LANGUAGE,TYPE_SYSTEM,DIAGNOSTICS,TESTING}.md"],
-  "inputs": ["Accepted P3.18 and ADR-024 C; inventory existing rejection fixtures before changing expectations"],
+  "inputs": ["Accepted P3.16, P3.17 and P3.18 boundaries in the same revision and ADR-024 C; inventory existing rejection fixtures before changing expectations"],
   "outputs": ["Checked helper eligibility by resolved identity, diagnostic regression matrix and integrated P3.13–19 review"],
   "fixtures": [
     "positive.yom: use positive(x) before its definition in requires/ensures, ordinary and resource invariants and loop invariant. Valid input 7 prints 7. A separate zero-input run must fail at the called function's requires clause span (keyword through expression), not the call site. Include selected and overridden defaults, nested caller arguments, short-circuit and evaluation traps.",

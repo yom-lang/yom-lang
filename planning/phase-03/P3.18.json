@@ -3,8 +3,9 @@
   "phase": 3,
   "title": "Contracts during error propagation",
   "status": "pending",
+  "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.17 and P3.19. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
-    "P3.17"
+    "P3.16"
   ],
   "required_phase_gate": "P2",
   "specifications": [
@@ -16,7 +17,7 @@
     "docs/PHASES.md"
   ],
   "allowed_files": ["crates/yom-mir/src/lower.rs", "crates/yom-{mir,driver}/tests/error_contracts.rs", "fixtures/phase-3/error-contracts/**", "docs/{CONTRACTS,IR}.md"],
-  "inputs": ["Accepted P3.17 invariant boundaries, shared return path and ADR-018 propagation"],
+  "inputs": ["Accepted P3.16, P3.17 invariant boundaries in the same revision, shared return path and ADR-018 propagation"],
   "outputs": ["Differential propagation traces and MIR evidence of single exit checks"],
   "fixtures": [
     "returns.yom: take ticket 1, scoped 2, body local 3. Exercise Ok, explicit Err and propagated Err. Passing ensures reads still-owned 1. Lines 3,2,1,9 with caller printing 9 after match. Failing ensures: only 3,2 then postcondition failure.",
