@@ -11,6 +11,8 @@ is ready for Windows implementation planning. The [Windows GitHub Actions prefli
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
+**In progress:** [P3.35 equivalent workloads](phase-03/P3.35.json) for an early Linux comparison. The formal dual-host baseline still requires P3.21.
+
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
 

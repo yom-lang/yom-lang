@@ -2,7 +2,8 @@
   "id": "P3.35",
   "phase": 3,
   "title": "Equivalent cross-language workloads",
-  "status": "ready",
+  "status": "in_progress",
+  "protocol": "benchmarks/workloads/README.md fixes algorithms, inputs and expected output formulas. Linux: release-built Yom 0.1.0 with checks, GCC 12.2.0 -O2, rustc 1.100.1 -O, Go 1.27.5 default build, Python 3.11.2 -B. One minimal startup control per tool. Lead owns manifest and independent answers. Owner requested early Linux run; formal dual-host P3.36 remains gated on P3.21 and P3.35.",
   "readiness": "P2 approved, P3.34 accepted after round 2 at 0587a98. All five toolchains available on Linux rbuild.",
   "dependencies": ["P3.34"],
   "required_phase_gate": "P2",
@@ -15,6 +16,6 @@
   "fixtures": ["Minimal startup, Fibonacci, prime sieve, matrix multiplication, array sort, string processing, bank transfer, resource cleanup and Result propagation"],
   "deliverables": ["Reviewed algorithm and safety equivalence matrix", "Small and measured cases with known answers"],
   "acceptance_criteria": ["Pin exact inputs, outputs and toolchains before dispatch", "Verify all implementations remotely; document semantic differences and resolve unsupported cases before comparison"],
-  "validation_commands": ["rbuild python3 benchmarks/runner/run.py --verify"],
+  "validation_commands": ["rbuild cargo build --release --locked -p yom-cli", "rbuild python3 -B benchmarks/workloads/prepare.py", "rbuild python3 -B benchmarks/runner/run.py --verify --manifest benchmarks/workloads/small.json", "rbuild python3 -B benchmarks/runner/run.py --verify"],
   "review_required": true
 }
