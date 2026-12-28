@@ -1,0 +1,124 @@
+# Numeric edge-case conformance fixture (P3.40 follow-up).
+#
+# Focused on rounding ties (positive and negative) and signed
+# `int` extrema (MIN/MAX) across std.math, std.decimal, std.fmt and
+# std.random, with fixed inputs only. `None` lines are deliberate
+# overflow / invalid-bound cases. Expected output is checked in
+# numeric_edges.yom.stdout.
+
+import std.math
+import std.fmt
+import std.decimal
+import std.random
+
+fn show_labeled(label: string, value: Option[int]):
+    var text = label + "=None"
+    match value:
+        case Option.Some(number):
+            text = label + "=" + to_string(number)
+        case Option.None:
+            text = label + "=None"
+    print(text)
+
+fn show_bool(label: string, value: bool):
+    if value:
+        print(label + "=true")
+    else:
+        print(label + "=false")
+
+fn show_draw(packed: Option[int]):
+    match packed:
+        case Option.Some(draw):
+            print("random.value=" + to_string(random.value_of(draw)))
+            print("random.state=" + to_string(random.state_of(draw)))
+        case Option.None:
+            print("random=None")
+
+fn main():
+    show_labeled("math.neg_checked.boundary", math.neg_checked(-9223372036854775807))
+    show_labeled("math.add_checked.minmax", math.add_checked(-9223372036854775808, 9223372036854775807))
+    show_labeled("math.sub_checked.minmax", math.sub_checked(-9223372036854775808, 9223372036854775807))
+    show_labeled("math.mul_checked.min_one", math.mul_checked(-9223372036854775808, 1))
+    show_labeled("math.mul_checked.min_neg_one", math.mul_checked(-9223372036854775808, -1))
+    show_labeled("math.mul_checked.zero_min", math.mul_checked(0, -9223372036854775808))
+    show_labeled("math.mul_checked.pow2_fit", math.mul_checked(4611686018427387903, 2))
+    show_labeled("math.mul_checked.pow2_overflow", math.mul_checked(4611686018427387904, 2))
+    show_labeled("math.div_checked.min_one", math.div_checked(-9223372036854775808, 1))
+    show_labeled("math.div_checked.min_neg_one", math.div_checked(-9223372036854775808, -1))
+    show_labeled("math.rem_checked.min_pos_one", math.rem_checked(-9223372036854775808, 1))
+    show_labeled("math.rem_euclid.min_neg_one", math.rem_euclid(-9223372036854775808, -1))
+    show_labeled("math.rem_euclid.min_min", math.rem_euclid(-9223372036854775808, -9223372036854775808))
+    show_labeled("math.div_floor.min_max", math.div_floor(-9223372036854775808, 9223372036854775807))
+    show_labeled("math.div_ceil.min_max", math.div_ceil(-9223372036854775808, 9223372036854775807))
+    show_labeled("math.gcd_checked.min_eight", math.gcd_checked(-9223372036854775808, 8))
+    show_labeled("math.gcd_checked.min_min", math.gcd_checked(-9223372036854775808, -9223372036854775808))
+    show_labeled("math.gcd_checked.zero_neg_one", math.gcd_checked(0, -1))
+    show_labeled("math.lcm_checked.min_two", math.lcm_checked(-9223372036854775808, 2))
+    show_labeled("math.lcm_checked.min_zero", math.lcm_checked(-9223372036854775808, 0))
+    show_labeled("math.pow_checked.neg_two_63", math.pow_checked(-2, 63))
+    show_labeled("math.pow_checked.neg_two_64", math.pow_checked(-2, 64))
+    show_labeled("math.factorial_checked.twenty", math.factorial_checked(20))
+    print("math.signum.min=" + to_string(math.signum(-9223372036854775808)))
+    print("math.midpoint.min_min=" + to_string(math.midpoint(-9223372036854775808, -9223372036854775808)))
+    print("math.midpoint.max_min=" + to_string(math.midpoint(9223372036854775807, -9223372036854775808)))
+    show_labeled("math.sqrt_floor.pow2", math.sqrt_floor(4611686018427387904))
+    print("math.saturating_mul.min_neg_one=" + to_string(math.saturating_mul(-9223372036854775808, -1)))
+    print("math.saturating_add.min_neg_one=" + to_string(math.saturating_add(-9223372036854775808, -1)))
+    show_labeled("decimal.rescale_half_up.tie", decimal.rescale_half_up(1245, 3, 2))
+    show_labeled("decimal.rescale_half_even.tie_even", decimal.rescale_half_even(1245, 3, 2))
+    show_labeled("decimal.rescale_half_even.tie_odd", decimal.rescale_half_even(1255, 3, 2))
+    show_labeled("decimal.rescale_trunc.tie", decimal.rescale_trunc(1255, 3, 2))
+    show_labeled("decimal.rescale_half_up.below", decimal.rescale_half_up(1244, 3, 2))
+    show_labeled("decimal.rescale_half_up.above", decimal.rescale_half_up(1249, 3, 2))
+    show_labeled("decimal.rescale_half_up.neg_tie", decimal.rescale_half_up(-1245, 3, 2))
+    show_labeled("decimal.rescale_half_even.neg_tie_even", decimal.rescale_half_even(-1245, 3, 2))
+    show_labeled("decimal.rescale_half_even.neg_tie_odd", decimal.rescale_half_even(-1255, 3, 2))
+    show_labeled("decimal.rescale_trunc.neg_tie", decimal.rescale_trunc(-1255, 3, 2))
+    show_labeled("decimal.mul_half_up.neg_tie", decimal.mul_half_up(-115, 2, 150, 2, 2))
+    show_labeled("decimal.mul_half_even.neg_tie", decimal.mul_half_even(-115, 2, 150, 2, 2))
+    show_labeled("decimal.div_half_up.neg_tie", decimal.div_half_up(-250, 2, 100, 0, 2))
+    show_labeled("decimal.div_half_even.neg_tie", decimal.div_half_even(-250, 2, 100, 0, 2))
+    show_labeled("decimal.div_trunc.neg_tie", decimal.div_trunc(-250, 2, 100, 0, 2))
+    show_labeled("decimal.from_int.min_scale0", decimal.from_int(-9223372036854775808, 0))
+    show_labeled("decimal.from_int.min_scale1", decimal.from_int(-9223372036854775808, 1))
+    show_labeled("decimal.from_int.boundary_fit", decimal.from_int(922337203685477580, 1))
+    show_labeled("decimal.from_int.boundary_overflow", decimal.from_int(922337203685477581, 1))
+    show_labeled("decimal.whole_part.min_scale9", decimal.whole_part(-9223372036854775808, 9))
+    show_labeled("decimal.rescale_trunc.min_down", decimal.rescale_trunc(-9223372036854775808, 9, 0))
+    show_labeled("decimal.rescale_half_up.min_down", decimal.rescale_half_up(-9223372036854775808, 9, 0))
+    show_labeled("decimal.rescale_half_even.min_down", decimal.rescale_half_even(-9223372036854775808, 2, 0))
+    show_labeled("decimal.add_same_scale.min_zero", decimal.add_same_scale(-9223372036854775808, 0))
+    show_labeled("decimal.add_same_scale.min_neg_one", decimal.add_same_scale(-9223372036854775808, -1))
+    show_labeled("decimal.sub_same_scale.min_one", decimal.sub_same_scale(-9223372036854775808, 1))
+    show_labeled("decimal.sub_same_scale.max_neg_one", decimal.sub_same_scale(9223372036854775807, -1))
+    show_labeled("decimal.mul_trunc.min_neg_one", decimal.mul_trunc(-9223372036854775808, 0, -1, 0, 0))
+    show_labeled("decimal.mul_trunc.min_one", decimal.mul_trunc(-9223372036854775808, 0, 1, 0, 0))
+    show_labeled("decimal.div_trunc.min_neg_one", decimal.div_trunc(-9223372036854775808, 0, -1, 0, 0))
+    show_labeled("decimal.div_half_even.min_min", decimal.div_half_even(-9223372036854775808, 0, -9223372036854775808, 0, 0))
+    show_labeled("decimal.compare.min_max", decimal.compare(-9223372036854775808, 0, 9223372036854775807, 0))
+    show_labeled("decimal.compare.upscale_overflow", decimal.compare(9223372036854775807, 0, 1, 1))
+    print("decimal.format.min_scale0=" + decimal.format(-9223372036854775808, 0))
+    print("decimal.format.min_scale9=" + decimal.format(-9223372036854775808, 9))
+    print("decimal.format.max_scale2=" + decimal.format(9223372036854775807, 2))
+    print("fmt.group_thousands.zero=" + fmt.group_thousands(0))
+    print("fmt.group_thousands.million=" + fmt.group_thousands(1000000))
+    print("fmt.zero_pad_int.min=" + fmt.zero_pad_int(-9223372036854775808, 0))
+    print("fmt.zero_pad_int.min_padded=" + fmt.zero_pad_int(-9223372036854775808, 22))
+    print("fmt.hex_lower.max=" + fmt.hex_lower(9223372036854775807))
+    print("fmt.pad_left.utf8=[" + fmt.pad_left("é", 5) + "]")
+    print("fmt.pad_left.exact=[" + fmt.pad_left("hi", 2) + "]")
+    show_bool("decimal.is_valid_scale.min_bound", decimal.is_valid_scale(0))
+    show_bool("decimal.is_valid_scale.max_bound", decimal.is_valid_scale(9))
+    show_bool("decimal.is_valid_scale.above", decimal.is_valid_scale(10))
+    show_bool("decimal.is_valid_scale.neg", decimal.is_valid_scale(-1))
+    show_bool("random.valid_state.zero", random.valid_state(0))
+    show_bool("random.valid_state.max_plus_one", random.valid_state(2147483647))
+    print("random.new_state.zero=" + to_string(random.new_state(0)))
+    print("random.new_state.neg_period=" + to_string(random.new_state(-2147483646)))
+    print("random.new_state.neg_one=" + to_string(random.new_state(-1)))
+    print("random.new_state.above_max=" + to_string(random.new_state(2147483647)))
+    print("random.next_state.max=" + to_string(random.next_state(2147483646)))
+    print("random.next_raw.one=" + to_string(random.next_raw(1)))
+    show_draw(random.next_bounded(random.new_state(1), 2147483646))
+    show_draw(random.next_bounded(random.new_state(1), 1))
+    show_labeled("random.next_bounded.neg_bound", random.next_bounded(random.new_state(1), -5))

@@ -86,11 +86,7 @@ pub fn mul_checked(a: int, b: int) -> Option[int]:
     return Option.Some(a * b)
 
 pub fn div_checked(a: int, b: int) -> Option[int]:
-    if b == 0:
-        return Option.None
-    if a == -9223372036854775808 and b == -1:
-        return Option.None
-    return Option.Some(a / b)
+    return divide_mode(a, b, 0)
 
 pub fn rem_checked(a: int, b: int) -> Option[int]:
     if b == 0:
@@ -229,32 +225,10 @@ pub fn factorial_checked(value: int) -> Option[int]:
     return Option.Some(result)
 
 pub fn div_floor(a: int, b: int) -> Option[int]:
-    if b == 0:
-        return Option.None
-    if a == -9223372036854775808 and b == -1:
-        return Option.None
-    var quotient = a / b
-    let remainder = a % b
-    if remainder != 0:
-        if a < 0 and b > 0:
-            quotient -= 1
-        else if a > 0 and b < 0:
-            quotient -= 1
-    return Option.Some(quotient)
+    return divide_mode(a, b, 1)
 
 pub fn div_ceil(a: int, b: int) -> Option[int]:
-    if b == 0:
-        return Option.None
-    if a == -9223372036854775808 and b == -1:
-        return Option.None
-    var quotient = a / b
-    let remainder = a % b
-    if remainder != 0:
-        if a < 0 and b < 0:
-            quotient += 1
-        else if a > 0 and b > 0:
-            quotient += 1
-    return Option.Some(quotient)
+    return divide_mode(a, b, 2)
 
 pub fn rem_euclid(a: int, b: int) -> Option[int]:
     if b == 0:
@@ -295,3 +269,23 @@ fn floor_half(value: int) -> int:
     if value >= 0:
         return value / 2
     return -((-(value + 1)) / 2) - 1
+
+fn divide_mode(a: int, b: int, mode: int) -> Option[int]:
+    if b == 0:
+        return Option.None
+    if a == -9223372036854775808 and b == -1:
+        return Option.None
+    var quotient = a / b
+    let remainder = a % b
+    if remainder != 0:
+        if mode == 1:
+            if a < 0 and b > 0:
+                quotient -= 1
+            else if a > 0 and b < 0:
+                quotient -= 1
+        else if mode == 2:
+            if a < 0 and b < 0:
+                quotient += 1
+            else if a > 0 and b > 0:
+                quotient += 1
+    return Option.Some(quotient)
