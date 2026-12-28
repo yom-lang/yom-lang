@@ -3,10 +3,11 @@
 //! Compiler logic lives in the library crates; this crate only parses
 //! arguments, selects output streams and process exit codes, renders
 //! diagnostics/results and delegates compilation/build/run/test orchestration
-//! to `yom-driver`. `new`, `fmt` and `inspect` are recognized but remain
-//! unimplemented and return `E0001` with exit code 2. Default output naming
-//! comes from the driver's target selection (`yom_driver::default_output_path`);
-//! there is no target flag — an explicit `-o` path is used unchanged.
+//! to `yom-driver`. `new` scaffolds a starter project with `AGENTS.md`;
+//! `fmt` and `inspect` are recognized but remain unimplemented and return
+//! `E0001` with exit code 2. Default output naming comes from the driver's
+//! target selection (`yom_driver::default_output_path`); there is no target
+//! flag — an explicit `-o` path is used unchanged.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -24,6 +25,10 @@ use yom_source::SourceMap;
 
 /// Compiler version reported by `yom --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const NEW_MAIN_TEMPLATE: &str = include_str!("../templates/new/src/main.yom");
+const NEW_AGENTS_TEMPLATE: &str = include_str!("../templates/new/AGENTS.md");
+const NEW_README_TEMPLATE: &str = include_str!("../templates/new/README.md");
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -102,7 +107,10 @@ impl Command {
     }
 
     const fn implemented(self) -> bool {
-        matches!(self, Self::Check | Self::Build | Self::Run | Self::Test)
+        matches!(
+            self,
+            Self::Check | Self::Build | Self::Run | Self::Test | Self::New
+        )
     }
 }
 
@@ -402,6 +410,28 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         return unimplemented_command(command, parsed.json);
     }
 
+    if command == Command::New {
+        let directory = match parsed.positionals.as_slice() {
+            [directory] => PathBuf::from(directory),
+            [] => {
+                return usage_error(
+                    "missing directory for command `new`; run `yom new --help` for usage"
+                        .to_owned(),
+                    parsed.json,
+                );
+            }
+            [_, extra, ..] => {
+                return usage_error(
+                    format!(
+                        "unexpected argument `{extra}` for command `new`; run `yom new --help` for usage"
+                    ),
+                    parsed.json,
+                );
+            }
+        };
+        return run_new(&directory, parsed.json);
+    }
+
     let source = match parsed.positionals.as_slice() {
         [file] => PathBuf::from(file),
         [] => {
@@ -437,7 +467,8 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         }
         Command::Run => run_run(&source, parsed.json, inherit_child_stdio),
         Command::Test => run_test(&source, parsed.filter.as_deref(), parsed.json),
-        Command::New | Command::Fmt | Command::Inspect => {
+        Command::New => unreachable!("new projects return before source validation"),
+        Command::Fmt | Command::Inspect => {
             unreachable!("unimplemented commands return before source validation")
         }
     }
@@ -455,6 +486,107 @@ fn unimplemented_command(command: Command, json: bool) -> Outcome {
         sources: SourceMap::new(),
         json,
         exit: ExitCode::Usage.code(),
+    }
+}
+
+fn bundled_docs_directory() -> Option<PathBuf> {
+    let executable = std::env::current_exe().ok()?;
+    let executable_dir = executable.parent()?;
+    let install_root = executable_dir.parent()?;
+    let installed_docs = install_root.join("docs");
+    if installed_docs.join("AI_AGENTS.md").is_file() {
+        return Some(installed_docs);
+    }
+    // A development build at <repo>/target/<profile>/yom can still point a
+    // newly scaffolded project at the checkout's docs.
+    let repo_docs = install_root.parent()?.join("docs");
+    if repo_docs.join("AI_AGENTS.md").is_file() {
+        return Some(repo_docs);
+    }
+    None
+}
+
+fn project_docs_section() -> String {
+    match bundled_docs_directory() {
+        Some(docs) => {
+            let directory = docs.display();
+            format!(
+                "The Yom documentation bundled with your installation is in:\n\n\
+                 `{directory}`\n\n\
+                 Start with:\n\
+                 - `{directory}/AI_AGENTS.md` — concise guide for coding agents\n\
+                 - `{directory}/GETTING_STARTED.md` — installation, linker prerequisites and commands\n\
+                 - `{directory}/STDLIB.md` and `{directory}/stdlib/` — bundled module references\n\
+                 - `{directory}/LANGUAGE.md`, `GRAMMAR.md`, `TYPE_SYSTEM.md`, \
+                 `MEMORY_MODEL.md`, `CONTRACTS.md`, `DIAGNOSTICS.md`, `TOOLCHAIN.md` and `RUNTIME.md`\n"
+            )
+        }
+        None => "The Yom documentation is installed in the `docs/` directory next to\
+                 the `bin/` folder containing `yom`. Start with `docs/AI_AGENTS.md`,\
+                 `docs/GETTING_STARTED.md`, `docs/STDLIB.md`, `docs/LANGUAGE.md` and\
+                 `docs/CONTRACTS.md` before editing the project."
+            .to_owned(),
+    }
+}
+
+fn run_new(directory: &Path, json: bool) -> Outcome {
+    let rejected = |message: String| Outcome::Diagnostics {
+        diagnostics: vec![Diagnostic::error(
+            DiagnosticCode::PROJECT_CREATION_FAILED,
+            message,
+        )],
+        sources: SourceMap::new(),
+        json,
+        exit: ExitCode::UserError.code(),
+    };
+    if directory.as_os_str().is_empty() {
+        return rejected("cannot create project at an empty path".to_owned());
+    }
+    match fs::symlink_metadata(directory) {
+        Ok(_) => {
+            return rejected(format!(
+                "cannot create project at `{}`: path already exists; choose a new directory",
+                directory.display()
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return rejected(format!(
+                "cannot inspect project path `{}`: {error}",
+                directory.display()
+            ));
+        }
+    }
+    let project_name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Yom project")
+        .to_owned();
+    let docs_section = project_docs_section();
+    let agents = NEW_AGENTS_TEMPLATE
+        .replace("__PROJECT_NAME__", &project_name)
+        .replace("__DOCS_SECTION__", &docs_section);
+    let readme = NEW_README_TEMPLATE
+        .replace("__PROJECT_NAME__", &project_name)
+        .replace("__DOCS_SECTION__", &docs_section);
+    let created = (|| -> std::io::Result<()> {
+        fs::create_dir_all(directory.join("src"))?;
+        fs::write(directory.join("src").join("main.yom"), NEW_MAIN_TEMPLATE)?;
+        fs::write(directory.join("AGENTS.md"), agents)?;
+        fs::write(directory.join("README.md"), readme)?;
+        Ok(())
+    })();
+    if let Err(error) = created {
+        let _ = fs::remove_dir_all(directory);
+        return rejected(format!(
+            "cannot create project at `{}`: {error}",
+            directory.display()
+        ));
+    }
+    Outcome::Stdout {
+        text: format!("created {}\n", directory.display()),
+        exit: ExitCode::Success.code(),
     }
 }
 
@@ -782,7 +914,9 @@ fn top_help() -> String {
 fn command_help(command: Command) -> String {
     let name = command.name();
     let summary = command.summary();
-    let usage = if command.implemented() {
+    let usage = if command == Command::New {
+        format!("Usage: yom {name} [OPTIONS] <DIRECTORY>")
+    } else if command.implemented() {
         format!("Usage: yom {name} [OPTIONS] <FILE>")
     } else {
         format!("Usage: yom {name} [OPTIONS]")
@@ -850,10 +984,10 @@ mod tests {
         }
         assert_eq!(Command::from_name("bogus"), None);
         assert_eq!(Command::from_name("--help"), None);
-        for name in ["check", "build", "run", "test"] {
+        for name in ["check", "build", "run", "test", "new"] {
             assert!(Command::from_name(name).expect("implemented").implemented());
         }
-        for name in ["new", "fmt", "inspect"] {
+        for name in ["fmt", "inspect"] {
             assert!(!Command::from_name(name).expect("recognized").implemented());
         }
     }
@@ -882,7 +1016,13 @@ mod tests {
         for command in COMMANDS {
             assert!(help.contains(command.name()));
             let command_text = command_help(command);
-            if command.implemented() {
+            if command == Command::New {
+                assert!(command_text.contains(&format!(
+                    "Usage: yom {} [OPTIONS] <DIRECTORY>",
+                    command.name()
+                )));
+                assert!(!command_text.contains("not implemented"));
+            } else if command.implemented() {
                 assert!(
                     command_text
                         .contains(&format!("Usage: yom {} [OPTIONS] <FILE>", command.name()))

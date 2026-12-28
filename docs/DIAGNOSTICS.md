@@ -1,5 +1,7 @@
 # Diagnostics
 
+`E0105` (error, `yom new`): the target project directory already exists or the starter project files could not be written; the command exits 1 and leaves no partial project behind. No new compiler semantics are attached to this code.
+
 Stable diagnostic codes, human message and structured JSON. UTF-8 byte offsets half-open; line/column 1-based Unicode scalar positions; LSP adapter converts negotiated encoding. Example:
 ```json
 {"schema_version":1,"diagnostics":[{"code":"E2001","severity":"error","message":"use after move","span":{"file":"src/main.yom","start":42,"end":46},"related":[],"fixes":[]}]}

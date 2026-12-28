@@ -11,8 +11,9 @@ use yom_test_support::assert_snapshot;
 
 const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots");
 const DOCUMENTED_COMMANDS: [&str; 7] = ["check", "build", "run", "test", "new", "fmt", "inspect"];
-const IMPLEMENTED_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
-const UNIMPLEMENTED_COMMANDS: [&str; 3] = ["new", "fmt", "inspect"];
+const SOURCE_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
+const IMPLEMENTED_COMMANDS: [&str; 5] = ["check", "build", "run", "test", "new"];
+const UNIMPLEMENTED_COMMANDS: [&str; 2] = ["fmt", "inspect"];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -146,7 +147,13 @@ fn command_help_is_available_for_every_documented_command() {
         assert_eq!(output.status.code(), Some(0), "command: {command}");
         assert_eq!(stderr(&output), "", "command: {command}");
         let help = stdout(&output);
-        if IMPLEMENTED_COMMANDS.contains(&command) {
+        if command == "new" {
+            assert!(
+                help.contains("Usage: yom new [OPTIONS] <DIRECTORY>"),
+                "command: {command}: {help}"
+            );
+            assert!(!help.contains("not implemented yet"));
+        } else if IMPLEMENTED_COMMANDS.contains(&command) {
             assert!(
                 help.contains(&format!("Usage: yom {command} [OPTIONS] <FILE>")),
                 "command: {command}: {help}"
@@ -179,7 +186,7 @@ fn version_flags_print_the_compiler_version() {
 
 #[test]
 fn implemented_commands_require_a_source_file() {
-    for command in IMPLEMENTED_COMMANDS {
+    for command in SOURCE_COMMANDS {
         let human = yom(&[command]);
         assert_eq!(human.status.code(), Some(2), "command: {command}");
         assert_eq!(stdout(&human), "", "command: {command}");
@@ -217,11 +224,6 @@ fn unimplemented_commands_fail_explicitly_in_human_mode() {
 
     let fmt = yom(&["fmt"]);
     assert_snapshot(SNAPSHOT_DIR, "unimplemented_fmt.txt", &stderr(&fmt));
-
-    let with_args = yom(&["new", "my_project"]);
-    assert_eq!(with_args.status.code(), Some(2));
-    assert!(stderr(&with_args).contains("error[E0001]"));
-    assert!(stderr(&with_args).contains("command `new` is not implemented yet"));
 }
 
 #[test]

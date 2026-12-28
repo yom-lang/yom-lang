@@ -7,6 +7,17 @@ memory architecture, `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
+## Developer preview
+
+The **Yom v0.1.0-alpha.1** developer preview supports native Linux x86-64 GNU
+and Windows x86-64 MSVC. See [Getting started](docs/GETTING_STARTED.md) for
+installation, linker prerequisites, archive contents and clean-install
+commands; [release notes](docs/releases/v0.1.0-alpha.1.md) for what is
+included and known limitations; and [AI agent guide](docs/AI_AGENTS.md)
+(bundled as `AGENTS.md` in the release archive) for rules and documentation
+references used by coding agents. `yom new <DIRECTORY>` creates a starter
+project with its own `AGENTS.md` referencing the installed documentation.
+
 ## Start here
 
 - [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
@@ -131,8 +142,9 @@ rbuild cargo run --locked -p yom-cli -- run fixtures/phase-1/valid/hello.yom
 - Compile diagnostics go to human stderr by default, or schema-v1 JSON on
   stdout with `--json`. Successful JSON `check`/`build` emit an empty
   diagnostics envelope. `yom test --json` emits its test report schema.
-- `new`, `fmt` and `inspect` remain recognized but unimplemented: diagnostic
-  `E0001`, exit `2`.
+- `new <DIRECTORY>` creates a new starter project (`src/main.yom`, `README.md`
+  and `AGENTS.md`); an existing path is `E0105`, exit `1`. `fmt` and `inspect`
+  remain recognized but unimplemented: diagnostic `E0001`, exit `2`.
 - Invalid invocations emit `E0002`, exit `2`. Exit codes follow
   `docs/TOOLCHAIN.md`: `0` success, `1` user compilation/test error, `2` CLI
   usage, `3` internal failure (plus `yom run` program exit statuses).

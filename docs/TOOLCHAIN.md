@@ -1,6 +1,6 @@
 # Toolchain
 
-Commands: yom new, run, build, check, test, fmt, inspect; later add/update/doc/bench/lint. `yom.json` manifest example:
+Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `inspect`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `fmt` and `inspect` remain recognized but unimplemented (`E0001`, exit 2). `yom.json` manifest example (not loaded by this preview):
 ```json
 {"schema_version":1,"name":"hello","version":"0.1.0","entry":"src/main.yom","dependencies":{}}
 ```
@@ -29,6 +29,14 @@ yom-cli` and `cargo test --workspace --locked`. Add the checkout's
 `target/release` directory to PATH. Try `yom check examples/hello.yom`,
 `yom run examples/hello.yom` and `yom test examples/hello.yom`. See
 [ADR-026](ADR-026.md) for the native conformance gates and failure behavior.
+
+Coding agents and new projects: the installed release archive bundles
+`AGENTS.md` (same content as `docs/AI_AGENTS.md`) plus `docs/GETTING_STARTED.md`
+and the language/standard-library references. `yom new <DIRECTORY>` writes a
+project `AGENTS.md` with the resolved absolute path to those installed docs so
+an agent can read the language, ownership, contract, error-handling and bundled
+library rules before editing. If the executable is moved away from its `docs/`
+directory, the generated guide falls back to the generic `docs/` location.
 
 Bundled standard modules: `import std.NAME` resolves against the compiler's
 [explicit catalog](STDLIB.md) only. Modules load once in first-appearance

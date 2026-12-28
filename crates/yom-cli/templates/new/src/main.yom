@@ -1,0 +1,10 @@
+# Starter Yom project created by `yom new`.
+
+fn add(a: int, b: int) -> int:
+    return a + b
+
+fn main():
+    print("Hello from Yom! " + to_string(add(2, 3)))
+
+test "addition":
+    assert add(2, 3) == 5

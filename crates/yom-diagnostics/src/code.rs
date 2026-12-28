@@ -15,6 +15,7 @@ use std::fmt;
 /// | `E0100` | [`SOURCE_NOT_FOUND`](Self::SOURCE_NOT_FOUND) | Source file does not exist |
 /// | `E0101` | [`SOURCE_READ_FAILED`](Self::SOURCE_READ_FAILED) | Source file could not be read |
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
+/// | `E0105` | [`PROJECT_CREATION_FAILED`](Self::PROJECT_CREATION_FAILED) | `yom new` could not create the project files |
 ///
 /// Phase 1 adds the lexer/parser (`E1xxx`), name/type (`E2xxx`), driver
 /// (`E0103`-`E0104`) and internal (`E9xxx`) codes documented in
@@ -37,6 +38,8 @@ impl DiagnosticCode {
     pub const MISSING_ENTRY_POINT: Self = Self::new("E0103");
     /// Build output path identifies the loaded source file (alias, link or identity).
     pub const OUTPUT_ALIASES_SOURCE: Self = Self::new("E0104");
+    /// `yom new` could not create the project directory or a starter file.
+    pub const PROJECT_CREATION_FAILED: Self = Self::new("E0105");
 
     /// Invalid character or raw NUL byte in source.
     pub const INVALID_CHARACTER: Self = Self::new("E1001");
@@ -202,9 +205,10 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 47] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 48] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
+        DiagnosticCode::PROJECT_CREATION_FAILED,
         DiagnosticCode::USE_AFTER_MOVE,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,

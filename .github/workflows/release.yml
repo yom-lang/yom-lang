@@ -1,0 +1,306 @@
+name: Release packaging and clean install
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without a leading v (for example 0.1.0-alpha.1)
+        required: true
+        default: 0.1.0-alpha.1
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - crates/yom-cli/templates/**
+      - docs/AI_AGENTS.md
+      - docs/GETTING_STARTED.md
+      - docs/releases/**
+      - docs/TOOLCHAIN.md
+      - examples/**
+      - scripts/release/**
+      - stdlib/**
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RELEASE_VERSION: ${{ github.event.inputs.version || '0.1.0-alpha.1' }}
+
+jobs:
+  package:
+    name: Package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x86_64
+            triple: x86_64-unknown-linux-gnu
+            binary: target/release/yom
+            archive_glob: yom-v*-linux-x86_64.tar.gz
+          - os: windows-2025
+            label: windows-x86_64
+            triple: x86_64-pc-windows-msvc
+            binary: target/release/yom.exe
+            archive_glob: yom-v*-windows-x86_64.zip
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOST_TRIPLE: ${{ matrix.triple }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install stable Rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="stable-${HOST_TRIPLE}"
+          rustup toolchain install "${toolchain}" --profile minimal
+          rustup default "${toolchain}"
+          echo "RUSTUP_TOOLCHAIN=${toolchain}" >> "${GITHUB_ENV}"
+          rustc -vV
+          rustc -vV | grep -Fx "host: ${HOST_TRIPLE}"
+          cargo -V
+          python --version
+
+      - name: Build release CLI (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p yom-cli
+          cc --version | head -n 1
+          echo "toolchain: $(rustc -V) cargo $(cargo -V) python $(python --version)" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Build release CLI (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 MSVC developer environment'
+          }
+          foreach ($name in 'cl.exe', 'lib.exe', 'link.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $env:RUSTUP_TOOLCHAIN = "stable-$env:HOST_TRIPLE"
+          $version = rustc -vV
+          if ($version -notcontains "host: $env:HOST_TRIPLE") { throw 'Expected native MSVC Rust host' }
+          cargo build --release --locked -p yom-cli
+          $headers = & dumpbin.exe /headers target\release\yom.exe
+          if (($headers -join "`n") -notmatch 'machine \(x64\)') {
+            throw 'target\release\yom.exe is not an x64 PE executable'
+          }
+          "$($version[0]); $(cargo -V); MSVC $env:VCToolsVersion; Windows SDK $env:WindowsSDKVersion; Python $(python --version)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Build release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B scripts/release/package.py \
+            --repo . \
+            --binary "${{ matrix.binary }}" \
+            --platform "${{ matrix.label }}" \
+            --version "${RELEASE_VERSION}" \
+            --output dist
+          ls -l dist
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: yom-release-${{ matrix.label }}-${{ github.run_attempt }}
+          path: dist/${{ matrix.archive_glob }}
+          if-no-files-found: error
+
+  clean-install:
+    name: Clean install (${{ matrix.label }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: linux-x86_64
+          - os: windows-2025
+            label: windows-x86_64
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "${actual}" = "${EXPECTED_SHA}"
+          test -z "$(git status --porcelain)"
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Download release archive
+        uses: actions/download-artifact@v7
+        with:
+          name: yom-release-${{ matrix.label }}-${{ github.run_attempt }}
+          path: downloaded
+
+      - name: Run installed CLI smoke tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$(find downloaded -maxdepth 2 -type f -name 'yom-v*-linux-x86_64.tar.gz' -print -quit)"
+          test -n "${archive}"
+          work="${RUNNER_TEMP}/yom-clean-install"
+          rm -rf "${work}"
+          python3 -B scripts/release/smoke_install.py \
+            --archive "${archive}" \
+            --expected-version "${RELEASE_VERSION}" \
+            --work-dir "${work}"
+
+      - name: Run installed CLI smoke tests (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 MSVC developer environment'
+          }
+          $cl = (Get-Command cl.exe -CommandType Application | Select-Object -First 1).Source
+          if (!$cl -or !$cl.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Expected MSVC cl.exe, found: $cl"
+          }
+          $archive = Get-ChildItem -Path downloaded -Recurse -File -Filter 'yom-v*-windows-x86_64.zip' | Select-Object -First 1
+          if (!$archive) { throw 'Downloaded Windows archive is missing' }
+          $work = Join-Path $env:RUNNER_TEMP 'yom-clean-install'
+          if (Test-Path $work) { Remove-Item -Recurse -Force $work }
+          python -B scripts/release/smoke_install.py `
+            --archive $archive.FullName `
+            --expected-version $env:RELEASE_VERSION `
+            --work-dir $work
+
+  checksums:
+    name: Release checksums
+    needs: [package, clean-install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "${actual}" = "${EXPECTED_SHA}"
+          test -z "$(git status --porcelain)"
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Download Linux archive
+        uses: actions/download-artifact@v7
+        with:
+          name: yom-release-linux-x86_64-${{ github.run_attempt }}
+          path: dist
+
+      - name: Download Windows archive
+        uses: actions/download-artifact@v7
+        with:
+          name: yom-release-windows-x86_64-${{ github.run_attempt }}
+          path: dist
+
+      - name: Write SHA-256 manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release/checksums.py \
+            --dist dist \
+            --version "${RELEASE_VERSION}" \
+            --output dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v7
+        with:
+          name: yom-release-checksums-${{ github.run_attempt }}
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
