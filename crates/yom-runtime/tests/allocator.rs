@@ -40,6 +40,7 @@ fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     let mut command = if cfg!(windows) {
         let mut command = Command::new("cl.exe");
         command
+            .current_dir(&dir)
             .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
             .arg(&c_file)
             .arg(&archive)

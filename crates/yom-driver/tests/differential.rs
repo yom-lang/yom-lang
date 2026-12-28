@@ -85,17 +85,23 @@ fn compare_source(label: &str, source: &str) -> String {
     let temp = TempDir::new(label);
     let source_path = temp.join("program.yom");
     fs::write(&source_path, source).expect("source writes");
-    compare_path(label, &source_path, source, &temp)
+    compare_path(label, &source_path, source, &temp, None)
 }
 
 fn compare_fixture(label: &str, relative: &str) {
     let path = fixtures_dir().join(relative);
     let source = fs::read_to_string(&path).expect("fixture readable");
     let temp = TempDir::new(label);
-    compare_path(label, &path, &source, &temp);
+    compare_path(label, &path, &source, &temp, None);
 }
 
-fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) -> String {
+fn compare_path(
+    label: &str,
+    path: &Path,
+    source: &str,
+    temp: &TempDir,
+    full_exit: Option<i32>,
+) -> String {
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
 
@@ -119,9 +125,17 @@ fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) -> Strin
 
     match &interpreted.outcome {
         ExecutionOutcome::Exited { code } => {
+            // ADR-004: the interpreter models the Linux low byte. Windows
+            // exposes the entire i32 returned by the native main wrapper.
+            let expected = full_exit.unwrap_or(i32::from(*code));
+            assert_eq!(expected as u8, *code);
             assert_eq!(
                 native.status.code(),
-                Some(i32::from(*code)),
+                Some(if cfg!(windows) {
+                    expected
+                } else {
+                    i32::from(*code)
+                }),
                 "{label}: exit status differ (stderr: {native_stderr})"
             );
             assert!(
@@ -287,7 +301,11 @@ fn interpreter_and_native_agree_on_traps_and_exit_codes() {
         "fn main():\n    let a = 1.5\n    let b = 0.0\n    print(a / b)\n",
     );
     compare_source("exit_7", "fn main() -> int:\n    return 7\n");
-    compare_source("exit_257", "fn main() -> int:\n    return 257\n");
+    let temp = TempDir::new("exit_257");
+    let path = temp.join("program.yom");
+    let source = "fn main() -> int:\n    return 257\n";
+    fs::write(&path, source).expect("source writes");
+    compare_path("exit_257", &path, source, &temp, Some(257));
 }
 
 #[test]

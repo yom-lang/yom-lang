@@ -42,6 +42,7 @@ mod probes {
         fs::write(&c_file, source).expect("C source writes");
         fs::write(&archive, runtime_archive()).expect("archive writes");
         let output = Command::new("cl.exe")
+            .current_dir(&dir)
             .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
             .arg(&c_file)
             .arg(&archive)
@@ -108,14 +109,14 @@ mod probes {
 void yom_runtime_init(void);
 
 int main(int argc, char **argv) {
-    if (argc > 1 && strcmp(argv[1], "null-stdin") == 0) {
-        stdin = NULL;
-    } else if (argc > 1 && strcmp(argv[1], "null-stdout") == 0) {
-        stdout = NULL;
-    } else if (argc > 1 && strcmp(argv[1], "null-stderr") == 0) {
-        stderr = NULL;
+    if (argc > 1) {
+        extern void yom_init_streams(FILE *, FILE *, FILE *);
+        yom_init_streams(strcmp(argv[1], "null-stdin") ? stdin : NULL,
+                         strcmp(argv[1], "null-stdout") ? stdout : NULL,
+                         strcmp(argv[1], "null-stderr") ? stderr : NULL);
+    } else {
+        yom_runtime_init();
     }
-    yom_runtime_init();
     fprintf(stderr, "init returned\n");
     (void)fputs("ok\n", stdout);
     return 0;

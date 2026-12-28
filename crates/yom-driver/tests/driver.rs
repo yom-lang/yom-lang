@@ -813,6 +813,19 @@ fn build_preserves_directory_only_output_suffix_as_non_alias_error() {
     for output in outputs {
         let outcome = build_file(&source, &output);
         assert!(outcome.has_errors());
+        // Win32 can normalize a trailing dot or separator before opening
+        // the path. A confirmed alias must then be rejected as E0104.
+        #[cfg(windows)]
+        if same_file::is_same_file(&source, &output).unwrap_or(false) {
+            assert!(!outcome.internal);
+            assert!(outcome.artifact.is_none());
+            assert_eq!(
+                outcome.diagnostics[0].code,
+                DiagnosticCode::OUTPUT_ALIASES_SOURCE
+            );
+            assert_eq!(fs::read_to_string(&source).unwrap(), expected);
+            continue;
+        }
         assert!(outcome.internal);
         assert!(outcome.artifact.is_none());
         assert_eq!(outcome.diagnostics[0].code, DiagnosticCode::CODEGEN_ERROR);
@@ -874,11 +887,17 @@ fn build_preserves_overlong_output_path_error() {
     let temp = TempDir::new("overlong-output");
     let expected = "fn main():\n    print(1)\n";
     let source = write_source(&temp, "sample.yom", expected);
-    let output = PathBuf::from(format!(
-        "{}/{}missing/../sample.yom",
-        temp.path.display(),
-        "/".repeat(5000)
-    ));
+    // Win32 normalizes redundant separators and `..` before lookup. Use
+    // an actual oversized component that cannot be normalized away.
+    let output = if cfg!(windows) {
+        temp.path.join("x".repeat(33000))
+    } else {
+        PathBuf::from(format!(
+            "{}/{}missing/../sample.yom",
+            temp.path.display(),
+            "/".repeat(5000)
+        ))
+    };
     let outcome = build_file(&source, &output);
     assert!(outcome.has_errors());
     assert!(outcome.artifact.is_none());

@@ -3,6 +3,7 @@
   "phase": 3,
   "title": "Windows x86-64",
   "status": "testing",
+  "fifth_integrated_run": "1b55ba9e45e008135a8bfcde19d96238f1315259 https://github.com/yom-lang/yom-lang/actions/runs/52324875550 Linux 161828666388 passed; Windows 161828666911 passed the prior CLI regressions but exposed shared probe.obj, nonassignable CRT streams, full-width native exit codes and Win32 path normalization. Comparison 161833284080 skipped.",
   "fourth_integrated_run": "357b703794a18db0d92912b38f49e3cd5efecc7a https://github.com/yom-lang/yom-lang/actions/runs/52322541958 Linux 161820681567 passed, Windows 161820681015 debug CLI failed on valid nesting (100) and missing default target parents. Comparison 161827124849 skipped. Scope: match Linux CLI main stack reserve on MSVC and permit a fresh final filename only beneath confirmed prospective directories.",
   "third_integrated_run": "6bf9db85044860c16025cd6f6b5082e037af5959 https://github.com/yom-lang/yom-lang/actions/runs/52322011491 Linux 161818893748 and Windows 161818894381 stopped at rustfmt import ordering. Comparison 161819919347 skipped.",
   "second_integrated_run": "739c7f8c647256476910f12ab4f34569992423c6: https://github.com/yom-lang/yom-lang/actions/runs/52319958052 benchmarks passed Linux 161811875618 and Windows 161811876027. https://github.com/yom-lang/yom-lang/actions/runs/52319958014 Linux 161811874778 reached observation script (invalid Windows prefix literal); Windows 161811875186 stopped at lint (Unix-only imports and file creation mode). Comparison 161818003140 skipped.",

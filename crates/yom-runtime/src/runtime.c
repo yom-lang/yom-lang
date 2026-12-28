@@ -91,18 +91,25 @@ static void yom_fatal_terminate(void) {
  * output to an untrusted stream. Re-calling re-applies the check and
  * modes to the current stream globals, so it is idempotent.
  */
+#if defined(_MSC_VER)
+/* UCRT stream macros are not assignable. Let probes supply missing streams. */
+void yom_init_streams(FILE *input, FILE *output, FILE *errors) {
+    if (errors == NULL || _fileno(errors) < 0 ||
+        _setmode(_fileno(errors), _O_BINARY) == -1) {
+        yom_fatal_terminate();
+    }
+    if (input == NULL || _fileno(input) < 0 ||
+        _setmode(_fileno(input), _O_BINARY) == -1 || output == NULL ||
+        _fileno(output) < 0 || _setmode(_fileno(output), _O_BINARY) == -1) {
+        fprintf(errors, "fatal error: runtime initialization failed\n");
+        yom_fatal_terminate();
+    }
+}
+#endif
+
 void yom_runtime_init(void) {
 #if defined(_MSC_VER)
-    if (stderr == NULL || _fileno(stderr) < 0 ||
-        _setmode(_fileno(stderr), _O_BINARY) == -1) {
-        yom_fatal_terminate();
-    }
-    if (stdin == NULL || _fileno(stdin) < 0 ||
-        _setmode(_fileno(stdin), _O_BINARY) == -1 || stdout == NULL ||
-        _fileno(stdout) < 0 || _setmode(_fileno(stdout), _O_BINARY) == -1) {
-        fprintf(stderr, "fatal error: runtime initialization failed\n");
-        yom_fatal_terminate();
-    }
+    yom_init_streams(stdin, stdout, stderr);
 #else
     if (stdin == NULL || stdout == NULL || stderr == NULL) {
         if (stderr != NULL) {
