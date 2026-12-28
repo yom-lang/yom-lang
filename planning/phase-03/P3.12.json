@@ -2,12 +2,26 @@
   "id": "P3.12",
   "phase": 3,
   "title": "Scoped resource blocks",
-  "status": "pending",
+  "status": "in_progress",
+  "design_review_2": "ACCEPT after full independent re-review. Method coverage means a method with a take argument, not a take receiver.",
+  "design_review_1": "CHANGES_REQUESTED: clarify source transfer enforcement, walker and relocation coverage, borrowed and invalid acquisition diagnostics, take cleanup order and fixture observability. Revised ADR and work order for re-review.",
+  "baseline": "584af0f; P3.11 completed and P2 approved. Design review required before implementation.",
+  "allowed_files": [
+    "crates/yom-{ast,parser,resolve,types,hir,mir,ownership}/src/** (scoped statement support only)",
+    "crates/yom-driver/src/modules.rs (HIR relocation)",
+    "crates/yom-{parser,driver}/tests/scoped_resources.rs, crates/yom-parser/tests/common/mod.rs, crates/yom-hir/tests/{propagation,modules}.rs and directly affected exhaustive test walkers or constructors",
+    "fixtures/phase-3/scoped-resources/**",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,MEMORY_MODEL,CONTRACTS,IR,DIAGNOSTICS,TESTING}.md"
+  ],
   "dependencies": [
     "P3.11"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-023.md",
+    "docs/ADR-021.md",
+    "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -19,11 +33,12 @@
     "Acquire and release scoped resources"
   ],
   "out_of_scope": [
+    "Nested resource storage, file APIs, asynchronous cleanup, new runtime ABI and broader P3.13–19 audits",
     "Unrelated work packages",
     "Unapproved semantic changes"
   ],
   "deliverables": [
-    "Implementation or reviewed design artifact",
+    "Reviewed compiler implementation and interpreter/native parity",
     "Applicable positive and negative fixtures",
     "Review and validation report",
     "Updated affected documentation"
@@ -33,11 +48,23 @@
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],
+  "fixtures": [
+    "Parser: contextual with (identifier, call, assignment), nested suites, literal and call initializer; missing = or colon E1101, missing expression E1104, missing suite E1102, bounded recovery and 128 block levels accepted vs 129 E1108.",
+    "Exercise bundled std.math in initializer and suite for HIR relocation. Preserve selected default expansion limits. Duplicate in same suite E2003, outside E2002, distinct outer and inner symbols.",
+    "Read/mut parameters and read/mut self acquisition E2001 at source; void E2026 without let advice; owner.close() and clone(owner) initializers report only the original error. Include self-assignment target only, parenthesized escapes, consuming method and nested call arguments.",
+    "In exits.yom close prints then clears id to distinguish return snapshot. Inline failing ensures on success and propagated Err must show scoped close before contract abort on both backends; still-owned take parameters readable by passing ensures before their own close.",
+    "fixtures/phase-3/scoped-resources/order.yom: Ticket.close prints id. Factory prints 1 once, returns ticket 2; mutate to 3 via mut loan, inner with 4 and body local 5; after blocks print 9. Expect lines 1,5,4,3,9 on interpreter and native.",
+    "exits.yom: scoped 1, return scalar field, caller prints result; scoped 2 propagates Err, caller prints 9; initializer field ? exits before acquiring 3, caller prints 8. Expect 1,1,2,9,8. Include ensures and all-path return. loops.yom: outer 1 survives inner continue and break, per-iteration 2 then 3 released; expect 2,3,1.",
+    "Driver inline: acquired ordinary name and take parameter, field mutation and mut method, read loan, nested scopes, initializer lookup, post-block name rejection, same-spelling distinct symbols, borrowed acquisition, source reuse E2001, nonresource/void, explicit close and clone, let/assignment/return/take/nested-with escapes and replacement E2026. Assert offending slices, actionable names, no internal errors or artifact.",
+    "Preserve E2021 conflicting loans, E2025 ignored Result, return cleanup before postconditions, early initializer error with existing owners and mandatory cleanup on ? in body."
+  ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-parser -p yom-driver --test scoped_resources",
+    "rbuild cargo test --locked -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }
