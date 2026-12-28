@@ -1,7 +1,8 @@
 # Yom working plan
 
 **Use this plan to choose priorities going forward.** Our first release target
-is [Yom Core v0.1](CORE.md). Start each session with [current work](../planning/CURRENT.md).
+is [Yom Core v0.1](CORE.md). Start each session with
+[current work](https://github.com/yom-lang/yom-lang/blob/main/planning/CURRENT.md).
 
 The six milestones describe outcomes, not new phase numbers. The
 [phase roadmap](PHASES.md), [task ledger](../planning/roadmap.json) and

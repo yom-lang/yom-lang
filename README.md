@@ -35,8 +35,8 @@ independent review and re-review. Independent review evidence for P0.12 is in
 The Phase 1 native pipeline is implemented: indentation-aware lexer, parser and
 error recovery, AST, name resolution/scopes, primitive type checker with
 contextual literal typing, typed HIR, CFG MIR with verifier (`VerifiedMir`),
-reference MIR interpreter, pinned Cranelift 0.139.1 x86-64 Linux object
-emission, minimal embedded C-shim runtime, driver/linker, CLI `check` / `build`
+reference MIR interpreter, pinned Cranelift 0.139.1 x86-64 Linux and Windows
+object emission, minimal embedded C-shim runtime, driver/linker, CLI `check` / `build`
 / `run` / `test` and isolated subprocess test runner. Native Design by Contract
 `requires` / `ensures` clauses (with contextual `result`, purity/type checks,
 runtime pre/postcondition checks and exact clause-kind/function/span fatal
@@ -59,7 +59,7 @@ and rejected with `E1107`); Phase 2 implements structure/loop invariants,
 | `crates/yom-hir` | Typed HIR with resolved symbols, types, call targets, contract owner/ordinal/span metadata |
 | `crates/yom-mir` | CFG MIR, ownership validation consumer, verifier -> opaque `VerifiedMir`, reference interpreter, contract/invariant/old lowering |
 | `crates/yom-ownership` | Path-sensitive move, initialization, aggregate-part and borrowed-escape validation over MIR CFGs (`E2001`/`E2015`/`E2016`) |
-| `crates/yom-codegen` | Cranelift x86-64 Linux object emission from `VerifiedMir` only |
+| `crates/yom-codegen` | Cranelift x86-64 Linux and Windows ELF/COFF object emission from `VerifiedMir` only |
 | `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, traps, allocator/counters/leak check, strings, buffers, descriptor clone/drop) |
 | `crates/yom-driver` | Pipeline orchestration, linking with the system `cc`/`cl.exe` driver, test subprocess runner |
 | `crates/yom-cli` | `yom` binary and testable `yom_cli::run` library entry point |
@@ -126,13 +126,13 @@ rbuild cargo run --locked -p yom-cli -- check fixtures/phase-1/valid/hello.yom
 rbuild cargo run --locked -p yom-cli -- run fixtures/phase-1/valid/hello.yom
 ```
 
-## CLI behavior in Phase 1
+## CLI behavior
 
 - `yom check <FILE> [--json]` lexes, parses, resolves, type-checks and verifies
   MIR. Exit `0` success, `1` user compile/source error, `3` internal error.
-- `yom build <FILE> [-o <OUTPUT>] [--json]` emits a Linux x86-64 executable
-  (default `target/x86_64-unknown-linux-gnu/debug/<stem>`). Failed compilation
-  or linking never leaves an executable artifact.
+- `yom build <FILE> [-o <OUTPUT>] [--json]` emits a native executable for the
+  host (default `target/<host-triple>/debug/<stem>`, with `.exe` on Windows).
+  Failed compilation or linking never leaves an executable artifact.
 - `yom run <FILE> [--json]` builds to a temporary executable, runs it and
   preserves a successful program's exit status `0-255`; a program terminated by
   a trap/signal returns `1`. Program stdout/stderr pass through.
@@ -169,5 +169,5 @@ Review the downloaded diff before keeping it.
 
 ## License
 
-Apache-2.0 is proposed but pending owner approval (`docs/README.md`); no license
-is asserted in the Cargo manifests yet.
+Apache-2.0 is proposed but pending owner approval; no license is asserted in
+the Cargo manifests yet.
