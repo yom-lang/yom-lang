@@ -13,6 +13,24 @@
     "P3.20"
   ],
   "required_phase_gate": "P2",
+  "allowed_files": [
+    "crates/yom-driver/Cargo.toml", "Cargo.lock",
+    "crates/yom-runtime/build.rs", "crates/yom-runtime/src/{lib.rs,target.rs,runtime.c}", "crates/yom-runtime/tests/**/*.rs",
+    "crates/yom-codegen/src/{target,lib,abi,emit}.rs", "crates/yom-codegen/tests/**/*.rs",
+    "crates/yom-driver/src/{linker,pipeline,target,test_runner}.rs", "crates/yom-driver/src/modules/{interactive,std_string,std_math}.rs (test code only)", "crates/yom-driver/tests/**/*.rs",
+    "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**/*.rs",
+    ".github/workflows/windows-native.yml", "scripts/conformance/**",
+    "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING}.md", "planning/releases/windows-builder.md"
+  ],
+  "inputs": ["Accepted P3.20 descriptors, verified MIR, bundled runtime bytes, ADR-020 stdin and ADR-025 detail ABI, x64 MSVC DevShell and Linux GNU tools."],
+  "outputs": ["Host-native COFF/PE or ELF, exact CLI output paths, native runtime, conformance workflow and observations from the same revision."],
+  "fixtures": [
+    "ADR-026 seven Core programs and hello addition; exact check/run/test/build and direct execution, PE AMD64 or ELF x86-64; default, spaces, explicit extensionless and temporary paths.",
+    "Grammar and contract manifest rejects (10 + 18), runtime pre/post failures, E0104 hard link, case, symlink and missing-parent aliases with source intact, E2001 moved resource and E2025 unhandled Result. Reject foreign target and wrong runtime before linker; missing and failing linker controls.",
+    "Interactive raw CRLF, lone CR, embedded Ctrl-Z, NUL, UTF-8, 65536/65537 bytes, EOF, prompt order, failed input/output and test null stdin. Trap CLI exit 1 versus normal 3 and 7. Exact LF and diagnostic parity, contract_details extremes, cleanup and abort suites."
+  ],
+  "integration_plan": "Lead owns Windows-only same-file dependency and remote lock regeneration. Isolated runtime, codegen, driver, CLI and conformance lanes preserve public interfaces; integrate in order, then Lead records same-SHA evidence. Toolchain installation means setup and builds from checkout; distribution is separate.",
+  "unresolved_semantics": [],
   "specifications": [
     "docs/ADR-026.md",
     "docs/ADR-020.md",
