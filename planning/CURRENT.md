@@ -5,10 +5,10 @@ as early as prerequisites permit.
 
 **First developer preview:** [Yom v0.1.0-alpha.1](releases/v0.1.0-alpha.1.md)
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
-still needs P3.17–19. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
+is ready for Windows implementation planning. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
-**Planned:** [Cross-language baseline](benchmarks.md) P3.34–37 starts after
-P3.17–19 acceptance alongside Windows work. External timing needs no `std.time`;
+**Ready:** [External benchmark harness](phase-03/P3.34.json) alongside Windows work.
+The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
@@ -40,7 +40,7 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) independently accepted at c2b79a2.
 
-**Independent review:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) passed all 11 Linux checks at 28f3d7a. [ADR-024](../docs/ADR-024.md) requires three task verdicts and one combined verdict before completion.
+**Completed:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) passed all 11 Linux checks at 28f3d7a. Independent [ADR-024](../docs/ADR-024.md) review accepted each task and the combined implementation.
 
 **Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
 
