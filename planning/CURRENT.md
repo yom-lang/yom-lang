@@ -5,7 +5,7 @@ as early as prerequisites permit.
 
 **First developer preview:** [Yom v0.1.0-alpha.1](releases/v0.1.0-alpha.1.md)
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
-still needs P3.19 and a passing [Windows GitHub Actions preflight](releases/windows-builder.md).
+still needs P3.19. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.

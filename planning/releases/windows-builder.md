@@ -1,6 +1,8 @@
 # Windows x86-64 builder readiness
 
-**Owner-approved route, 2026-12-28; first successful run pending.**
+**Confirmed 2026-12-28:** [native Windows preflight](https://github.com/yom-lang/yom-lang/actions/runs/52210059162/job/161451634491)
+passed in 31 seconds on PR #1 at `94cc9d0`. Toolchain versions and the
+tested merge SHA are recorded in [P3.21](../phase-03/P3.21.json).
 Use a standard GitHub-hosted `windows-2025` x64 runner. The public
 `yom-lang/yom-lang` repository qualifies for free standard hosted runner
 compute. Keep everyday Linux validation on rbuild (`rbuild-rust:1`).
