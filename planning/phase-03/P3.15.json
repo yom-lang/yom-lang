@@ -2,7 +2,8 @@
   "id": "P3.15",
   "phase": 3,
   "title": "Destructor validation",
-  "status": "pending",
+  "status": "ready",
+  "design_review": "ADR-024 accepted round 2. P2 approved and P3.13/14 integration accepted.",
   "dependencies": [
     "P3.13",
     "P3.14"

@@ -2,7 +2,10 @@
   "id": "P3.13",
   "phase": 3,
   "title": "Cleanup control flow",
-  "status": "in_progress",
+  "status": "completed",
+  "implementation_review": "ACCEPT individually and combined with P3.14 against 894411d. Independent inspection verified all normal-edge traces and the reviewed formatting correction against recorded Linux gates.",
+  "lead_validation": "Fixed format issue from 20261228T110443Z-58de49c81433. Combined Linux check 20261228T110508Z-646578a56cb8, focused five driver suites 20261228T110604Z-a7d6231f259b and release workspace 20261228T110627Z-ace21105ac80 passed.",
+  "builder_validation": "Isolated 60f65de integrated as 7bc0cd7. Linux rbuild 20261228T110207Z-0f420ceeb41d passed 11 cleanup, 30 resource and 21 scoped resource tests after fixing a fixture return type. Reachable reuse is E2001; unreachable instructions after return have no normal edge and do not change ownership analysis in this task.",
   "design_review": "ADR-024 accepted round 2 at 19aec76. P3.12 accepted d3a3e6c. P2 approved.",
   "dependencies": [
     "P3.12"

@@ -177,7 +177,10 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
         .collect();
     let expected: Vec<String> = expected.iter().map(|code| code.to_string()).collect();
     assert_eq!(codes, expected, "{label}: {messages:?}");
-    assert!(!outcome.internal, "{label}: diagnostic must not be internal");
+    assert!(
+        !outcome.internal,
+        "{label}: diagnostic must not be internal"
+    );
     let executable = temp.join("program-bin");
     let outcome = build_file(&path, &executable);
     assert!(
