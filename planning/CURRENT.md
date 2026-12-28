@@ -1,5 +1,7 @@
 # Yom: start here
 
+**In progress:** [P3.40](phase-03/P3.40.json) pre-release bundled library expansion and diagnostics.
+
 **Core v0.1 requirement:** [21 standard modules](../docs/STDLIB.md#required-for-core-v01)
 as early as prerequisites permit.
 

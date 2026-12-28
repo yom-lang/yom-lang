@@ -158,6 +158,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.37 | Performance analysis | Prioritize measured bottlenecks and follow-up experiments |
 | P3.38 | Alpha 1 native optimization | Validate Cranelift `speed` on both hosts; investigate Result copies separately |
 | P3.39 | Alpha 1 Result optimization | Transfer fresh enum temporaries and verify ownership, contracts and allocation counts |
+| P3.40 | Bundled library expansion | Implement safe Core subsets, caller diagnostics and combined conformance |
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
 P3.17–19 share one implementation and review after P3.16 under

@@ -1,0 +1,15 @@
+{
+  "id":"P3.40","phase":3,"title":"Pre-release bundled library expansion and diagnostics",
+  "status":"in_progress","dependencies":["P3.39","P3.23","P3.29","P3.28","P3.30"],"required_phase_gate":"P2",
+  "specifications":["docs/STDLIB.md","docs/CONTRACTS.md","docs/ADR-019.md","docs/ADR-020.md","docs/ADR-027.md"],
+  "scope":["Owner requests all feasible Core library capabilities. Use bundled Yom and narrow checked primitives. Improve assertion locations and documentation."],
+  "out_of_scope":["General generics, general module graphs, Phase 4+ features, placeholder modules, publishing"],
+  "allowed_files":["stdlib/std/*","crates/yom-*/src/**","crates/yom-*/tests/**","docs/**","planning/**","fixtures/phase-3/library/**","examples/interactive/**",".github/workflows/windows-native.yml","scripts/conformance/**"],
+  "inputs":["Catalog, checked primitive and concrete enum signatures, UTF-8 text, input streams"],
+  "outputs":["Bundled APIs, caller diagnostics, capability matrix"],
+  "fixtures":["fixtures/phase-3/library/score.yom: CRLF 120 -> score:100, EOF and invalid input -> error","library tests: multibyte text, empty inputs, signed extrema, invalid calls, assertion mismatch and cleanup"],
+  "deliverables":["Yom implementations, regression coverage, public documentation and remaining prerequisites"],
+  "acceptance_criteria":["Preserve private resolution, Result obligations, contracts, ownership and backend agreement","Review each module against useful Core examples; test representative invalid calls and boundaries","Independent review and both-host validation before acceptance"],
+  "validation_commands":["rbuild --profile check","rbuild cargo test --workspace --release --locked","rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh","GitHub Actions windows-native.yml"],
+  "review_required":true
+}
