@@ -5,13 +5,13 @@ as early as prerequisites permit.
 
 **First developer preview:** [Yom v0.1.0-alpha.1](releases/v0.1.0-alpha.1.md)
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
-is ready for Windows implementation planning. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
+is in progress after [ADR-026](../docs/ADR-026.md) design acceptance. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
 **Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
-**Testing:** [P3.35 equivalent workloads](phase-03/P3.35.json) passed both Linux verification sizes and 450 grammar cases. [Early Linux timings](../benchmarks/workloads/linux-early.md) include startup and show high variability. Exploratory Windows Actions cover peer languages until P3.21.
+**Independent re-review:** [P3.35 equivalent workloads](phase-03/P3.35.json) passed Linux verification and 450 grammar cases. [Actions run 52314170990](https://github.com/yom-lang/yom-lang/actions/runs/52314170990) passed for five languages on Ubuntu and four peers on Windows. Native Yom on Windows requires P3.21.
 
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
