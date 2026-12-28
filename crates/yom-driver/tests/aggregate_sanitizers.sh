@@ -69,6 +69,18 @@ source="$workdir/program.yom"
 cat > "$source" <<'YOM'
 struct Tiny:
     x: u8
+resource Record:
+    item: Option[Tiny]
+    id: int
+    fn close(mut self):
+        print(self.id)
+fn checked_id(n: int) -> Result[int, int]:
+    if n < 0:
+        return Result.Err(n)
+    return Result.Ok(n)
+fn open_record(n: int) -> Result[int, int]:
+    with record = Record { item: Option.Some(Tiny { x: 9 }), id: checked_id(n)? }:
+        return Result.Ok(record.id + 1)
 struct Mixed:
     a: u8
     child: Tiny
@@ -85,6 +97,18 @@ fn replace_label(mut s: string):
     s = "sanitized"
 fn main():
     let base = live_allocations()
+    # Only a fully constructed resource closes. On Err the pending
+    # Option and its aggregate payload still need to be dropped.
+    match open_record(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            print(error)
+    match open_record(-3):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(error):
+            print(error)
     if true:
         let t = Tiny { x: 7 }
         let m = Mixed { a: 1, child: t, tail: 9 }
@@ -124,6 +148,9 @@ YOM_CC="$wrapper" \
 "$yom" build "$source" -o "$binary"
 
 cat > "$workdir/expected" <<'EXPECTED'
+6
+7
+-3
 7
 42
 10
