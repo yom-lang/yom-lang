@@ -218,6 +218,39 @@ impl Target {
     }
 }
 
+impl fmt::Display for Target {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.triple())
+    }
+}
+
+impl FromStr for Target {
+    type Err = TargetError;
+
+    fn from_str(triple: &str) -> Result<Self, Self::Err> {
+        Target::parse(triple)
+    }
+}
+
+/// Failure to recognise a requested target triple.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetError {
+    /// The triple is not one of the described targets.
+    UnknownTarget(String),
+}
+
+impl fmt::Display for TargetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownTarget(triple) => {
+                write!(formatter, "unknown target `{triple}`")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TargetError {}
+
 #[cfg(test)]
 mod tests {
     use super::Target;
@@ -297,36 +330,3 @@ mod tests {
         }
     }
 }
-
-impl fmt::Display for Target {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.triple())
-    }
-}
-
-impl FromStr for Target {
-    type Err = TargetError;
-
-    fn from_str(triple: &str) -> Result<Self, Self::Err> {
-        Target::parse(triple)
-    }
-}
-
-/// Failure to recognise a requested target triple.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TargetError {
-    /// The triple is not one of the described targets.
-    UnknownTarget(String),
-}
-
-impl fmt::Display for TargetError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownTarget(triple) => {
-                write!(formatter, "unknown target `{triple}`")
-            }
-        }
-    }
-}
-
-impl std::error::Error for TargetError {}
