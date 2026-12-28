@@ -114,6 +114,38 @@ never from a runtime callback registry or the `close` spelling, and
 the C descriptor recursion is unchanged (resources cannot be stored
 nested, so `yom_drop_value` never meets one inside a container).
 
+## Abort-only traps (P3.14, ADR-024)
+
+A trap is a terminal abort, not an unwind. It covers the safety traps
+(assertion, bounds, arithmetic, allocation and unreachable) and the
+contract failures (precondition, postcondition and invariant): on either
+backend the failing check preserves exactly the stdout emitted before
+it, reports the stable category and source line/column, and stops the
+program. There is no conversion to `Err`, no resumed execution and no
+guaranteed further cleanup: live owners are not dropped after the trap
+point, a destruction hook that traps is not retried, owners whose drops
+were still pending (including an outer owner behind a failing inner
+hook) do not close, and caller continuation does not run. The
+normal-exit leak check is skipped on this path, so an abort prints no
+leak diagnostic.
+
+Native code implements the boundary in the trap entry points above: the
+runtime flushes stdout, writes the single
+`fatal error: <category> at line <line>, column <column>` line to stderr
+(contract clause failures name the clause and function instead), and
+calls `abort()`. The resulting host termination status is therefore
+not part of conformance and is never compared; the differential
+contract is stdout, trap category and source position. The interpreter
+models the same boundary without aborting its host: it returns the trap
+kind and span together with the stdout prefix emitted before the check.
+Normal exits keep the existing guarantees: guarded drops and hooks run
+exactly once on fallthrough, return, `?`, `break` and `continue`; on
+return paths they run before postconditions on the shared exit path.
+The boundary is pinned by `fixtures/phase-3/resource-abort/`
+(`body.yom`, `hook.yom`, `bounds.yom`) through subprocess differential
+tests in `crates/yom-driver/tests/resource_abort.rs`, in debug and
+release builds.
+
 ## Target reporting (P3.20)
 
 The runtime reports the triple its embedded archive was built for:
