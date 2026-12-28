@@ -3,6 +3,8 @@
   "phase": 3,
   "title": "Alpha 1 Cranelift speed default and isolated Result investigation",
   "status": "testing",
+  "speed_validation": "5df29a01ff8d135038ccccae59d88fac0bda6c70 passed rbuild check 20261228T152852Z-00bc7d48ec42, release 20261228T153110Z-50ae01063e1c, sanitizers 20261228T153333Z-03d9ad31f775. Five-language verification and measurements passed https://github.com/yom-lang/yom-lang/actions/runs/52326154084 Linux 161833086220 Windows 161833085460.",
+  "isolated_result_experiment": "experiment/result-temporaries 4dab84af4dfdea8a47b9192758cbd30961349f41. https://github.com/yom-lang/yom-lang/actions/runs/52326405914 passed both sizes on Linux 161833981494 artifact 18064215231 and Windows 161833982210 artifact 18062777297. All arms use speed. Result median ms (max-min) in order baseline, transfer fresh enums at ?/match, transfer at return/store, both: Linux 18.514 (0.454), 12.393 (0.488), 12.698 (0.294), 5.364 (0.350); Windows 27.508 (2.635), 20.544 (1.298), 21.268 (5.896), 14.095 (2.364). Whole processes, two warmups plus eleven interleaved samples. Separate Linux release compiler 20261228T153356Z-a412be3b5921 and allocation diagnostic 20261228T153451Z-a9844b7542fb: 680015, 440013, 460011, 220009 allocations at 100000 iterations; matching frees and answers in all arms. Prototype applies to fresh enum literals and function results, not named bindings or borrowed projections. Not merged.",
   "dependencies": ["P3.20", "P3.35"],
   "required_phase_gate": "P2",
   "specifications": ["docs/ADR-002.md", "docs/ADR-026.md", "planning/benchmarks.md"],
