@@ -2,7 +2,8 @@
   "id": "P3.14",
   "phase": 3,
   "title": "Panic behavior",
-  "status": "pending",
+  "status": "in_progress",
+  "design_review": "ADR-024 accepted round 2 at 19aec76. P3.12 accepted d3a3e6c. P2 approved.",
   "dependencies": [
     "P3.12"
   ],
