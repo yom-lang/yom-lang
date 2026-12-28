@@ -7,7 +7,7 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 passed [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52326988524) at `8dcb02e`: 174 Linux and Windows observations matched. Integrated Linux checks passed at `5064338`; independent implementation review is underway.
 
-**Completed:** [P3.38](phase-03/P3.38.json) independently accepted at `5064338`. Alpha 1 uses Cranelift `speed` on both hosts. Result allocation experiments stay separate.
+**Alpha 1:** [P3.38](phase-03/P3.38.json) Cranelift `speed` accepted at `5064338`. [P3.39](phase-03/P3.39.json) promotes the combined fresh Result temporary optimization by owner request.
 
 **Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
 The [cross-language baseline](benchmarks.md) needs no `std.time`;

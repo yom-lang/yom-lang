@@ -1,0 +1,19 @@
+{
+  "id": "P3.39",
+  "phase": 3,
+  "title": "Alpha 1 fresh Result and enum temporary transfers",
+  "status": "in_progress",
+  "dependencies": ["P3.38"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-001.md", "docs/ADR-002.md", "docs/CONTRACTS.md", "docs/ADR-026.md"],
+  "scope": ["Owner requests promotion of the combined P3.38 transfer optimization for Alpha 1. Reuse existing ownership paths for direct fresh Copy enum literals and function results at ?, match, return and aggregate stores."],
+  "out_of_scope": ["New syntax, ABI or ownership rules", "Local initialization or reassignment optimization", "Experiment switches", "Removing checks"],
+  "allowed_files": ["crates/yom-mir/src/lower.rs", "crates/yom-mir/tests/enum_transfers.rs", "crates/yom-driver/tests/propagation.rs", "benchmarks/workloads/{count_allocs.py,README.md,prepare.py,actions_summary.py}", "docs/{COMPILER,PHASES}.md", "planning/{CURRENT.md,roadmap.json,progress.json,phase-03/P3.39.json,releases/v0.1.0-alpha.1.md}"],
+  "inputs": ["Checked HIR, P3.38 research 4dab84a and allocation assertions 2ec6370"],
+  "outputs": ["Verified MIR with single-owner transfers and unchanged Copy reuse"],
+  "fixtures": ["enum_transfers.rs: fresh vs named, borrowed fields/indexes and explicit clones", "propagation.rs: Result, void success, Option, aggregate payloads, stores, cleanup, traps and contracts", "suite.yom case 8, n=2/10/100000 plus startup control"],
+  "deliverables": ["Production lowering, regression tests, Linux allocation check and both-host evidence"],
+  "acceptance_criteria": ["Single evaluation, no implicit consumption of named or borrowed values, ordinary non-Copy behavior, cleanup and contracts preserved", "No incremental loop clone allocations; matching frees and correct output", "Both native hosts pass conformance and five-language verification; independent production review"],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild cargo build --release --locked -p yom-cli", "rbuild python3 -B benchmarks/workloads/count_allocs.py", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh", "GitHub Actions windows-native.yml and benchmarks.yml"],
+  "review_required": true
+}
