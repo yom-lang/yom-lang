@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -196,11 +197,26 @@ fn new_fallback_docs_text_is_readable_when_docs_are_not_adjacent() {
     let binary_name = format!("yom{}", std::env::consts::EXE_SUFFIX);
     let copied = bin_dir.join(&binary_name);
     fs::copy(env!("CARGO_BIN_EXE_yom"), &copied).expect("copy yom binary");
-    let created = Command::new(&copied)
-        .current_dir(temp.path())
-        .args(["new", "offline_project"])
-        .output()
-        .expect("run isolated yom");
+    // Other tests in this binary may be forking concurrently; on Linux a
+    // just-copied executable can briefly return ETXTBSY ("Text file busy")
+    // when a fork inherits the write descriptor before it is closed.
+    let mut attempts = 0;
+    let created = loop {
+        match Command::new(&copied)
+            .current_dir(temp.path())
+            .args(["new", "offline_project"])
+            .output()
+        {
+            Ok(output) => break output,
+            Err(error) if error.raw_os_error() == Some(26) && attempts < 100 => {
+                // Linux ETXTBSY: retry while concurrent test forks close
+                // inherited write descriptors to the copied binary.
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("run isolated yom: {error}"),
+        }
+    };
     assert_eq!(
         created.status.code(),
         Some(0),
