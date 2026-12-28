@@ -30,6 +30,10 @@ fn exercise():
     var unnamed = option.none_string()
     print(option.unwrap_or_string(move unnamed, fallback))
     print(fallback)
+    var absent_text = option.none_string()
+    print(option.is_some_string(move absent_text))
+    var present_text = option.some_string("present")
+    print(option.is_none_string(move present_text))
     var empty_named = option.none_string()
     print(option.unwrap_or_empty_string(move empty_named))
 

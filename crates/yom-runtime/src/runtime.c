@@ -914,6 +914,9 @@ void yom_buffer_reserve(YomBuffer *buffer, uint64_t needed, int64_t line,
 /* Invalid nonempty input produces an empty private sentinel. The Yom
  * wrapper distinguishes it from valid zero-length input before returning. */
 char *yom_decode_utf8(const YomBuffer *buffer, int64_t line, int64_t column) {
+    if (buffer == NULL || (buffer->length > 0 && buffer->data == NULL)) {
+        yom_trap(5, line, column);
+    }
     if (!buffer->length || !yom_valid_utf8_payload(buffer->data, buffer->length)) {
         return yom_string_new("", 0, line, column);
     }
@@ -921,6 +924,9 @@ char *yom_decode_utf8(const YomBuffer *buffer, int64_t line, int64_t column) {
 }
 
 YomBuffer *yom_encode_utf8(const char *text, int64_t line, int64_t column) {
+    if (text == NULL) {
+        yom_trap(5, line, column);
+    }
     YomBuffer *buffer = yom_buffer_new(line, column);
     size_t length = strlen(text);
     if (length) {

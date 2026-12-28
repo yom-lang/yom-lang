@@ -116,12 +116,13 @@ This prints `6.67`.
 
 ## Not provided
 
-There is no string parsing in this slice: recovering minor units
-from text such as `"123.45"` needs byte-level string access, which
-only `std.convert` holds as a trusted private operation for whole
-integers. Until a checked slicing primitive is available to
-bundled modules, build values with `from_int` and `parse_int`
-composed by your own code, and render them with `format`. There
-is also no percentage, tax, or compound-interest helper: those are
-one `mul_*`/`div_*` call at a scale you choose, and naming a scale
-is part of the caller's decision.
+There is no string parsing in this slice: `std.decimal` is not
+granted byte-level string access, so recovering minor units from
+text such as `"123.45"` is the caller's own job (for example using
+`std.string` and `convert.parse_int` on the whole and fraction
+parts) before calling `from_int` or the arithmetic helpers. For
+integer-only text, `convert.parse_int` followed by `from_int` is
+enough; render values with `format`. There is also no percentage,
+tax, or compound-interest helper: those are one `mul_*`/`div_*`
+call at a scale you choose, and naming a scale is part of the
+caller's decision.

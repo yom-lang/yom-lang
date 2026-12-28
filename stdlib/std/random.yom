@@ -44,12 +44,12 @@ pub fn valid_state(state: int) -> bool:
     return state >= 1 and state <= 2147483646
 
 pub fn new_state(seed: int) -> int:
-    if seed >= 1 and seed <= 2147483646:
-        return seed
     var reduced = seed % 2147483646
     if reduced < 0:
         reduced += 2147483646
-    return reduced + 1
+    if reduced == 0:
+        return 2147483646
+    return reduced
 
 pub fn next_state(state: int) -> int:
     requires state >= 1

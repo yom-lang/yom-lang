@@ -89,5 +89,5 @@ random.value=85
 random.state=1291394886
 random.next_bounded.zero=None
 random.next_bounded.too_big=None
-random.new_state.neg=2147483642
+random.new_state.neg=2147483641
 random.period=2147483646

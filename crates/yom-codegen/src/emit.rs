@@ -1576,6 +1576,13 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             CallTarget::DecodeUtf8 | CallTarget::EncodeUtf8 => {
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "UTF-8 conversion in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
                 let (input, operation) = if matches!(target, CallTarget::DecodeUtf8) {
                     (Primitive::Buffer, self.runtime.decode_utf8)
                 } else {
@@ -1619,6 +1626,13 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             CallTarget::WriteStdout | CallTarget::WriteStderr => {
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "stream write in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
                 let text = self.emit_operand(
                     builder,
                     &args[0],

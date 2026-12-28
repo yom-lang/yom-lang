@@ -116,12 +116,15 @@ states it is a compiler-provided type name); `E2024` — a bundled
 the reviewed `pub fn read_line() -> Result[string, InputError]` /
 `pub fn parse_int(text: string) -> Result[int, InputError]`
 (message contains `expected` and that exact signature), or a
-bundled helper with a non-primitive parameter (`take only primitive
-parameter types`) or an unreviewed return (`return only primitive
-types`); `E2002` — `__read_line`/`__byte_at` in entry code with no
-user declaration (they are ordinary names outside their trusted
-modules, and a user function of either name keeps its meaning with
-no `W2001` added); `E2010` — private-operation arity/mode failures,
+bundled function whose parameter or return shape is not primitive
+and not a reviewed exact `(module, function, shape)` row
+(`take only primitive parameter types` / `return only primitive
+types` messages; P3.40 adds per-function `Option`/`Result` rows);
+`E2002` — a trusted private operation such as `__read_line` or
+`__byte_at` in entry code or a module without its capability, with no
+user declaration (the spellings are ordinary names outside their
+trusted modules, and a user function of such a name keeps its meaning
+with no `W2001` added); `E2010` — private-operation arity/mode failures,
 `InputError[...]`-style bare-value and unit-variant-with-arguments
 uses; `E2005` — private-operation argument type mismatches
 (including `parse_int` on a non-string) and `?` propagation with a

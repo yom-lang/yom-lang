@@ -241,6 +241,18 @@ fn library_bounds_and_clock_contracts_trap_on_both_backends() {
             "index out of bounds",
         ),
         (
+            "bytes",
+            "buffer_len(bytes.slice(bytes.encode_utf8(\"abc\"), 0, 4))",
+            TrapKind::AssertionFailed,
+            "assertion failed",
+        ),
+        (
+            "time",
+            "time.difference_ns(-9223372036854775807 - 1, 9223372036854775807)",
+            TrapKind::Overflow,
+            "integer overflow",
+        ),
+        (
             "string",
             "string.slice(\"é\", 0, 1)",
             TrapKind::BoundsCheck,
@@ -1381,6 +1393,93 @@ fn trusted_private_operations_are_typed_and_impure() {
             ),
             TrustedPrivateOp::ReadLine,
             "E2013",
+        ),
+        (
+            "write-stdout-arity",
+            "fn f() -> int:\n    return __write_stdout()\n",
+            TrustedPrivateOp::WriteStdout,
+            "E2010",
+        ),
+        (
+            "write-stdout-type",
+            "fn f() -> int:\n    return __write_stdout(1)\n",
+            TrustedPrivateOp::WriteStdout,
+            "E2005",
+        ),
+        (
+            "write-stdout-mode",
+            "fn f(text: string) -> int:\n    return __write_stdout(mut text)\n",
+            TrustedPrivateOp::WriteStdout,
+            "E2010",
+        ),
+        (
+            "write-stderr-arity",
+            "fn f() -> int:\n    return __write_stderr(\"a\", \"b\")\n",
+            TrustedPrivateOp::WriteStderr,
+            "E2010",
+        ),
+        (
+            "write-in-requires",
+            concat!(
+                "fn f(text: string) -> bool:\n",
+                "    requires __write_stdout(text) >= 0\n    return true\n",
+            ),
+            TrustedPrivateOp::WriteStdout,
+            "E2013",
+        ),
+        (
+            "unix-arity",
+            "fn f(x: int) -> int:\n    return __unix_ns(x)\n",
+            TrustedPrivateOp::UnixNs,
+            "E2010",
+        ),
+        (
+            "monotonic-arity",
+            "fn f() -> int:\n    return __monotonic_ns(1)\n",
+            TrustedPrivateOp::MonotonicNs,
+            "E2010",
+        ),
+        (
+            "clock-in-requires",
+            "fn f() -> bool:\n    requires __unix_ns() > 0\n    return true\n",
+            TrustedPrivateOp::UnixNs,
+            "E2013",
+        ),
+        (
+            "decode-arity",
+            "fn f() -> string:\n    return __decode_utf8()\n",
+            TrustedPrivateOp::DecodeUtf8,
+            "E2010",
+        ),
+        (
+            "decode-type",
+            "fn f() -> string:\n    return __decode_utf8(\"x\")\n",
+            TrustedPrivateOp::DecodeUtf8,
+            "E2005",
+        ),
+        (
+            "encode-arity",
+            "fn f() -> buffer:\n    return __encode_utf8()\n",
+            TrustedPrivateOp::EncodeUtf8,
+            "E2010",
+        ),
+        (
+            "encode-type",
+            "fn f() -> buffer:\n    return __encode_utf8(1)\n",
+            TrustedPrivateOp::EncodeUtf8,
+            "E2005",
+        ),
+        (
+            "slice-arity",
+            "fn f(text: string) -> string:\n    return __slice(text, 0)\n",
+            TrustedPrivateOp::Slice,
+            "E2010",
+        ),
+        (
+            "slice-mode",
+            "fn f(text: string) -> string:\n    return __slice(mut text, 0, 1)\n",
+            TrustedPrivateOp::Slice,
+            "E2010",
         ),
     ] {
         let codes = checked_codes(source, operation);

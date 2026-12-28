@@ -218,6 +218,45 @@ traps through `yom_trap` kind 3 at the caller line/column. The
 interpreter prints the identical stdout line before trapping with
 the call span, so stdout and trap category agree across backends.
 
+## Bundled library operations (P3.40, ADR-027)
+
+The expanded bundled catalog adds these narrow C ABI helpers, mirrored by
+the MIR interpreter with matching allocation and trap behavior:
+
+- `char *yom_string_slice(const char *string, int64_t start, int64_t end,
+  int64_t line, int64_t column)` copies `[start, end)` from validated
+  string bytes into a fresh owned string. Negative or out-of-range
+  offsets, `end < start`, and either offset inside a UTF-8 continuation
+  byte trap as bounds checks (kind 5), like `yom_string_byte_at`.
+- `char *yom_decode_utf8(const YomBuffer *buffer, line, column)` returns
+  a fresh validated string when the buffer is empty or valid UTF-8 with
+  no embedded NUL. Invalid nonempty input produces an empty private
+  sentinel that the `std.bytes.decode_utf8` Yom wrapper turns into
+  `Option.None`; valid empty input becomes `Option.Some("")`.
+- `YomBuffer *yom_encode_utf8(const char *text, line, column)` copies
+  UTF-8 text into a fresh owned buffer with ordinary buffer capacity
+  allocation accounting.
+- `int64_t yom_write_stream(const char *text, int64_t diagnostic)` writes
+  all bytes and flushes either stdout (`diagnostic == 0`) or stderr
+  (otherwise), returning the byte count or `-1` on a stream failure.
+  On non-MSVC hosts it ignores `SIGPIPE` only around the single-threaded
+  write and restores the inherited disposition; `std.io` and `std.log`
+  translate `-1` to `InputError.Io`. Windows streams are binary through
+  `yom_runtime_init`.
+- `int64_t yom_monotonic_ns(line, column)` and
+  `int64_t yom_unix_ns(line, column)` read the monotonic and wall clocks.
+  Linux uses `clock_gettime(CLOCK_MONOTONIC/CLOCK_REALTIME)`; MSVC uses
+  `GetTickCount64` and `GetSystemTimeAsFileTime` rebased to 1970. Range
+  overflow traps as kind 1, and operating-system clock failure traps as
+  the new kind 8 (`system clock unavailable`), never a fabricated zero.
+  The interpreter uses a process-local `Instant` origin and
+  `SystemTime`; only differences of monotonic readings are meaningful.
+
+`crates/yom-driver/tests/aggregate_sanitizers.sh` extends its
+ASan+UBSan-private-runtime coverage to the library fixtures (`buffers`,
+`paths`, `text`, `data`, `outcomes`, `numeric`, `numeric_edges`, `clock`).
+As before, only the C runtime is instrumented, not Cranelift output.
+
 ## Target reporting (P3.20)
 
 The runtime reports the triple its embedded archive was built for:

@@ -75,6 +75,7 @@ pub fn starts_with(text: string, prefix: string) -> bool
 pub fn ends_with(text: string, suffix: string) -> bool
 pub fn contains(text: string, needle: string) -> bool
 pub fn find(text: string, needle: string) -> Option[int]
+pub fn split_at(text: string, separator: string, index: int) -> Option[string]
 pub fn count(text: string, needle: string) -> int
 pub fn replace(text: string, needle: string, replacement: string) -> string
 ```
@@ -188,8 +189,10 @@ prints `4` (the byte length is `10`).
 
 Search, trimming and slicing are ordinary bundled Yom over two
 trusted private operations, bound by resolved identity only inside
-this module's own source (and, for `__byte_at`, inside
-`std.convert`): `__byte_at(text, index) -> int`, the checked byte
+their catalog modules: `__byte_at` is granted to `std.string`,
+`std.convert`, `std.path`, `std.csv` and `std.json`, while `__slice`
+is granted to `std.string`, `std.path`, `std.csv` and `std.json`.
+`__byte_at(text, index) -> int` is the checked byte
 at a byte index, and `__slice(text, start, end) -> string`, the
 checked byte-range slice. Both take plain read arguments evaluated
 once, reject wrong arity or modes like every builtin call, and

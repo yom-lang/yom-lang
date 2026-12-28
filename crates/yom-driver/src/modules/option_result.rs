@@ -134,30 +134,43 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
     let allowed: &[(&str, &str)] = &[
         (
             "std.option",
-            "pub fn h(value: Option[int]) -> bool:\n    return true\n",
+            "pub fn is_some_int(value: Option[int]) -> bool:\n    return true\n",
         ),
         (
             "std.option",
-            "pub fn h(take value: Option[string]) -> string:\n    return \"\"\n",
+            "pub fn is_some_string(take value: Option[string]) -> bool:\n    return false\n",
         ),
         (
             "std.result",
-            "pub fn h(value: Result[int, InputError]) -> Option[int]:\n    \
+            "pub fn to_option_int(value: Result[int, InputError]) -> Option[int]:\n    \
              return Option.None\n",
         ),
         (
             "std.string",
-            "pub fn h(text: string) -> Option[int]:\n    return Option.None\n",
+            "pub fn find(text: string) -> Option[int]:\n    return Option.None\n",
         ),
         (
-            "std.collections",
-            "pub fn h(key: int) -> Option[string]:\n    return Option.None\n",
+            "std.string",
+            "pub fn split_at(text: string, separator: string, index: int) -> Option[string]:\n    \
+             return Option.None\n",
         ),
         (
-            "std.convert",
-            "pub fn parse_int(text: string) -> Result[int, InputError]:\n    \
-             return Result.Ok(0)\n\n\
-             fn h(text: string) -> Option[int]:\n    return Option.None\n",
+            "std.bytes",
+            "pub fn decode_utf8(data: buffer) -> Option[string]:\n    return Option.None\n",
+        ),
+        (
+            "std.csv",
+            "pub fn field_count(record: string) -> Option[int]:\n    return Option.None\n",
+        ),
+        (
+            "std.io",
+            "pub fn read_line() -> Result[string, InputError]:\n    return Result.Err(InputError.Io)\n\n\
+             pub fn write(text: string) -> Result[int, InputError]:\n    return Result.Ok(0)\n\n\
+             pub fn write_line(text: string) -> Result[int, InputError]:\n    return Result.Ok(0)\n",
+        ),
+        (
+            "std.log",
+            "pub fn warn(message: string) -> Result[int, InputError]:\n    return Result.Ok(0)\n",
         ),
     ];
     for (dotted, source) in allowed {
@@ -169,9 +182,10 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
     }
 
     // Rejected spellings keep the original `E2024` fragments. The
-    // `std.convert` cases are the ADR-020 negatives: an `Option`
-    // parameter there stays rejected (the allowlist covers
-    // *returns*), as does a non-reviewed `Result` return shape.
+    // ADR-020 negatives stay rejected (an `Option` or `Result`
+    // parameter or an unreviewed `Result` return shape), and the
+    // P3.40 table rejects unreviewed functions even in the modules
+    // that own reviewed rows of the same shape.
     let rejected: &[(&str, &str, &str)] = &[
         (
             "std.testing",
@@ -181,6 +195,36 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
         (
             "std.fake",
             "pub fn h(a: int) -> Option[string]:\n    return Option.None\n",
+            "return only primitive types",
+        ),
+        (
+            "std.string",
+            "pub fn h(text: string) -> Option[int]:\n    return Option.None\n",
+            "return only primitive types",
+        ),
+        (
+            "std.fmt",
+            "pub fn h(text: string) -> Option[string]:\n    return Option.None\n",
+            "return only primitive types",
+        ),
+        (
+            "std.collections",
+            "pub fn h(key: int) -> Option[string]:\n    return Option.None\n",
+            "return only primitive types",
+        ),
+        (
+            "std.io",
+            "pub fn h() -> Result[int, InputError]:\n    return Result.Ok(0)\n",
+            "return only primitive types",
+        ),
+        (
+            "std.io",
+            "pub fn h() -> Result[string, InputError]:\n    return Result.Err(InputError.Io)\n",
+            "return only primitive types",
+        ),
+        (
+            "std.log",
+            "pub fn h(message: string) -> Result[int, InputError]:\n    return Result.Ok(0)\n",
             "return only primitive types",
         ),
         (
@@ -201,6 +245,16 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
         (
             "std.option",
             "pub fn h(take value: Option[int]) -> bool:\n    return true\n",
+            "take only primitive parameter types",
+        ),
+        (
+            "std.option",
+            "pub fn h(value: Option[int]) -> bool:\n    return true\n",
+            "take only primitive parameter types",
+        ),
+        (
+            "std.option",
+            "pub fn h(take value: Option[string]) -> bool:\n    return false\n",
             "take only primitive parameter types",
         ),
         (
@@ -226,8 +280,28 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
             "return only primitive types",
         ),
         (
+            "std.convert",
+            "pub fn parse_int(text: string) -> Result[int, InputError]:\n    \
+             return Result.Ok(0)\n\n\
+             fn h(text: string) -> Result[int, InputError]:\n    \
+             return Result.Ok(0)\n",
+            "return only primitive types",
+        ),
+        (
+            "std.convert",
+            "pub fn parse_int(text: string) -> Result[int, InputError]:\n    \
+             return Result.Ok(0)\n\n\
+             fn h(text: string) -> Option[int]:\n    return Option.None\n",
+            "return only primitive types",
+        ),
+        (
             "std.result",
             "pub fn h(value: Option[int]) -> bool:\n    return true\n",
+            "take only primitive parameter types",
+        ),
+        (
+            "std.result",
+            "pub fn h(value: Result[int, InputError]) -> bool:\n    return true\n",
             "take only primitive parameter types",
         ),
         (

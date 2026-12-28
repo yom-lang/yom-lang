@@ -193,33 +193,106 @@ const READ_LINE_SIGNATURE: &str = "pub fn read_line() -> Result[string, InputErr
 /// The one reviewed `std.convert` signature (ADR-020).
 const PARSE_INT_SIGNATURE: &str = "pub fn parse_int(text: string) -> Result[int, InputError]";
 
-/// Bundled modules that may return `Option[int]` or `Option[string]`
-/// (P3.40, ADR-027): an explicit opt-in allowlist, kept separate from
-/// the general primitive-only default so modules without a reviewed
-/// `Option` return keep the older rejection. `std.option` and
-/// `std.result` are members for their own inspection/conversion
-/// helpers; `std.convert` is a member for a future option-returning
-/// parse helper. Membership allows the *return* shape only:
-/// `Option` parameters stay reserved to `std.option` (below), which
-/// preserves the ADR-020 negative cases in `std.convert` (an
-/// `Option` parameter or a non-reviewed `Result` shape there is
-/// still rejected).
-const OPTION_RETURN_MODULES: &[&str] = &[
-    "std.math",
-    "std.csv",
-    "std.string",
-    "std.bytes",
-    "std.option",
-    "std.result",
-    "std.fmt",
-    "std.time",
-    "std.decimal",
-    "std.random",
-    "std.sort",
-    "std.path",
-    "std.collections",
-    "std.convert",
+/// Reviewed non-primitive parameter shapes (P3.40, ADR-027): exact
+/// `(catalog module, function, shape)` rows. A bundled function may
+/// take an `Option[int]` (read), `Option[string]` (take) or
+/// `Result[int, InputError]` (read) parameter only when its own row
+/// appears here; the mode rule is enforced separately below.
+const REVIEWED_PARAM_SHAPES: &[(&str, &str, &str)] = &[
+    ("std.option", "is_some_int", "Option[int]"),
+    ("std.option", "is_none_int", "Option[int]"),
+    ("std.option", "unwrap_or_int", "Option[int]"),
+    ("std.option", "unwrap_or_zero_int", "Option[int]"),
+    ("std.option", "is_some_string", "Option[string]"),
+    ("std.option", "is_none_string", "Option[string]"),
+    ("std.option", "unwrap_or_string", "Option[string]"),
+    ("std.option", "unwrap_or_empty_string", "Option[string]"),
+    ("std.result", "is_ok", "Result[int, InputError]"),
+    ("std.result", "is_err", "Result[int, InputError]"),
+    ("std.result", "unwrap_or_int", "Result[int, InputError]"),
+    (
+        "std.result",
+        "unwrap_or_zero_int",
+        "Result[int, InputError]",
+    ),
+    ("std.result", "to_option_int", "Result[int, InputError]"),
+    ("std.result", "error_code_int", "Result[int, InputError]"),
 ];
+
+/// Reviewed non-primitive return shapes (P3.40, ADR-027): exact
+/// `(catalog module, function, shape)` rows. The two older exact
+/// `Result` signatures (`std.io.read_line`, `std.convert.parse_int`)
+/// are checked separately by the exact-signature branch above before
+/// this table is consulted. Checked writes in `std.io` and `std.log`
+/// are the only `Result[int, InputError]` returns listed here.
+const REVIEWED_RETURN_SHAPES: &[(&str, &str, &str)] = &[
+    ("std.math", "abs_checked", "Option[int]"),
+    ("std.math", "neg_checked", "Option[int]"),
+    ("std.math", "add_checked", "Option[int]"),
+    ("std.math", "sub_checked", "Option[int]"),
+    ("std.math", "mul_checked", "Option[int]"),
+    ("std.math", "div_checked", "Option[int]"),
+    ("std.math", "rem_checked", "Option[int]"),
+    ("std.math", "gcd_checked", "Option[int]"),
+    ("std.math", "lcm_checked", "Option[int]"),
+    ("std.math", "pow_checked", "Option[int]"),
+    ("std.math", "factorial_checked", "Option[int]"),
+    ("std.math", "div_floor", "Option[int]"),
+    ("std.math", "div_ceil", "Option[int]"),
+    ("std.math", "rem_euclid", "Option[int]"),
+    ("std.math", "sqrt_floor", "Option[int]"),
+    ("std.math", "divide_mode", "Option[int]"),
+    ("std.decimal", "from_int", "Option[int]"),
+    ("std.decimal", "whole_part", "Option[int]"),
+    ("std.decimal", "rescale_trunc", "Option[int]"),
+    ("std.decimal", "rescale_half_up", "Option[int]"),
+    ("std.decimal", "rescale_half_even", "Option[int]"),
+    ("std.decimal", "add_same_scale", "Option[int]"),
+    ("std.decimal", "sub_same_scale", "Option[int]"),
+    ("std.decimal", "add", "Option[int]"),
+    ("std.decimal", "sub", "Option[int]"),
+    ("std.decimal", "mul_trunc", "Option[int]"),
+    ("std.decimal", "mul_half_up", "Option[int]"),
+    ("std.decimal", "mul_half_even", "Option[int]"),
+    ("std.decimal", "div_trunc", "Option[int]"),
+    ("std.decimal", "div_half_up", "Option[int]"),
+    ("std.decimal", "div_half_even", "Option[int]"),
+    ("std.decimal", "compare", "Option[int]"),
+    ("std.decimal", "scale_up", "Option[int]"),
+    ("std.decimal", "rescale_mode", "Option[int]"),
+    ("std.decimal", "add_or_subtract", "Option[int]"),
+    ("std.decimal", "mul_mode", "Option[int]"),
+    ("std.decimal", "div_mode", "Option[int]"),
+    ("std.bytes", "decode_utf8", "Option[string]"),
+    ("std.bytes", "find", "Option[int]"),
+    ("std.sort", "binary_search", "Option[int]"),
+    ("std.random", "next_bounded", "Option[int]"),
+    ("std.option", "some_int", "Option[int]"),
+    ("std.option", "none_int", "Option[int]"),
+    ("std.option", "some_string", "Option[string]"),
+    ("std.option", "none_string", "Option[string]"),
+    ("std.result", "to_option_int", "Option[int]"),
+    ("std.string", "find", "Option[int]"),
+    ("std.string", "split_at", "Option[string]"),
+    ("std.csv", "field_at", "Option[string]"),
+    ("std.csv", "field_count", "Option[int]"),
+    ("std.io", "write", "Result[int, InputError]"),
+    ("std.io", "write_line", "Result[int, InputError]"),
+    ("std.log", "info", "Result[int, InputError]"),
+    ("std.log", "warn", "Result[int, InputError]"),
+    ("std.log", "error", "Result[int, InputError]"),
+];
+
+fn reviewed_shape_allows(
+    table: &[(&str, &str, &str)],
+    dotted: &str,
+    function: &str,
+    shape: &str,
+) -> bool {
+    table.iter().any(|(module, name, expected)| {
+        *module == dotted && *name == function && *expected == shape
+    })
+}
 
 /// One reviewed interactive signature keyed by catalog identity
 /// (ADR-020): function name, expected spelling, exact parameters
@@ -249,24 +322,30 @@ struct ReviewedSignature {
 /// `ResultOfInput` shape; for other modules returns stay primitive.
 ///
 /// P3.40 (ADR-027) widens the shared shapes, still fail-closed and
-/// keyed by catalog identity, never by source spelling alone:
+/// keyed by exact catalog identity plus exact function name, never by
+/// source spelling or a module-wide allowlist:
 ///
 /// - `Option[int]` returns and `Option[string]` returns are allowed
-///   only in the `OPTION_RETURN_MODULES` opt-in allowlist.
+///   only for the reviewed `(module, function, shape)` rows in
+///   `REVIEWED_RETURN_SHAPES`.
 /// - `Option[int]` parameters (read mode: the value is Copy, so the
 ///   caller keeps it) and `Option[string]` parameters (`take` mode:
-///   a non-Copy option is consumed by matching) are allowed only in
-///   `std.option`.
+///   a non-Copy option is consumed by matching) are allowed only for
+///   the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.option`.
 /// - `Result[int, InputError]` parameters (read mode: the value is
 ///   Copy, so a completed call discharges the caller's ADR-019
 ///   obligation and the callee starts a fresh one it must handle
 ///   explicitly — there is no implicit handling) are allowed only
-///   in `std.result`.
+///   for the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.result`.
+/// - `Result[int, InputError]` returns are allowed only for the
+///   reviewed checked-write rows in `REVIEWED_RETURN_SHAPES`; the two
+///   exact ADR-020 signatures (`std.io.read_line`,
+///   `std.convert.parse_int`) go through the exact branch above.
 ///
 /// Everything else — other payloads (`Option[bool]`, nested
-/// `Option[Option[int]]`, `Result[string, InputError]` parameters,
-/// `Option` shape in a non-allowlisted module, arrays) — keeps the
-/// original `E2024` rejection, including in private helpers.
+/// `Option[Option[int]]`, `Result[string, InputError]` parameters or
+/// unreviewed returns, arrays) — keeps the original `E2024`
+/// rejection, including in private helpers.
 pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec<Diagnostic> {
     let module = &parsed.module;
     let mut diagnostics = Vec::new();
@@ -424,63 +503,98 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                         && args[1].type_args.is_none()
                         && args[1].name.name == "InputError"
                 });
-            // Reviewed parameter shapes (P3.40): `Option` values are
-            // inspected only by `std.option` — read for the Copy
+            // Reviewed parameter shapes (P3.40): exact catalog
+            // function rows. `Option` values are inspected only by
+            // their listed `std.option` functions — read for the Copy
             // `Option[int]`, `take` for the consuming
             // `Option[string]` — and `Result[int, InputError]` values
-            // only by `std.result`, as an ordinary Copy read. Modes
-            // outside these spellings are rejected here; the checker
-            // and ownership analyses keep enforcing the underlying
-            // call rules (including E2025 inside the callee).
-            let is_option_param = dotted == "std.option"
-                && ((is_option_int && param.mode == yom_hir::ParamMode::Read)
-                    || (is_option_string && param.mode == yom_hir::ParamMode::Take));
-            let is_result_param = dotted == "std.result"
-                && is_result_int_input
-                && param.mode == yom_hir::ParamMode::Read;
-            let is_reviewed_param = is_option_param || is_result_param;
+            // only by their listed `std.result` functions, as an
+            // ordinary Copy read. The checker and ownership analyses
+            // keep enforcing the underlying call rules (including
+            // E2025 inside the callee).
+            let param_shape = if is_option_int {
+                Some("Option[int]")
+            } else if is_option_string {
+                Some("Option[string]")
+            } else if is_result_int_input {
+                Some("Result[int, InputError]")
+            } else {
+                None
+            };
+            let is_reviewed_param = match param_shape {
+                Some("Option[int]") => {
+                    param.mode == yom_hir::ParamMode::Read
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Option[int]",
+                        )
+                }
+                Some("Option[string]") => {
+                    param.mode == yom_hir::ParamMode::Take
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Option[string]",
+                        )
+                }
+                Some("Result[int, InputError]") => {
+                    param.mode == yom_hir::ParamMode::Read
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Result[int, InputError]",
+                        )
+                }
+                _ => false,
+            };
             if !is_primitive && !is_reviewed_param {
                 reject(
                     &mut diagnostics,
                     param.ty.span,
-                    "bundled module functions take only primitive parameter types, \
-                     Option[int] (read) or Option[string] (take) in std.option, \
-                     or Result[int, InputError] (read) in std.result",
+                    "bundled module functions take only primitive parameter types \
+                     or the reviewed Option/Result shape for that exact catalog function",
                 );
             }
         }
         if let Some(return_type) = &function.return_type {
-            let is_reviewed_shape = {
-                return_type.array.is_none()
-                    && return_type.name.name == "Result"
-                    && return_type.type_args.as_ref().is_some_and(|args| {
-                        args.len() == 2
-                            && args[0].array.is_none()
-                            && args[0].type_args.is_none()
-                            && (reviewed
-                                .as_ref()
-                                .is_some_and(|r| args[0].name.name == r.success)
-                                || (matches!(dotted, "std.io" | "std.log")
-                                    && args[0].name.name == "int"))
-                            && args[1].array.is_none()
-                            && args[1].type_args.is_none()
-                            && args[1].name.name == "InputError"
-                    })
-            };
-            // `Option[int]` / `Option[string]` returns (P3.40): one
-            // plain `int`/`string` payload, only in an opt-in
-            // allowlisted module (see `OPTION_RETURN_MODULES`).
-            let is_option_return = return_type.array.is_none()
-                && return_type.name.name == "Option"
-                && return_type.type_args.as_ref().is_some_and(|args| {
-                    args.len() == 1
+            let return_shape = if return_type.array.is_none() && return_type.name.name == "Option" {
+                return_type.type_args.as_ref().and_then(|args| {
+                    if args.len() == 1 && args[0].array.is_none() && args[0].type_args.is_none() {
+                        match args[0].name.name.as_str() {
+                            "int" => Some("Option[int]"),
+                            "string" => Some("Option[string]"),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            } else if return_type.array.is_none() && return_type.name.name == "Result" {
+                return_type.type_args.as_ref().and_then(|args| {
+                    if args.len() == 2
                         && args[0].array.is_none()
                         && args[0].type_args.is_none()
-                        && (args[0].name.name == "int" || args[0].name.name == "string")
+                        && args[0].name.name == "int"
+                        && args[1].array.is_none()
+                        && args[1].type_args.is_none()
+                        && args[1].name.name == "InputError"
+                    {
+                        Some("Result[int, InputError]")
+                    } else {
+                        None
+                    }
                 })
-                && OPTION_RETURN_MODULES.contains(&dotted);
-            if !is_reviewed_shape
-                && !is_option_return
+            } else {
+                None
+            };
+            let is_reviewed_return = return_shape.is_some_and(|shape| {
+                reviewed_shape_allows(REVIEWED_RETURN_SHAPES, dotted, &function.name.name, shape)
+            });
+            if !is_reviewed_return
                 && (return_type.array.is_some()
                     || return_type.type_args.is_some()
                     || Primitive::from_name(&return_type.name.name).is_none())
@@ -488,11 +602,8 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 reject(
                     &mut diagnostics,
                     return_type.span,
-                    "bundled module functions return only primitive types, \
-                     the module's reviewed Result shape, or Option[int]/Option[string] \
-                     in an allowlisted module (std.string, std.bytes, std.option, \
-                     std.result, std.fmt, std.time, std.decimal, std.random, \
-                     std.sort, std.path, std.collections, std.convert)",
+                    "bundled module functions return only primitive types \
+                     or the reviewed Option/Result shape for that exact catalog function",
                 );
             }
         }
@@ -1184,6 +1295,16 @@ mod tests {
         let parsed = parse(&lexed.tokens);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed
+    }
+
+    #[test]
+    fn every_bundled_catalog_module_validates() {
+        for module in BUNDLED_MODULES {
+            let parsed = parse_source(module.source);
+            let dotted = module.path.join(".");
+            let diagnostics = validate_bundled_module(&dotted, &parsed);
+            assert!(diagnostics.is_empty(), "{dotted}: {diagnostics:?}");
+        }
     }
 
     #[test]
