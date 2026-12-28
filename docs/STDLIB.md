@@ -116,4 +116,9 @@ Fallible IO returns Result with typed errors. Collections own elements, checked 
 
 Later: `std.net`, `std.sync`, `std.task`, `std.http`. Network APIs async after concurrency phase; TLS via audited external library, never custom crypto.
 
+The proposed `std.task` surface includes `Supervisor`, shareable `TaskClient`
+values for bounded spawning and monitoring, `TaskId`, owned
+`TaskHandle` values, status and metadata queries, cancellation and joining.
+See [ADR-022](ADR-022.md) for lifetime and error-handling rules.
+
 Interim compiler-provided operations (P3.22, ADR-011): until modules can supply library functions, `len(array) -> int` (fixed-array outer element count) and `to_string(int) -> string` (owned decimal spelling) are available by ordinary call syntax. They are fallback builtins, not keywords and not module members: any visible user declaration of the same name wins, dispatch is by resolved identity, and the older reserved builtins (`print`, `clone`, `string_len`, `buffer_len`, buffer and counter operations) are unchanged. When library loading arrives these spellings should be reconsidered as ordinary library functions; programs that declared their own `len`/`to_string` must keep working either way.

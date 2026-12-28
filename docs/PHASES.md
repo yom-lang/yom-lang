@@ -207,6 +207,10 @@ the first preview requires native Windows and Linux x86-64 together.
 
 ## Phase 6 — Concurrency and networking
 
+[ADR-022](ADR-022.md) and the [supervised tasks proposal](../planning/phase-06/supervised-tasks.md)
+map background task ownership and observability to the work below.
+Detailed scheduling is pending review.
+
 | ID | Work package | Acceptance target |
 |---|---|---|
 | P6.01 | Thread-safety type rules | Reject nontransferable captures |

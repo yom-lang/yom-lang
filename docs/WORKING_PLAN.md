@@ -203,6 +203,12 @@ state machines rather than a growing stack per task. Preserve the
 [concurrency rules](CONCURRENCY.md) for ownership, scoped joining,
 cooperative cancellation and cleanup.
 
+The owner approved [supervised background tasks](ADR-022.md) as the
+direction for work that outlives its creator. Use an explicit owner, task
+IDs, owned handles, bounded queues and mandatory failure handling. Review
+the [Phase 6 proposal](../planning/phase-06/supervised-tasks.md) before
+assigning implementation work.
+
 Treat CPU-bound and I/O-bound work as equal design priorities under the
 same `parallel` construct. Start with an event loop for asynchronous I/O.
 Use a bounded worker pool for multicore computation and a separate pool
