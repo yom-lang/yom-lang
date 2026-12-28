@@ -11,6 +11,14 @@ Every task requires applicable positive and negative tests, green CI, examples, 
 
 Status: pending → ready → in_progress → testing → review → completed; blocked, failed and changes_requested do not unlock dependents.
 
+Scope related tasks together by default, including in future phases.
+Design may precede dependency completion. Record shared rules, interfaces,
+file ownership, fixtures and dependency analysis once; refine each work
+order and independently review the combined design before dispatch.
+Keep individual validation and acceptance records, then review the
+integrated revision. Use isolated worktrees for independent parallel
+changes. Reconcile dependencies and review any changed interface first.
+
 Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --workspace`, plus applicable conformance, differential, sanitizer and benchmark checks. Record actual results; no unverified claims.
 
 ## Phase 0 — Engineering foundation
@@ -132,7 +140,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.23 | Interactive applications | Test `read_line` and `parse_int` with recoverable errors and scripted input |
 | P3.11 | Resource declarations | Reject resource copying |
 | P3.12 | Scoped resource blocks | Acquire and release scoped resources |
-| P3.13 | Cleanup control flow | Test return break continue and error cleanup |
+| P3.13 | Cleanup control flow | Test return break continue and error cleanup; [P3.13–19 batch design](ADR-024.md) |
 | P3.14 | Panic behavior | Specify abort versus supported unwind behavior |
 | P3.15 | Destructor validation | Reject fallible destructor signatures |
 | P3.16 | Resource test fixtures | Verify mock resource cleanup order |

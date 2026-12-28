@@ -8,11 +8,21 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-023.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": ["crates/yom-mir/src/lower.rs", "crates/yom-ownership/src/lib.rs", "crates/yom-driver/tests/cleanup_edges.rs", "fixtures/phase-3/cleanup-edges/**", "docs/IR.md"],
+  "inputs": ["Accepted P3.12 and ADR-024 A; existing scope lists and loop boundaries"],
+  "outputs": ["Normal-edge cleanup audit, regression traces and any required shared lowering fixes"],
+  "fixtures": [
+    "nested.yom: outer 1, two loop iterations with scoped 2 then 3 and inner local 4 each; continue then break; print 9 inside outer. Lines 4,2,4,3,9,1.",
+    "transfer.yom: return local ticket 5 through scoped 6; caller prints 9 before dropping returned owner. Lines 6,9,5. Reject reuse of transferred owner E2001.",
+    "early.yom: scoped 1, local 2, failing ? in field initializer for 3. Caller matches Err and prints 9. Lines 2,1,9; no close for 3. Include successful fallthrough control."
   ],
   "scope": [
     "Cleanup control flow",
@@ -34,10 +44,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test cleanup_edges --test scoped_resources --test resources",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
   ],
   "review_required": true
 }

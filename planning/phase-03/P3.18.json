@@ -8,10 +8,20 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-018.md",
     "docs/CONTRACTS.md",
     "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
     "docs/PHASES.md"
+  ],
+  "allowed_files": ["crates/yom-mir/src/lower.rs", "crates/yom-{mir,driver}/tests/error_contracts.rs", "fixtures/phase-3/error-contracts/**", "docs/{CONTRACTS,IR}.md"],
+  "inputs": ["Accepted P3.17 invariant boundaries, shared return path and ADR-018 propagation"],
+  "outputs": ["Differential propagation traces and MIR evidence of single exit checks"],
+  "fixtures": [
+    "returns.yom: take ticket 1, scoped 2, body local 3. Exercise Ok, explicit Err and propagated Err. Passing ensures reads still-owned 1. Lines 3,2,1,9 with caller printing 9 after match. Failing ensures: only 3,2 then postcondition failure.",
+    "Inline: propagated Err skips remaining argument effects; receiver invariant false on Err after passing ensures traps at invariant. A false ensures wins over false exit invariant. Moved take read in ensures E2001.",
+    "Inspect shared exit MIR for one result snapshot, no repeated checks on ? and no hook on transferred owners. Preserve predicate-evaluation trap category and span."
   ],
   "scope": [
     "Contracts during error propagation",
@@ -32,10 +42,10 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver -p yom-mir --test error_contracts",
+    "rbuild cargo test --locked -p yom-driver --test contracts --test propagation --test resource_contracts",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
   ],
   "review_required": true
 }

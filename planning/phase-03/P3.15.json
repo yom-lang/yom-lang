@@ -4,15 +4,25 @@
   "title": "Destructor validation",
   "status": "pending",
   "dependencies": [
+    "P3.13",
     "P3.14"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-021.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-mir/src/verify.rs", "crates/yom-mir/tests/resources.rs", "crates/yom-driver/tests/destructor_validation.rs", "docs/TYPE_SYSTEM.md"],
+  "inputs": ["Reviewed merged P3.13 and P3.14, hook role and mutable receiver ABI"],
+  "outputs": ["Source and malformed-MIR rejection matrix and reviewed destructor rules"],
+  "fixtures": [
+    "Inline: Result[void, int] or int return, public, read receiver, extra parameter, requires/ensures: E2026 at hook name; duplicate E2017 at second name. Direct hook call E2026. Check existing cases by reference.",
+    "Hook handles a Result by match and prints 4 for Err; ignored call E2025. Ordinary non-hook close remains callable. Verify malformed non-void and substituted hook MIR rejected before execution."
   ],
   "scope": [
     "Destructor validation",
@@ -34,10 +44,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test destructor_validation --test resources",
+    "rbuild cargo test --locked -p yom-mir --test resources",
+    "rbuild --profile check"
   ],
   "review_required": true
 }

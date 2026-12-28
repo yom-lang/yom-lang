@@ -8,10 +8,20 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-021.md",
     "docs/CONTRACTS.md",
     "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
     "docs/PHASES.md"
+  ],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-hir/src/lower.rs", "crates/yom-mir/src/{lower,verify}.rs", "crates/yom-{driver,mir}/tests/{resources,resource_contracts}.rs", "fixtures/phase-3/resource-contracts/**", "docs/{CONTRACTS,LANGUAGE,TYPE_SYSTEM,MEMORY_MODEL,IR,DIAGNOSTICS}.md"],
+  "inputs": ["Accepted P3.16 corpus, ADR-024 B and existing protected struct paths"],
+  "outputs": ["Resource invariants at complete construction and ordinary method boundaries; updated P3.11 temporary-ban expectations with replacement negative coverage"],
+  "fixtures": [
+    "ticket.yom: ADR-024 Ticket id 7, renumber to 8, close prints 8 then clears field without exit check. Invalid id 0 traps at invariant before body. Include zero-field false invariant and ? before final initializer with no invariant or hook.",
+    "Inline: external direct and nested writes E2018, non-bool or impure invariant E2020, whole old capture E2019, scalar old allowed. Ordinary struct close still checks invariants. Method returning invalid state traps at invariant; failing ensures takes precedence.",
+    "Inspect MIR for checks after stores, before requires and after ensures, none on hook entry/exit or move. Exercise receiver reentry while invalid and ordinary resource without invariant."
   ],
   "scope": [
     "Resource contracts",
@@ -32,10 +42,10 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver -p yom-mir --test resource_contracts --test resources",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

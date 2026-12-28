@@ -4,15 +4,25 @@
   "title": "Panic behavior",
   "status": "pending",
   "dependencies": [
-    "P3.13"
+    "P3.12"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": ["crates/yom-driver/tests/resource_abort.rs", "fixtures/phase-3/resource-abort/**", "docs/RUNTIME.md"],
+  "inputs": ["Accepted P3.12, existing abort-only trap ABI and ADR-024 A; isolated from normal-edge changes"],
+  "outputs": ["Documented abort boundary and differential subprocess conformance; escalate any compiler fix for serialized review"],
+  "fixtures": [
+    "body.yom: live owner 1, print 7 then fail assert; only 7 before assertion trap. Passing control prints 7,1.",
+    "hook.yom: outer 1, inner 2 whose close prints 2 then fails assert. Only 2 before trap at hook clause; no retry, outer close or caller continuation.",
+    "bounds.yom: dynamic out-of-range index with live ticket after print 8. Only 8, bounds failure at index access. Compare trap category and source, not host signal numbers."
   ],
   "scope": [
     "Panic behavior",
@@ -34,10 +44,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test resource_abort --test contracts",
+    "rbuild --profile check",
+    "rbuild cargo test --release --locked -p yom-driver --test resource_abort"
   ],
   "review_required": true
 }

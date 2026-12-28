@@ -8,10 +8,21 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
     "docs/CONTRACTS.md",
     "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
     "docs/PHASES.md"
+  ],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-{types,driver}/tests/{checked_predicates,contracts,resources,resource_contracts,everyday}.rs", "fixtures/contracts/invalid/effectful_call_requires.yom", "fixtures/contracts/manifest.json", "fixtures/phase-3/checked-predicates/**", "docs/{CONTRACTS,LANGUAGE,TYPE_SYSTEM,DIAGNOSTICS,TESTING}.md"],
+  "inputs": ["Accepted P3.18 and ADR-024 C; inventory existing rejection fixtures before changing expectations"],
+  "outputs": ["Checked helper eligibility by resolved identity, diagnostic regression matrix and integrated P3.13–19 review"],
+  "fixtures": [
+    "positive.yom: use positive(x) before its definition in requires/ensures, ordinary and resource invariants and loop invariant. Valid input 7 prints 7. A separate zero-input run must fail at the called function's requires clause span (keyword through expression), not the call site. Include selected and overridden defaults, nested caller arguments, short-circuit and evaluation traps.",
+    "Accept zero-argument g returning true alone. Reject extra let or assert statements, even after return. Reject a helper returning true or bad_call() even when bad_call returns bool and the operand is unreachable: E2013 at helper use in requires, E2020 in invariant.",
+    "Convert fixtures/contracts/invalid/effectful_call_requires.yom to an ineligible helper (e.g. return x+0>0 with matching line width), keeping requires helper(x) and its span, fixture ID and E2013. Update only its manifest rule/reason. Pair with eligible x > 0 in positive.yom. Make the g() generic rejection control in driver resources.rs ineligible with an extra statement. Preserve builtin diagnostics.",
+    "Inline: recursive, mutually recursive, looping, effectful, contract-bearing, method, imported, builtin, mut/take and arithmetic helpers remain rejected E2013/E2020. Hidden impure argument and selected default fail at underlying site. old(call) E2019. Include existing blanket-rejection cases migrated with paired controls.",
+    "Inspect eligibility whitelist for unknown forms and unsupported unsafe/suspending operations. No new syntax. Record complete integrated review before unlocking P3.21."
   ],
   "scope": [
     "Contract expression purity enforcement",
@@ -32,10 +43,13 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-source --test contract_fixtures",
+    "rbuild cargo test --locked -p yom-types -p yom-driver --test checked_predicates --test contracts",
+    "rbuild cargo test --locked -p yom-driver --test cleanup_edges --test resource_abort --test destructor_validation --test resource_lifecycle --test resource_contracts --test error_contracts --test checked_predicates",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }
