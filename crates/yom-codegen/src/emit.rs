@@ -430,6 +430,41 @@ impl<'a> CodegenContext<'a> {
             InstructionKind::Drop { local } => {
                 let ty = local_type(function, *local)?;
                 let value = load_local_raw(builder, *local, slots)?;
+                // ADR-021: run the verified destruction hook first,
+                // borrowing the live owner through the same slot-pointer
+                // mutable-receiver ABI as an ordinary `mut self` call
+                // (the descriptor drop below then releases the fields in
+                // reverse order). Identity comes from the verified
+                // metadata, never from the `close` spelling.
+                if let Type::Struct(struct_symbol) = ty
+                    && let Some(hook_symbol) = self
+                        .mir
+                        .structs
+                        .iter()
+                        .find(|structure| structure.symbol == struct_symbol)
+                        .and_then(|structure| structure.destruction_hook)
+                {
+                    let hook_index = self
+                        .mir
+                        .functions
+                        .iter()
+                        .position(|candidate| candidate.symbol == Some(hook_symbol))
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "destruction hook symbol {hook_symbol} is absent"
+                            ))
+                        })?;
+                    let slot = slots.get(local.index()).ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "drop local {local} is out of range in `{}`",
+                            function.name
+                        ))
+                    })?;
+                    let receiver_addr = builder.ins().stack_addr(types::I64, *slot, 0);
+                    let hook_id = self.function_ids[hook_index];
+                    let func_ref = self.module.declare_func_in_func(hook_id, builder.func);
+                    builder.ins().call(func_ref, &[receiver_addr]);
+                }
                 self.emit_drop_value(builder, value, ty, span)
             }
             InstructionKind::StructAlloc {
@@ -2354,6 +2389,7 @@ mod tests {
                     }],
                     copyable: true,
                     layout: Layout { size: 1, align: 1 },
+                    destruction_hook: None,
                 },
                 MirStruct {
                     symbol: mixed,
@@ -2377,6 +2413,7 @@ mod tests {
                     ],
                     copyable: true,
                     layout: Layout { size: 24, align: 8 },
+                    destruction_hook: None,
                 },
                 MirStruct {
                     symbol: wide,
@@ -2400,6 +2437,7 @@ mod tests {
                     ],
                     copyable: true,
                     layout: Layout { size: 24, align: 8 },
+                    destruction_hook: None,
                 },
             ],
             functions: Vec::new(),

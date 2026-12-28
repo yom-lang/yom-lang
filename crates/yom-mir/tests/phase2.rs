@@ -153,6 +153,7 @@ fn interpreter_reports_live_allocation_leak_on_normal_exit() {
         }],
         return_type: Type::void(),
         span,
+        destruction_hook_for: None,
     };
     let module = MirModule {
         enums: Vec::new(),
@@ -204,6 +205,7 @@ fn void_main(locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirFunction {
         blocks,
         return_type: Type::void(),
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 
@@ -370,6 +372,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
             }],
             copyable: true,
             layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
         }],
         functions: Vec::new(),
         tests: Vec::new(),
@@ -385,6 +388,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
                 fields: Vec::new(),
                 copyable: true,
                 layout: Layout { size: 0, align: 1 },
+                destruction_hook: None,
             },
             MirStruct {
                 symbol: SymbolId::from_index(0),
@@ -392,6 +396,7 @@ fn verifier_rejects_uninitialized_clone_drop_call_and_bad_metadata() {
                 fields: Vec::new(),
                 copyable: true,
                 layout: Layout { size: 0, align: 1 },
+                destruction_hook: None,
             },
         ],
         functions: Vec::new(),
@@ -503,6 +508,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         ],
         copyable: true,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }]);
     expect_invalid(&overlap, "overlap");
 
@@ -515,6 +521,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         ],
         copyable: true,
         layout: Layout { size: 9, align: 8 },
+        destruction_hook: None,
     }]);
     expect_invalid(&undersized, "undersized");
 
@@ -524,6 +531,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         fields: vec![struct_field("x", Type::Struct(SymbolId::from_index(99)), 0)],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     }]);
     expect_invalid(&unknown, "unknown struct");
 
@@ -534,6 +542,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             fields: vec![struct_field("b", Type::Struct(SymbolId::from_index(1)), 0)],
             copyable: false,
             layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
         },
         MirStruct {
             symbol: SymbolId::from_index(1),
@@ -541,6 +550,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             fields: vec![struct_field("a", Type::Struct(SymbolId::from_index(0)), 0)],
             copyable: false,
             layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
         },
     ]);
     expect_invalid(&cycle, "cycle");
@@ -554,6 +564,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
             size: MAX_AGGREGATE_BYTES + 1,
             align: 1,
         },
+        destruction_hook: None,
     }]);
     expect_invalid(&oversized, "exceeds the Phase 2 limit");
 
@@ -563,6 +574,7 @@ fn verifier_rejects_invalid_physical_struct_metadata() {
         fields: vec![struct_field("value", Type::primitive(Primitive::U64), 1)],
         copyable: true,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }]);
     expect_invalid(&misaligned, "is not aligned");
 }

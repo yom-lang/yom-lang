@@ -95,6 +95,25 @@ interpreter and native runs, and performs the same normal-exit leak check.
 Bounds checks, allocation-failure checks and invariant checks remain enabled in
 debug and release builds; no option disables them.
 
+Resources (P3.11, ADR-021) need no new runtime entry point and no ABI
+change: the destruction hook is ordinary generated code invoked
+through the existing mutable-receiver ABI immediately before the
+self-contained descriptor drop releases the fields. Native code
+passes the address of the owner's stack slot (the same slot-pointer
+convention as every `mut self` call) and calls the verified hook
+function; the interpreter invokes the same verified hook symbol with
+the live owner handle before its modelled `drop_value` releases
+fields in reverse declaration order. Because the hook runs before
+either release path frees anything, allocations made by the hook
+itself and the owner's own shell plus owned fields are all still
+live inside `close` — `live_allocations()` observed there counts the
+shell and its string fields above any pre-construction baseline, and
+the delta returns to zero once the drop completes. Hook identity
+comes from the verified MIR metadata (`MirStruct::destruction_hook`),
+never from a runtime callback registry or the `close` spelling, and
+the C descriptor recursion is unchanged (resources cannot be stored
+nested, so `yom_drop_value` never meets one inside a container).
+
 ## Target reporting (P3.20)
 
 The runtime reports the triple its embedded archive was built for:

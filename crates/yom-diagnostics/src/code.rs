@@ -130,6 +130,12 @@ impl DiagnosticCode {
     /// A `Result[T, E]` value is lost without being handled, returned,
     /// transferred or explicitly discarded (ADR-019, P3.30).
     pub const UNHANDLED_RESULT: Self = Self::new("E2025");
+    /// An invalid resource declaration or use (ADR-021, P3.11):
+    /// missing or malformed destruction hook, unsupported nested
+    /// storage, an explicit hook call, builtin cloning, an
+    /// uninitialized resource binding, or whole-owner replacement
+    /// through a mutable borrow.
+    pub const INVALID_RESOURCE: Self = Self::new("E2026");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -192,7 +198,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 45] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 46] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::USE_AFTER_MOVE,
@@ -237,6 +243,7 @@ mod tests {
         DiagnosticCode::SHADOWED_BUILTIN,
         DiagnosticCode::UNKNOWN_MODULE,
         DiagnosticCode::UNHANDLED_RESULT,
+        DiagnosticCode::INVALID_RESOURCE,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -280,6 +287,10 @@ mod tests {
         assert!(
             unique.contains("E2025"),
             "E2025 allocated for unhandled Result"
+        );
+        assert!(
+            unique.contains("E2026"),
+            "E2026 allocated for invalid resource declarations and uses"
         );
     }
 

@@ -1,0 +1,9 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn main():
+    var first = Ticket { id: 7 }
+    first.close()

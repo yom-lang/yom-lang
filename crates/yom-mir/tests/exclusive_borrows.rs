@@ -107,6 +107,7 @@ fn box_struct() -> MirStruct {
         ],
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }
 }
 
@@ -128,6 +129,7 @@ fn inner_struct() -> MirStruct {
         ],
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }
 }
 
@@ -149,6 +151,7 @@ fn outer_struct() -> MirStruct {
         ],
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }
 }
 
@@ -163,6 +166,7 @@ fn holder_struct() -> MirStruct {
         }],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     }
 }
 
@@ -260,6 +264,7 @@ fn func(
         blocks,
         return_type,
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 

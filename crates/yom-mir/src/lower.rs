@@ -56,6 +56,7 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
             symbol: structure.symbol,
             name: structure.name.clone(),
             fields,
+            destruction_hook: structure.destruction_hook,
             copyable: structure.copyable,
             layout,
         });
@@ -253,6 +254,7 @@ fn lower_function(
         blocks,
         return_type: function.return_type,
         span: function.span,
+        destruction_hook_for: function.destruction_hook_for,
     })
 }
 
@@ -272,6 +274,7 @@ fn lower_test(
         blocks,
         return_type: Type::void(),
         span: test.span,
+        destruction_hook_for: None,
     };
     Ok(MirTest {
         name: test.name.clone(),
@@ -604,6 +607,16 @@ impl<'a> FunctionLowerer<'a> {
         self.emit(InstructionKind::Move { dest, source }, span);
         self.consume_local(source, span);
         self.set_flag(dest, true, span);
+    }
+
+    /// Returns whether `symbol` is a resource struct (ADR-021): its
+    /// checked HIR carries a destruction hook.
+    fn is_resource_struct(&self, symbol: SymbolId) -> bool {
+        self.module
+            .structs
+            .iter()
+            .find(|structure| structure.symbol == symbol)
+            .is_some_and(|structure| structure.destruction_hook.is_some())
     }
 
     fn is_copy_type(&self, ty: Type) -> bool {
@@ -1954,6 +1967,77 @@ impl<'a> FunctionLowerer<'a> {
         }
     }
 
+    /// Lowers a resource construction (ADR-021) with deferred
+    /// allocation: every field initializer evaluates left to right
+    /// (explicit initializers, then selected defaults — HIR already
+    /// orders them), and every operand is snapshotted at its
+    /// evaluation point (owned temporaries stay live in
+    /// `pending_temps`; scalar locals are copied so a later field
+    /// cannot mutate an earlier field's value). Only then is the
+    /// destination temporary created, the shell allocated, and the
+    /// fields stored contiguously; source and destination drop flags
+    /// update after the stores, before any exit. An early `?` during
+    /// evaluation therefore cleans only the evaluated temporaries —
+    /// no partial resource shell exists to drop or hook. A zero-field
+    /// allocation is complete immediately.
+    fn lower_resource_struct_lit(
+        &mut self,
+        struct_symbol: SymbolId,
+        fields: &[(usize, HirExpr)],
+        expr: &HirExpr,
+    ) -> Result<Option<Operand>, Box<Diagnostic>> {
+        let mut evaluated: Vec<(usize, Operand, Option<LocalId>)> =
+            Vec::with_capacity(fields.len());
+        for (field_index, value) in fields {
+            let field_ty = self.field_type(struct_symbol, *field_index, expr.span)?;
+            let mut operand = self.lower_store_value(value, field_ty, expr.span)?;
+            if is_scalar_copy_type(field_ty)
+                && let Operand::Local(source) = operand
+            {
+                let snapshot = self.temp_local(field_ty, expr.span, "resource_snapshot");
+                self.emit(
+                    InstructionKind::Copy {
+                        dest: snapshot,
+                        source: Operand::Local(source),
+                    },
+                    expr.span,
+                );
+                operand = Operand::Local(snapshot);
+            }
+            let consumed = match &operand {
+                Operand::Local(local) if needs_drop_type(field_ty) => Some(*local),
+                _ => None,
+            };
+            evaluated.push((*field_index, operand, consumed));
+        }
+        let dest = self.temp_local(expr.ty, expr.span, "resource");
+        self.emit(
+            InstructionKind::StructAlloc {
+                dest,
+                struct_symbol,
+            },
+            expr.span,
+        );
+        for (field_index, operand, _) in &evaluated {
+            self.emit(
+                InstructionKind::FieldStore {
+                    object: dest,
+                    struct_symbol,
+                    field_index: *field_index,
+                    value: operand.clone(),
+                },
+                expr.span,
+            );
+        }
+        for (_, _, consumed) in &evaluated {
+            if let Some(local) = consumed {
+                self.consume_local(*local, expr.span);
+            }
+        }
+        self.set_flag(dest, true, expr.span);
+        Ok(Some(Operand::Local(dest)))
+    }
+
     fn lower_owned(&mut self, expr: &HirExpr, expected: Type) -> Result<LocalId, Box<Diagnostic>> {
         if let HirExprKind::Local(symbol) = &expr.kind {
             let local = self.lookup_symbol(*symbol, expr.span)?;
@@ -2133,6 +2217,9 @@ impl<'a> FunctionLowerer<'a> {
                 struct_symbol,
                 fields,
             } => {
+                if self.is_resource_struct(*struct_symbol) {
+                    return self.lower_resource_struct_lit(*struct_symbol, fields, expr);
+                }
                 let dest = self.temp_local(expr.ty, expr.span, "struct");
                 self.emit(
                     InstructionKind::StructAlloc {

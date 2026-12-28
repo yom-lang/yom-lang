@@ -901,6 +901,33 @@ impl<'a, 'i> Runner<'a, 'i> {
                     .ok_or_else(|| {
                         RunError::Internal(format!("drop of uninitialized local {local}"))
                     })?;
+                // ADR-021: a resource's verified destruction hook runs
+                // first, borrowing the live owner through the ordinary
+                // mutable-receiver call path (the same handle, no
+                // additional owner and no recursive drop of `self`);
+                // only then are fields released in reverse order by
+                // `drop_value`. The hook identity comes from the
+                // verified metadata, never from a name spelling.
+                if let Value::Struct { ty, .. } = &value
+                    && let Some(hook_symbol) = self
+                        .module
+                        .structs
+                        .iter()
+                        .find(|structure| structure.symbol == *ty)
+                        .and_then(|structure| structure.destruction_hook)
+                {
+                    let module = self.module;
+                    let Some(hook) = module
+                        .functions
+                        .iter()
+                        .find(|function| function.symbol == Some(hook_symbol))
+                    else {
+                        return Err(RunError::Internal(format!(
+                            "destruction hook symbol {hook_symbol} is absent"
+                        )));
+                    };
+                    let _ = self.exec_function(hook, vec![value.clone()])?;
+                }
                 self.drop_value(value)?;
             }
             InstructionKind::StructAlloc {

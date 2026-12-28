@@ -326,7 +326,10 @@ impl<'a> Parser<'a> {
                 TokenKind::Keyword(Keyword::Pub) => {
                     if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Struct)) {
                         let pub_span = self.bump().span;
-                        structs.push(self.parse_struct(true, pub_span));
+                        structs.push(self.parse_struct(true, pub_span, false));
+                    } else if self.at_resource_declaration(1) {
+                        let pub_span = self.bump().span;
+                        structs.push(self.parse_struct(true, pub_span, true));
                     } else if matches!(self.peek(1).kind, TokenKind::Keyword(Keyword::Enum)) {
                         let pub_span = self.bump().span;
                         enums.push(self.parse_enum(true, pub_span));
@@ -335,7 +338,12 @@ impl<'a> Parser<'a> {
                     }
                 }
                 TokenKind::Keyword(Keyword::Struct) => {
-                    structs.push(self.parse_struct(false, self.current().span));
+                    structs.push(self.parse_struct(false, self.current().span, false));
+                }
+                TokenKind::Identifier(name)
+                    if name == "resource" && self.at_resource_declaration(0) =>
+                {
+                    structs.push(self.parse_struct(false, self.current().span, true));
                 }
                 TokenKind::Keyword(Keyword::Enum) => {
                     enums.push(self.parse_enum(false, self.current().span));
@@ -410,8 +418,24 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_struct(&mut self, is_pub: bool, start: SourceSpan) -> StructDecl {
-        self.expect_keyword(Keyword::Struct);
+    /// Returns whether the tokens at `offset` spell a contextual
+    /// `resource` declaration head (`resource Name:`; ADR-021). `resource`
+    /// is an ordinary identifier everywhere else, so a struct, function,
+    /// parameter or local actually named `resource` keeps its meaning:
+    /// only the declaration position with this exact head is special.
+    fn at_resource_declaration(&self, offset: usize) -> bool {
+        matches!(&self.peek(offset).kind, TokenKind::Identifier(name) if name == "resource")
+            && matches!(self.peek(offset + 1).kind, TokenKind::Identifier(_))
+            && matches!(self.peek(offset + 2).kind, TokenKind::Colon)
+    }
+
+    fn parse_struct(&mut self, is_pub: bool, start: SourceSpan, is_resource: bool) -> StructDecl {
+        if is_resource {
+            // `resource` is a contextual identifier, not a keyword.
+            self.bump();
+        } else {
+            self.expect_keyword(Keyword::Struct);
+        }
         let name = self.expect_identifier("a struct name");
         self.expect_kind(&TokenKind::Colon, "`:` before struct body");
         let mut fields = Vec::new();
@@ -426,6 +450,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 is_pub,
+                is_resource,
                 name: name.clone(),
                 fields,
                 invariants,
@@ -442,6 +467,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 is_pub,
+                is_resource,
                 name: name.clone(),
                 fields,
                 invariants,
@@ -514,6 +540,7 @@ impl<'a> Parser<'a> {
         }
         StructDecl {
             is_pub,
+            is_resource,
             name: name.clone(),
             fields,
             invariants,

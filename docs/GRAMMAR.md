@@ -132,6 +132,29 @@ outside a `match` is `E1101`, and a trailing comma in the bindings is
 meaning. Missing or repeated variants, a wrong enum qualifier and
 unknown variants are semantic `E2022` diagnostics, not parser rules.
 
+## Phase 3 syntax additions (P3.11 resources, ADR-021)
+
+```ebnf
+module = { import | pub_struct | struct | pub_resource | resource | pub_enum | enum | function | test } EOF ;
+pub_resource = "pub" resource ;
+resource = "resource" IDENT ":" NEWLINE INDENT { field | invariant | method } DEDENT ;
+```
+
+`resource` is a contextual identifier, not a keyword: only the
+top-level declaration head `resource Name:` (optionally preceded by
+`pub`) is special, and the body reuses the struct syntax exactly —
+fields with optional defaults and methods, including the mandatory
+destruction hook `fn close(mut self)`. Everywhere else `resource`
+stays an ordinary identifier (a struct, function, parameter or local
+may be named `resource`), and a `struct resource:` declaration is an
+ordinary struct. Zero-field resources write the same head with a body
+containing only their methods. Resource construction reuses the
+struct-literal spelling `Name { field: value }` (including `Name {}`),
+and there is no call syntax for the hook: `owner.close()` parses as an
+ordinary method call and is rejected semantically with `E2026`
+(ADR-021), never by the grammar. A malformed head such as a bare
+`resource:` is an ordinary syntax error (`E1101`).
+
 ## Phase 3 syntax additions (P3.26 bundled imports, ADR-015)
 
 No grammar change: `import = "import" path NEWLINE` and member-call

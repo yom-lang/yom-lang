@@ -57,6 +57,11 @@ pub struct HirStruct {
     pub invariants: Vec<HirInvariant>,
     /// Method symbols in declaration order.
     pub methods: Vec<SymbolId>,
+    /// Whether this is a `resource` declaration (ADR-021).
+    pub is_resource: bool,
+    /// The resolved destruction-hook (`close(mut self)`) symbol for a
+    /// resource; `None` for an ordinary struct.
+    pub destruction_hook: Option<SymbolId>,
     /// Whether all fields are Copy.
     pub copyable: bool,
     /// Target layout.
@@ -165,6 +170,9 @@ pub struct HirFunction {
     pub receiver: Option<ReceiverMode>,
     /// Owning struct symbol for methods.
     pub owner_struct: Option<SymbolId>,
+    /// When this function is the destruction hook of a resource, the
+    /// owner resource symbol (ADR-021); `None` for ordinary functions.
+    pub destruction_hook_for: Option<SymbolId>,
     /// Parameters in source order (receiver first for methods).
     pub params: Vec<HirParam>,
     /// Checked return type (`void` when omitted).

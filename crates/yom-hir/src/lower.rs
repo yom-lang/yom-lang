@@ -271,6 +271,8 @@ impl Lowerer<'_> {
             fields,
             invariants,
             methods,
+            is_resource: info.is_resource,
+            destruction_hook: info.close_symbol,
             copyable: info.copyable,
             layout: info.layout,
             span: structure.span,
@@ -562,12 +564,21 @@ impl Lowerer<'_> {
         } else {
             function.name.name.clone()
         };
+        // ADR-021: a function is a destruction hook exactly when it is
+        // the checked close hook of its owner resource (identity from
+        // the checker, never the `close` spelling).
+        let destruction_hook_for = self_struct.filter(|owner| {
+            self.type_info
+                .struct_by_symbol(*owner)
+                .is_some_and(|info| info.is_resource && info.close_symbol == Some(symbol))
+        });
         Ok(HirFunction {
             symbol,
             name,
             is_pub: function.is_pub,
             receiver: function.receiver.map(|receiver| receiver.mode),
             owner_struct: self_struct,
+            destruction_hook_for,
             params,
             return_type,
             contracts,

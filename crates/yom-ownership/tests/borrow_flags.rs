@@ -62,6 +62,7 @@ fn box_struct() -> MirStruct {
         ],
         copyable: false,
         layout: Layout { size: 16, align: 8 },
+        destruction_hook: None,
     }
 }
 
@@ -146,6 +147,7 @@ fn func(
         blocks,
         return_type: Type::void(),
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 

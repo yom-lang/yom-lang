@@ -1,0 +1,23 @@
+resource Ticket:
+    label: string
+
+    fn close(mut self):
+        print(self.label)
+
+fn make_a() -> Ticket:
+    return Ticket { label: "A" }
+
+fn consume(take ticket: Ticket):
+    assert ticket.label == "B"
+
+fn exercise():
+    var a = make_a()
+    a = Ticket { label: "B" }
+    consume(move a)
+    let c = Ticket { label: "C" }
+    let d = Ticket { label: "D" }
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

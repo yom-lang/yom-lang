@@ -133,4 +133,30 @@ outcomes (including a lost Copy parse result), with
 `discard_result(...)` the explicit opt-out. Rejected programs
 produce no artifact and both backends agree.
 
+Codes added by P3.11 (ADR-021): `E2026` (error) — an invalid resource
+declaration or use: a missing destruction hook (at the resource type
+name), an invalid hook shape — `pub`, a non-`mut self` or missing
+receiver, extra parameters, a non-void return, or contract clauses
+(each at the hook name), a resource `invariant` clause (at the clause),
+unsupported nested storage (a resource as a struct field, fixed-array
+element, enum payload, or either `Option`/`Result` slot, at the
+offending type, including through forward references), an explicit
+call to the hook by resolved identity (direct, recursive, or through
+a helper), builtin `clone` of a resource, an uninitialized resource
+binding (`var t: Ticket` with no initializer; at the type annotation,
+zero-field types included), and whole-owner replacement through a
+`mut` borrow (at the target). Messages name the resource and advise
+borrowing to read or moving to transfer ownership (never cloning).
+Reused codes: `E2003` duplicate top-level name across kinds, `E2017`
+later duplicate `close` method (the first hook is validated
+independently), `E2001` use-after-move and borrowed-transfer escapes,
+`E2013`/`E2020` resource construction in a contract predicate /
+invariant (including through a selected field default), `E2019`
+whole-resource `old(...)` capture, and `E2025` for an ignored `Result`
+inside `close`. Malformed resource MIR (forged copyability, broken
+hook correspondence, direct hook calls, borrowed drops, partial
+construction) is `E9000` from the verifier. `E2026` fails the command
+like other errors (no artifact); human and JSON rendering carry the
+same code and spans.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

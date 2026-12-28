@@ -229,31 +229,66 @@ fn needs_drop_type(ty: Type) -> bool {
     )
 }
 
+/// Computed copyability (ADR-021): derived from declaration kind and
+/// nested fields/payloads, never from the stored `copyable` bits, so
+/// a forged bit cannot make a resource (or a type storing one) Copy.
+/// Cycle-safe: a symbol already being computed reads as non-Copy.
 fn is_copy_type(
     ty: Type,
     structs: &HashMap<SymbolId, MirStruct>,
     enums: &HashMap<SymbolId, MirEnum>,
 ) -> bool {
-    match ty {
-        Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
-        Type::Primitive(_) => true,
-        Type::Struct(symbol) => structs
-            .get(&symbol)
-            .is_some_and(|structure| structure.copyable),
-        Type::Enum(symbol) => enums
-            .get(&symbol)
-            .is_some_and(|enumeration| enumeration.copyable),
-        Type::Array { element, .. } => match element {
-            ArrayElement::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => {
-                false
+    fn computed(
+        ty: Type,
+        structs: &HashMap<SymbolId, MirStruct>,
+        enums: &HashMap<SymbolId, MirEnum>,
+        visiting: &mut std::collections::HashSet<(u8, SymbolId)>,
+    ) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => {
+                if !visiting.insert((0, symbol)) {
+                    return false;
+                }
+                let result = structs.get(&symbol).is_some_and(|structure| {
+                    structure.destruction_hook.is_none()
+                        && structure
+                            .fields
+                            .iter()
+                            .all(|field| computed(field.ty, structs, enums, visiting))
+                });
+                visiting.remove(&(0, symbol));
+                result
             }
-            ArrayElement::Primitive(_) => true,
-            ArrayElement::Struct(symbol) => structs
-                .get(&symbol)
-                .is_some_and(|structure| structure.copyable),
-        },
-        Type::Error => true,
+            Type::Enum(symbol) => {
+                if !visiting.insert((1, symbol)) {
+                    return false;
+                }
+                let result = enums.get(&symbol).is_some_and(|enumeration| {
+                    enumeration.variants.iter().all(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .all(|field| computed(field.ty, structs, enums, visiting))
+                    })
+                });
+                visiting.remove(&(1, symbol));
+                result
+            }
+            Type::Array { element, .. } => match element {
+                ArrayElement::Primitive(
+                    Primitive::String | Primitive::Buffer | Primitive::Void,
+                ) => false,
+                ArrayElement::Primitive(_) => true,
+                ArrayElement::Struct(symbol) => {
+                    computed(Type::Struct(symbol), structs, enums, visiting)
+                }
+            },
+            Type::Error => true,
+        }
     }
+    computed(ty, structs, enums, &mut std::collections::HashSet::new())
 }
 
 fn check_function(
@@ -1639,9 +1674,17 @@ mod tests {
             structs: vec![MirStruct {
                 symbol,
                 name: "Holder".to_owned(),
-                fields: Vec::new(),
+                // A string field makes Holder genuinely non-Copy under
+                // computed copyability (ADR-021: stored bits are never
+                // trusted), whatever the bit below claimed.
+                fields: vec![yom_mir::MirField {
+                    name: "text".to_owned(),
+                    ty: Type::primitive(yom_types::Primitive::String),
+                    offset: 0,
+                }],
                 copyable: false,
                 layout: Layout { size: 8, align: 8 },
+                destruction_hook: None,
             }],
             functions: vec![MirFunction {
                 symbol: Some(symbol),
@@ -1664,6 +1707,7 @@ mod tests {
                 }],
                 return_type: Type::void(),
                 span,
+                destruction_hook_for: None,
             }],
             tests: Vec::new(),
         };
@@ -1727,6 +1771,7 @@ mod tests {
                 }],
                 return_type: Type::void(),
                 span,
+                destruction_hook_for: None,
             }],
             tests: Vec::new(),
         }
@@ -1800,6 +1845,7 @@ mod tests {
                     ])],
                     return_type: Type::void(),
                     span,
+                    destruction_hook_for: None,
                 },
                 MirFunction {
                     symbol: Some(SymbolId::from_index(1)),
@@ -1809,6 +1855,7 @@ mod tests {
                     blocks: vec![block(Vec::new())],
                     return_type: Type::void(),
                     span,
+                    destruction_hook_for: None,
                 },
             ],
             tests: Vec::new(),
@@ -1857,6 +1904,7 @@ mod tests {
             }],
             return_type: Type::void(),
             span,
+            destruction_hook_for: None,
         }
     }
 
@@ -2006,6 +2054,7 @@ mod tests {
                         }],
                         return_type: Type::void(),
                         span,
+                        destruction_hook_for: None,
                     },
                     MirFunction {
                         symbol: Some(SymbolId::from_index(1)),
@@ -2022,6 +2071,7 @@ mod tests {
                         }],
                         return_type: Type::void(),
                         span,
+                        destruction_hook_for: None,
                     },
                 ],
                 tests: Vec::new(),

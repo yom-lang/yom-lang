@@ -1,0 +1,10 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn main():
+    let first = Ticket { id: 7 }
+    let copy = clone(first)
+    print(copy.id)

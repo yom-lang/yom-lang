@@ -798,6 +798,10 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
             .iter()
             .map(|symbol| map(*symbol))
             .collect();
+        // ADR-021: the resource hook identity relocates with its owner.
+        if let Some(hook) = &mut structure.destruction_hook {
+            *hook = map(*hook);
+        }
         for field in &mut structure.fields {
             remap_type(&mut field.ty, map);
             if let Some(default) = &mut field.default {
@@ -822,6 +826,9 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
     for function in &mut module.functions {
         function.symbol = map(function.symbol);
         if let Some(owner) = &mut function.owner_struct {
+            *owner = map(*owner);
+        }
+        if let Some(owner) = &mut function.destruction_hook_for {
             *owner = map(*owner);
         }
         for param in &mut function.params {
@@ -1458,6 +1465,119 @@ mod tests {
         let dotted: Vec<String> = loaded.iter().map(LoadedModule::dotted_path).collect();
         assert_eq!(dotted, ["std.a", "std.b"]);
         assert_ne!(loaded[0].source_id, loaded[1].source_id);
+    }
+
+    #[test]
+    fn synthetic_non_entry_resource_hook_identity_remaps_on_merge() {
+        // ADR-021: a resource owner and its destruction hook keep
+        // their mutual identity when a non-entry module's HIR is
+        // offset into the merged symbol space. The bundled source
+        // catalog itself stays function-only (shape validation above
+        // rejects struct/resource declarations); this synthetic HIR
+        // exercises the merge remap only.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            HirBlock, HirField, HirFunction, HirModule, HirParam, HirStruct, ParamMode,
+            ReceiverMode,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::{Layout, Type};
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: vec![HirStruct {
+                symbol: sym(5),
+                name: "Ticket".to_owned(),
+                is_pub: false,
+                fields: vec![HirField {
+                    name: "id".to_owned(),
+                    ty: Type::int(),
+                    offset: 0,
+                    default: None,
+                    span: span(),
+                }],
+                invariants: Vec::new(),
+                methods: vec![sym(6)],
+                is_resource: true,
+                destruction_hook: Some(sym(6)),
+                copyable: false,
+                layout: Layout { size: 8, align: 8 },
+                span: span(),
+            }],
+            enums: Vec::new(),
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "Ticket.close".to_owned(),
+                is_pub: false,
+                receiver: Some(ReceiverMode::Mut),
+                owner_struct: Some(sym(5)),
+                destruction_hook_for: Some(sym(5)),
+                params: vec![HirParam {
+                    symbol: sym(7),
+                    name: "self".to_owned(),
+                    mode: ParamMode::MutReceiver,
+                    ty: Type::Struct(sym(5)),
+                    span: span(),
+                }],
+                return_type: Type::void(),
+                contracts: Vec::new(),
+                result_symbol: None,
+                body: HirBlock {
+                    statements: Vec::new(),
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys: HashMap::new(),
+            }],
+            &HashMap::new(),
+        );
+
+        assert_eq!(merged.structs.len(), 1);
+        let structure = &merged.structs[0];
+        assert!(structure.is_resource);
+        assert_eq!(structure.symbol, sym(15));
+        assert_eq!(structure.destruction_hook, Some(sym(16)));
+        assert_eq!(structure.methods, vec![sym(16)]);
+
+        assert_eq!(merged.functions.len(), 1);
+        let hook = &merged.functions[0];
+        assert_eq!(hook.symbol, sym(16));
+        assert_eq!(hook.owner_struct, Some(sym(15)));
+        assert_eq!(hook.destruction_hook_for, Some(sym(15)));
+        assert_eq!(hook.name, "fake.mod.Ticket.close");
+        assert_eq!(hook.params[0].symbol, sym(17));
+        assert_eq!(hook.params[0].ty, Type::Struct(sym(15)));
     }
 }
 

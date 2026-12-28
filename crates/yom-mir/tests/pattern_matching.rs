@@ -109,6 +109,7 @@ fn function(
         blocks,
         return_type,
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 fn main_fn(locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirFunction {
@@ -212,6 +213,7 @@ fn holder_struct() -> MirStruct {
         }],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     }
 }
 fn expect_invalid(module: &MirModule, needle: &str) {

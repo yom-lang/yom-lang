@@ -203,6 +203,11 @@ pub struct MirStruct {
     pub name: String,
     /// Fields in declaration order with physical handle-slot offsets.
     pub fields: Vec<MirField>,
+    /// Destruction hook for a resource (ADR-021): `Some(hook_symbol)`
+    /// for a resource declaration, `None` for an ordinary struct. The
+    /// verifier recomputes copyability and hook correspondence without
+    /// trusting this or the `copyable` bit.
+    pub destruction_hook: Option<SymbolId>,
     /// Whether all fields are Copy.
     pub copyable: bool,
     /// Physical payload layout used for allocation and clone/drop descriptors.
@@ -548,6 +553,12 @@ pub struct MirFunction {
     pub return_type: Type,
     /// The function's source span.
     pub span: SourceSpan,
+    /// Destruction-hook identity (ADR-021): `Some(owner_symbol)` when
+    /// this function is the verified `close(mut self)` hook of that
+    /// resource owner; `None` for ordinary functions. Explicit calls
+    /// to a hook function are invalid MIR; only the guarded drop path
+    /// invokes it.
+    pub destruction_hook_for: Option<SymbolId>,
 }
 
 /// A discovered test declaration and its lowered body function.

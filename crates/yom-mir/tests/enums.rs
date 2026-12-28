@@ -60,6 +60,7 @@ fn main_fn(locals: Vec<MirLocal>, instructions: Vec<Instruction>) -> MirFunction
         blocks: vec![block(instructions)],
         return_type: Type::void(),
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 fn module(enums: Vec<MirEnum>, structs: Vec<MirStruct>, function: MirFunction) -> MirModule {
@@ -363,6 +364,7 @@ fn enum_cycles_are_rejected() {
         }],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     };
     let enumeration = MirEnum {
         symbol: sym(7),
@@ -485,6 +487,7 @@ fn derived_view_stored_into_enum_payload_is_rejected() {
         }],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     };
     let function = main_fn(
         vec![
@@ -601,6 +604,7 @@ fn func(
         blocks,
         return_type,
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 
@@ -938,6 +942,7 @@ fn holder_struct() -> MirStruct {
         }],
         copyable: false,
         layout: Layout { size: 8, align: 8 },
+        destruction_hook: None,
     }
 }
 

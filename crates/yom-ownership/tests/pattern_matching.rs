@@ -102,6 +102,7 @@ fn func(
         blocks,
         return_type,
         span: sp(),
+        destruction_hook_for: None,
     }
 }
 fn label_enum() -> MirEnum {

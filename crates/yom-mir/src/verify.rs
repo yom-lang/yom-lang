@@ -84,6 +84,9 @@ struct Verifier {
     structs: HashMap<SymbolId, crate::ir::MirStruct>,
     enums: HashMap<SymbolId, crate::ir::MirEnum>,
     diagnostics: Vec<Diagnostic>,
+    /// Function symbols claimed as resource destruction hooks
+    /// (ADR-021), from either side of the verified correspondence.
+    resource_hooks: HashSet<SymbolId>,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -101,6 +104,7 @@ impl Verifier {
             structs: HashMap::new(),
             enums: HashMap::new(),
             diagnostics: Vec::new(),
+            resource_hooks: HashSet::new(),
         }
     }
 
@@ -149,6 +153,7 @@ impl Verifier {
         self.validate_struct_metadata(&module.structs);
         self.validate_enum_metadata(&module.enums);
         self.validate_nominal_cycles(&module.structs, &module.enums);
+        self.validate_resource_hooks(module);
 
         // Pass 1: validate headers and collect callable signatures.
         for function in &module.functions {
@@ -211,13 +216,14 @@ impl Verifier {
     }
 
     fn precheck_header(&mut self, function: &MirFunction) -> Option<FunctionSig> {
-        if !function.return_type.is_void() && self.check_type_storage(function.return_type).is_err()
+        if !function.return_type.is_void()
+            && let Err(reason) = self.check_type_storage(function.return_type)
         {
             let span = function.span;
             let name = function.name.clone();
             self.error(
                 span,
-                format!("function `{name}` has an invalid return type"),
+                format!("function `{name}` has an invalid return type: {reason}"),
             );
         }
         if function.name.is_empty() {
@@ -225,13 +231,18 @@ impl Verifier {
             self.error(span, "function has an empty name");
         }
         for (index, local) in function.locals.iter().enumerate() {
-            let valid = !local.ty.is_error()
-                && !local.ty.is_void()
-                && self.check_type_storage(local.ty).is_ok();
+            let storage_reason = self.check_type_storage(local.ty).err();
+            let valid = !local.ty.is_error() && !local.ty.is_void() && storage_reason.is_none();
             if !valid {
                 let span = local.span.unwrap_or(function.span);
                 let ty = local.ty;
-                self.error(span, format!("local %{index} has invalid type `{ty}`"));
+                match storage_reason {
+                    Some(reason) => self.error(
+                        span,
+                        format!("local %{index} has invalid type `{ty}`: {reason}"),
+                    ),
+                    None => self.error(span, format!("local %{index} has invalid type `{ty}`")),
+                }
             }
         }
         if function.blocks.is_empty() {
@@ -430,6 +441,30 @@ impl Verifier {
                     )),
                 }
             }
+            // ADR-021: recompute copyability (a resource is never Copy)
+            // and reject nested resource storage, without trusting the
+            // stored `copyable` bit.
+            let mut visiting = HashSet::new();
+            let expected_copyable = structure.destruction_hook.is_none()
+                && structure
+                    .fields
+                    .iter()
+                    .all(|field| self.mir_copyable(field.ty, &mut visiting));
+            if structure.copyable != expected_copyable {
+                errors.push(format!(
+                    "struct `{}` copyable {} does not match computed copyability {}",
+                    structure.name, structure.copyable, expected_copyable
+                ));
+            }
+            for field in &structure.fields {
+                let mut visiting = HashSet::new();
+                if self.type_contains_resource(field.ty, &mut visiting) {
+                    errors.push(format!(
+                        "struct `{}` field `{}` stores a resource; nested resource storage is invalid",
+                        structure.name, field.name
+                    ));
+                }
+            }
         }
 
         for error in errors {
@@ -534,6 +569,16 @@ impl Verifier {
                         }
                     }
                     variant_layouts.push(layout);
+                    // ADR-021: a resource payload (including either
+                    // Option/Result slot) is nested storage and invalid.
+                    let mut visiting = HashSet::new();
+                    if self.type_contains_resource(field.ty, &mut visiting) {
+                        errors.push(format!(
+                            "enum `{}` variant `{}` field {index} stores a resource; \
+                             nested resource storage is invalid",
+                            enumeration.name, variant.name
+                        ));
+                    }
                 }
                 // Fields of one variant must not overlap (different
                 // variants legitimately share the payload union).
@@ -675,9 +720,11 @@ impl Verifier {
         }
     }
 
-    /// Recomputed copyability for verifier metadata checks: scalars are
-    /// Copy, heap handles are not, and nominal types are Copy exactly
-    /// when their declared flag and every nested payload/field type are.
+    /// Recomputed copyability for verifier metadata checks (ADR-021:
+    /// computed from declaration kind and nested fields/payloads,
+    /// never trusting the stored bits): scalars are Copy, heap handles
+    /// are not, a resource struct is never Copy, and other nominal
+    /// types are Copy exactly when every nested field/payload type is.
     /// Cycles and unknown symbols read as non-Copy here (the cycle and
     /// unknown-type checks reject those modules separately).
     fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
@@ -689,7 +736,7 @@ impl Verifier {
                     return false;
                 }
                 let result = self.structs.get(&symbol).is_some_and(|structure| {
-                    structure.copyable
+                    structure.destruction_hook.is_none()
                         && structure
                             .fields
                             .iter()
@@ -703,19 +750,193 @@ impl Verifier {
                     return false;
                 }
                 let result = self.enums.get(&symbol).is_some_and(|enumeration| {
-                    enumeration.copyable
-                        && enumeration.variants.iter().all(|variant| {
-                            variant
-                                .payload
-                                .iter()
-                                .all(|field| self.mir_copyable(field.ty, visiting))
-                        })
+                    enumeration.variants.iter().all(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .all(|field| self.mir_copyable(field.ty, visiting))
+                    })
                 });
                 visiting.remove(&(1, symbol));
                 result
             }
             Type::Array { element, .. } => self.mir_copyable(element.to_type(), visiting),
             Type::Error => false,
+        }
+    }
+
+    /// Returns whether `ty` is directly a resource struct type.
+    fn is_resource_ty(&self, ty: Type) -> bool {
+        match ty {
+            Type::Struct(symbol) => self
+                .structs
+                .get(&symbol)
+                .is_some_and(|structure| structure.destruction_hook.is_some()),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `ty` stores a resource anywhere inside it
+    /// (directly, as an array element, or through struct fields / enum
+    /// payloads), cycle-safe. Nested resource storage is invalid MIR
+    /// (ADR-021): descriptor cleanup cannot invoke nested hooks.
+    fn type_contains_resource(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
+        match ty {
+            Type::Struct(symbol) => {
+                if !visiting.insert((0, symbol)) {
+                    return false;
+                }
+                let result = self.structs.get(&symbol).is_some_and(|structure| {
+                    structure.destruction_hook.is_some()
+                        || structure
+                            .fields
+                            .iter()
+                            .any(|field| self.type_contains_resource(field.ty, visiting))
+                });
+                visiting.remove(&(0, symbol));
+                result
+            }
+            Type::Enum(symbol) => {
+                if !visiting.insert((1, symbol)) {
+                    return false;
+                }
+                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
+                    enumeration.variants.iter().any(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .any(|field| self.type_contains_resource(field.ty, visiting))
+                    })
+                });
+                visiting.remove(&(1, symbol));
+                result
+            }
+            Type::Array { element, .. } => self.type_contains_resource(element.to_type(), visiting),
+            _ => false,
+        }
+    }
+
+    /// Verifies the one-to-one destruction-hook correspondence
+    /// (ADR-021): every resource struct names a present hook function
+    /// and vice versa, function symbols are unique (pass 1), the hook
+    /// has exactly one `MutReceiver` parameter of the owner type and
+    /// returns `void`, and neither `main` nor a test body may be a
+    /// hook. A same-signature ordinary helper is not a hook: only the
+    /// mutual naming counts.
+    fn validate_resource_hooks(&mut self, module: &MirModule) {
+        for structure in &module.structs {
+            let Some(hook) = structure.destruction_hook else {
+                continue;
+            };
+            self.resource_hooks.insert(hook);
+            let found: Vec<&MirFunction> = module
+                .functions
+                .iter()
+                .filter(|function| function.symbol == Some(hook))
+                .collect();
+            if found.is_empty() {
+                self.error_spanless(format!(
+                    "resource `{}` names destruction hook symbol {hook}, but no function carries it; \
+                     the hook symbol must be present",
+                    structure.name
+                ));
+                continue;
+            }
+            if found.len() > 1 {
+                // Duplicate function symbols are already reported in
+                // pass 1; do not cascade here.
+                continue;
+            }
+            let function = found[0];
+            let span = function.span;
+            if function.destruction_hook_for != Some(structure.symbol) {
+                self.error(
+                    span,
+                    format!(
+                        "function `{}` is named as the destruction hook of resource `{}` \
+                         but does not claim it; hook identity must correspond one-to-one",
+                        function.name, structure.name
+                    ),
+                );
+            }
+            if function.params.len() != 1 {
+                self.error(
+                    span,
+                    format!(
+                        "destruction hook `{}` of resource `{}` must have exactly one parameter, found {}",
+                        function.name,
+                        structure.name,
+                        function.params.len()
+                    ),
+                );
+            } else if let Some(entry) = function.locals.get(function.params[0].index())
+                && (entry.param_mode != ParamMode::MutReceiver
+                    || entry.ty != Type::Struct(structure.symbol))
+            {
+                self.error(
+                    span,
+                    format!(
+                        "destruction hook `{}` of resource `{}` parameter zero must be a \
+                         `mut self` receiver of the owner type, found mode {:?} and type `{}`",
+                        function.name, structure.name, entry.param_mode, entry.ty
+                    ),
+                );
+            }
+            if !function.return_type.is_void() {
+                self.error(
+                    span,
+                    format!(
+                        "destruction hook `{}` of resource `{}` must return void, found `{}`",
+                        function.name, structure.name, function.return_type
+                    ),
+                );
+            }
+        }
+        let mut claimed_owners: HashSet<SymbolId> = HashSet::new();
+        for function in &module.functions {
+            let Some(owner) = function.destruction_hook_for else {
+                continue;
+            };
+            if let Some(symbol) = function.symbol {
+                self.resource_hooks.insert(symbol);
+            }
+            let span = function.span;
+            match self.structs.get(&owner) {
+                None => {
+                    self.error(
+                        span,
+                        format!(
+                            "function `{}` claims to be a destruction hook for unknown struct symbol {owner}",
+                            function.name
+                        ),
+                    );
+                }
+                Some(structure) if function.symbol != structure.destruction_hook => {
+                    self.error(
+                        span,
+                        format!(
+                            "function `{}` claims to be the destruction hook of resource `{}` \
+                             but the owner does not name it; hook identity must correspond one-to-one",
+                            function.name, structure.name
+                        ),
+                    );
+                }
+                _ => {}
+            }
+            if function.name == "main" {
+                self.error(span, "entry point `main` cannot be a destruction hook");
+            }
+            if !claimed_owners.insert(owner) {
+                self.error(
+                    span,
+                    format!("duplicate destruction hook claim for struct symbol {owner}"),
+                );
+            }
+        }
+        for test in &module.tests {
+            if test.function.destruction_hook_for.is_some() {
+                self.error(test.span, "test body cannot be a destruction hook");
+            }
         }
     }
 
@@ -912,6 +1133,13 @@ impl Verifier {
                                 structure.name, structure.layout.size
                             ));
                         }
+                        if structure.destruction_hook.is_some() {
+                            return Err(format!(
+                                "array element type `{}` stores a resource; \
+                                 nested resource storage is invalid",
+                                structure.name
+                            ));
+                        }
                     }
                 }
                 let payload =
@@ -927,10 +1155,130 @@ impl Verifier {
         }
     }
 
+    /// Straight-line resource construction rule (ADR-021), checked
+    /// structurally in every block including unreachable ones: a
+    /// resource `StructAlloc` must be followed in the same block by
+    /// exactly one initializing `FieldStore` per declared field — no
+    /// intervening instruction (including flag updates), terminator,
+    /// read, transfer, overwrite or drop — with distinct valid indices
+    /// and correctly typed snapshotted operands (a constant, or a
+    /// non-parameter immutable local such as an evaluation temporary).
+    /// A zero-field allocation is complete immediately. No edge,
+    /// including joins or back edges, can carry a partial resource.
+    fn verify_resource_constructions(&mut self, function: &MirFunction) {
+        for block in &function.blocks {
+            for (index, instruction) in block.instructions.iter().enumerate() {
+                let InstructionKind::StructAlloc {
+                    dest,
+                    struct_symbol,
+                } = &instruction.kind
+                else {
+                    continue;
+                };
+                let Some(structure) = self.structs.get(struct_symbol) else {
+                    continue;
+                };
+                if structure.destruction_hook.is_none() {
+                    continue;
+                }
+                let name = structure.name.clone();
+                let field_count = structure.fields.len();
+                let mut seen: HashSet<usize> = HashSet::new();
+                let mut failed = false;
+                for offset in 0..field_count {
+                    let Some(next) = block.instructions.get(index + 1 + offset) else {
+                        self.error(
+                            instruction.span,
+                            format!(
+                                "resource `{name}` allocation must be followed in the same \
+                                 block by exactly one initializing field store per field; \
+                                 the block ends before construction completes"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    };
+                    let InstructionKind::FieldStore {
+                        object,
+                        struct_symbol: store_symbol,
+                        field_index,
+                        value,
+                    } = &next.kind
+                    else {
+                        self.error(
+                            next.span,
+                            format!(
+                                "intervening instruction before resource `{name}` construction \
+                                 completes; its field stores must follow the allocation \
+                                 contiguously in the same block"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    };
+                    if *object != *dest || *store_symbol != *struct_symbol {
+                        self.error(
+                            next.span,
+                            format!(
+                                "initializing field store for resource `{name}` targets a \
+                                 different destination or struct"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    }
+                    let Some(field) = structure.fields.get(*field_index) else {
+                        self.error(
+                            next.span,
+                            format!(
+                                "initializing field store index {field_index} is out of range \
+                                 for resource `{name}`"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    };
+                    if !seen.insert(*field_index) {
+                        self.error(
+                            next.span,
+                            format!(
+                                "duplicate initializing field store for field {field_index} \
+                                 of resource `{name}`"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    }
+                    let snapshot_ok = match value {
+                        Operand::Const(constant) => constant.matches_type(field.ty),
+                        Operand::Local(local) => {
+                            function.locals.get(local.index()).is_some_and(|entry| {
+                                entry.ty == field.ty && !entry.is_param && !entry.mutable
+                            })
+                        }
+                    };
+                    if !snapshot_ok {
+                        self.error(
+                            next.span,
+                            format!(
+                                "initializing field store for field {field_index} of resource \
+                                 `{name}` does not carry a correctly typed snapshotted operand"
+                            ),
+                        );
+                        failed = true;
+                        break;
+                    }
+                }
+                let _ = failed;
+            }
+        }
+    }
+
     fn verify_body(&mut self, function: &MirFunction) {
         if function.blocks.is_empty() {
             return;
         }
+        self.verify_resource_constructions(function);
         let param_init: Vec<bool> = (0..function.locals.len())
             .map(|index| {
                 let id = LocalId::from_index(index);
@@ -1317,6 +1665,21 @@ impl Verifier {
                 format!("cannot replace receiver parameter local {dest}"),
             );
         }
+        // ADR-021: a whole resource owner may not be replaced through
+        // an ordinary `mut` borrow (copy-back does not support hooks);
+        // the checker rejects this in source, and malformed MIR is
+        // rejected here independently of any stored bit.
+        if let Some(dest) = instruction_dest(&instruction.kind)
+            && let Some(entry) = function.locals.get(dest.index())
+            && entry.is_param
+            && entry.param_mode == ParamMode::Mut
+            && self.is_resource_ty(entry.ty)
+        {
+            self.error(
+                span,
+                format!("cannot replace resource parameter local {dest} through a mutable borrow"),
+            );
+        }
         if let InstructionKind::EnumUnpack { dests, .. } = &instruction.kind {
             for dest in dests {
                 if function
@@ -1358,6 +1721,21 @@ impl Verifier {
                 let Some(dest_ty) = self.local_type(function, *dest, span) else {
                     return;
                 };
+                // ADR-021: copying a resource is malformed MIR — its
+                // owner identity may never be duplicated, whatever a
+                // forged stored copyable bit claims. (Ordinary `Copy`
+                // of a heap value remains the deep-copy snapshot the
+                // borrow-lifetime rules describe for non-resources.)
+                let mut visiting = HashSet::new();
+                if self.type_contains_resource(dest_ty, &mut visiting) {
+                    self.error(
+                        span,
+                        format!(
+                            "copy of resource type `{dest_ty}` into {dest} is invalid; \
+                             resources are move-only"
+                        ),
+                    );
+                }
                 self.check_operand(function, source, dest_ty, initialized, span, "copy");
             }
             InstructionKind::Move { dest, source } => {
@@ -1405,13 +1783,31 @@ impl Verifier {
             InstructionKind::Drop { local } => {
                 let _ = self.local_type(function, *local, span);
                 if let Some(entry) = function.locals.get(local.index()) {
-                    // Read/mutable-receiver parameters are never dropped
-                    // by the callee; an ordinary `mut` parameter may be
-                    // dropped only as the old value of a replacement
-                    // that reinitializes it before any use or return
-                    // (enforced by flow + the return-live check), and
-                    // `take` parameters are dropped on normal exit.
-                    if entry.param_mode == ParamMode::MutReceiver {
+                    // ADR-021: only an owner (including `take`) can be
+                    // dropped. A resource-typed borrowed parameter —
+                    // Read, Mut (even when immediately replaced), or
+                    // MutReceiver including `self` — or a derived
+                    // borrowed view may never be dropped here.
+                    if self.is_resource_ty(entry.ty)
+                        && entry.is_param
+                        && entry.param_mode != ParamMode::Take
+                    {
+                        self.error(
+                            span,
+                            format!(
+                                "cannot drop resource borrowed parameter local {local}; \
+                                 only an owner or `take` parameter can be dropped"
+                            ),
+                        );
+                    } else if self.is_resource_ty(entry.ty) && entry.is_borrowed {
+                        self.error(
+                            span,
+                            format!(
+                                "cannot drop derived resource borrowed view {local}; \
+                                 dropping a view would release another owner's resource"
+                            ),
+                        );
+                    } else if entry.param_mode == ParamMode::MutReceiver {
                         self.error(
                             span,
                             format!("cannot drop receiver parameter local {local}"),
@@ -1890,6 +2286,18 @@ impl Verifier {
                 if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
                     self.error(span, "clone destination cannot be void");
                 }
+                // ADR-021: resources are move-only; cloning one would
+                // duplicate the owner identity.
+                let mut visiting = HashSet::new();
+                if self.type_contains_resource(dest_ty, &mut visiting) {
+                    self.error(
+                        span,
+                        format!(
+                            "clone of resource type `{dest_ty}` into {dest} is invalid; \
+                             resources are move-only"
+                        ),
+                    );
+                }
                 self.check_operand(function, source, dest_ty, initialized, span, "clone");
                 self.check_value_complete(function, source, initialized, span, "clone source");
             }
@@ -2033,6 +2441,18 @@ impl Verifier {
                     }
                 }
                 CallTarget::Function(symbol) => {
+                    // ADR-021: a destruction hook may be invoked only
+                    // by the guarded drop path, never by an explicit
+                    // MIR call — including from another hook.
+                    if self.resource_hooks.contains(symbol) {
+                        self.error(
+                            span,
+                            format!(
+                                "explicit call to destruction hook symbol {symbol} is invalid; \
+                                 hooks run only when the owner is dropped"
+                            ),
+                        );
+                    }
                     let signature = self.signatures.get(symbol).cloned();
                     let Some(signature) = signature else {
                         let symbol = *symbol;
@@ -2316,6 +2736,16 @@ impl Verifier {
                         if let Some(dest_ty) = self.local_type(function, *dest, span) {
                             if matches!(dest_ty, Type::Primitive(Primitive::Void)) {
                                 self.error(span, "`clone` destination cannot be void");
+                            }
+                            let mut visiting = HashSet::new();
+                            if self.type_contains_resource(dest_ty, &mut visiting) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "`clone` of resource type `{dest_ty}` is invalid; \
+                                         resources are move-only"
+                                    ),
+                                );
                             }
                             if let Some(arg) = args.first() {
                                 self.check_operand(

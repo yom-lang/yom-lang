@@ -139,7 +139,13 @@ pub struct StructInfo {
     pub methods: HashMap<String, MethodInfo>,
     /// Whether the struct declares invariants.
     pub has_invariants: bool,
-    /// Whether all fields are Copy.
+    /// Whether this is a `resource` declaration (ADR-021): always
+    /// move-only, with automatic destruction-hook cleanup.
+    pub is_resource: bool,
+    /// The resolved `close(mut self)` destruction-hook symbol for a
+    /// valid resource declaration; `None` for ordinary structs.
+    pub close_symbol: Option<SymbolId>,
+    /// Whether all fields are Copy. Always `false` for resources.
     pub copyable: bool,
     /// Target layout.
     pub layout: Layout,
@@ -303,6 +309,21 @@ impl TypeInfo {
             .rev()
             .find(|(recorded, _)| *recorded == symbol)
             .map(|(_, info)| info)
+    }
+
+    /// Returns whether `ty` is a resource type (ADR-021): a direct
+    /// nominal resource struct. Resources cannot be stored nested, so
+    /// no other type form counts.
+    pub fn is_resource_type(&self, ty: Type) -> bool {
+        matches!(ty, Type::Struct(symbol)
+            if self.struct_by_symbol(symbol).is_some_and(|info| info.is_resource))
+    }
+
+    /// Returns the destruction-hook symbol of a resource struct, if the
+    /// declaration carried a valid `close(mut self)` hook (ADR-021).
+    pub fn resource_hook(&self, struct_symbol: SymbolId) -> Option<SymbolId> {
+        self.struct_by_symbol(struct_symbol)
+            .and_then(|info| info.close_symbol)
     }
 
     /// Returns whether values of `ty` are trivially Copy in this module.
@@ -548,6 +569,14 @@ struct TypeChecker<'a, 'm> {
     external_signatures: HashMap<SymbolId, FunctionSig>,
     struct_symbols: HashMap<String, SymbolId>,
     enum_symbols: HashMap<String, SymbolId>,
+    /// Symbols of all `resource` declarations in this module (ADR-021),
+    /// collected before any field/payload type is resolved so forward
+    /// references are covered.
+    resource_symbols: HashSet<SymbolId>,
+    /// Symbols of each resource's first `close` method (the potential
+    /// destruction hook), collected up front by resolved identity so
+    /// explicit calls can be rejected wherever they appear (ADR-021).
+    resource_hook_symbols: HashSet<SymbolId>,
     /// Borrowed field default expressions by struct symbol, parallel to
     /// declaration order, collected up front so predicate purity can
     /// inspect defaults selected by struct literals regardless of
@@ -609,6 +638,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             external_signatures: HashMap::new(),
             struct_symbols: HashMap::new(),
             enum_symbols: HashMap::new(),
+            resource_symbols: HashSet::new(),
+            resource_hook_symbols: HashSet::new(),
             field_defaults: HashMap::new(),
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
@@ -633,6 +664,48 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn error(&mut self, code: DiagnosticCode, message: impl Into<String>, span: SourceSpan) {
         self.diagnostics
             .push(Diagnostic::error(code, message).with_span(span));
+    }
+
+    /// Returns whether `ty` is directly a resource struct type (ADR-021).
+    fn is_resource_ty(&self, ty: Type) -> bool {
+        match ty {
+            Type::Struct(symbol) => self.resource_symbols.contains(&symbol),
+            _ => false,
+        }
+    }
+
+    /// Reports `E2026` and returns `true` when `ty` is a resource type
+    /// being stored nested (ADR-021 round 1: inference-formed storage
+    /// — `Option.Some(t)`, `[t]`, `[t; n]` — is guarded at exactly the
+    /// same sites as annotated storage, so no synthesized `Option` /
+    /// array type containing a resource ever reaches later passes).
+    fn reject_resource_storage(&mut self, ty: Type, span: SourceSpan, context: &str) -> bool {
+        if self.is_resource_ty(ty) {
+            self.error_resource_storage(ty, span, context);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reports `E2026` for a nested-storage use of a resource type
+    /// (ADR-021) at `span`, naming the storage context.
+    fn error_resource_storage(&mut self, ty: Type, span: SourceSpan, context: &str) {
+        // Field/payload storage is diagnosed before `StructInfo`
+        // metadata exists, so `display_type` can leak the internal
+        // `struct#sym#N` fallback; the early nominal table (populated
+        // from the declarations before any field type resolves,
+        // forward references included) always names the resource.
+        let ty_display = self.display_with_nominal(ty);
+        self.error(
+            DiagnosticCode::INVALID_RESOURCE,
+            format!(
+                "resource `{ty_display}` cannot be stored in {context}; \
+                 resources are direct owners only — borrow the value to read it \
+                 or move it to transfer ownership"
+            ),
+            span,
+        );
     }
 
     /// Rejects a struct or enum declaration whose name is a built-in
@@ -681,6 +754,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
                 self.struct_symbols
                     .insert(structure.name.name.clone(), symbol);
+                if structure.is_resource {
+                    self.resource_symbols.insert(symbol);
+                    // The first `close` method is the potential hook
+                    // (ADR-021); record it now so explicit calls are
+                    // rejected by identity even before signatures are
+                    // declared. Later duplicates stay ordinary methods
+                    // for signature purposes and are reported E2017.
+                    if let Some(method) = structure
+                        .methods
+                        .iter()
+                        .find(|method| method.name.name == "close")
+                        && let Some(hook) = self.resolution.symbol_at(method.name.span)
+                    {
+                        self.resource_hook_symbols.insert(hook);
+                    }
+                }
                 self.field_defaults.insert(
                     symbol,
                     structure
@@ -727,6 +816,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                 }
                 let ty = self.resolve_type(&field.ty, false);
+                if self.is_resource_ty(ty) {
+                    self.error_resource_storage(
+                        ty,
+                        field.ty.span,
+                        &format!(
+                            "field `{}` of struct `{}`",
+                            field.name.name, structure.name.name
+                        ),
+                    );
+                }
                 field_types.push(ty);
             }
             field_types_by_symbol.insert(symbol, field_types);
@@ -766,7 +865,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 let mut variant_payload = Vec::with_capacity(variant.payload.len());
                 for payload_ty in &variant.payload {
-                    variant_payload.push(self.resolve_type(payload_ty, false));
+                    let payload = self.resolve_type(payload_ty, false);
+                    if self.is_resource_ty(payload) {
+                        self.error_resource_storage(
+                            payload,
+                            payload_ty.span,
+                            &format!(
+                                "payload of variant `{}` in enum `{}`",
+                                variant.name.name, enumeration.name.name
+                            ),
+                        );
+                    }
+                    variant_payload.push(payload);
                 }
                 payloads.push(variant_payload);
                 let (discriminant, valid) = match variant.discriminant {
@@ -843,6 +953,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 &field_types_by_symbol,
                 &enum_payloads_by_symbol,
                 &nominal_names,
+                &self.resource_symbols,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
@@ -885,6 +996,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         &field_types_by_symbol,
                         &enum_payloads_by_symbol,
                         &nominal_names,
+                        &self.resource_symbols,
                         &mut Vec::new(),
                         &mut layout_cache,
                     )
@@ -915,7 +1027,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 name: structure.name.name.clone(),
                 fields,
                 methods: HashMap::new(),
-                has_invariants: !structure.invariants.is_empty(),
+                // Resource invariants are rejected below (E2026,
+                // ADR-021); they never enter the invariant machinery.
+                has_invariants: !structure.invariants.is_empty() && !structure.is_resource,
+                is_resource: structure.is_resource,
+                close_symbol: None,
                 copyable,
                 layout: Layout { size, align },
             });
@@ -943,6 +1059,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 &field_types_by_symbol,
                 &enum_payloads_by_symbol,
                 &nominal_names,
+                &self.resource_symbols,
                 &mut Vec::new(),
                 &mut layout_cache,
             ) {
@@ -1055,6 +1172,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 continue;
             };
             let mut seen_methods = HashSet::new();
+            let mut close_seen = false;
             for method in &structure.methods {
                 if !seen_methods.insert(method.name.name.clone()) {
                     self.error(
@@ -1066,7 +1184,30 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         method.name.span,
                     );
                 }
-                self.declare_method_signature(struct_symbol, method);
+                // ADR-021: the first `close` on a resource is validated
+                // as the destruction hook below; later duplicates are
+                // already E2017 above and are not revalidated as hooks.
+                let is_first_close =
+                    structure.is_resource && method.name.name == "close" && !close_seen;
+                if method.name.name == "close" {
+                    close_seen = true;
+                }
+                self.declare_method_signature(struct_symbol, method, is_first_close);
+                if is_first_close {
+                    self.validate_resource_hook(struct_symbol, &structure.name.name, method);
+                }
+            }
+            if structure.is_resource && !close_seen {
+                self.error(
+                    DiagnosticCode::INVALID_RESOURCE,
+                    format!(
+                        "resource `{}` must declare exactly one private destruction \
+                         hook `fn close(mut self)`; without it the owner cannot \
+                         release its fields — declare the hook or use an ordinary struct",
+                        structure.name.name
+                    ),
+                    structure.name.span,
+                );
             }
         }
 
@@ -1096,6 +1237,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_borrow_overlaps_expr(default);
             }
             for invariant in &structure.invariants {
+                if structure.is_resource {
+                    // ADR-021: resource invariants are deferred (their
+                    // semantics are P3.17); reject at the clause and do
+                    // not enter the invariant machinery.
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "resource `{}` must not declare invariants yet; \
+                             resource invariant semantics arrive in a later step",
+                            structure.name.name
+                        ),
+                        invariant.span,
+                    );
+                    continue;
+                }
                 self.begin_context(Type::void(), Some(struct_symbol));
                 if let Some(self_symbol) = self.resolution.symbol_at(invariant.span) {
                     self.local_types.insert(self_symbol, struct_ty);
@@ -1226,20 +1382,91 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         );
     }
 
-    fn declare_method_signature(&mut self, struct_symbol: SymbolId, method: &Function) {
+    /// Validates the first `close` method of a resource as its
+    /// destruction hook (ADR-021): exactly one private
+    /// `fn close(mut self)` returning `void`, with no extra parameters
+    /// and no contract clauses. Each defect is `E2026` at the hook
+    /// name. Only a fully valid hook is recorded as the resource's
+    /// `close_symbol`.
+    fn validate_resource_hook(
+        &mut self,
+        struct_symbol: SymbolId,
+        resource_name: &str,
+        method: &Function,
+    ) {
+        let mut valid = true;
+        let mut reject = |this: &mut Self, problem: &str| {
+            valid = false;
+            this.error(
+                DiagnosticCode::INVALID_RESOURCE,
+                format!(
+                    "invalid destruction hook for resource `{resource_name}`: {problem}; \
+                     the hook must be a private `fn close(mut self)` returning `void` \
+                     with no extra parameters or contract clauses"
+                ),
+                method.name.span,
+            );
+        };
+        if method.is_pub {
+            reject(self, "the hook must not be `pub`");
+        }
+        match method.receiver {
+            Some(receiver) if receiver.mode == yom_ast::ReceiverMode::Mut => {}
+            Some(_) => {
+                reject(self, "the hook receiver must be `mut self`");
+            }
+            None => {
+                reject(self, "the hook must declare a `mut self` receiver");
+            }
+        }
+        if !method.params.is_empty() {
+            reject(self, "the hook takes no parameters besides `mut self`");
+        }
+        if !method.contracts.is_empty() {
+            reject(self, "the hook must not declare contract clauses");
+        }
+        if let Some(symbol) = self.resolution.symbol_at(method.name.span)
+            && let Some(return_type) = self.info.function_return_type(symbol)
+            && !return_type.is_void()
+        {
+            reject(self, "the hook must return `void`");
+        }
+        if valid
+            && let Some(symbol) = self.resolution.symbol_at(method.name.span)
+            && let Some(info) = self
+                .info
+                .structs
+                .iter_mut()
+                .find(|info| info.symbol == struct_symbol)
+        {
+            info.close_symbol = Some(symbol);
+        }
+    }
+
+    fn declare_method_signature(
+        &mut self,
+        struct_symbol: SymbolId,
+        method: &Function,
+        resource_hook_candidate: bool,
+    ) {
         let Some(method_symbol) = self.resolution.symbol_at(method.name.span) else {
             return;
         };
         let struct_ty = Type::Struct(struct_symbol);
         let Some(receiver) = method.receiver else {
-            self.error(
-                DiagnosticCode::STRUCT_ERROR,
-                format!(
-                    "method `{}` must declare a `self` or `mut self` receiver",
-                    method.name.name
-                ),
-                method.name.span,
-            );
+            // A resource's first `close` without a receiver is reported
+            // as E2026 by hook validation instead (ADR-021), not as the
+            // ordinary missing-receiver E2017.
+            if !resource_hook_candidate {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "method `{}` must declare a `self` or `mut self` receiver",
+                        method.name.name
+                    ),
+                    method.name.span,
+                );
+            }
             return;
         };
         if let Some(receiver_symbol) = self.resolution.symbol_at(receiver.span) {
@@ -1304,6 +1531,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(array) = &ty.array {
             let element = self.resolve_type(&array.element, false);
             if element.is_error() {
+                return Type::Error;
+            }
+            if self.is_resource_ty(element) {
+                self.error_resource_storage(element, array.element.span, "an array element");
                 return Type::Error;
             }
             let array_element = match element {
@@ -1373,6 +1604,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if payload.is_error() {
                 return Type::Error;
             }
+            if self.is_resource_ty(payload) {
+                self.error_resource_storage(payload, arg.span, "an `Option` payload");
+                return Type::Error;
+            }
             return self.intern_option(payload, ty.span);
         }
         // Compiler-known `Result[T, E]` application (ADR-016, P3.09):
@@ -1433,6 +1668,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             let err_ty = self.resolve_type(err_arg, false);
             if ok_ty.is_error() || err_ty.is_error() {
+                return Type::Error;
+            }
+            let mut resource_payload = false;
+            if self.is_resource_ty(ok_ty) {
+                self.error_resource_storage(ok_ty, ok_arg.span, "a `Result` success payload");
+                resource_payload = true;
+            }
+            if self.is_resource_ty(err_ty) {
+                self.error_resource_storage(err_ty, err_arg.span, "a `Result` error payload");
+                resource_payload = true;
+            }
+            if resource_payload {
                 return Type::Error;
             }
             return self.intern_result(ok_ty, err_ty, ty.span);
@@ -1609,18 +1856,38 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             DiagnosticCode::CONTRACT_NOT_BOOL
         };
         let mut call_spans = Vec::new();
+        let mut resource_spans = Vec::new();
         // Fail closed: when default-expansion validation has already
         // rejected the module with `E2017`, do not re-enter the recursive
         // purity traversal through selected defaults. The predicate's own
         // expression is still inferred below for its `bool` check.
         if !self.default_expansion_rejected {
-            self.collect_contract_calls(expr, &mut call_spans, &mut HashSet::new());
+            self.collect_contract_calls(
+                expr,
+                &mut call_spans,
+                &mut resource_spans,
+                &mut HashSet::new(),
+            );
         }
-        if !call_spans.is_empty() {
+        if !call_spans.is_empty() || !resource_spans.is_empty() {
             for span in call_spans {
                 self.error(
                     purity_code,
                     format!("{label} expressions must be pure; calls are not allowed in {label}s"),
+                    span,
+                );
+            }
+            // Same code and span, but the reason is cleanup, not a
+            // call: constructing a resource would run its destruction
+            // hook when the temporary drops (ADR-021).
+            for span in resource_spans {
+                self.error(
+                    purity_code,
+                    format!(
+                        "{label} expressions must be pure; constructing a resource in a \
+                         {label} would run its destruction hook during cleanup, an \
+                         implicit effect, so it is not allowed in {label}s"
+                    ),
                     span,
                 );
             }
@@ -1694,6 +1961,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         &self,
         expr: &Expr,
         spans: &mut Vec<SourceSpan>,
+        resource_spans: &mut Vec<SourceSpan>,
         visited: &mut HashSet<(SymbolId, usize)>,
     ) {
         match &expr.kind {
@@ -1702,26 +1970,41 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | ExprKind::BoolLit(_)
             | ExprKind::StringLit(_)
             | ExprKind::Name(_) => {}
-            ExprKind::Unary { operand, .. } => self.collect_contract_calls(operand, spans, visited),
+            ExprKind::Unary { operand, .. } => {
+                self.collect_contract_calls(operand, spans, resource_spans, visited)
+            }
             ExprKind::Binary { left, right, .. } => {
-                self.collect_contract_calls(left, spans, visited);
-                self.collect_contract_calls(right, spans, visited);
+                self.collect_contract_calls(left, spans, resource_spans, visited);
+                self.collect_contract_calls(right, spans, resource_spans, visited);
             }
             ExprKind::Call { callee, args } => {
                 spans.push(expr.span);
-                self.collect_contract_calls(callee, spans, visited);
+                self.collect_contract_calls(callee, spans, resource_spans, visited);
                 for arg in args {
-                    self.collect_contract_calls(arg, spans, visited);
+                    self.collect_contract_calls(arg, spans, resource_spans, visited);
                 }
             }
-            ExprKind::Member { object, .. } => self.collect_contract_calls(object, spans, visited),
+            ExprKind::Member { object, .. } => {
+                self.collect_contract_calls(object, spans, resource_spans, visited)
+            }
             ExprKind::Index { object, index } => {
-                self.collect_contract_calls(object, spans, visited);
-                self.collect_contract_calls(index, spans, visited);
+                self.collect_contract_calls(object, spans, resource_spans, visited);
+                self.collect_contract_calls(index, spans, resource_spans, visited);
             }
             ExprKind::StructLit { type_name, fields } => {
+                // ADR-021: constructing a resource in a predicate would
+                // run its destruction hook on cleanup, an effect, so it
+                // is impure exactly like a call (E2013/E2020 via the
+                // caller's purity code). This also covers resource
+                // literals reached through selected field defaults,
+                // which recurse through this same traversal.
+                if let Some(symbol) = self.struct_symbols.get(&type_name.name)
+                    && self.resource_symbols.contains(symbol)
+                {
+                    resource_spans.push(expr.span);
+                }
                 for field in fields {
-                    self.collect_contract_calls(&field.value, spans, visited);
+                    self.collect_contract_calls(&field.value, spans, resource_spans, visited);
                 }
                 // Only omitted fields evaluate their defaults; explicit
                 // fields select their given value in lowering (see
@@ -1730,16 +2013,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     if !visited.insert((symbol, index)) {
                         continue;
                     }
-                    self.collect_contract_calls(default, spans, visited);
+                    self.collect_contract_calls(default, spans, resource_spans, visited);
                 }
             }
             ExprKind::ArrayLit(elements) => {
                 for element in elements {
-                    self.collect_contract_calls(element, spans, visited);
+                    self.collect_contract_calls(element, spans, resource_spans, visited);
                 }
             }
             ExprKind::ArrayRepeat { value, .. } => {
-                self.collect_contract_calls(value, spans, visited)
+                self.collect_contract_calls(value, spans, resource_spans, visited)
             }
             ExprKind::Old(_) => {
                 // Calls and defaults inside `old(...)` are validated by the
@@ -1747,7 +2030,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // generic purity `E2013`/`E2020`.
             }
             ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
-                self.collect_contract_calls(inner, spans, visited);
+                self.collect_contract_calls(inner, spans, resource_spans, visited);
             }
             ExprKind::Propagate(inner) => {
                 // Propagation is an effect with a possible early return
@@ -1756,7 +2039,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // the caller's purity code) and still inspect the
                 // operand for calls/defaults it would evaluate.
                 spans.push(expr.span);
-                self.collect_contract_calls(inner, spans, visited);
+                self.collect_contract_calls(inner, spans, resource_spans, visited);
             }
         }
     }
@@ -2704,7 +2987,28 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     }
                     None => value_ty.unwrap_or(Type::Error),
                 };
-                if !mutable && value.is_none() {
+                if value.is_none() && matches!(annotation, Some(ann) if self.is_resource_ty(ann)) {
+                    // ADR-021: every resource binding needs an
+                    // initializer at its declaration (even zero-field
+                    // types); an uninitialized shell would have no
+                    // complete owner to run the hook on. Never lowered.
+                    let ty_span = ty.as_ref().map(|ty| ty.span).unwrap_or(statement.span);
+                    let binding_display = annotation.map(|ann| self.display_type(ann));
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "resource binding `{}` of type `{}` requires an initializer \
+                             at its declaration, such as `var {} = {} {{ ... }}`; \
+                             borrow or move an existing owner instead of declaring \
+                             an empty shell",
+                            name.name,
+                            binding_display.as_deref().unwrap_or("?"),
+                            name.name,
+                            binding_display.as_deref().unwrap_or("?")
+                        ),
+                        ty_span,
+                    );
+                } else if !mutable && value.is_none() {
                     self.error(
                         DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                         "immutable bindings require an initializer",
@@ -2725,7 +3029,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             StmtKind::Return { value } => match (self.current_return, value) {
                 (return_type, _) if return_type.is_error() => {
                     if let Some(value) = value {
-                        let _ = self.infer_expr(value, None);
+                        // Recovery context: the declared return type
+                        // already failed (e.g. its resource-storage
+                        // annotation), so infer against `Error` to
+                        // avoid cascading a second diagnostic.
+                        let _ = self.infer_expr(value, Some(Type::Error));
                     }
                 }
                 (return_type, None) if return_type.is_void() => {}
@@ -3045,16 +3353,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         value: &Expr,
         statement_span: SourceSpan,
     ) {
-        let target_ty = self.infer_assignment_target(target);
+        let target_ty = self.infer_assignment_target(target, op);
         self.info.record_expr(target.span, target_ty);
         match op {
             AssignOp::Assign => {
-                let expected = if target_ty.is_error() {
-                    None
-                } else {
-                    Some(target_ty)
-                };
-                let _ = self.infer_expr(value, expected);
+                // An `Error` target type is passed through as the
+                // recovery context (the annotation already failed), so
+                // nested inference does not cascade a second diagnostic.
+                let _ = self.infer_expr(value, Some(target_ty));
             }
             AssignOp::AddAssign | AssignOp::SubAssign => {
                 if !target_ty.is_error() && !target_ty.is_numeric() {
@@ -3068,18 +3374,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                     let _ = self.infer_expr(value, None);
                 } else {
-                    let expected = if target_ty.is_error() {
-                        None
-                    } else {
-                        Some(target_ty)
-                    };
-                    let _ = self.infer_expr(value, expected);
+                    let _ = self.infer_expr(value, Some(target_ty));
                 }
             }
         }
     }
 
-    fn infer_assignment_target(&mut self, target: &Expr) -> Type {
+    fn infer_assignment_target(&mut self, target: &Expr, op: AssignOp) -> Type {
         match &target.kind {
             ExprKind::Name(ident) => {
                 let symbol = self.resolution.symbol_at(ident.span);
@@ -3114,6 +3415,27 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.error(
                         DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                         "cannot reassign the receiver `self`; assign to a field instead",
+                        ident.span,
+                    );
+                } else if op == AssignOp::Assign
+                    && self.is_resource_ty(target_ty)
+                    && symbol.is_some_and(|symbol| self.param_mode_of(symbol) == ParamMode::Mut)
+                {
+                    // ADR-021: replacing a whole resource owner through
+                    // an exclusive borrow would copy the replacement
+                    // back over a live hook owner; deferred until
+                    // copy-back supports hooks. Field mutation through
+                    // the same borrow stays allowed.
+                    let target_display = self.display_type(target_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "cannot replace resource `{ident_name}` of type \
+                             `{target_display}` through a mutable borrow; \
+                             assign fields through the borrow, or move the \
+                             owner into a local `var` and replace that instead",
+                            ident_name = ident.name
+                        ),
                         ident.span,
                     );
                 } else if !mutable {
@@ -4953,6 +5275,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
             return Type::Error;
         }
+        // ADR-021 backstop: no synthesized specialization may store a
+        // resource, whatever path reached interning. Callers that
+        // already diagnosed the payload (annotation resolution,
+        // inferred construction) return before calling here.
+        if self.reject_resource_storage(payload, span, "an `Option` payload") {
+            return Type::Error;
+        }
         if let Some(symbol) = self.option_intern.get(&payload).copied() {
             return Type::Enum(symbol);
         }
@@ -4989,6 +5318,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 "`Result[T, E]` error payload cannot be `void`",
                 span,
             );
+            return Type::Error;
+        }
+        // ADR-021 backstop (see `intern_option`): neither slot of a
+        // synthesized specialization may store a resource.
+        if self.reject_resource_storage(ok_ty, span, "a `Result` success payload")
+            | self.reject_resource_storage(err_ty, span, "a `Result` error payload")
+        {
             return Type::Error;
         }
         if let Some(symbol) = self.result_intern.get(&(ok_ty, err_ty)).copied() {
@@ -5317,7 +5653,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                 }
                 if let (Some(spec), Some(payload_ty)) = (expected, expected_payload) {
-                    let _ = self.infer_expr(operand, Some(payload_ty));
+                    let inferred_payload = self.infer_expr(operand, Some(payload_ty));
+                    if self.is_resource_ty(payload_ty) || self.is_resource_ty(inferred_payload) {
+                        // Unreachable through annotation resolution
+                        // (which rejects the payload type itself), but
+                        // never let a resource payload flow into a
+                        // specialization from expected-type synthesis.
+                        self.info.record_expr(object.span, Type::Error);
+                        return Type::Error;
+                    }
                     if !spelling.is_empty()
                         && let Some(ty) = self.info.expr_type(operand.span)
                     {
@@ -5326,7 +5670,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_expr(object.span, spec);
                     return spec;
                 }
-                let payload_ty = self.infer_expr(operand, None);
+                let operand_expected = if matches!(expected, Some(Type::Error)) {
+                    Some(Type::Error)
+                } else {
+                    None
+                };
+                let payload_ty = self.infer_expr(operand, operand_expected);
                 if !spelling.is_empty()
                     && let Some(ty) = self.info.expr_type(operand.span)
                 {
@@ -5342,6 +5691,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         "`Option.Some` payload cannot be `void`",
                         operand.span,
                     );
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                // ADR-021: an inferred payload may not store a
+                // resource either. With an `Error` expected type the
+                // enclosing annotation already reported the storage
+                // (single E2026); otherwise diagnose here, at the
+                // payload, and intern nothing.
+                if self.is_resource_ty(payload_ty) {
+                    if !matches!(expected, Some(Type::Error)) {
+                        self.error_resource_storage(
+                            payload_ty,
+                            operand.span,
+                            "an `Option` payload",
+                        );
+                    }
                     self.info.record_expr(object.span, Type::Error);
                     return Type::Error;
                 }
@@ -5521,7 +5886,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     arg.span,
                 );
             }
-            let _ = self.infer_expr(operand, expected_payload);
+            let payload_expected = expected_payload.or(if matches!(expected, Some(Type::Error)) {
+                Some(Type::Error)
+            } else {
+                None
+            });
+            let _ = self.infer_expr(operand, payload_expected);
             if !spelling.is_empty()
                 && let Some(ty) = self.info.expr_type(operand.span)
             {
@@ -5638,6 +6008,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             {
                 return Type::Array { element, length };
             }
+            if matches!(expected, Some(Type::Error)) {
+                // Recovery context: the enclosing annotation already
+                // failed; do not cascade a second diagnostic.
+                return Type::Error;
+            }
             self.error(
                 DiagnosticCode::TYPE_MISMATCH,
                 "cannot infer the element type of an empty array literal",
@@ -5646,16 +6021,38 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return Type::Error;
         }
         let mut inferred: Option<Type> = expected_array.map(|(element, _)| element.to_type());
+        let mut resource_reported = false;
         for element in elements {
             let ty = if let Some(expected_ty) = inferred {
                 self.infer_expr(element, Some(expected_ty))
             } else {
-                let ty = self.infer_expr(element, None);
+                // Propagate an `Error` recovery context so a nested
+                // literal under an already-failed annotation does not
+                // cascade a second storage diagnostic.
+                let element_expected = if matches!(expected, Some(Type::Error)) {
+                    Some(Type::Error)
+                } else {
+                    None
+                };
+                let ty = self.infer_expr(element, element_expected);
                 if !ty.is_error() {
                     inferred = Some(ty);
                 }
                 ty
             };
+            // ADR-021: a resource element is nested storage however
+            // the array type was reached (inferred from a local or a
+            // literal, nested, or in an argument). Diagnose once per
+            // literal at the first such element; with an `Error`
+            // expected type the annotation already reported it.
+            if self.is_resource_ty(ty) {
+                if !resource_reported && !matches!(expected, Some(Type::Error)) {
+                    self.error_resource_storage(ty, element.span, "an array element");
+                }
+                resource_reported = true;
+                inferred = Some(Type::Error);
+                continue;
+            }
             if let Some(current) = inferred
                 && !ty.is_error()
                 && !current.is_error()
@@ -5677,7 +6074,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Type::Primitive(primitive) if primitive != Primitive::Void => {
                 ArrayElement::Primitive(primitive)
             }
-            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            Type::Struct(symbol) => {
+                if self.resource_symbols.contains(&symbol) {
+                    // Backstop for the loop guard above (e.g. an
+                    // expected element type reached without element
+                    // inference reporting it).
+                    if !resource_reported && !matches!(expected, Some(Type::Error)) {
+                        self.error_resource_storage(element_ty, span, "an array element");
+                    }
+                    return Type::Error;
+                }
+                ArrayElement::Struct(symbol)
+            }
             // Enum array elements stay deferred in P3.06 (ADR-012).
             Type::Enum(_) => {
                 self.error(
@@ -5727,7 +6135,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Type::Array { element, .. } => Some(element.to_type()),
             _ => None,
         });
-        let value_ty = self.infer_expr(value, expected_element);
+        let value_expected = expected_element.or(if matches!(expected, Some(Type::Error)) {
+            Some(Type::Error)
+        } else {
+            None
+        });
+        let value_ty = self.infer_expr(value, value_expected);
+        // ADR-021: repeating a resource is nested storage, diagnosed
+        // as E2026 here — before the non-Copy repeat check below, so
+        // it never surfaces as E2016. With an `Error` expected type
+        // the enclosing annotation already reported the storage
+        // (single diagnostic, no cascade).
+        if self.is_resource_ty(value_ty) {
+            if !matches!(expected, Some(Type::Error)) {
+                self.error_resource_storage(value_ty, value.span, "an array element");
+            }
+            return Type::Error;
+        }
         // Enum array elements stay deferred (ADR-012): reject with
         // `E2006` before the Copy-element check, so a non-Copy enum
         // repeat reports only the deferred-element error, not `E2016`
@@ -6372,6 +6796,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             }
                             return Type::Error;
                         };
+                        if self.resource_hook_symbols.contains(&method.symbol) {
+                            // ADR-021: the destruction hook is invoked
+                            // only by dropping the owner, never by an
+                            // explicit source call — direct, recursive,
+                            // or through a helper (all dispatch here by
+                            // resolved identity). Ordinary structs may
+                            // still define and call a `close` method.
+                            let owner_display = self.display_type(object_ty);
+                            self.error(
+                                DiagnosticCode::INVALID_RESOURCE,
+                                format!(
+                                    "destruction hook `close` of resource \
+                                     `{owner_display}` must not be called directly; \
+                                     it runs automatically when the owner is dropped \
+                                     — borrow the value to read it or move it to \
+                                     transfer ownership"
+                                ),
+                                span,
+                            );
+                            for arg in args {
+                                let _ = self.infer_expr(arg, None);
+                            }
+                            self.info.record_method_target(span, method.symbol);
+                            return method.return_type;
+                        }
                         if method.receiver == Some(yom_ast::ReceiverMode::Mut) {
                             let protected = self.report_protected_mutation(object);
                             if !protected && !self.is_mutable_lvalue(object) {
@@ -6643,7 +7092,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return Type::Error;
                 };
                 let arg_ty = self.infer_expr(arg, None);
-                if arg_ty.is_void() {
+                if self.is_resource_ty(arg_ty) {
+                    // ADR-021: a resource is move-only even with only
+                    // scalar fields; builtin `clone` would duplicate
+                    // the owner identity. A user-defined `clone`
+                    // shadows this builtin and stays an ordinary call.
+                    let arg_display = self.display_type(arg_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "cannot clone resource `{arg_display}`; borrow the \
+                             value to read it or move it to transfer ownership \
+                             (never clone a resource)"
+                        ),
+                        span,
+                    );
+                    Type::Error
+                } else if arg_ty.is_void() {
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
                         "cannot clone a value of type `void`",
@@ -7027,6 +7492,7 @@ fn type_layout_and_copy(
     field_types: &HashMap<SymbolId, Vec<Type>>,
     enum_payloads: &HashMap<SymbolId, Vec<Vec<Type>>>,
     nominal_names: &HashMap<SymbolId, String>,
+    resources: &HashSet<SymbolId>,
     visiting: &mut Vec<SymbolId>,
     cache: &mut HashMap<SymbolId, (Layout, bool)>,
 ) -> Result<(Layout, bool), LayoutCheckError> {
@@ -7053,13 +7519,15 @@ fn type_layout_and_copy(
             let types = field_types.get(&symbol).cloned().unwrap_or_default();
             let mut offset = 0usize;
             let mut align = 1usize;
-            let mut copyable = true;
+            // ADR-021: a resource is never Copy, whatever its fields.
+            let mut copyable = !resources.contains(&symbol);
             for field_ty in types {
                 let (field_layout, field_copy) = type_layout_and_copy(
                     field_ty,
                     field_types,
                     enum_payloads,
                     nominal_names,
+                    resources,
                     visiting,
                     cache,
                 )?;
@@ -7108,6 +7576,7 @@ fn type_layout_and_copy(
                         field_types,
                         enum_payloads,
                         nominal_names,
+                        resources,
                         visiting,
                         cache,
                     )?;
@@ -7129,6 +7598,7 @@ fn type_layout_and_copy(
                 field_types,
                 enum_payloads,
                 nominal_names,
+                resources,
                 visiting,
                 cache,
             )?;

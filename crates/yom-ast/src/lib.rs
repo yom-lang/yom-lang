@@ -120,11 +120,16 @@ impl Module {
     }
 }
 
-/// A nominal struct declaration.
+/// A nominal struct declaration (or, with `is_resource`, a `resource`
+/// declaration: the same syntax with a mandatory destruction hook,
+/// P3.11/ADR-021).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructDecl {
     /// Whether the struct is marked `pub`.
     pub is_pub: bool,
+    /// Whether this is a `resource` declaration rather than an ordinary
+    /// `struct` declaration.
+    pub is_resource: bool,
     /// The struct name.
     pub name: Ident,
     /// Fields in declaration order.

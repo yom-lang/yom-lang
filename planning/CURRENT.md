@@ -30,7 +30,9 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.23 interactive applications](phase-03/P3.23.json) — `std.io.read_line` and `std.convert.parse_int` passed all six Linux gates and independent re-review under [ADR-020](../docs/ADR-020.md).
 
-**Ready:** [P3.11 resource declarations](phase-03/P3.11.json) — [ADR-021](../docs/ADR-021.md) accepted in design review round 3 for move-only owners and automatic `close` on normal drop.
+**Next:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — refine the work order and review scope and cleanup semantics before implementation.
+
+**Completed:** [P3.11 resource declarations](phase-03/P3.11.json) — all six Linux gates passed and independent review accepted round 3 under [ADR-021](../docs/ADR-021.md).
 
 **Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
 

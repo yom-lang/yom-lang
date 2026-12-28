@@ -1,0 +1,7 @@
+resource Empty:
+    fn close(mut self):
+        print("closed")
+
+fn main():
+    let e = Empty {}
+    print("made")

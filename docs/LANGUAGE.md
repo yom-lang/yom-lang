@@ -444,6 +444,89 @@ known) at the origin, with the loss site as a related location; it
 advises exhaustive `match` and suggests `?` only where propagation
 is legal (same error type in an enclosing `Result` function).
 
+## Resources: owners that clean up automatically (P3.11)
+
+Some values must be released exactly once even though nothing in their
+fields says so — a ticket, a handle, a file. An integer field cannot
+say "do not duplicate me", so the declaration says it instead
+(ADR-021):
+
+```yom
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn show(ticket: Ticket):
+    print(ticket.id)
+
+fn main():
+    let first = Ticket { id: 7 }
+    show(first)
+    let last = first
+    show(last)
+```
+
+This prints `7` three times: two reads and one cleanup. The one new
+rule a beginner must learn is that a `resource` is always an owner —
+borrow it to read (`show(first)`), move it to transfer
+(`let last = first`), and it cleans itself up exactly once when the
+owner drops. Nothing else changes: the same field and method syntax, no
+explicit release, no lifetime annotations.
+
+- A resource declares exactly one private destruction hook,
+  `fn close(mut self)` returning void, with no extra parameters or
+  contract clauses. The hook runs automatically, before the resource's
+  fields are released, on every normal drop — scope exit, early
+  return, `?` error exit, temporary cleanup — and it is the only way
+  the hook ever runs: calling `owner.close()` (directly, recursively
+  from inside the hook, or through a helper) is `E2026`. An ordinary
+  struct may still define and call a method named `close`. The hook
+  may inspect and mutate fields and create other owners (including
+  another owner of the same type, whose own drop runs its own hook);
+  keeping that recursion finite is the hook author's job, as with
+  recursive functions. Abort-only traps still guarantee no cleanup.
+- Resources are move-only, even with only scalar fields: assigning or
+  passing one transfers ownership, using it afterwards is the usual
+  use-after-move error, and `clone(owner)` is `E2026` (a user-defined
+  `clone` function keeps its ordinary meaning). Ordinary read/`mut`/
+  `take` parameters, direct returns and temporaries work as usual;
+  `take` drops the owner at the callee's normal exit. Replacing a
+  whole owner held through a `mut` borrow is rejected (`E2026`) until
+  copy-back supports hooks — mutate fields through the borrow, or move
+  the owner into a `var` local and replace that (`var t = Ticket { id:
+  1 }` then `t = Ticket { id: 2 }` closes the first owner once, after
+  the right-hand side evaluates, and the second at scope exit).
+- Every resource binding needs an initializer at its declaration —
+  including zero-field resources: `var t: Ticket` is `E2026` on the
+  type even if an assignment or field writes follow, because there is
+  no complete owner to run the hook on. Write `var t = Ticket { id: 7 }`
+  instead. Construction evaluates explicit initializers left to right,
+  then omitted fields' defaults, snapshotting every operand at its
+  evaluation point; only then is the resource allocated and filled, so
+  a failing `?` in a later field releases only the already-evaluated
+  temporaries and never runs a hook on a partial object.
+- For now a resource stores only ordinary fields of non-resource
+  types (strings and defaults included): a resource field, a fixed
+  array element, or an `Option`/`Result`/enum payload holding one is
+  `E2026` however the storage type is reached — annotated
+  (`Option[Ticket]`, `[Ticket; 2]`) or inferred (`Option.Some(t)`,
+  `[t]`, `[t; 2]`, nested forms alike), each reported once at the
+  offending element, payload, or annotation — as is a resource
+  `invariant` (their semantics are a later step). Constructing a resource inside a contract predicate is an
+  effect `E2013` (structure/loop invariants `E2020`, including through
+  a selected field default), and `old(...)` cannot capture a whole
+  resource (`E2019`). Losing a `Result` inside `close` is still `E2025`.
+  Bundled standard modules stay function-only: a resource declaration
+  there is the usual unsupported-shape error.
+
+The before/after difference is exactly the duplicate-ticket defect: with
+an ordinary struct, `let b = a` on an integer-field handle silently
+aliases the ticket and both copies could release it; with `resource`,
+the same program moves (a later `show(first)` is a use-after-move) and
+the single cleanup is guaranteed by the declaration the reader can see.
+
 ## Everyday operations (P3.22)
 
 Two ordinary calls make everyday code read directly, without new
