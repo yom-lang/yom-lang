@@ -181,6 +181,110 @@ fn assert_native_contract_failure(
     }
 }
 
+const TRANSFER: &str = include_str!("../../../fixtures/phase-3/transfer/transfer.yom");
+
+fn assert_transfer_output(source: &str, expected: &str) {
+    let (native, _temp) = build_and_run(source, "transfer");
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(native.stdout, expected.as_bytes());
+    assert!(native.stderr.is_empty());
+    let (result, _) = interpret(source);
+    assert!(matches!(
+        result.outcome,
+        ExecutionOutcome::Exited { code: 0 }
+    ));
+    assert_eq!(result.stdout, expected);
+}
+
+#[test]
+fn transfer_success_and_recoverable_errors() {
+    assert_transfer_output(TRANSFER, "Ok\n70\n50\n");
+    assert_transfer_output(
+        &TRANSFER.replace("receiver, 30", "receiver, 101"),
+        "InsufficientFunds\n100\n20\n",
+    );
+    assert_transfer_output(
+        &TRANSFER.replace("balance: 20", "balance: 999999971"),
+        "Overflow\n100\n999999971\n",
+    );
+    assert_transfer_output(
+        &TRANSFER.replace("balance: 20", "balance: 999999970"),
+        "Ok\n70\n1000000000\n",
+    );
+}
+
+#[test]
+fn transfer_invalid_amount_never_enters_body() {
+    let marked = TRANSFER.replace("    if sender", "    print(\"entered\")\n    if sender");
+    for amount in [0, -1] {
+        let source = marked.replace("receiver, 30", &format!("receiver, {amount}"));
+        assert_native_contract_failure(&source, "amount", "", "precondition", "transfer", 13, 5);
+    }
+}
+
+#[test]
+fn transfer_conservation_checked_on_ok_and_err() {
+    for source in [
+        TRANSFER.replace("receiver.balance += amount", "receiver.balance += amount + 1"),
+        TRANSFER.replace("receiver.balance += amount", ""),
+        TRANSFER.replace("receiver, 30", "receiver, 101").replace(
+            "        return Result.Err(TransferError.InsufficientFunds)",
+            "        sender.balance -= 1\n        return Result.Err(TransferError.InsufficientFunds)",
+        ),
+    ] {
+        assert_native_contract_failure(&source, "balance", "", "postcondition", "transfer", 14, 5);
+    }
+}
+
+#[test]
+fn transfer_conservation_alone_misses_wrong_amount() {
+    let wrong = TRANSFER
+        .replace("-= amount", "-= amount + 1")
+        .replace("+= amount", "+= amount + 1");
+    assert_transfer_output(&wrong, "Ok\n69\n51\n");
+
+    // Given conservation, checking the sender's exact change fixes both balances.
+    let strengthen = |source: &str| {
+        source.replace(
+            "    if sender.balance < amount:",
+            concat!(
+                "    ensures (old(sender.balance) < amount or ",
+                "old(receiver.balance) > 1000000000 - amount or ",
+                "sender.balance == old(sender.balance) - amount)\n",
+                "    ensures ((old(sender.balance) >= amount and ",
+                "old(receiver.balance) <= 1000000000 - amount) or ",
+                "sender.balance == old(sender.balance))\n\n",
+                "    if sender.balance < amount:",
+            ),
+        )
+    };
+    assert_transfer_output(&strengthen(TRANSFER), "Ok\n70\n50\n");
+    let rejected = strengthen(TRANSFER).replace("receiver, 30", "receiver, 101");
+    assert_transfer_output(&rejected, "InsufficientFunds\n100\n20\n");
+    let changed_on_error = rejected.replace(
+        "        return Result.Err(TransferError.InsufficientFunds)",
+        "        sender.balance -= 1\n        receiver.balance += 1\n        return Result.Err(TransferError.InsufficientFunds)",
+    );
+    assert_native_contract_failure(
+        &changed_on_error,
+        "changed-on-error",
+        "",
+        "postcondition",
+        "transfer",
+        17,
+        5,
+    );
+    assert_native_contract_failure(
+        &strengthen(&wrong),
+        "wrong-amount",
+        "",
+        "postcondition",
+        "transfer",
+        16,
+        5,
+    );
+}
+
 #[test]
 fn contract_runtime_fixtures_check_cleanly_and_build() {
     for relative in [
