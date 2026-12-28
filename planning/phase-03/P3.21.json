@@ -2,7 +2,8 @@
   "id": "P3.21",
   "phase": 3,
   "title": "Windows x86-64",
-  "status": "in_progress",
+  "status": "testing",
+  "integration": "Runtime 9cf5315, conformance d0b0c76, codegen 97e3c7e, driver fc3b0e3. Linux focused pre-driver tests 20261228T144126Z-fc5baa21059f passed. Integrated gates pending.",
   "dependency": "Windows-only same-file 1.0.6. Remote generation 20261228T142435Z-9fbea5f843e8 and verified download 20261228T142510Z-3b9080b2e445. Kept existing proc-macro2 and syn pins after diff review.",
   "design_review_2": "ACCEPT at ecca853: confirmed native host gate for driver and codegen, normative termination policy, Windows file identity refusal and test plan. Lead prepares target-specific dependency before parallel implementation.",
   "design_review_1": "CHANGES_REQUESTED at dec2a11. Lead amended the normative abort contract, specified a single host selection gate for direct and driver emission and fail-closed E9002 identity handling with negative controls. Updated CRT startup and shared evidence requirements.",
@@ -23,6 +24,7 @@
     "crates/yom-driver/src/{linker,pipeline,target,test_runner}.rs", "crates/yom-driver/src/modules/{interactive,std_string,std_math}.rs (test code only)", "crates/yom-driver/tests/**/*.rs",
     "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**/*.rs",
     ".github/workflows/windows-native.yml", "scripts/conformance/**",
+    ".github/workflows/benchmarks.yml and benchmarks/workloads/README.md (enable exploratory native Yom on both hosted runners; no formal P3.36 baseline)",
     "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING,CONTRACTS}.md", "planning/releases/windows-builder.md"
   ],
   "inputs": ["Accepted P3.20 descriptors, verified MIR, bundled runtime bytes, ADR-020 stdin and ADR-025 detail ABI, x64 MSVC DevShell and Linux GNU tools."],

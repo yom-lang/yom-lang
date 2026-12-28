@@ -641,15 +641,15 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
 pub(crate) fn output_alias_diagnostic(
     source: &Path,
     output: &Path,
-) -> Result<Option<Diagnostic>, Diagnostic> {
+) -> Result<Option<Diagnostic>, Box<Diagnostic>> {
     #[cfg(unix)]
     {
-        return Ok(output_identifies_source(source, output)
-            .then(|| confirmed_alias_diagnostic(source, output)));
+        Ok(output_identifies_source(source, output)
+            .then(|| confirmed_alias_diagnostic(source, output)))
     }
     #[cfg(windows)]
     {
-        return windows_output_alias_diagnostic(source, output);
+        windows_output_alias_diagnostic(source, output)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -683,8 +683,12 @@ fn confirmed_alias_diagnostic(source: &Path, output: &Path) -> Diagnostic {
 /// temp file, or linker invocation (exit 3 through the usual
 /// internal-error mapping in `build_file`).
 #[cfg(not(unix))]
-fn identity_error_diagnostic(source: &Path, output: &Path, error: &std::io::Error) -> Diagnostic {
-    Diagnostic::error(
+fn identity_error_diagnostic(
+    source: &Path,
+    output: &Path,
+    error: &std::io::Error,
+) -> Box<Diagnostic> {
+    Box::new(Diagnostic::error(
         DiagnosticCode::CODEGEN_ERROR,
         format!(
             "cannot verify that output path `{}` is distinct from source \
@@ -694,7 +698,7 @@ fn identity_error_diagnostic(source: &Path, output: &Path, error: &std::io::Erro
             output.display(),
             source.display()
         ),
-    )
+    ))
 }
 
 #[cfg(unix)]
@@ -729,10 +733,8 @@ fn same_file_identity(first: &fs::Metadata, second: &fs::Metadata) -> bool {
 fn windows_output_alias_diagnostic(
     source: &Path,
     output: &Path,
-) -> Result<Option<Diagnostic>, Diagnostic> {
-    windows_output_alias_diagnostic_with(source, output, |path| {
-        same_file::Handle::from_path(path)
-    })
+) -> Result<Option<Diagnostic>, Box<Diagnostic>> {
+    windows_output_alias_diagnostic_with(source, output, |path| same_file::Handle::from_path(path))
 }
 
 /// Windows identity check with an injectable handle lookup, so tests can
@@ -747,15 +749,16 @@ fn windows_output_alias_diagnostic_with<F>(
     source: &Path,
     output: &Path,
     handle_for: F,
-) -> Result<Option<Diagnostic>, Diagnostic>
+) -> Result<Option<Diagnostic>, Box<Diagnostic>>
 where
     F: Fn(&Path) -> std::io::Result<same_file::Handle>,
 {
     let source_handle =
         handle_for(source).map_err(|error| identity_error_diagnostic(source, output, &error))?;
     match handle_for(output) {
-        Ok(output_handle) => Ok((output_handle == source_handle)
-            .then(|| confirmed_alias_diagnostic(source, output))),
+        Ok(output_handle) => Ok(
+            (output_handle == source_handle).then(|| confirmed_alias_diagnostic(source, output))
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             windows_prospective_alias_diagnostic(source, output, &source_handle, &handle_for)
         }
@@ -769,7 +772,7 @@ fn windows_prospective_alias_diagnostic<F>(
     output: &Path,
     source_handle: &same_file::Handle,
     handle_for: &F,
-) -> Result<Option<Diagnostic>, Diagnostic>
+) -> Result<Option<Diagnostic>, Box<Diagnostic>>
 where
     F: Fn(&Path) -> std::io::Result<same_file::Handle>,
 {
@@ -823,16 +826,14 @@ where
         // A dangling or looping symlink: a directory entry exists but
         // handle identity could not be established for it, so absence
         // is not confirmed and overwriting is refused.
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            Err(identity_error_diagnostic(
-                source,
-                &candidate,
-                &std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "existing output is a link whose target identity could not be verified",
-                ),
-            ))
-        }
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(identity_error_diagnostic(
+            source,
+            &candidate,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "existing output is a link whose target identity could not be verified",
+            ),
+        )),
         Ok(_) => match handle_for(&candidate) {
             Ok(candidate_handle) => Ok((candidate_handle == *source_handle)
                 .then(|| confirmed_alias_diagnostic(source, output))),
@@ -1197,7 +1198,10 @@ mod tests {
             ))
         });
         let diagnostic = result.expect_err("a source identity error must be fail-closed");
-        assert_eq!(diagnostic.code, yom_diagnostics::DiagnosticCode::CODEGEN_ERROR);
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::CODEGEN_ERROR
+        );
         assert!(
             diagnostic.message.contains(&source.display().to_string()),
             "{}",
@@ -1208,7 +1212,11 @@ mod tests {
             "{}",
             diagnostic.message
         );
-        assert!(diagnostic.message.contains("retry"), "{}", diagnostic.message);
+        assert!(
+            diagnostic.message.contains("retry"),
+            "{}",
+            diagnostic.message
+        );
         assert!(
             !output_queried.get(),
             "the output handle must not be consulted after a source error"
@@ -1232,7 +1240,10 @@ mod tests {
             }
         });
         let diagnostic = result.expect_err("an output identity error must be fail-closed");
-        assert_eq!(diagnostic.code, yom_diagnostics::DiagnosticCode::CODEGEN_ERROR);
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::CODEGEN_ERROR
+        );
         assert!(
             diagnostic.message.contains(&output.display().to_string()),
             "{}",
@@ -1243,7 +1254,11 @@ mod tests {
             "{}",
             diagnostic.message
         );
-        assert!(diagnostic.message.contains("retry"), "{}", diagnostic.message);
+        assert!(
+            diagnostic.message.contains("retry"),
+            "{}",
+            diagnostic.message
+        );
         let _ = fs::remove_file(&source);
         let _ = fs::remove_file(&output);
     }

@@ -4,11 +4,9 @@
 
 The [native benchmark workflow](../../.github/workflows/benchmarks.yml) runs on
 pull requests touching this suite, the runner or the workflow. Both jobs use
-the same PR head revision. Linux includes all five languages. Windows uses
-MSVC and runs the four peer languages until native Yom support lands.
+the same PR head revision and require all five languages. Windows uses MSVC.
 After the workflow reaches the default branch, use **Actions → Native
-benchmark tests → Run workflow**. Select `windows_yom` only for a revision
-that supports the native MSVC target. A requested Yom build failure fails
+benchmark tests → Run workflow**. A Yom build failure fails
 the job; it never switches to peer-only mode.
 
 Each job tests the runner, checks both input sizes and the input grammar,

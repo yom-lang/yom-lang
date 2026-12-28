@@ -124,7 +124,7 @@ fn build_and_run(source: &str, label: &str) -> (Output, TempDir) {
     let temp = TempDir::new(label);
     let source_path = temp.join("program.yom");
     fs::write(&source_path, source).expect("source writes");
-    let executable = temp.join(executable_name("program"));
+    let executable = temp.join(&executable_name("program"));
     let outcome = build_file(&source_path, &executable);
     assert!(
         !outcome.has_errors(),

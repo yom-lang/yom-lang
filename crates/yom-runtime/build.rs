@@ -68,14 +68,25 @@ fn build_windows_msvc(out_dir: &Path) {
     let object_arg = format!("/Fo{}", object.display());
 
     let compile = Command::new("cl.exe")
-        .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4", "/c", "src/runtime.c"])
+        .args([
+            "/nologo",
+            "/std:c11",
+            "/O2",
+            "/MT",
+            "/W4",
+            "/c",
+            "src/runtime.c",
+        ])
         .arg(&object_arg)
         .status()
         .expect(
             "failed to spawn `cl.exe` to compile the Yom runtime; \
              initialize the x64 MSVC developer environment first",
         );
-    assert!(compile.success(), "`cl.exe` failed to compile src/runtime.c");
+    assert!(
+        compile.success(),
+        "`cl.exe` failed to compile src/runtime.c"
+    );
 
     let _ = fs::remove_file(&archive);
     let archive_arg = format!("/OUT:{}", archive.display());

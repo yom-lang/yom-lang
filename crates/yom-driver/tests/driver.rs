@@ -417,7 +417,7 @@ fn builds_and_executes_hello_with_runtime_output() {
 #[test]
 fn builds_and_executes_factorial_and_print_builtins() {
     let temp = TempDir::new("factorial");
-    let output = temp.join(executable_name("factorial"));
+    let output = temp.join(&executable_name("factorial"));
     let outcome = build_file(&fixture("valid/factorial.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -428,7 +428,7 @@ fn builds_and_executes_factorial_and_print_builtins() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "120\n");
 
-    let output = temp.join(executable_name("print-builtins"));
+    let output = temp.join(&executable_name("print-builtins"));
     let outcome = build_file(&fixture("valid/print_builtins.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -446,7 +446,7 @@ fn builds_and_executes_factorial_and_print_builtins() {
 #[test]
 fn builds_and_runs_control_flow_program() {
     let temp = TempDir::new("control");
-    let output = temp.join(executable_name("control"));
+    let output = temp.join(&executable_name("control"));
     let outcome = build_file(&fixture("valid/arith_control.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -462,7 +462,7 @@ fn builds_and_runs_control_flow_program() {
 fn native_main_exit_code_is_preserved() {
     let temp = TempDir::new("exit");
     let source = write_source(&temp, "exit.yom", "fn main() -> int:\n    return 7\n");
-    let output = temp.join(executable_name("exit"));
+    let output = temp.join(&executable_name("exit"));
     let outcome = build_file(&source, &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let status = Command::new(&output).status().expect("run exit binary");
@@ -1085,7 +1085,7 @@ fn missing_source_error_precedes_output_alias_check() {
 #[test]
 fn runtime_traps_abort_with_diagnostics_and_flush_output() {
     let temp = TempDir::new("traps");
-    let output = temp.join(executable_name("div-zero"));
+    let output = temp.join(&executable_name("div-zero"));
     let outcome = build_file(&fixture("invalid/div_zero.yom"), &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run div-zero binary");
@@ -1093,7 +1093,7 @@ fn runtime_traps_abort_with_diagnostics_and_flush_output() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("fatal error: division by zero"), "{stderr}");
 
-    let output = temp.join(executable_name("overflow"));
+    let output = temp.join(&executable_name("overflow"));
     let outcome = build_file(&fixture("invalid/overflow_runtime.yom"), &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run overflow binary");
@@ -1106,7 +1106,7 @@ fn runtime_traps_abort_with_diagnostics_and_flush_output() {
         "assert.yom",
         "fn main():\n    print(\"before\")\n    assert false\n    print(\"after\")\n",
     );
-    let output = temp.join(executable_name("assert"));
+    let output = temp.join(&executable_name("assert"));
     let outcome = build_file(&source, &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run assert binary");
@@ -1284,7 +1284,11 @@ fn windows_locked_existing_output_is_e9002_and_preserves_everything() {
 
     let outcome = build_file(&source, &output);
     assert!(outcome.has_errors(), "{:?}", outcome.diagnostics);
-    assert!(outcome.internal, "E9002 must map to exit 3: {:?}", outcome.diagnostics);
+    assert!(
+        outcome.internal,
+        "E9002 must map to exit 3: {:?}",
+        outcome.diagnostics
+    );
     assert!(outcome.artifact.is_none());
     assert_eq!(outcome.diagnostics.len(), 1);
     assert_eq!(outcome.diagnostics[0].code, DiagnosticCode::CODEGEN_ERROR);
@@ -1354,12 +1358,19 @@ fn windows_extensionless_exact_output_is_a_pe_artifact() {
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     assert_eq!(outcome.artifact.as_deref(), Some(output.as_path()));
     let bytes = fs::read(&output).expect("artifact reads");
-    assert_eq!(&bytes[..2], b"MZ", "extensionless output must be a PE image");
+    assert_eq!(
+        &bytes[..2],
+        b"MZ",
+        "extensionless output must be a PE image"
+    );
     let names: Vec<String> = fs::read_dir(&temp.path)
         .expect("temp dir lists")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".tmp-") || name.ends_with(".pdb") || name.ends_with(".ilk"))
         .collect();
-    assert!(names.is_empty(), "no linker temp artifacts may remain: {names:?}");
+    assert!(
+        names.is_empty(),
+        "no linker temp artifacts may remain: {names:?}"
+    );
 }

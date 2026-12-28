@@ -222,12 +222,10 @@ fn ensure_output_is_distinct(
     source: Option<&Path>,
     output: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    if let Some(source) = source {
-        match output_alias_diagnostic(source, output) {
-            Ok(Some(diagnostic)) => return Err(Box::new(diagnostic)),
-            Ok(None) => {}
-            Err(diagnostic) => return Err(Box::new(diagnostic)),
-        }
+    if let Some(source) = source
+        && let Some(diagnostic) = output_alias_diagnostic(source, output)?
+    {
+        return Err(Box::new(diagnostic));
     }
     Ok(())
 }
@@ -241,12 +239,7 @@ fn ensure_output_is_distinct(
 /// single arguments), then `/link` options that disable incremental
 /// linking, select a console subsystem, suppress debug/PDB output
 /// files, and require the x64 machine type.
-fn linker_args(
-    target: Target,
-    object: &Path,
-    archive: &Path,
-    output: &Path,
-) -> Vec<OsString> {
+fn linker_args(target: Target, object: &Path, archive: &Path, output: &Path) -> Vec<OsString> {
     if target == Target::WindowsX86_64 {
         let mut fe_output = OsString::from("/Fe");
         fe_output.push(output.as_os_str());
@@ -701,7 +694,10 @@ mod tests {
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
-        assert!(leftovers.is_empty(), "no sibling temp may remain: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "no sibling temp may remain: {leftovers:?}"
+        );
         assert_eq!(
             fs::read_to_string(&case.source).expect("source remains"),
             case.source_text,

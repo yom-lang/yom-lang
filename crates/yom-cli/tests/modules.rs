@@ -91,7 +91,7 @@ fn check_run_build_and_test_on_the_adr_example() {
     assert_eq!(stdout(&run), "3\n-2\n");
 
     let temp = TempDir::new("build");
-    let executable = temp.join("program");
+    let executable = temp.join(&format!("program{}", std::env::consts::EXE_SUFFIX));
     let build = yom(&["build", "-o", executable.to_str().expect("utf8"), &valid]);
     assert_eq!(build.status.code(), Some(0), "{}", text(&build.stderr));
     assert!(executable.exists());

@@ -124,7 +124,7 @@ struct NativeProgram {
 
 fn build_native_program(label: &str, source: &Path) -> NativeProgram {
     let temp = TempDir::new(label);
-    let exe = temp.join(executable_name("program"));
+    let exe = temp.join(&executable_name("program"));
     let outcome = build_file(source, &exe);
     assert!(
         !outcome.has_errors(),

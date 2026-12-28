@@ -144,7 +144,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -191,7 +191,7 @@ fn assert_stdout(label: &str, source: &str, expected: &str) {
 fn assert_borrowed_return_e2001(label: &str, source: &str) {
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(outcome.has_errors(), "{label}: borrowed return must fail");
     let codes: Vec<String> = outcome
@@ -511,7 +511,7 @@ fn source_holds_and_moved_use_stay_source_diagnostics() {
                 "    mutate_read(o.inner.text, mut o)\n",
             ),
         );
-        let executable = temp.join(executable_name("program-bin"));
+        let executable = temp.join(&executable_name("program-bin"));
         let outcome = build_file(&path, &executable);
         assert!(outcome.has_errors(), "source conflict must fail the build");
         assert!(outcome.artifact.is_none(), "no artifact on E2021");

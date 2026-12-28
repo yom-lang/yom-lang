@@ -25,7 +25,11 @@ fn assert_elf64_x86_64(bytes: &[u8]) {
 
 fn assert_coff64_amd64(bytes: &[u8]) {
     assert!(bytes.len() >= 20, "COFF header should fit");
-    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 0x8664, "COFF AMD64");
+    assert_eq!(
+        u16::from_le_bytes([bytes[0], bytes[1]]),
+        0x8664,
+        "COFF AMD64"
+    );
     let sections = u16::from_le_bytes([bytes[2], bytes[3]]);
     // An empty object may carry no sections; the COFF maximum is 96.
     assert!(sections <= 96, "section count {sections}");

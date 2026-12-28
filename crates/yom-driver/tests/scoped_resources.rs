@@ -125,7 +125,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -165,7 +165,7 @@ fn run_fixture_native(fixture: &str, expected: &str) {
     assert!(codes.is_empty(), "{fixture}: {messages:?}");
     assert!(!internal, "{fixture}: diagnostic must not be internal");
     let temp = TempDir::new(fixture.trim_end_matches(".yom"));
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -222,7 +222,7 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
     let expected: Vec<String> = expected.iter().map(|code| code.to_string()).collect();
     assert_eq!(codes, expected, "{label}: {messages:?}");
     assert!(!internal, "{label}: diagnostic must not be internal");
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),
@@ -271,7 +271,7 @@ fn assert_single_code_span(
         source[..span.start()].ends_with(expected_prefix),
         "{label}: span site prefix"
     );
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let build = build_file(&path, &executable);
     assert!(build.has_errors(), "{label}: build unexpectedly succeeded");
     assert!(build.artifact.is_none(), "{label}: artifact produced");
@@ -301,7 +301,7 @@ fn assert_postcondition_failure(
 ) {
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),

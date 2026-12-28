@@ -431,7 +431,7 @@ fn build_and_run_report_missing_main_as_e0103_user_error() {
 #[test]
 fn build_creates_and_runs_an_executable_with_custom_output() {
     let temp = TempDir::new("build-o");
-    let output = temp.join("hello-bin");
+    let output = temp.join(&format!("hello-bin{}", std::env::consts::EXE_SUFFIX));
     let source = fixture("valid/hello.yom");
     let build = yom(&["build", "-o", output.to_str().expect("utf8 path"), &source]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
@@ -510,7 +510,7 @@ fn build_rejects_output_aliasing_source_in_human_and_json_modes() {
 #[test]
 fn build_json_output_is_diagnostics_envelope_and_artifact_is_runnable() {
     let temp = TempDir::new("build-json");
-    let output = temp.join("factorial-bin");
+    let output = temp.join(&format!("factorial-bin{}", std::env::consts::EXE_SUFFIX));
     let source = fixture("valid/factorial.yom");
     let build = yom(&[
         "build",
@@ -535,17 +535,14 @@ fn build_uses_default_target_path_relative_to_working_directory() {
     let source = fixture("valid/hello.yom");
     let build = yom_in(temp.path(), &["build", &source]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
-    let default_output = temp
-        .path()
-        .join("target")
-        .join("x86_64-unknown-linux-gnu")
-        .join("debug")
-        .join("hello");
+    let relative = if cfg!(windows) {
+        r"target\x86_64-pc-windows-msvc\debug\hello.exe"
+    } else {
+        "target/x86_64-unknown-linux-gnu/debug/hello"
+    };
+    let default_output = temp.join(relative);
     assert!(default_output.is_file(), "{}", default_output.display());
-    assert_eq!(
-        stdout(&build),
-        "built target/x86_64-unknown-linux-gnu/debug/hello\n"
-    );
+    assert_eq!(stdout(&build), format!("built {relative}\n"));
     let run = Command::new(&default_output).output().expect("run binary");
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
@@ -577,11 +574,14 @@ fn run_executes_program_and_preserves_its_exit_status() {
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
     assert_eq!(stderr(&run), "");
 
-    let source = temp.write("exit.yom", "fn main() -> int:\n    return 7\n");
-    let run = yom(&["run", source.to_str().expect("utf8 path")]);
-    assert_eq!(run.status.code(), Some(7));
-    assert_eq!(stdout(&run), "");
-    assert_eq!(stderr(&run), "");
+    for status in [1, 3, 7] {
+        let program = format!("fn main() -> int:\n    return {status}\n");
+        let source = temp.write("exit.yom", &program);
+        let run = yom(&["run", source.to_str().expect("utf8 path")]);
+        assert_eq!(run.status.code(), Some(status));
+        assert_eq!(stdout(&run), "");
+        assert_eq!(stderr(&run), "");
+    }
 }
 
 #[test]

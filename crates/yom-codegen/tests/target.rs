@@ -22,13 +22,20 @@ fn assert_elf64_x86_64(bytes: &[u8]) {
 fn assert_coff64_amd64(bytes: &[u8]) {
     assert!(bytes.len() >= 20, "COFF header should fit");
     // IMAGE_FILE_MACHINE_AMD64 in the COFF file header machine field.
-    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 0x8664, "COFF AMD64");
+    assert_eq!(
+        u16::from_le_bytes([bytes[0], bytes[1]]),
+        0x8664,
+        "COFF AMD64"
+    );
     let sections = u16::from_le_bytes([bytes[2], bytes[3]]);
     // An empty object may carry no sections; the COFF maximum is 96.
     assert!(sections <= 96, "section count {sections}");
     // Relocatable objects carry no optional header.
     assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 0);
-    assert_ne!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 0);
+    assert_ne!(
+        u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+        0
+    );
 }
 
 fn assert_descriptor_format(target: Target, bytes: &[u8]) {
@@ -39,7 +46,9 @@ fn assert_descriptor_format(target: Target, bytes: &[u8]) {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[test]
@@ -54,8 +63,14 @@ fn linux_target_describes_the_preserved_baseline() {
     assert_eq!(target.runtime_archive_suffix(), ".a");
     assert_eq!(target.executable_suffix(), "");
     // Host-only support (ADR-026) and the host-derived default.
-    assert_eq!(target.native_emission_supported(), Target::host() == Some(target));
-    assert_eq!(Target::DEFAULT, Target::host().unwrap_or(Target::LinuxX86_64));
+    assert_eq!(
+        target.native_emission_supported(),
+        Target::host() == Some(target)
+    );
+    assert_eq!(
+        Target::DEFAULT,
+        Target::host().unwrap_or(Target::LinuxX86_64)
+    );
 }
 
 #[test]
@@ -69,7 +84,10 @@ fn windows_target_describes_coff_metadata() {
     assert_eq!(target.object_suffix(), ".obj");
     assert_eq!(target.runtime_archive_suffix(), ".lib");
     assert_eq!(target.executable_suffix(), ".exe");
-    assert_eq!(target.native_emission_supported(), Target::host() == Some(target));
+    assert_eq!(
+        target.native_emission_supported(),
+        Target::host() == Some(target)
+    );
 }
 
 #[test]
@@ -115,7 +133,11 @@ fn host_selector_matches_the_compiling_host() {
     assert_eq!(Target::host(), expected);
     assert_eq!(Target::DEFAULT, expected.unwrap_or(Target::LinuxX86_64));
     for target in Target::ALL {
-        assert_eq!(target.native_emission_supported(), expected == Some(target), "{target}");
+        assert_eq!(
+            target.native_emission_supported(),
+            expected == Some(target),
+            "{target}"
+        );
     }
 }
 
@@ -207,9 +229,13 @@ fn windows_wrappers_reference_runtime_init_first_by_construction() {
         "test \"one\":\n",
         "    assert add(1, 2) == 3\n",
     ));
-    let test_object =
-        emit_object_for_target(&verified, EntryPoint::Test(0), &sources, Target::WindowsX86_64)
-            .expect("Windows test object emits");
+    let test_object = emit_object_for_target(
+        &verified,
+        EntryPoint::Test(0),
+        &sources,
+        Target::WindowsX86_64,
+    )
+    .expect("Windows test object emits");
     assert_coff64_amd64(&test_object.bytes);
     assert!(
         contains_bytes(&test_object.bytes, b"yom_runtime_init"),
@@ -240,9 +266,8 @@ fn linux_objects_never_reference_runtime_init() {
         "    print(add(1, 2))\n",
     ));
     for entry in [EntryPoint::Main, EntryPoint::Test(0), EntryPoint::None] {
-        let artifact =
-            emit_object_for_target(&verified, entry, &sources, Target::LinuxX86_64)
-                .expect("Linux object emits");
+        let artifact = emit_object_for_target(&verified, entry, &sources, Target::LinuxX86_64)
+            .expect("Linux object emits");
         assert_elf64_x86_64(&artifact.bytes);
         assert!(
             !contains_bytes(&artifact.bytes, b"yom_runtime_init"),

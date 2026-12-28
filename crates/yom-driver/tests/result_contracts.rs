@@ -146,7 +146,7 @@ fn interpret(source: &str) -> (ExecutionResult, (usize, usize)) {
 fn build_and_run(source: &str, label: &str) -> (Output, TempDir) {
     let temp = TempDir::new(label);
     let source_path = temp.write("program.yom", source);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&source_path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -785,7 +785,7 @@ fn caller_obligations_are_unchanged() {
     // And the rejected ignored call produces no artifact.
     let temp = TempDir::new("ignored-guarded-artifact");
     let path = temp.write("program.yom", ignored);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(outcome.has_errors(), "ignored guarded call must fail");
     assert!(outcome.artifact.is_none(), "no artifact on rejection");

@@ -118,7 +118,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -186,7 +186,7 @@ fn assert_fixture_codes(fixture: &str, expected: &[&str]) {
     assert_eq!(codes, expected, "{fixture}: {messages:?}");
     assert!(!internal, "{fixture}: diagnostic must not be internal");
     let temp = TempDir::new(fixture.trim_end_matches(".yom"));
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),
@@ -202,7 +202,7 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
     let expected: Vec<String> = expected.iter().map(|code| code.to_string()).collect();
     assert_eq!(codes, expected, "{label}: {messages:?}");
     assert!(!internal, "{label}: diagnostic must not be internal");
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),

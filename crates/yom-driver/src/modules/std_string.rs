@@ -74,7 +74,7 @@ impl Drop for TempDir {
 
 fn run_native(label: &str, source: &Path) -> String {
     let temp = TempDir::new(label);
-    let executable = temp.join(executable_name("program"));
+    let executable = temp.join(&executable_name("program"));
     let outcome = build_file(source, &executable);
     assert!(
         !outcome.has_errors(),
@@ -269,7 +269,7 @@ fn negative_fixtures_report_exact_code_span_and_no_artifact() {
         assert_eq!(diagnostic.span.expect("span").file().index(), 0, "{name}");
 
         let temp = TempDir::new("negative");
-        let artifact = temp.join(executable_name("program"));
+        let artifact = temp.join(&executable_name("program"));
         let built = build_file(&path, &artifact);
         assert!(built.has_errors(), "{name}: build must fail");
         assert_eq!(built.artifact, None, "{name}");
@@ -291,7 +291,7 @@ fn wrong_arg_count_reports_e2010_and_no_artifact() {
     assert_eq!(codes, ["E2010"]);
 
     let temp = TempDir::new("arity");
-    let artifact = temp.join(executable_name("program"));
+    let artifact = temp.join(&executable_name("program"));
     let built = build_file(&path, &artifact);
     assert!(built.has_errors(), "build must fail");
     assert_eq!(built.artifact, None);

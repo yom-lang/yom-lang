@@ -123,7 +123,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -180,7 +180,7 @@ fn assert_trap(label: &str, source: &str, expected: TrapKind, expected_stdout: &
     let interpreted = Interpreter::new().run_main(&verified);
     let path = TempDir::new(label);
     let source_path = path.write("program.yom", source);
-    let executable = path.join(executable_name("program-bin"));
+    let executable = path.join(&executable_name("program-bin"));
     let outcome = build_file(&source_path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -1056,7 +1056,7 @@ fn overlapping_borrowed_projections_report_e2021_before_execution() {
     );
     let temp = TempDir::new("borrow-no-artifact");
     let path = temp.write("program.yom", &source);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(outcome.has_errors(), "overlapping borrow must not build");
     assert!(outcome.artifact.is_none(), "no artifact on rejection");

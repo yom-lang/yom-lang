@@ -202,11 +202,11 @@ impl Target {
     /// (`None`) and foreign-target rows are testable on any build host;
     /// [`Target::native_emission_supported`] passes [`Target::host`].
     const fn supported_on(host: Option<Self>, target: Self) -> bool {
-        match (host, target) {
+        matches!(
+            (host, target),
             (Some(Self::LinuxX86_64), Self::LinuxX86_64)
-            | (Some(Self::WindowsX86_64), Self::WindowsX86_64) => true,
-            _ => false,
-        }
+                | (Some(Self::WindowsX86_64), Self::WindowsX86_64)
+        )
     }
 
     /// Whether this build can emit native objects for the target *on this
@@ -257,8 +257,14 @@ mod tests {
             // Target::DEFAULT fallback value.
             assert!(!Target::supported_on(None, target), "{target}");
         }
-        assert!(!Target::supported_on(Some(Target::LinuxX86_64), Target::WindowsX86_64));
-        assert!(!Target::supported_on(Some(Target::WindowsX86_64), Target::LinuxX86_64));
+        assert!(!Target::supported_on(
+            Some(Target::LinuxX86_64),
+            Target::WindowsX86_64
+        ));
+        assert!(!Target::supported_on(
+            Some(Target::WindowsX86_64),
+            Target::LinuxX86_64
+        ));
     }
 
     #[test]

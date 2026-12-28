@@ -82,7 +82,7 @@ impl Drop for TempDir {
 
 fn run_native(label: &str, source: &Path) -> String {
     let temp = TempDir::new(label);
-    let executable = temp.join(executable_name("program"));
+    let executable = temp.join(&executable_name("program"));
     let outcome = build_file(source, &executable);
     assert!(
         !outcome.has_errors(),
@@ -204,7 +204,7 @@ fn wrong_arity_is_e2010_with_entry_span_and_no_artifact() {
     assert_eq!(diagnostic.span.expect("span").file().index(), 0);
 
     let temp = TempDir::new("wrong-arity");
-    let artifact = temp.join(executable_name("program"));
+    let artifact = temp.join(&executable_name("program"));
     let built = build_file(&path, &artifact);
     assert!(built.has_errors(), "build must fail");
     assert_eq!(built.artifact, None);

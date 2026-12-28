@@ -599,6 +599,13 @@ class Collector:
         machine = parse_machine(data, self.machine_format)
         case["machine"] = machine
         case["machine_ok"] = machine_ok(machine, self.machine_format)
+        if os.name == "nt" and case["machine_ok"]:
+            headers = subprocess.run(
+                ["dumpbin.exe", "/headers", str(artifact)],
+                capture_output=True, timeout=VERSION_TIMEOUT)
+            if headers.returncode or not re.search(
+                    rb"(?im)^\s*8664\s+machine\s+\(x64\)", headers.stdout):
+                self.fail(case, f"dumpbin did not confirm AMD64 for {label}")
         if not case["machine_ok"]:
             self.fail(case, f"{label} artifact is not a native "
                             f"{self.machine_format or 'unknown-format'} x86-64 executable")

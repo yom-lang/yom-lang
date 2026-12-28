@@ -176,7 +176,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -243,7 +243,7 @@ fn assert_path_codes(path: &Path, label: &str, expected: &[&str]) {
     assert_eq!(codes, expected, "{label}: {messages:?}");
     assert!(!internal, "{label}: diagnostic must not be internal");
     let temp = TempDir::new(&format!("{label}-build"));
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(path, &executable);
     assert!(
         outcome.has_errors(),

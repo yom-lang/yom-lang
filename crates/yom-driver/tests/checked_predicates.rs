@@ -129,7 +129,7 @@ fn run_both(label: &str, source: &str) -> (ExecutionResult, std::process::Output
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -394,7 +394,7 @@ fn ineligible_helper_control_keeps_e2013_and_names_the_exception() {
     );
     let span = diagnostic.span.expect("diagnostic span");
     assert_eq!(&source[span.start()..span.end()], "helper(x)");
-    let built = build_file(&path, &temp.join(executable_name("program-bin")));
+    let built = build_file(&path, &temp.join(&executable_name("program-bin")));
     assert!(built.has_errors(), "build unexpectedly succeeded");
     assert!(built.artifact.is_none(), "artifact produced");
 }

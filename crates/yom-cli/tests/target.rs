@@ -1,4 +1,4 @@
-//! CLI target fixtures: default Linux output naming, explicit `-o` paths
+//! CLI target fixtures: native output naming, explicit `-o` paths
 //! (including spaces), the addition test through `yom test`, and proof that
 //! no target flag was introduced.
 
@@ -73,22 +73,19 @@ impl Drop for TempDir {
 }
 
 #[test]
-fn default_build_uses_the_linux_target_path_and_runs() {
+fn default_build_uses_the_host_target_path_and_runs() {
     let temp = TempDir::new("default");
     let source = hello_fixture();
     let build = yom_in(temp.path(), &["build", source.to_str().expect("utf8 path")]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
-    let expected = temp
-        .path()
-        .join("target")
-        .join("x86_64-unknown-linux-gnu")
-        .join("debug")
-        .join("hello");
+    let relative = if cfg!(windows) {
+        r"target\x86_64-pc-windows-msvc\debug\hello.exe"
+    } else {
+        "target/x86_64-unknown-linux-gnu/debug/hello"
+    };
+    let expected = temp.join(relative);
     assert!(expected.is_file(), "{}", expected.display());
-    assert_eq!(
-        stdout(&build),
-        "built target/x86_64-unknown-linux-gnu/debug/hello\n"
-    );
+    assert_eq!(stdout(&build), format!("built {relative}\n"));
     let run = Command::new(&expected).output().expect("run built binary");
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
@@ -99,7 +96,7 @@ fn explicit_output_with_spaces_is_used_unchanged() {
     let temp = TempDir::new("spaces");
     let dir = temp.join("output dir");
     fs::create_dir_all(&dir).expect("output dir creates");
-    let output = dir.join("hello bin");
+    let output = dir.join(format!("hello bin{}", std::env::consts::EXE_SUFFIX));
     let source = hello_fixture();
     let build = yom(&[
         "build",
@@ -110,6 +107,7 @@ fn explicit_output_with_spaces_is_used_unchanged() {
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
     assert_eq!(stdout(&build), format!("built {}\n", output.display()));
     assert!(output.is_file());
+    assert_eq!(fs::read_dir(&dir).expect("output files").count(), 1);
     let run = Command::new(&output).output().expect("run built binary");
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");

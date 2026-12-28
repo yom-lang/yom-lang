@@ -157,7 +157,7 @@ fn run_success_source(label: &str, source: &str, expected_stdout: &str) {
         interpreted.stdout, expected_stdout,
         "{label}: interpreter stdout"
     );
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -221,7 +221,7 @@ fn assert_fixture_trap(
     }
 
     let temp = TempDir::new(fixture.trim_end_matches(".yom"));
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&fixtures_dir().join(fixture), &executable);
     assert!(
         !outcome.has_errors(),

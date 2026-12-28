@@ -128,7 +128,7 @@ fn assert_exact_diagnostics(label: &str, source: &str, expected: &[(&str, &str, 
         !outcome.internal,
         "{label}: diagnostic must not be internal"
     );
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let build = build_file(&path, &executable);
     assert!(build.has_errors(), "{label}: build must fail");
     assert!(build.artifact.is_none(), "{label}: no artifact on error");
@@ -163,7 +163,7 @@ fn assert_user_diagnostic(label: &str, source: &str, code: &str, message: &str, 
         !outcome.internal,
         "{label}: diagnostic must not be internal"
     );
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let build = build_file(&path, &executable);
     assert!(build.artifact.is_none(), "{label}: no artifact on error");
     assert!(!executable.exists(), "{label}: no executable file on error");
@@ -174,7 +174,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -237,7 +237,7 @@ fn assert_trap(
     let interpreted = Interpreter::new().run_main(&verified);
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
-    let executable = temp.join(executable_name("program-bin"));
+    let executable = temp.join(&executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),

@@ -144,7 +144,7 @@ impl Drop for TempDir {
 
 fn build_native(label: &str, source: &Path) -> Output {
     let temp = TempDir::new(label);
-    let executable = temp.join(executable_name("program"));
+    let executable = temp.join(&executable_name("program"));
     let outcome = build_file(source, &executable);
     assert!(
         !outcome.has_errors(),
@@ -319,7 +319,7 @@ fn wrong_argument_type_is_e2005_with_no_artifact() {
     assert_eq!(diagnostic.span.expect("span").file().index(), 0);
 
     let temp = TempDir::new("wrong-type");
-    let artifact = temp.join(executable_name("program"));
+    let artifact = temp.join(&executable_name("program"));
     let built = build_file(&path, &artifact);
     assert!(built.has_errors(), "build must fail");
     assert_eq!(built.artifact, None);
