@@ -141,13 +141,21 @@ fn lower_function(
         .cloned()
         .collect();
     let return_void = function.return_type.is_void();
-    let has_owner_invariants = function.owner_struct.is_some_and(|symbol| {
-        module
-            .structs
-            .iter()
-            .find(|structure| structure.symbol == symbol)
-            .is_some_and(|structure| !structure.invariants.is_empty())
-    });
+    // The verified destruction-hook identity (never the `close`
+    // spelling) excludes the hook from owner-invariant checks at both
+    // boundaries (P3.17, ADR-024 section B): a hook may leave the
+    // owner in a state its invariant would reject, because no live
+    // value is exposed after destruction. Ordinary methods the hook
+    // calls keep their own checks.
+    let is_destruction_hook = function.destruction_hook_for.is_some();
+    let has_owner_invariants = !is_destruction_hook
+        && function.owner_struct.is_some_and(|symbol| {
+            module
+                .structs
+                .iter()
+                .find(|structure| structure.symbol == symbol)
+                .is_some_and(|structure| !structure.invariants.is_empty())
+        });
     let has_exit_checks = !ensures.is_empty() || has_owner_invariants;
     let mut lowerer = FunctionLowerer::new(
         module,
@@ -156,6 +164,7 @@ fn lower_function(
         ensures,
         function.owner_struct,
     );
+    lowerer.destruction_hook = is_destruction_hook;
 
     let mut params = Vec::with_capacity(function.params.len());
     let mut receiver_local = None;
@@ -210,8 +219,12 @@ fn lower_function(
         lowerer.exit_entry = Some(exit_entry);
     }
 
-    // Entry structure invariants precede method preconditions.
-    if let (Some(struct_symbol), Some(receiver)) = (function.owner_struct, receiver_local) {
+    // Entry structure invariants precede method preconditions. The
+    // destruction hook is excluded by identity (P3.17): destroying a
+    // partially torn-down owner must not evaluate invariants.
+    if !is_destruction_hook
+        && let (Some(struct_symbol), Some(receiver)) = (function.owner_struct, receiver_local)
+    {
         lowerer.emit_struct_invariants(struct_symbol, receiver, function.span)?;
     }
     // Preconditions execute in source order before body instructions.
@@ -451,6 +464,11 @@ struct FunctionLowerer<'a> {
     pending_temps: Vec<LocalId>,
     owner_struct: Option<SymbolId>,
     receiver_local: Option<LocalId>,
+    /// Whether this function is the verified destruction hook of a
+    /// resource (by symbol identity, never spelling). Hooks skip
+    /// owner-invariant checks at entry and on the shared exit path
+    /// (P3.17, ADR-024 section B).
+    destruction_hook: bool,
     old_locals: HashMap<SourceSpan, LocalId>,
 }
 
@@ -480,6 +498,7 @@ impl<'a> FunctionLowerer<'a> {
             pending_temps: Vec::new(),
             owner_struct,
             receiver_local: None,
+            destruction_hook: false,
             old_locals: HashMap::new(),
         }
     }
@@ -1281,7 +1300,13 @@ impl<'a> FunctionLowerer<'a> {
             for clause in &ensures {
                 self.lower_ensures_clause(clause)?;
             }
-            if let (Some(struct_symbol), Some(receiver)) = (self.owner_struct, self.receiver_local)
+            // Exit owner invariants run after `ensures` on every
+            // normal return (including propagated `Err`, which shares
+            // this exit block) — except in the destruction hook,
+            // excluded by verified identity (P3.17).
+            if !self.destruction_hook
+                && let (Some(struct_symbol), Some(receiver)) =
+                    (self.owner_struct, self.receiver_local)
             {
                 self.emit_struct_invariants(struct_symbol, receiver, self.blocks[0].span)?;
             }
@@ -2479,6 +2504,16 @@ impl<'a> FunctionLowerer<'a> {
             }
         }
         self.set_flag(dest, true, expr.span);
+        // Resource invariants (P3.17, ADR-024 section B) check here:
+        // after the last contiguous initialization store (immediately
+        // after allocation for zero fields), before the owner is
+        // exposed. The stores above stay contiguous in this block for
+        // the straight-line construction verifier; the check branches
+        // only after construction is complete. A partial shell can
+        // never reach this point (allocation happens only after every
+        // initializer evaluated), and a moved/transferred owner is
+        // never rechecked.
+        self.emit_struct_invariants(struct_symbol, dest, expr.span)?;
         Ok(Some(Operand::Local(dest)))
     }
 

@@ -567,6 +567,13 @@ struct TypeChecker<'a, 'm> {
     /// Checked signatures of imported functions by this module's
     /// placeholder symbol (ADR-015).
     external_signatures: HashMap<SymbolId, FunctionSig>,
+    /// Resolved identities of same-module free functions eligible as
+    /// checked predicate helpers (P3.19, ADR-024 section C), computed
+    /// from the resolved declarations before any contract, invariant
+    /// or selected default in a predicate is checked. Eligibility is
+    /// by symbol identity only (never spelling or an annotation), and
+    /// imported functions are never members.
+    predicate_helpers: HashSet<SymbolId>,
     struct_symbols: HashMap<String, SymbolId>,
     enum_symbols: HashMap<String, SymbolId>,
     /// Symbols of all `resource` declarations in this module (ADR-021),
@@ -644,6 +651,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
             external_signatures: HashMap::new(),
+            predicate_helpers: HashSet::new(),
             struct_symbols: HashMap::new(),
             enum_symbols: HashMap::new(),
             resource_symbols: HashSet::new(),
@@ -1092,9 +1100,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 name: structure.name.name.clone(),
                 fields,
                 methods: HashMap::new(),
-                // Resource invariants are rejected below (E2026,
-                // ADR-021); they never enter the invariant machinery.
-                has_invariants: !structure.invariants.is_empty() && !structure.is_resource,
+                // Resource invariants use the same invariant machinery
+                // as ordinary structs since P3.17 (ADR-024 section B):
+                // checked at complete construction and ordinary method
+                // boundaries, never at destruction (the hook is
+                // excluded by its verified identity in MIR lowering).
+                has_invariants: !structure.invariants.is_empty(),
                 is_resource: structure.is_resource,
                 close_symbol: None,
                 copyable,
@@ -1276,6 +1287,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
 
+        // Checked predicate helper eligibility (P3.19, ADR-024
+        // section C) is computed from the resolved declarations here,
+        // after every signature exists and before any contract,
+        // invariant or selected default in a predicate is checked, so
+        // declaration order never matters for a helper use.
+        self.compute_predicate_helpers(module);
+
         self.validate_default_expansion(module);
 
         for structure in &module.structs {
@@ -1302,21 +1320,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_borrow_overlaps_expr(default);
             }
             for invariant in &structure.invariants {
-                if structure.is_resource {
-                    // ADR-021: resource invariants are deferred (their
-                    // semantics are P3.17); reject at the clause and do
-                    // not enter the invariant machinery.
-                    self.error(
-                        DiagnosticCode::INVALID_RESOURCE,
-                        format!(
-                            "resource `{}` must not declare invariants yet; \
-                             resource invariant semantics arrive in a later step",
-                            structure.name.name
-                        ),
-                        invariant.span,
-                    );
-                    continue;
-                }
+                // Resource invariants (P3.17, ADR-024 section B) enter
+                // the same machinery as ordinary struct invariants:
+                // existing predicate typing, protected mutation
+                // (`E2018` via `has_invariants`), `old` scalar capture
+                // and invariant diagnostics (`E2020`/`E2019`). Resource
+                // construction inside a predicate (including selected
+                // defaults) stays impure through `check_predicate`.
                 self.begin_context(Type::void(), Some(struct_symbol));
                 if let Some(self_symbol) = self.resolution.symbol_at(invariant.span) {
                     self.local_types.insert(self_symbol, struct_ty);
@@ -1994,6 +2004,153 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         true
     }
 
+    /// Computes checked predicate helper eligibility (P3.19,
+    /// ADR-024 section C) by resolved identity from the module's free
+    /// function declarations. A helper qualifies only when it is a
+    /// same-module ordinary free function over read-only `int`/`bool`
+    /// parameters returning `bool`, carries no contracts, and its
+    /// entire body is one `return` of a whitelist expression over its
+    /// own parameters (see `predicate_helper_expr_ok`). Any extra
+    /// statement — before or after the return, even if unreachable —
+    /// disqualifies it, as do nested calls, loops, recursion,
+    /// mutation, allocation, projections, arithmetic or hidden
+    /// effects of any kind, so the subset terminates syntactically
+    /// without relying on tests or optimizer facts. Methods, imports
+    /// and builtins are never eligible (they are not in
+    /// `module.functions` or fail the shape checks).
+    ///
+    /// The return expression is also type-checked under the normal
+    /// rules with diagnostics suppressed (the ordinary body check
+    /// re-reports any defect exactly once, later), so an ill-typed
+    /// body cannot qualify while no diagnostic is duplicated:
+    /// declaration order is irrelevant because every signature is
+    /// already declared when this runs.
+    fn compute_predicate_helpers(&mut self, module: &'m Module) {
+        for function in &module.functions {
+            if function.receiver.is_some() || !function.contracts.is_empty() {
+                continue;
+            }
+            let Some(symbol) = self.resolution.symbol_at(function.name.span) else {
+                continue;
+            };
+            let Some(signature) = self.signatures.get(&symbol).cloned() else {
+                continue;
+            };
+            if signature.return_type != Type::bool()
+                || signature
+                    .params
+                    .iter()
+                    .any(|ty| *ty != Type::int() && *ty != Type::bool())
+                || signature
+                    .param_modes
+                    .iter()
+                    .any(|mode| *mode != ParamMode::Read)
+            {
+                continue;
+            }
+            let [statement] = function.body.statements.as_slice() else {
+                continue;
+            };
+            let StmtKind::Return { value: Some(expr) } = &statement.kind else {
+                continue;
+            };
+            let param_symbols: HashSet<SymbolId> = function
+                .params
+                .iter()
+                .filter_map(|param| self.resolution.symbol_at(param.name.span))
+                .collect();
+            if param_symbols.len() != function.params.len()
+                || !self.predicate_helper_expr_ok(expr, &param_symbols)
+            {
+                continue;
+            }
+            self.begin_context(Type::bool(), None);
+            for (param, ty) in function.params.iter().zip(signature.params.iter()) {
+                if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                    self.local_types.insert(param_symbol, *ty);
+                }
+            }
+            let diagnostic_count = self.diagnostics.len();
+            let actual = self.infer_expr(expr, Some(Type::bool()));
+            let well_typed =
+                self.diagnostics.len() == diagnostic_count && actual == Type::bool();
+            self.diagnostics.truncate(diagnostic_count);
+            if well_typed {
+                self.predicate_helpers.insert(symbol);
+            }
+        }
+    }
+
+    /// The syntactic whitelist for a checked helper's entire return
+    /// expression (P3.19): only reads of the helper's own parameters,
+    /// `int`/`bool` literals, scalar comparisons, `not`, `and` and
+    /// `or`. Every other form — nested calls, member/index
+    /// projections, arithmetic (including unary minus), float/string
+    /// literals, allocations, `old(...)`, argument wrappers and `?` —
+    /// disqualifies, including in operands that are unreachable at
+    /// run time.
+    fn predicate_helper_expr_ok(&self, expr: &Expr, param_symbols: &HashSet<SymbolId>) -> bool {
+        match &expr.kind {
+            ExprKind::IntLit(_) | ExprKind::BoolLit(_) => true,
+            ExprKind::Name(ident) => self
+                .resolution
+                .symbol_at(ident.span)
+                .is_some_and(|symbol| param_symbols.contains(&symbol)),
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => self.predicate_helper_expr_ok(operand, param_symbols),
+            ExprKind::Binary { op, left, right }
+                if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::Ne
+                        | BinaryOp::Lt
+                        | BinaryOp::Le
+                        | BinaryOp::Gt
+                        | BinaryOp::Ge
+                        | BinaryOp::And
+                        | BinaryOp::Or
+                ) =>
+            {
+                self.predicate_helper_expr_ok(left, param_symbols)
+                    && self.predicate_helper_expr_ok(right, param_symbols)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `callee` resolves by identity to an eligible checked
+    /// predicate helper (P3.19): a plain name whose symbol is a
+    /// same-module function in `predicate_helpers`. Qualified,
+    /// method, imported, builtin and shadowed-local callees fail.
+    fn is_checked_predicate_helper_call(&self, callee: &Expr) -> bool {
+        let ExprKind::Name(ident) = &callee.kind else {
+            return false;
+        };
+        let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+            return false;
+        };
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Function)
+            && self.predicate_helpers.contains(&symbol)
+    }
+
+    /// Whether `callee` resolves by identity to a compiler builtin.
+    /// Builtin calls keep their existing purity wording exactly
+    /// (P3.19, ADR-024 section C).
+    fn is_builtin_callee(&self, callee: &Expr) -> bool {
+        let ExprKind::Name(ident) = &callee.kind else {
+            return false;
+        };
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|entry| entry.kind == SymbolKind::Builtin)
+    }
+
     fn check_predicate(&mut self, expr: &Expr, label: &str) {
         let is_invariant = label != "contract";
         let purity_code = if is_invariant {
@@ -2021,12 +2178,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
         }
         if !call_spans.is_empty() || !resource_spans.is_empty() {
-            for span in call_spans {
-                self.error(
-                    purity_code,
-                    format!("{label} expressions must be pure; calls are not allowed in {label}s"),
-                    span,
-                );
+            for (span, is_builtin) in call_spans {
+                // Builtin calls keep their existing wording exactly;
+                // every other rejected call keeps the same phrase and
+                // names the one exception — checked predicate helpers
+                // (P3.19, ADR-024 section C).
+                let message = if is_builtin {
+                    format!("{label} expressions must be pure; calls are not allowed in {label}s")
+                } else {
+                    format!(
+                        "{label} expressions must be pure; calls are not allowed in {label}s; \
+                         only checked predicate helpers may be called in {label}s"
+                    )
+                };
+                self.error(purity_code, message, span);
             }
             // Same code and span, but the reason is cleanup, not a
             // call: constructing a resource would run its destruction
@@ -2100,7 +2265,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// value (a name or member chain) selects no default. `old(...)`
     /// subtrees are skipped so invalid captures keep reporting `E2019`
     /// from capture checking rather than being converted to, or masked
-    /// as, a purity error. Default expansion is visited by field identity
+    /// as, a purity error. Calls to checked predicate helpers
+    /// (P3.19) are not collected, but their arguments are still
+    /// recursively inspected, so a hidden impure argument or selected
+    /// default fails at its own underlying site; every other call is
+    /// collected with whether its callee is a builtin, so the caller
+    /// can keep the existing builtin wording exactly. Default
+    /// expansion is visited by field identity
     /// (`visited` holds the `(struct symbol, field index)` of each default
     /// already expanded for this predicate): distinct fields — including
     /// distinct fields of the same struct reached through a default —
@@ -2111,7 +2282,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn collect_contract_calls(
         &self,
         expr: &Expr,
-        spans: &mut Vec<SourceSpan>,
+        spans: &mut Vec<(SourceSpan, bool)>,
         resource_spans: &mut Vec<SourceSpan>,
         visited: &mut HashSet<(SymbolId, usize)>,
     ) {
@@ -2129,7 +2300,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_contract_calls(right, spans, resource_spans, visited);
             }
             ExprKind::Call { callee, args } => {
-                spans.push(expr.span);
+                // Checked predicate helpers (P3.19) are admitted by
+                // resolved identity; their arguments are still
+                // recursively checked below. Every other call — an
+                // ineligible user function, a method, an import
+                // (including a qualified call), a builtin, an enum
+                // construction or any other callee shape — is
+                // collected at the whole call span.
+                if !self.is_checked_predicate_helper_call(callee) {
+                    spans.push((expr.span, self.is_builtin_callee(callee)));
+                }
                 self.collect_contract_calls(callee, spans, resource_spans, visited);
                 for arg in args {
                     self.collect_contract_calls(arg, spans, resource_spans, visited);
@@ -2189,7 +2369,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // it at the whole `operand?` span (`E2013`/`E2020` via
                 // the caller's purity code) and still inspect the
                 // operand for calls/defaults it would evaluate.
-                spans.push(expr.span);
+                spans.push((expr.span, false));
                 self.collect_contract_calls(inner, spans, resource_spans, visited);
             }
         }

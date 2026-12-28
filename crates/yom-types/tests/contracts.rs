@@ -150,8 +150,14 @@ fn invalid_contract_fixtures_produce_exactly_their_manifest_codes() {
 
 #[test]
 fn purity_rejects_calls_and_takes_precedence_over_bool_checking() {
+    // The helper below is deliberately ineligible (P3.19): its extra
+    // `print` statement means only checked predicate helpers may be
+    // called, and this is not one — so the blanket rejection and its
+    // precedence over bool checking are preserved here. The same
+    // shapes with an eligible `return x > 0` helper are accepted and
+    // covered by `checked_predicates.rs`.
     let nested = pipeline_codes(
-        "fn helper(x: int) -> bool:\n    return x > 0\nfn bad(x: int) -> int:\n    requires true and helper(x)\n    return x\n",
+        "fn helper(x: int) -> bool:\n    print(x)\n    return x > 0\nfn bad(x: int) -> int:\n    requires true and helper(x)\n    return x\n",
     );
     assert_eq!(nested, vec!["E2013".to_owned()]);
 
@@ -159,12 +165,12 @@ fn purity_rejects_calls_and_takes_precedence_over_bool_checking() {
     assert_eq!(print_call, vec!["E2013".to_owned()]);
 
     let call_plus_int = pipeline_codes(
-        "fn helper(x: int) -> bool:\n    return x > 0\nfn bad(x: int) -> int:\n    requires helper(x) + 1\n    return x\n",
+        "fn helper(x: int) -> bool:\n    print(x)\n    return x > 0\nfn bad(x: int) -> int:\n    requires helper(x) + 1\n    return x\n",
     );
     assert_eq!(call_plus_int, vec!["E2013".to_owned()]);
 
     let two_calls = pipeline_codes(
-        "fn helper(x: int) -> bool:\n    return x > 0\nfn bad(x: int) -> int:\n    requires helper(x) and helper(x + 1)\n    return x\n",
+        "fn helper(x: int) -> bool:\n    print(x)\n    return x > 0\nfn bad(x: int) -> int:\n    requires helper(x) and helper(x + 1)\n    return x\n",
     );
     assert_eq!(
         two_calls,

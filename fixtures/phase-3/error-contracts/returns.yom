@@ -1,0 +1,26 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn fail() -> Result[int, string]:
+    return Result.Err("no")
+
+fn run(take ticket: Ticket, mode: int) -> Result[int, string]:
+    ensures ticket.id == 1
+    with scoped = Ticket { id: 2 }:
+        let local = Ticket { id: 3 }
+        if mode == 0:
+            return Result.Ok(9)
+        if mode == 1:
+            return Result.Err("explicit")
+        let value = fail()?
+        return Result.Ok(value)
+
+fn main():
+    match run(Ticket { id: 1 }, 0):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(8)

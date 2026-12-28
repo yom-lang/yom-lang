@@ -19,7 +19,7 @@ test "addition":
 ```
 `let` immutable, `var` mutable. Bare local assignment requires existing mutable binding. Shadowing in same scope forbidden. Functions require parameter and return annotations (omitted return means void). Blocks introduce scopes. `if/else`, `while`, `for x in iterable`, `break`, `continue`, `return`, `match` supported by phases. Match on closed enums must be exhaustive. Struct construction uses named fields; explicit initializers evaluate once, left to right as written, then only omitted fields' defaults evaluate once each in declaration order per construction, before the constructed value's invariants are checked (for example, `Example { d: mark(40), b: mark(20) }` prints `40`, `20`, then the omitted `a` and `c` defaults). No implicit null; Option and Result are tagged enums. `?` unwraps Ok or returns Err of compatible type; cleanup runs. `with` binds a uniquely owned resource and guarantees scope cleanup. `unsafe` marks operations requiring programmer proof, not disabling type checking. `parallel` is defined in CONCURRENCY. Public exports use `pub`. No implicit exceptions; panic aborts in initial releases. User-visible strings use UTF-8; indexing by byte is explicit, iteration yields Unicode scalar values. Interpolation, closures, generics and async are staged, not foundation features.
 
-Native requires, ensures, invariant and assert follow CONTRACTS.md; contract violations follow the abort-only initial panic policy.
+Native requires, ensures, invariant and assert follow CONTRACTS.md; contract violations follow the abort-only initial panic policy. A predicate may call a checked predicate helper (P3.19): a same-module function like `fn positive(x: int) -> bool: return x > 0` whose whole body is that one comparison return — so `requires positive(x)` replaces repeating `x > 0` — while every other call (builtins, methods, imports, or helpers with extra statements, arithmetic or effects) stays `E2013` in contracts and `E2020` in invariants.
 
 ## Parameter ownership modes (P3.01)
 
@@ -545,8 +545,14 @@ explicit release, no lifetime annotations.
   `E2026` however the storage type is reached — annotated
   (`Option[Ticket]`, `[Ticket; 2]`) or inferred (`Option.Some(t)`,
   `[t]`, `[t; 2]`, nested forms alike), each reported once at the
-  offending element, payload, or annotation — as is a resource
-  `invariant` (their semantics are a later step). Constructing a resource inside a contract predicate is an
+  offending element, payload, or annotation. A resource may also
+  declare an `invariant` (P3.17): it is checked after complete
+  construction and at ordinary method boundaries (entry before
+  `requires`, exit after `ensures`, including on `Err`), but never
+  while the destruction hook runs, so `close` may clear a field the
+  invariant requires; change invariant-guarded fields through
+  checked methods instead of `ticket.id = 8` (`E2018` externally).
+  Constructing a resource inside a contract predicate is an
   effect `E2013` (structure/loop invariants `E2020`, including through
   a selected field default), and `old(...)` cannot capture a whole
   resource (`E2019`). Losing a `Result` inside `close` is still `E2025`.

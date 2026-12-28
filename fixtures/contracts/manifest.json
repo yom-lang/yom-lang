@@ -208,8 +208,8 @@
       "expected_codes": [
         "E2013"
       ],
-      "rule": "CONTRACTS.md Phase 1 purity whitelist rejects all calls in contract expressions",
-      "reason": "A requires clause calls a user-defined function."
+      "rule": "CONTRACTS.md purity: only checked predicate helpers may be called in contract expressions (P3.19)",
+      "reason": "A requires clause calls a helper whose body uses arithmetic (x + 0 > 0), so it is not a checked predicate helper."
     },
     {
       "id": "invalid_print_in_ensures",

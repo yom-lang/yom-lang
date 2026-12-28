@@ -579,22 +579,10 @@ fn resource_declaration_shape_errors_are_e2026() {
         "missing-hook",
         &["E2026"],
     );
-    // Resource invariant: E2026 on the clause.
-    assert_source_codes(
-        concat!(
-            "resource Ticket:\n",
-            "    id: int\n",
-            "    invariant self.id >= 0\n",
-            "\n",
-            "    fn close(mut self):\n",
-            "        print(self.id)\n",
-            "\n",
-            "fn main():\n",
-            "    print(1)\n",
-        ),
-        "resource-invariant",
-        &["E2026"],
-    );
+    // A resource `invariant` is no longer E2026: since P3.17 it is
+    // checked at construction and ordinary method boundaries (see
+    // `resource_contracts.rs` for the positive and negative coverage
+    // that replaces this temporary-ban expectation).
     // Invalid hook shapes: each is E2026 at the hook name.
     for (label, hook) in [
         (
@@ -1271,23 +1259,9 @@ fn e2026_spans_point_at_the_offending_site() {
         "close",
         "pub fn ",
     );
-    // Resource invariant: the whole clause.
-    assert_source_e2026_span(
-        concat!(
-            "resource Ticket:\n",
-            "    id: int\n",
-            "    invariant self.id >= 0\n",
-            "\n",
-            "    fn close(mut self):\n",
-            "        print(self.id)\n",
-            "\n",
-            "fn main():\n",
-            "    print(1)\n",
-        ),
-        "span-invariant",
-        "invariant self.id >= 0",
-        "\n    ",
-    );
+    // (The former resource-invariant E2026 span case moved with the
+    // P3.17 semantics: invariant trap spans are pinned in
+    // `resource_contracts.rs`.)
     // Explicit hook call: the whole call expression.
     assert_source_e2026_span(
         &ticket_source(concat!(
@@ -1390,10 +1364,14 @@ fn resource_literal_predicate_message_names_cleanup_effect() {
     );
     assert!(!rendered.contains("calls are not allowed"), "{rendered}");
 
-    // Ordinary calls keep the existing generic purity wording.
+    // Ordinary ineligible calls keep the existing generic purity
+    // wording (plus the checked-helper exception). `g` is made
+    // ineligible with an extra statement: a lone `return true` would
+    // now be an eligible checked predicate helper (P3.19).
     let rendered = messages_for(
         concat!(
             "fn g() -> bool:\n",
+            "    print(9)\n",
             "    return true\n",
             "\n",
             "fn f() -> bool:\n",
@@ -1407,6 +1385,10 @@ fn resource_literal_predicate_message_names_cleanup_effect() {
     );
     assert!(rendered.contains("error[E2013]"), "{rendered}");
     assert!(rendered.contains("calls are not allowed"), "{rendered}");
+    assert!(
+        rendered.contains("only checked predicate helpers"),
+        "{rendered}"
+    );
 }
 
 #[test]

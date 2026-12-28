@@ -1,0 +1,18 @@
+resource Ticket:
+    id: int
+    invariant self.id > 0
+
+    fn renumber(mut self, next: int):
+        requires next > 0
+        ensures self.id == next
+        self.id = next
+
+    fn close(mut self):
+        print(self.id)
+        self.id = 0
+
+fn main():
+    var ticket = Ticket { id: 7 }
+    print(ticket.id)
+    ticket.renumber(8)
+    print(ticket.id)

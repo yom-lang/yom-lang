@@ -137,7 +137,8 @@ Codes added by P3.11 (ADR-021): `E2026` (error) — an invalid resource
 declaration or use: a missing destruction hook (at the resource type
 name), an invalid hook shape — `pub`, a non-`mut self` or missing
 receiver, extra parameters, a non-void return, or contract clauses
-(each at the hook name), a resource `invariant` clause (at the clause),
+(each at the hook name), a resource `invariant` clause (at the clause;
+`E2026` only until P3.17 — see the P3.17–19 paragraph below),
 unsupported nested storage (a resource as a struct field, fixed-array
 element, enum payload, or either `Option`/`Result` slot, at the
 offending type, including through forward references), an explicit
@@ -187,6 +188,24 @@ acquisition diagnostic is added, so `clone(owner)` and
 `E2026`/`E2001` scoped rejections fail the command like other
 errors (no artifact); human and JSON rendering carry the same
 code, spans and advice, and neither is ever an internal `E9000`.
+
+Codes reused/extended by P3.17–P3.19 (ADR-024 sections B–C; no new code
+allocated): a resource `invariant` is no longer `E2026` — it enters the
+ordinary invariant machinery (non-bool or impure predicates `E2020` at
+the predicate/call, protected external mutation `E2018` at the field
+access, whole-owner `old(...)` still `E2019`); `E2013` (`E2020` in
+invariants) for a predicate call that is not a checked predicate helper,
+at the whole call span, with the existing builtin wording preserved
+exactly for builtin callees and "only checked predicate helpers" naming
+the exception for every other rejected call — eligibility is by
+resolved identity (same-module single-`return` comparison helpers over
+read-only `int`/`bool` parameters only), computed before any predicate
+is checked, with caller arguments and selected defaults recursively
+inspected so hidden impure calls report at their underlying site;
+`E2019` inside `old(...)` even for eligible helpers; `E2001` for reading
+a `take` parameter in `ensures` after it moved into the result. Runtime
+contract failures on `Err`/`?` exits are the existing traps at their
+clause spans on both backends. Rejected programs produce no artifact.
 
 Codes reused/extended by P3.31 (ADR-025; no new code allocated):
 `E1104` (expected expression) — a contract operand is missing after a
