@@ -11,7 +11,7 @@ is in progress after [ADR-026](../docs/ADR-026.md) design acceptance. The [Windo
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
-**Independent re-review:** [P3.35 equivalent workloads](phase-03/P3.35.json) passed Linux verification and 450 grammar cases. [Actions run 52314170990](https://github.com/yom-lang/yom-lang/actions/runs/52314170990) passed for five languages on Ubuntu and four peers on Windows. Native Yom on Windows requires P3.21.
+**Completed:** [P3.35 equivalent workloads](phase-03/P3.35.json) independently accepted at f9d1ce2 after Linux verification and 450 grammar cases. [Actions run 52314170990](https://github.com/yom-lang/yom-lang/actions/runs/52314170990) passed for five languages on Ubuntu and four peers on Windows. Native Yom on Windows requires P3.21.
 
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
