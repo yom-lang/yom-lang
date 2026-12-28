@@ -1,11 +1,8 @@
-name: Native benchmark tests
+name: Yom codegen experiment
 
 on:
-  pull_request:
-    paths:
-      - benchmarks/runner/**
-      - benchmarks/workloads/**
-      - .github/workflows/benchmarks.yml
+  push:
+    branches: [experiment/p3-codegen-speed]
   workflow_dispatch:
 
 permissions:
@@ -21,9 +18,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            scope: five-languages
+            scope: codegen
           - os: windows-2025
-            scope: five-languages
+            scope: codegen
     env:
       BENCH_SCOPE: ${{ matrix.scope }}
       BENCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -35,10 +32,6 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - uses: actions/setup-go@v7
-        with:
-          go-version: '1.27.5'
-          cache: false
       - name: Test benchmark runner
         shell: pwsh
         run: |
@@ -72,13 +65,12 @@ jobs:
           rustup toolchain install "stable-$hostTriple" --profile minimal
           $env:RUSTUP_TOOLCHAIN = "stable-$hostTriple"
           cargo build --release --locked -p yom-cli
-          python -B benchmarks/workloads/prepare.py
+          python -B benchmarks/workloads/codegen.py
           python -B benchmarks/runner/run.py --verify --manifest benchmarks/workloads/small.json
           python -B benchmarks/runner/run.py --verify
-          python -B benchmarks/workloads/verify_inputs.py
           python -B benchmarks/runner/run.py --baseline --revision $env:BENCH_SHA --output results/raw.json
           python -B benchmarks/runner/run.py --summarize results/raw.json > results/summary.json
-          python -B benchmarks/workloads/actions_summary.py
+          python -B benchmarks/workloads/codegen.py summary
       - name: Save per-host measurements
         if: always()
         uses: actions/upload-artifact@v7

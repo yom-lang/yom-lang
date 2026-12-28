@@ -26,7 +26,7 @@ use std::fmt;
 
 use cranelift_codegen::isa;
 use cranelift_codegen::isa::CallConv;
-use cranelift_codegen::settings;
+use cranelift_codegen::settings::{self, Configurable};
 use cranelift_module::{Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
@@ -157,7 +157,13 @@ pub fn emit_object_for_target(
     }
     let isa_builder = isa::lookup_by_name(target.triple())
         .map_err(|error| CodegenError::UnsupportedTarget(error.to_string()))?;
-    let flags = settings::Flags::new(settings::builder());
+    let mut config = settings::builder();
+    if std::env::var("YOM_EXPERIMENT_SPEED").as_deref() == Ok("1") {
+        config
+            .set("opt_level", "speed")
+            .map_err(|error| CodegenError::Unsupported(error.to_string()))?;
+    }
+    let flags = settings::Flags::new(config);
     let target_isa = isa_builder
         .finish(flags)
         .map_err(|error| CodegenError::UnsupportedTarget(error.to_string()))?;

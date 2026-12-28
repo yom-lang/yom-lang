@@ -340,11 +340,21 @@ impl<'a> CodegenContext<'a> {
                 })
                 .collect();
 
-            // Defensively zero-initialize every local slot before parameter
-            // binding so even unreachable/malformed verified MIR never feeds
-            // uninitialized garbage to runtime helpers.
+            // Both regular and exclusive bindings below unconditionally
+            // overwrite their slots before any MIR instruction can read one.
+            // Use actual bindings, not a parameter-prefix assumption.
+            let skip_params = std::env::var("YOM_EXPERIMENT_PARAMS").as_deref() == Ok("1");
+            if function.params.len() != parameter_values.len() {
+                return Err(CodegenError::Unsupported(format!(
+                    "function `{}` has inconsistent parameter counts",
+                    function.name
+                )));
+            }
             let zero = builder.ins().iconst(types::I64, 0);
-            for slot in &slots {
+            for (index, slot) in slots.iter().enumerate() {
+                if skip_params && function.params.iter().any(|param| param.index() == index) {
+                    continue;
+                }
                 builder.ins().stack_store(types::I64, zero, *slot, 0);
             }
 
