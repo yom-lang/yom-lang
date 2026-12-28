@@ -1,5 +1,6 @@
 struct Box:
     n: int
+    label: string
 
 fn consume(take box: Box) -> int:
     ensures old(box.n) == 999
@@ -7,5 +8,5 @@ fn consume(take box: Box) -> int:
     return moved.n
 
 fn main():
-    let b = Box { n: 7 }
+    let b = Box { n: 7, label: "private" }
     print(consume(move b))
