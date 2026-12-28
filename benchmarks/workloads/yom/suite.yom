@@ -1,7 +1,11 @@
 # P3.35 equivalent Yom workloads.
 #
 # The suite reads a workload number and N, then prints one answer.
-# Malformed or unsupported input exits 1 without printing an answer.
+# Inputs are exactly two positive decimal lines (see workloads
+# README.md); `read_line` handles LF/CRLF and a final unterminated
+# line, and the third read in `at_eof_after_two_lines` rejects any
+# trailing bytes. Malformed or unsupported input exits 1 without
+# printing an answer.
 
 import std.io
 import std.convert
@@ -22,6 +26,28 @@ enum InnerError:
 fn read_integer() -> Result[int, InputError]:
     let text = io.read_line()?
     return convert.parse_int(text)
+
+# True only when a third read finds clean EOF with no further bytes.
+# Any third line (including an empty one), an over-long line, invalid
+# text or another read error is trailing input, not EOF.
+fn at_eof_after_two_lines() -> bool:
+    match io.read_line():
+        case Result.Ok(extra):
+            return false
+        case Result.Err(error):
+            match error:
+                case InputError.EndOfInput:
+                    return true
+                case InputError.Io:
+                    return false
+                case InputError.InvalidText:
+                    return false
+                case InputError.LineTooLong:
+                    return false
+                case InputError.InvalidInteger:
+                    return false
+                case InputError.Overflow:
+                    return false
 
 # 1. Compute a single recursive Fibonacci value.
 fn fibonacci(n: int) -> int:
@@ -207,6 +233,8 @@ fn main() -> int:
         case Result.Ok(workload):
             match read_integer():
                 case Result.Ok(count):
+                    if not at_eof_after_two_lines():
+                        return 1
                     if workload < 1 or workload > 8 or count < 1:
                         return 1
                     print(compute(workload, count))

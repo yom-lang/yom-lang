@@ -4,6 +4,23 @@ Source `cf48c387de688ab1522f8b86ba1ac706c1f6cecc`. [Raw samples](linux-early.jso
 and [workload definitions and commands](README.md). This is an exploratory
 single-host run, not the P3.36 dual-host baseline.
 
+**Read before the table: no like-for-like ranking or attribution is
+supported by this data.** The Yom compiler was built in release mode, but
+the code it generates is **UNOPTIMIZED**: Cranelift runs with its default
+settings builder and `opt_level` unset (the Cranelift default), while C
+(`-O2`) and Rust (`-O`) were built optimized. Optimization level, runtime
+startup, and the per-language arithmetic/cleanup/result/string
+representations all vary together, so differences below cannot be ranked
+as language performance or attributed to the shared algorithms or to
+contracts. This run also **predates the uniform-input-grammar parser
+corrections** (optional `+`, CRLF acceptance in C/Rust, bare-CR rejection
+in Go/Python, and Yom's trailing-input EOF check; see
+[README.md](README.md)): the pinned inputs here were canonical
+LF-terminated tokens, so the samples exercised only the always-valid
+path and are no evidence for current grammar enforcement. Verification
+and timings must be re-run after those corrections before any current
+baseline is cited. The raw report is unchanged historical data.
+
 Median milliseconds from process launch through output collection, including
 startup, parsing, computation and printing. Lower is faster. Each cell has
 11 timed processes after two warmups. No startup time was subtracted.
@@ -26,15 +43,27 @@ the corresponding separate startup control. Small differences cannot be
 attributed to the algorithm. Confirm on a quieter host with longer batches
 before optimizing. The raw JSON gives min, max, spread and each sample.
 
-Yom 0.1.0 used its default native code generator with runtime contracts,
-including pre/post checks on each Fibonacci call. GCC 12.2.0 used `-O2`,
-Rust 1.100.1 `-O`, Go 1.27.5 default build, CPython 3.11.2 `-B`. These
-programs share algorithms and answers, not identical machine instructions
-or dynamic checks. C and Rust explicitly check additions in Fibonacci;
-Python uses arbitrary-precision integers and Go fixed-width arithmetic.
-Transfer checks use Yom contracts and explicit checks elsewhere. String
-allocation/reuse and tagged-result representations vary. Mock cleanup
-may be optimized away. No isolated estimate of contract cost is implied.
+Yom 0.1.0's release-built compiler generates **UNOPTIMIZED** native code:
+Cranelift's default settings with `opt_level` unset, runtime contracts
+included (for example pre/post checks on each Fibonacci call). That is
+not optimized release code generation. By contrast GCC 12.2.0 used
+`-O2` and Rust 1.100.1 `-O` (both optimized), Go 1.27.5 used its default
+build, and CPython 3.11.2 ran with `-B` under the standard interpreter.
+These programs share algorithms and answers, not identical machine
+instructions, optimization levels, or dynamic checks, so the table
+supports no like-for-like ranking and no attribution of a difference
+to a language, an algorithm, or contract overhead. Checked vs plain
+arithmetic still varies by suite (C/Rust explicitly check the Fibonacci
+addition and the workload totals; Yom's compiler checks arithmetic;
+Python uses arbitrary-precision integers and Go fixed-width wrapping
+arithmetic), as do transfer checks (Yom contracts vs explicit checks
+elsewhere), string allocation/reuse, tagged-result representations
+(Yom/Rust `Result`, C tag struct, Go value/error pair, Python tagged
+`Outcome` tuple), and mock cleanup, which may be optimized away. No
+isolated estimate of contract cost is implied. Finally, these samples
+predate the parser corrections described at the top of this note, so
+they must not be cited as evidence about the current suites' input
+grammar.
 
 Remote Linux x86-64 kernel 6.8.0-151-generic, virtualized AMD EPYC Processor
 (with IBPB), CPU quota 4, memory limit 6 GiB. The raw report's CPU `1` is

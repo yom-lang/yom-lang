@@ -378,10 +378,17 @@ static bool read_positive(int64_t *out, bool require_lf)
     if (out == NULL) {
         return false;
     }
+    /* Uniform grammar: an optional single leading '+', one or more
+     * ASCII digits with value in 1..INT64_MAX, then LF or CRLF. EOF
+     * terminates only the final line (require_lf == false). A CR is
+     * valid only immediately before the LF of a terminator. */
+    int c = fgetc(stdin);
+    if (c == '+') {
+        c = fgetc(stdin);
+    }
     bool seen_digit = false;
     int64_t value = 0;
     for (;;) {
-        int c = fgetc(stdin);
         if (c == EOF) {
             if (!seen_digit || value <= 0 || require_lf) {
                 return false;
@@ -396,6 +403,13 @@ static bool read_positive(int64_t *out, bool require_lf)
             *out = value;
             return true;
         }
+        if (c == '\r') {
+            if (!seen_digit || value <= 0 || fgetc(stdin) != '\n') {
+                return false;
+            }
+            *out = value;
+            return true;
+        }
         if (c < '0' || c > '9') {
             return false;
         }
@@ -405,6 +419,7 @@ static bool read_positive(int64_t *out, bool require_lf)
             return false;
         }
         value = (value * 10) + digit;
+        c = fgetc(stdin);
     }
 }
 

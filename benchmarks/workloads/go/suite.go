@@ -1,7 +1,10 @@
 // P3.35 equivalent workloads (Go).
 //
-// Reads two positive decimal integers on separate LF lines -- a workload
+// Reads two positive decimal integers on separate lines -- a workload
 // number (1..8) and N -- then prints one signed decimal answer and LF.
+// Each line is an optional single leading '+', one or more ASCII digits
+// with value in 1..2^63-1, and an LF or CRLF terminator; the final line
+// may instead end at EOF, and no bytes may follow the second line.
 // Malformed or unsupported input exits nonzero without printing an
 // answer. Algorithms, inputs and expected-output formulas are fixed by
 // benchmarks/workloads/README.md; this file follows that contract exactly.
@@ -10,9 +13,9 @@ package main
 import (
 	"errors"
 	"io"
+	"math"
 	"os"
 	"strconv"
-	"strings"
 )
 
 func fail(message string) {
@@ -20,20 +23,49 @@ func fail(message string) {
 	os.Exit(1)
 }
 
-func parsePositiveDecimal(token string, what string) int64 {
-	if token == "" {
-		fail("invalid " + what)
+// parsePositiveDecimal consumes one uniformly formatted line starting
+// at *cursor: an optional single leading '+', one or more ASCII digits
+// with value in 1..math.MaxInt64, then LF or CRLF. EOF terminates only
+// the final line (requireLF == false). A CR is valid only immediately
+// before the LF of a terminator. It returns the value and leaves
+// *cursor just after the terminator (or at EOF).
+func parsePositiveDecimal(data []byte, cursor *int, requireLF bool, what string) int64 {
+	if *cursor < len(data) && data[*cursor] == '+' {
+		*cursor++
 	}
-	for i := 0; i < len(token); i++ {
-		if token[i] < '0' || token[i] > '9' {
+	seenDigit := false
+	var value int64
+	for *cursor < len(data) {
+		b := data[*cursor]
+		if b == '\n' {
+			if !seenDigit || value <= 0 {
+				fail("invalid " + what)
+			}
+			*cursor++
+			return value
+		}
+		if b == '\r' {
+			if !seenDigit || value <= 0 {
+				fail("invalid " + what)
+			}
+			if *cursor+1 >= len(data) || data[*cursor+1] != '\n' {
+				fail("invalid " + what)
+			}
+			*cursor += 2
+			return value
+		}
+		if b < '0' || b > '9' {
 			fail("invalid " + what)
 		}
+		seenDigit = true
+		digit := int64(b - '0')
+		if value > (math.MaxInt64-digit)/10 {
+			fail(what + " out of range")
+		}
+		value = value*10 + digit
+		*cursor++
 	}
-	value, err := strconv.ParseInt(token, 10, 64)
-	if err != nil {
-		fail(what + " out of range")
-	}
-	if value <= 0 {
+	if !seenDigit || value <= 0 || requireLF {
 		fail("invalid " + what)
 	}
 	return value
@@ -44,20 +76,12 @@ func readInput() (int64, int64) {
 	if err != nil {
 		fail("invalid input")
 	}
-	// Remove at most one LF terminating the second line, then require
-	// exactly two LF-separated lines.
-	text := strings.TrimSuffix(string(data), "\n")
-	lines := strings.Split(text, "\n")
-	// Accept an optional CR before each LF (Windows text pipes); the
-	// answer below is still written with LF only.
-	for i := range lines {
-		lines[i] = strings.TrimSuffix(lines[i], "\r")
+	cursor := 0
+	workload := parsePositiveDecimal(data, &cursor, true, "workload number")
+	n := parsePositiveDecimal(data, &cursor, false, "N")
+	if cursor != len(data) {
+		fail("trailing input after second line")
 	}
-	if len(lines) != 2 {
-		fail("expected exactly two lines")
-	}
-	workload := parsePositiveDecimal(lines[0], "workload number")
-	n := parsePositiveDecimal(lines[1], "N")
 	if workload < 1 || workload > 8 {
 		fail("unsupported workload number")
 	}

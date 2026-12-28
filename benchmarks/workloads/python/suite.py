@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """P3.35 equivalent workloads (Python).
 
-Reads two positive decimal integers on separate LF lines -- a workload
+Reads two positive decimal integers on separate lines -- a workload
 number (1..8) and N -- then prints one signed decimal answer and LF.
+Each line is an optional single leading '+', one or more ASCII digits
+with value in 1..2**63-1, and an LF or CRLF terminator; the final line
+may instead end at EOF, and no bytes may follow the second line.
 Malformed or unsupported input exits nonzero without printing an answer.
 
 Algorithms, inputs and expected-output formulas are fixed by
@@ -20,40 +23,52 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def parse_positive_decimal(token: str, what: str) -> int:
-    if not token:
-        fail(f"invalid {what}")
+def parse_positive_decimal(
+    data: bytes, cursor: int, require_lf: bool, what: str
+) -> tuple[int, int]:
+    """Consume one uniformly formatted line starting at ``cursor``.
+
+    Grammar: an optional single leading '+', one or more ASCII digits
+    with value in 1..MAX_I64, then LF or CRLF. EOF terminates only the
+    final line (``require_lf`` is False). A CR is valid only
+    immediately before the LF of a terminator. Returns the value and
+    the cursor just after the terminator (or at EOF).
+    """
+    if cursor < len(data) and data[cursor] == 0x2B:  # '+'
+        cursor += 1
+    seen_digit = False
     value = 0
-    for ch in token:
-        if ch < "0" or ch > "9":
+    while cursor < len(data):
+        byte = data[cursor]
+        if byte == 0x0A:  # LF
+            if not seen_digit or value <= 0:
+                fail(f"invalid {what}")
+            return value, cursor + 1
+        if byte == 0x0D:  # CR, only as part of a CRLF terminator
+            if not seen_digit or value <= 0:
+                fail(f"invalid {what}")
+            if cursor + 1 >= len(data) or data[cursor + 1] != 0x0A:
+                fail(f"invalid {what}")
+            return value, cursor + 2
+        if byte < 0x30 or byte > 0x39:  # not an ASCII digit
             fail(f"invalid {what}")
-        digit = ord(ch) - ord("0")
+        seen_digit = True
+        digit = byte - 0x30
         if value > (MAX_I64 - digit) // 10:
             fail(f"{what} out of range")
         value = value * 10 + digit
-    if value <= 0:
+        cursor += 1
+    if not seen_digit or value <= 0 or require_lf:
         fail(f"invalid {what}")
-    return value
+    return value, cursor
 
 
 def read_input() -> tuple[int, int]:
     data = sys.stdin.buffer.read()
-    try:
-        text = data.decode("ascii")
-    except UnicodeDecodeError:
-        fail("invalid input")
-    if text.endswith("\n"):
-        text = text[:-1]
-    # Accept an optional CR before each LF (Windows text pipes); the
-    # answer below is still written with LF only.
-    lines = [
-        line[:-1] if line.endswith("\r") else line
-        for line in text.split("\n")
-    ]
-    if len(lines) != 2:
-        fail("expected exactly two lines")
-    workload = parse_positive_decimal(lines[0], "workload number")
-    n = parse_positive_decimal(lines[1], "N")
+    workload, cursor = parse_positive_decimal(data, 0, True, "workload number")
+    n, cursor = parse_positive_decimal(data, cursor, False, "N")
+    if cursor != len(data):
+        fail("trailing input after second line")
     if workload < 1 or workload > 8:
         fail("unsupported workload number")
     return workload, n

@@ -225,17 +225,34 @@ fn workload_result(n: i64) -> Option<i64> {
     Some(total)
 }
 
-fn parse_positive(
-    data: &[u8],
-    cursor: &mut usize,
-    require_lf: bool,
-) -> Option<i64> {
+fn parse_positive(data: &[u8], cursor: &mut usize, require_lf: bool) -> Option<i64> {
+    // Uniform grammar: an optional single leading '+', one or more
+    // ASCII digits with value in 1..=i64::MAX, then LF or CRLF. EOF
+    // terminates only the final line (require_lf == false). A CR is
+    // valid only immediately before the LF of a terminator.
+    if *cursor < data.len() && data[*cursor] == b'+' {
+        *cursor += 1;
+    }
     let mut seen_digit = false;
     let mut value: i64 = 0;
     while *cursor < data.len() {
         let byte = data[*cursor];
         if byte == b'\n' {
-            break;
+            if !seen_digit || value <= 0 {
+                return None;
+            }
+            *cursor += 1;
+            return Some(value);
+        }
+        if byte == b'\r' {
+            if !seen_digit || value <= 0 {
+                return None;
+            }
+            if *cursor + 1 >= data.len() || data[*cursor + 1] != b'\n' {
+                return None;
+            }
+            *cursor += 2;
+            return Some(value);
         }
         if !byte.is_ascii_digit() {
             return None;
@@ -245,14 +262,7 @@ fn parse_positive(
         value = value.checked_mul(10)?.checked_add(digit)?;
         *cursor += 1;
     }
-    if !seen_digit || value <= 0 {
-        return None;
-    }
-    if *cursor < data.len() {
-        // The loop only stops early at the LF terminator.
-        *cursor += 1;
-        Some(value)
-    } else if require_lf {
+    if !seen_digit || value <= 0 || require_lf {
         None
     } else {
         Some(value)
