@@ -11,7 +11,7 @@ is ready for Windows implementation planning. The [Windows GitHub Actions prefli
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
-**Changes requested:** [P3.35 equivalent workloads](phase-03/P3.35.json) passed both valid input sizes; align invalid input handling and document check differences. [Early Linux timings](../benchmarks/workloads/linux-early.md) include startup and show high variability. Exploratory Windows Actions cover peer languages until P3.21.
+**Testing:** [P3.35 equivalent workloads](phase-03/P3.35.json) passed both Linux verification sizes and 450 grammar cases. [Early Linux timings](../benchmarks/workloads/linux-early.md) include startup and show high variability. Exploratory Windows Actions cover peer languages until P3.21.
 
 **Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
 under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.

@@ -1,5 +1,24 @@
 # P3.35 cross-language workload contract
 
+## GitHub Actions
+
+The [native benchmark workflow](../../.github/workflows/benchmarks.yml) runs on
+pull requests touching this suite, the runner or the workflow. Both jobs use
+the same PR head revision. Linux includes all five languages. Windows uses
+MSVC and runs the four peer languages until native Yom support lands.
+After the workflow reaches the default branch, use **Actions → Native
+benchmark tests → Run workflow**. Select `windows_yom` only for a revision
+that supports the native MSVC target. A requested Yom build failure fails
+the job; it never switches to peer-only mode.
+
+Each job tests the runner, checks both input sizes and the input grammar,
+then measures the suite. Open the job summary for medians and spreads or
+download its `benchmarks-<host>-<scope>-<attempt>` artifact for manifests,
+raw samples and summary JSON. Compare languages within a host, not across
+independent hosted VMs. These exploratory runs do not gate releases.
+
+## Programs
+
 Run from the repository root. Each language directory (`yom`, `c`,
 `rust`, `go`, `python`) contains `suite` and `startup` sources with
 the usual extension. Startup exits successfully with no I/O. The
