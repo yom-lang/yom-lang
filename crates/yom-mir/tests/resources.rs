@@ -334,6 +334,36 @@ fn hook_correspondence_is_verified_in_both_directions() {
 }
 
 #[test]
+fn substituted_hook_identity_is_rejected_before_execution() {
+    // P3.15: hook identity is by symbol, never by the `close`
+    // spelling. Verification fails, so no `VerifiedMir` token exists
+    // and the interpreter can never run the substituted module.
+    //
+    // One-sided substitution: the struct names the original hook,
+    // but a same-signature helper claims the owner instead.
+    let mut module = base_module();
+    module.functions[0].destruction_hook_for = None;
+    let mut helper = hook_function();
+    helper.symbol = Some(sym(OTHER_SYM));
+    helper.name = "Ticket.flush".to_owned();
+    module.functions.push(helper);
+    expect_invalid(&module, "does not claim it");
+
+    // Consistent substitution: both sides name the helper, but the
+    // substituted function's fallible `int` return makes it a
+    // malformed hook under its claimed identity.
+    let mut module = base_module();
+    module.functions[0].destruction_hook_for = None;
+    let mut helper = hook_function();
+    helper.symbol = Some(sym(OTHER_SYM));
+    helper.name = "Ticket.flush".to_owned();
+    helper.return_type = int_ty();
+    module.structs[0].destruction_hook = Some(sym(OTHER_SYM));
+    module.functions.push(helper);
+    expect_invalid(&module, "must return void");
+}
+
+#[test]
 fn hook_shape_is_verified() {
     // Extra parameter.
     let mut module = base_module();
@@ -362,6 +392,34 @@ fn hook_shape_is_verified() {
     // Non-void return.
     let mut module = base_module();
     module.functions[0].return_type = int_ty();
+    expect_invalid(&module, "must return void");
+
+    // Fallible `Result[void, int]` return (P3.15): a registered
+    // Result enum as the hook return type is still non-void.
+    let mut module = base_module();
+    module.enums.push(MirEnum {
+        symbol: sym(20),
+        name: "Result[void, int]".to_owned(),
+        variants: vec![
+            MirVariant {
+                name: "Ok".to_owned(),
+                discriminant: 0,
+                payload: Vec::new(),
+            },
+            MirVariant {
+                name: "Err".to_owned(),
+                discriminant: 1,
+                payload: vec![MirEnumField {
+                    ty: int_ty(),
+                    offset: 8,
+                }],
+            },
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    });
+    module.functions[0].return_type = Type::Enum(sym(20));
     expect_invalid(&module, "must return void");
 }
 
@@ -416,6 +474,30 @@ fn explicit_hook_call_copy_and_clone_are_rejected() {
             args: vec![Operand::Local(LocalId::from_index(0))],
         }),
     );
+    expect_invalid(&module, "explicit call to destruction hook");
+
+    // The same call from inside a hook (P3.15), carrying the
+    // ordinary `BorrowMut` window for its mutable receiver so the
+    // hook-call rule is the isolated defect.
+    let mut module = base_module();
+    module.functions[0].blocks = vec![block(
+        vec![
+            instr(InstructionKind::BorrowMut {
+                arg_index: 0,
+                local: LocalId::from_index(0),
+            }),
+            instr(InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Function(sym(HOOK_SYM)),
+                args: vec![Operand::Local(LocalId::from_index(0))],
+            }),
+            instr(InstructionKind::EndBorrow {
+                arg_index: 0,
+                local: LocalId::from_index(0),
+            }),
+        ],
+        ret_none(),
+    )];
     expect_invalid(&module, "explicit call to destruction hook");
 
     // Copy of a resource.
