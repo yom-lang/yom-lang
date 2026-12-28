@@ -2,7 +2,8 @@
   "id": "P3.17",
   "phase": 3,
   "title": "Resource contracts",
-  "status": "pending",
+  "status": "in_progress",
+  "design_review": "ADR-024 and combined dispatch amendment accepted at 19aec76 and 819efb6. P3.16 accepted at c2b79a2, P2 approved.",
   "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.18 and P3.19. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
     "P3.16"

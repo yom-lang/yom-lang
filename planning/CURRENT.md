@@ -34,9 +34,11 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.15 destructor validation](phase-03/P3.15.json) accepted at 4c3026f after all three Linux checks.
 
-**Independent review:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) before the combined P3.17–19 implementation.
+**Completed:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) independently accepted at c2b79a2.
 
-**Independent review:** [P3.31 multiline clauses](phase-03/P3.31.json) integrated at bab2bb2. All 38 focused tests and workspace gates passed.
+**In progress:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) share one implementation and review under [ADR-024](../docs/ADR-024.md).
+
+**Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
 
 **In progress:** [P3.32 outcome guards](phase-03/P3.32.json) and [P3.33 failure details](phase-03/P3.33.json) in separate worktrees after [ADR-025](../docs/ADR-025.md) round 2 acceptance. Integrate P3.31, P3.32 and P3.33 in order.
 
