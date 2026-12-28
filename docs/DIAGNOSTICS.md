@@ -109,4 +109,28 @@ argument; `E2005` — a non-`Result` argument (including
 `E2019` — use inside `old(...)`. `E2025` fails the command like
 other errors (no artifact) on every driver path.
 
+Codes reused/extended by P3.23 (ADR-020; no new code allocated):
+`E2023` — a struct/enum declaration named `InputError` (message
+states it is a compiler-provided type name); `E2024` — a bundled
+`std.io`/`std.convert` source whose public signature deviates from
+the reviewed `pub fn read_line() -> Result[string, InputError]` /
+`pub fn parse_int(text: string) -> Result[int, InputError]`
+(message contains `expected` and that exact signature), or a
+bundled helper with a non-primitive parameter (`take only primitive
+parameter types`) or an unreviewed return (`return only primitive
+types`); `E2002` — `__read_line`/`__byte_at` in entry code with no
+user declaration (they are ordinary names outside their trusted
+modules, and a user function of either name keeps its meaning with
+no `W2001` added); `E2010` — private-operation arity/mode failures,
+`InputError[...]`-style bare-value and unit-variant-with-arguments
+uses; `E2005` — private-operation argument type mismatches
+(including `parse_int` on a non-string) and `?` propagation with a
+mismatched error type; `E2022` — unknown `InputError` variants and
+shadowed pattern qualifiers; `E2013` (`E2020` invariants) —
+`read_line`/`parse_int`/private-operation calls in predicates,
+`E2019` inside `old(...)`; `E2025` — ignored `read_line`/`parse_int`
+outcomes (including a lost Copy parse result), with
+`discard_result(...)` the explicit opt-out. Rejected programs
+produce no artifact and both backends agree.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

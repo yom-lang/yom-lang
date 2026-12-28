@@ -354,17 +354,21 @@ impl Lowerer<'_> {
                 // internal error, never silently lower as the wrong
                 // enum. Checker-accepted fallback constructions always
                 // carry their own specialization name.
-                let prefix = match ident.name.as_str() {
-                    "Option" => "Option[",
-                    "Result" => "Result[",
-                    _ => return None,
+                // `InputError` (ADR-020) adopts only the exact
+                // synthesized type; `Option`/`Result` adopt their
+                // own checked specialization by name prefix.
+                let name_matches = |info_name: &str| match ident.name.as_str() {
+                    "InputError" => info_name == "InputError",
+                    "Option" => info_name.starts_with("Option["),
+                    "Result" => info_name.starts_with("Result["),
+                    _ => false,
                 };
                 match ty {
                     Type::Enum(symbol)
                         if self
                             .type_info
                             .enum_by_symbol(symbol)
-                            .is_some_and(|info| info.name.starts_with(prefix)) =>
+                            .is_some_and(|info| name_matches(&info.name)) =>
                     {
                         symbol
                     }
@@ -1139,6 +1143,8 @@ impl Lowerer<'_> {
                 "free_count" => Ok(CallTarget::FreeCount),
                 "live_allocations" => Ok(CallTarget::LiveAllocations),
                 "discard_result" => Ok(CallTarget::DiscardResult),
+                "__read_line" => Ok(CallTarget::ReadLine),
+                "__byte_at" => Ok(CallTarget::StringByteAt),
                 _ => Err(self.internal(
                     callee.span,
                     format!("unknown builtin `{name}` in HIR lowering"),

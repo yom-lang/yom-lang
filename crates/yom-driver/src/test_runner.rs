@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yom_codegen::EntryPoint;
@@ -72,9 +72,15 @@ pub(crate) fn run_tests(
             &executable,
             DEFAULT_TARGET,
         )?;
-        let output = Command::new(&executable).output().map_err(|error| {
-            internal_diagnostic(format!("failed to run test `{}`: {error}", test.name))
-        })?;
+        // Automated tests stay noninteractive (ADR-020): test
+        // children get a null stdin (clean EOF, so `read_line`
+        // reports `EndOfInput`) regardless of the caller's terminal.
+        let output = Command::new(&executable)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| {
+                internal_diagnostic(format!("failed to run test `{}`: {error}", test.name))
+            })?;
         let test_passed = output.status.success();
         let message = if test_passed {
             None

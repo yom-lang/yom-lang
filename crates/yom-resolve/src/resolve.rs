@@ -40,6 +40,32 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 /// handling.
 const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
+/// One trusted private operation a bundled module may use (ADR-020,
+/// P3.23). These are *not* fallback builtins: resolution binds one
+/// only when the driver passes the matching capability for that
+/// specific trusted bundled module, after ordinary lexical lookup, so
+/// entry code sees an ordinary undefined name (or its own user
+/// declaration) instead. Neither name is a `W2001` builtin name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrustedPrivateOp {
+    /// `__read_line() -> Result[string, InputError]`, bound only in
+    /// the trusted `std.io` bundled source.
+    ReadLine,
+    /// `__byte_at(text: string, index: int) -> int`, bound only in
+    /// the trusted `std.convert` bundled source.
+    ByteAt,
+}
+
+impl TrustedPrivateOp {
+    /// The source spelling bound in the trusted module.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ReadLine => "__read_line",
+            Self::ByteAt => "__byte_at",
+        }
+    }
+}
+
 /// Returns whether `name` denotes a compiler-provided built-in
 /// function, in either the predeclared or the fallback set.
 fn is_builtin_name(name: &str) -> bool {
@@ -107,6 +133,28 @@ pub fn resolve_module_with_imports(module: &Module, imports: &[ImportedModule]) 
     }
 }
 
+/// Resolves a trusted bundled module with an explicit private-operation
+/// capability (ADR-020, P3.23).
+///
+/// Only the operations named in `trusted_ops` are bound, and only
+/// after ordinary lexical lookup fails, as dedicated builtin symbols
+/// dispatched later by resolved identity. This is the sole path that
+/// can bind `__read_line`/`__byte_at`: the driver passes it solely for
+/// the trusted `std.io`/`std.convert` catalog sources, keyed by
+/// catalog identity (never by a matching filesystem path), and entry
+/// modules always resolve without any capability.
+pub fn resolve_module_with_trusted_ops(
+    module: &Module,
+    trusted_ops: &[TrustedPrivateOp],
+) -> ResolveOutput {
+    let mut resolver = Resolver::with_trusted_ops(trusted_ops);
+    resolver.resolve_module(module);
+    ResolveOutput {
+        resolution: resolver.resolution,
+        diagnostics: resolver.diagnostics,
+    }
+}
+
 /// Runtime view of one [`ImportedModule`] binding while resolving.
 struct ImportBinding {
     /// Dotted path segments.
@@ -140,6 +188,12 @@ struct Resolver {
     /// struct, parameter or local) is visible, so existing programs
     /// that named their own `len`/`to_string` keep their meaning.
     fallback_builtins: HashMap<String, SymbolId>,
+    /// Trusted private operations this resolution may bind (ADR-020):
+    /// empty for entry and ordinary modules, one capability for a
+    /// trusted bundled source. Lazily created builtin symbols keyed
+    /// by operation, mirroring `fallback_builtins` but capability-gated.
+    trusted_ops: Vec<TrustedPrivateOp>,
+    trusted_op_symbols: HashMap<TrustedPrivateOp, SymbolId>,
 }
 
 impl Resolver {
@@ -149,6 +203,12 @@ impl Resolver {
 
     fn with_imports(imports: &[ImportedModule]) -> Self {
         Self::from_context(Some(imports))
+    }
+
+    fn with_trusted_ops(ops: &[TrustedPrivateOp]) -> Self {
+        let mut resolver = Self::from_context(None);
+        resolver.trusted_ops = ops.to_vec();
+        resolver
     }
 
     fn from_context(imports: Option<&[ImportedModule]>) -> Self {
@@ -168,6 +228,8 @@ impl Resolver {
             declared_imports: Vec::new(),
             external_placeholders: HashMap::new(),
             fallback_builtins: HashMap::new(),
+            trusted_ops: Vec::new(),
+            trusted_op_symbols: HashMap::new(),
         }
     }
 
@@ -774,7 +836,42 @@ impl Resolver {
             // parameter, match binding or module declaration) shadows
             // it identically, and lowercase contract `result` resolves
             // to its own symbol kind above and is unaffected.
-            None if ident.name == "Option" || ident.name == "Result" => {}
+            //
+            // Compiler-known `InputError` fallback (ADR-020, P3.23):
+            // the same rule for the unit-enum qualifier. A lexical
+            // binding wins first (including a module function named
+            // `InputError`), so only true absence reaches here and
+            // records nothing; the checker synthesizes the one
+            // nominal `InputError` enum on demand.
+            None if ident.name == "Option"
+                || ident.name == "Result"
+                || ident.name == "InputError" => {}
+            // Trusted private operation (ADR-020): only with the
+            // explicit capability for this module, and only after the
+            // lexical lookup above failed, so a user declaration of
+            // the same spelling in the trusted source itself would
+            // still win. Entry modules carry no capability and fall
+            // through to the ordinary undefined-name diagnostic.
+            None if self.trusted_op_for(&ident.name).is_some() => {
+                let operation = self
+                    .trusted_op_for(&ident.name)
+                    .expect("matched trusted operation");
+                let symbol = match self.trusted_op_symbols.get(&operation) {
+                    Some(symbol) => *symbol,
+                    None => {
+                        let symbol = self.resolution.symbols_mut().insert(
+                            ident.name.clone(),
+                            SymbolKind::Builtin,
+                            false,
+                            None,
+                            1,
+                        );
+                        self.trusted_op_symbols.insert(operation, symbol);
+                        symbol
+                    }
+                };
+                self.resolution.record(ident.span, symbol);
+            }
             None if FALLBACK_BUILTINS.contains(&ident.name.as_str()) => {
                 let symbol = match self.fallback_builtins.get(&ident.name) {
                     Some(symbol) => *symbol,
@@ -882,6 +979,15 @@ impl Resolver {
             }
         }
         id
+    }
+
+    /// Returns the capability operation bound to `name`, if this
+    /// resolution carries one (ADR-020).
+    fn trusted_op_for(&self, name: &str) -> Option<TrustedPrivateOp> {
+        self.trusted_ops
+            .iter()
+            .copied()
+            .find(|operation| operation.name() == name)
     }
 
     /// Reports `W2001` for one accepted user declaration named like a

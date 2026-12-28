@@ -49,7 +49,33 @@ impl Interpreter {
     }
 
     /// Executes the module's `main` function on verified MIR.
+    ///
+    /// The stdin stream is deterministically empty (clean EOF), so
+    /// `read_line` reports `EndOfInput` (ADR-020, P3.23).
     pub fn run_main(&self, module: &VerifiedMir) -> ExecutionResult {
+        self.run_main_with_input(module, &mut std::io::empty())
+    }
+
+    /// Executes `main` with an injectable stdin byte stream
+    /// (ADR-020, P3.23), returning the usual execution result.
+    ///
+    /// Output printed before a read is already appended to the
+    /// returned transcript when the read happens, and every
+    /// `read_line` call in the run shares this one stream in order.
+    pub fn run_main_with_input(
+        &self,
+        module: &VerifiedMir,
+        input: &mut dyn std::io::Read,
+    ) -> ExecutionResult {
+        /// Adapts the caller's borrowed reader to the runner's owned box.
+        struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
+
+        impl std::io::Read for Borrowed<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buffer)
+            }
+        }
+
         let module = module.module();
         let Some(main) = module
             .functions
@@ -63,7 +89,12 @@ impl Interpreter {
                 ),
             };
         };
-        let mut runner = Runner::new(module, self.step_limit, self.recursion_limit);
+        let mut runner = Runner::with_input(
+            module,
+            self.step_limit,
+            self.recursion_limit,
+            Box::new(Borrowed(input)),
+        );
         let result = runner
             .exec_function(main, Vec::new())
             .map(|(value, _)| value);
@@ -347,6 +378,76 @@ fn format_float_g(value: f64) -> String {
     }
 }
 
+/// Maximum read-line payload in bytes, excluding the terminator
+/// (ADR-020, P3.23).
+const MAX_LINE_PAYLOAD: usize = 65_536;
+
+/// Reads one line from `reader` under the ADR-020 rules, returning
+/// `Ok(text)` or the `InputError` tag (0 `EndOfInput`, 1 `Io`,
+/// 2 `InvalidText`, 3 `LineTooLong`) to report.
+///
+/// One LF terminates the line; at most one immediately preceding CR
+/// is removed with it. Clean EOF after bytes returns that final line
+/// once (no stripping); EOF with no bytes is `EndOfInput`. At most
+/// `MAX_LINE_PAYLOAD + 1` bytes are retained (the extra byte allows a
+/// CR before LF); further bytes latch `excess` while draining through
+/// LF/EOF so the next read starts at the next line. Any stream
+/// failure, including during drain, is `Io`; length is judged before
+/// encoding, so an over-long or excess line is `LineTooLong` even if
+/// its bytes are also malformed, and a completed in-limit line with
+/// malformed UTF-8 or an embedded NUL is `InvalidText`.
+fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
+    const END_OF_INPUT: usize = 0;
+    const IO: usize = 1;
+    const INVALID_TEXT: usize = 2;
+    const LINE_TOO_LONG: usize = 3;
+
+    let mut retained: Vec<u8> = Vec::new();
+    let mut any_bytes = false;
+    let mut excess = false;
+    let mut byte = [0u8; 1];
+    let finish = |payload: &[u8]| -> Result<String, usize> {
+        match std::str::from_utf8(payload) {
+            Ok(text) if !payload.contains(&0) => Ok(text.to_owned()),
+            _ => Err(INVALID_TEXT),
+        }
+    };
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => {
+                if !any_bytes {
+                    return Err(END_OF_INPUT);
+                }
+                if excess || retained.len() > MAX_LINE_PAYLOAD {
+                    return Err(LINE_TOO_LONG);
+                }
+                return finish(&retained);
+            }
+            Ok(_) => {
+                any_bytes = true;
+                let next = byte[0];
+                if next == b'\n' {
+                    if retained.last() == Some(&b'\r') {
+                        retained.pop();
+                    }
+                    if excess || retained.len() > MAX_LINE_PAYLOAD {
+                        return Err(LINE_TOO_LONG);
+                    }
+                    return finish(&retained);
+                }
+                if retained.len() < MAX_LINE_PAYLOAD + 1 {
+                    retained.push(next);
+                } else {
+                    // Latch without growing any counter or buffer.
+                    excess = true;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(IO),
+        }
+    }
+}
+
 enum RunError {
     Trap {
         kind: TrapKind,
@@ -370,7 +471,7 @@ impl RunError {
     }
 }
 
-struct Runner<'a> {
+struct Runner<'a, 'i> {
     module: &'a MirModule,
     stdout: String,
     steps: u64,
@@ -381,10 +482,28 @@ struct Runner<'a> {
     next_allocation: u64,
     allocations: u64,
     deallocations: u64,
+    /// The one stdin stream shared by every `read_line` call in this
+    /// run (ADR-020): empty for ordinary entry points, the caller's
+    /// injected reader for `run_main_with_input`.
+    input: Box<dyn std::io::Read + 'i>,
 }
 
-impl<'a> Runner<'a> {
+impl<'a, 'i> Runner<'a, 'i> {
     fn new(module: &'a MirModule, step_limit: u64, recursion_limit: usize) -> Self {
+        Self::with_input(
+            module,
+            step_limit,
+            recursion_limit,
+            Box::new(std::io::empty()),
+        )
+    }
+
+    fn with_input(
+        module: &'a MirModule,
+        step_limit: u64,
+        recursion_limit: usize,
+        input: Box<dyn std::io::Read + 'i>,
+    ) -> Self {
         Self {
             module,
             stdout: String::new(),
@@ -396,6 +515,7 @@ impl<'a> Runner<'a> {
             next_allocation: 1,
             allocations: 0,
             deallocations: 0,
+            input,
         }
     }
 
@@ -1401,6 +1521,12 @@ impl<'a> Runner<'a> {
                             Self::write_local(locals, *dest, Value::String(id))?;
                         }
                     }
+                    CallTarget::ReadLine => {
+                        self.exec_read_line(function, locals, *dest)?;
+                    }
+                    CallTarget::StringByteAt => {
+                        self.exec_string_byte_at(&values, locals, *dest, span)?;
+                    }
                     CallTarget::AllocCount => {
                         if let Some(dest) = dest {
                             Self::write_local(locals, *dest, Value::Int(self.allocations as i64))?;
@@ -1426,6 +1552,159 @@ impl<'a> Runner<'a> {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_read_line(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-020): build
+        // the ordinary `Result[string, InputError]`
+        // enum in the destination slot. A tracked
+        // string is allocated only on validated
+        // success; errors allocate only the two enum
+        // shells (input error, then result).
+        let Some(dest_local) = dest else {
+            return Err(RunError::Internal(
+                "`__read_line` call has no destination".to_owned(),
+            ));
+        };
+        let dest_ty = function
+            .locals
+            .get(dest_local.index())
+            .map(|local| local.ty)
+            .ok_or_else(|| RunError::Internal(format!("undefined local {dest_local}")))?;
+        let Type::Enum(result_symbol) = dest_ty else {
+            return Err(RunError::Internal(format!(
+                "`__read_line` destination type `{dest_ty}` is not a Result"
+            )));
+        };
+        let result_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == result_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown result enum {result_symbol}")))?;
+        let variant_index = |name: &str| {
+            result_info
+                .variants
+                .iter()
+                .position(|variant| variant.name == name)
+                .ok_or_else(|| {
+                    RunError::Internal(format!(
+                        "result enum `{}` has no `{name}` variant",
+                        result_info.name
+                    ))
+                })
+        };
+        let ok_index = variant_index("Ok")?;
+        let err_index = variant_index("Err")?;
+        let err_payload_ty = result_info
+            .variants
+            .get(err_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        let result_value = match read_line_from(&mut *self.input) {
+            Ok(text) => {
+                let string_id = self.allocate(HeapObject::String(text));
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: vec![Value::String(string_id)],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Err(tag) => {
+                let Some(Type::Enum(input_symbol)) = err_payload_ty else {
+                    return Err(RunError::Internal(
+                        "`__read_line` result has no InputError payload".to_owned(),
+                    ));
+                };
+                let input_info = self
+                    .module
+                    .enums
+                    .iter()
+                    .find(|info| info.symbol == input_symbol)
+                    .cloned()
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("unknown input error enum {input_symbol}"))
+                    })?;
+                let input_index = input_info
+                    .variants
+                    .iter()
+                    .position(|variant| variant.discriminant == tag as u32)
+                    .ok_or_else(|| {
+                        RunError::Internal(format!("input error tag {tag} has no variant"))
+                    })?;
+                let input_id = self.allocate(HeapObject::Enum {
+                    variant_index: input_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: err_index,
+                    fields: vec![Value::Enum {
+                        id: input_id,
+                        ty: input_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_string_byte_at(
+        &mut self,
+        values: &[Value],
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-020):
+        // checked UTF-8 byte access against the
+        // string's actual byte length (never a
+        // caller-supplied length), trapping like
+        // `buffer_get` out of bounds.
+        let Some(Value::String(id)) = values.first() else {
+            return Err(RunError::Internal("__byte_at needs a string".to_owned()));
+        };
+        let id = *id;
+        let index = values
+            .get(1)
+            .and_then(|value| match value {
+                Value::Int(value) => Some(*value),
+                _ => None,
+            })
+            .ok_or_else(|| RunError::Internal("__byte_at needs an int index".to_owned()))?;
+        let byte = match self.heap.get(&id) {
+            Some(HeapObject::String(text)) => {
+                let Some(byte_index) = usize::try_from(index).ok() else {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                };
+                text.as_bytes().get(byte_index)
+            }
+            _ => {
+                return Err(RunError::Internal("invalid string handle".to_owned()));
+            }
+        };
+        let Some(byte) = byte.copied() else {
+            return Err(self.trap(TrapKind::BoundsCheck, span));
+        };
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::Int(i64::from(byte)))?;
         }
         Ok(())
     }

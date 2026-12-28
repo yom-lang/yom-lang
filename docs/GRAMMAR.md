@@ -197,6 +197,23 @@ lexically, and lowercase contract `result` is unaffected. Enum array
 elements stay rejected: `[Result[int, int]; 2]` is `E2006`. There is no
 `?` operator in this step (propagation is P3.10, below).
 
+## Phase 3 syntax additions (P3.23 interactive input, ADR-020)
+
+No new syntax form and no new keyword are introduced: `InputError`,
+the variant names, `io`/`convert` qualifiers and the `Result[...]`
+type applications are ordinary identifiers and existing forms
+(imports, qualified construction/call, type applications, patterns).
+`InputError` in type position is the bare identifier form (any
+`InputError[...]` application is `E2006`, like other non-generic
+names); in value/pattern position it is the existing
+`Enum.Variant` qualified-construction and `case Enum.Variant:`
+arm forms, resolving to the synthesized enum only when no lexical
+binding of that name is visible. The trusted spellings
+`__read_line`/`__byte_at` are ordinary identifiers too: they are
+names a bundled source may call only because resolution binds them
+under its catalog capability, never a grammar-level privilege, and
+no matching filesystem path confers anything.
+
 ## Phase 3 syntax additions (P3.10 postfix propagation, ADR-018)
 
 ```ebnf

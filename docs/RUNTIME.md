@@ -17,6 +17,29 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
   NUL-terminated heap allocations owned uniquely by one runtime handle.
+- `yom_read_line(char **out, line, column)` for the trusted
+  `__read_line` operation (P3.23, ADR-020): flushes stdout first
+  (a sticky prior flush failure, not just a failed flush now, is
+  `Io` before anything is read), then reads one stdin line into
+  bounded stack scratch (65,537 retained bytes maximum; excess
+  latches while draining through LF/EOF, stream failure anywhere is
+  `Io`, and an interrupted read retries after `clearerr` with the
+  errno captured fresh per attempt). On
+  success it returns −1 and stores an ordinary owned string through
+  `yom_string_new` (the only tracked allocation) in `*out`; otherwise
+  it returns the `InputError` tag (0 `EndOfInput`, 1 `Io`,
+  2 `InvalidText`, 3 `LineTooLong`) with `*out` NULL and never
+  returns partial data. Length is judged before encoding; payloads
+  are validated as strict Unicode-scalar UTF-8 with no embedded NUL.
+  `yom_string_byte_at(string, index, line, column)` is the checked
+  byte access behind `__byte_at`: the byte at a byte index against
+  the string's actual `strlen`, or the bounds-check trap (kind 5)
+  like `yom_buffer_get`. The MIR interpreter models the same line
+  and byte rules over an injectable `Read` stream (deterministic
+  empty EOF by default), allocating the result string only on
+  validated success, so interpreter/native allocation counts agree.
+  Validated on Linux x86-64 now; P3.21 must reproduce the byte
+  semantics on Windows (CRLF handling, no text-mode EOF translation).
 - `yom_int_to_string(value, line, column)` for the `to_string(int)`
   fallback builtin (P3.22): formats the signed 64-bit value as minimal
   ASCII decimal into a stack buffer using unsigned magnitude arithmetic

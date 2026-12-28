@@ -69,6 +69,63 @@ pub struct FunctionInfo {
     pub return_type: Type,
 }
 
+/// A symbol-independent canonical type descriptor (ADR-020, P3.23):
+/// the semantic identity of a compiler-known type, used to carry a
+/// bundled module's exported signature into its importer without ever
+/// passing an exporter-local enum symbol number across checkers. A
+/// `Result` success of `Primitive::Void` is the unit-`Ok` form.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CanonicalType {
+    /// A primitive type (including `void` as a `Result` success).
+    Primitive(Primitive),
+    /// The compiler-provided `InputError` unit enum (no payloads).
+    InputError,
+    /// `Option[T]` keyed by its canonical payload.
+    Option(Box<CanonicalType>),
+    /// `Result[T, E]` keyed by its canonical ordered payload pair.
+    Result(Box<CanonicalType>, Box<CanonicalType>),
+    /// A fixed array of a canonical primitive element type.
+    Array(Box<CanonicalType>, usize),
+}
+
+impl CanonicalType {
+    /// Returns the readable diagnostic spelling of this canonical type.
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Primitive(primitive) => primitive.name().to_owned(),
+            Self::InputError => "InputError".to_owned(),
+            Self::Option(payload) => format!("Option[{}]", payload.display_name()),
+            Self::Result(success, error) => {
+                format!(
+                    "Result[{}, {}]",
+                    success.display_name(),
+                    error.display_name()
+                )
+            }
+            Self::Array(element, length) => format!("[{}; {length}]", element.display_name()),
+        }
+    }
+}
+
+/// One imported function's signature in canonical form (ADR-020):
+/// primitive/`ResultOfInput` parameters and return, keyed by semantic
+/// identity rather than exporter-local symbols. The importer
+/// materializes it with its own interners before checking any use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternalFunctionInfo {
+    /// Canonical parameter types in declaration order.
+    pub params: Vec<CanonicalType>,
+    /// Parameter ownership modes parallel to `params`.
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    pub param_names: Vec<String>,
+    /// Canonical return type.
+    pub return_type: CanonicalType,
+    /// Export declaration span, used as the first-mention span when an
+    /// imported specialization is interned in the importer.
+    pub span: SourceSpan,
+}
+
 /// Checked metadata for one nominal struct.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructInfo {
@@ -213,6 +270,21 @@ impl TypeInfo {
         self.synthetic_symbols
     }
 
+    /// Returns the semantic (symbol-independent) canonical form of a
+    /// type checked in this module, if it has one (ADR-020, P3.23).
+    ///
+    /// Primitives, fixed arrays of primitives, and the compiler-known
+    /// enums (`InputError`, `Option[T]`, `Result[T, E]`, keyed
+    /// structurally by kind and recursively canonical payloads) have
+    /// canonical forms; user structs/enums and arrays of them do not,
+    /// because their identity is the declaring module's symbol, never
+    /// an exporter-local number another checker could reuse. This is
+    /// the only form in which an exported signature may cross from a
+    /// bundled module into its importer.
+    pub fn canonical_type_of(&self, ty: Type) -> Option<CanonicalType> {
+        canonical_type_of(ty, &self.enums)
+    }
+
     /// Returns the resolved method target for a method call expression span.
     pub fn method_target(&self, call_span: SourceSpan) -> Option<SymbolId> {
         self.method_targets
@@ -354,6 +426,49 @@ pub fn check_module_with_external(
     }
 }
 
+/// Type-checks `module` with imported signatures in canonical form
+/// (ADR-020, P3.23), plus a pre-materialization list.
+///
+/// Every canonical type in `materialize` and every imported signature
+/// is interned with this checker's own interners *before* the module
+/// is checked, so an annotation such as `Result[string, InputError]`
+/// in the entry and the imported `read_line` return share one entry
+/// specialization symbol, and even an imported-but-unused module's
+/// included bodies have a merge target. Placeholder signatures are
+/// then checked exactly like local ones.
+pub fn check_module_with_external_canonical(
+    module: &Module,
+    resolution: &Resolution,
+    external: &HashMap<SymbolId, ExternalFunctionInfo>,
+    materialize: &[(CanonicalType, SourceSpan)],
+) -> TypeCheckResult {
+    let mut checker = TypeChecker::new(resolution);
+    for (canonical, span) in materialize {
+        let _ = checker.materialize_canonical(canonical, *span);
+    }
+    for (symbol, info) in external {
+        let mut params = Vec::with_capacity(info.params.len());
+        for param in &info.params {
+            params.push(checker.materialize_canonical(param, info.span));
+        }
+        let return_type = checker.materialize_canonical(&info.return_type, info.span);
+        checker.external_signatures.insert(
+            *symbol,
+            FunctionSig {
+                params,
+                param_modes: info.param_modes.clone(),
+                param_names: info.param_names.clone(),
+                return_type,
+            },
+        );
+    }
+    checker.check_module(module);
+    TypeCheckResult {
+        info: checker.info,
+        diagnostics: checker.diagnostics,
+    }
+}
+
 /// One declared struct field, identified by its struct symbol and field index.
 type DefaultField = (SymbolId, usize);
 
@@ -475,6 +590,9 @@ struct TypeChecker<'a, 'm> {
     /// Interned specialization symbol -> canonical ordered payload
     /// pair. The success type may be `void` (a unit `Ok` variant).
     result_pair_by_symbol: HashMap<SymbolId, (Type, Type)>,
+    /// The one compiler-provided `InputError` enum symbol (ADR-020),
+    /// interned on demand like the specializations above.
+    input_error_symbol: Option<SymbolId>,
     /// First synthetic symbol index (the resolution table size).
     synthetic_base: usize,
     /// Next synthetic symbol index to allocate.
@@ -506,6 +624,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             option_payload_by_symbol: HashMap::new(),
             result_intern: HashMap::new(),
             result_pair_by_symbol: HashMap::new(),
+            input_error_symbol: None,
             synthetic_base: resolution.symbols().len(),
             next_synthetic: resolution.symbols().len(),
         }
@@ -527,6 +646,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// the caller for recovery, but the module is rejected, so the
     /// pipeline never lowers it.
     fn reject_builtin_type_name(&mut self, name: &Ident) {
+        // `InputError` is likewise reserved against type declarations
+        // (ADR-020): it names the one compiler-provided enum, so a
+        // struct/enum declaration of that name is `E2023` before any
+        // ordinary type lookup could be shadowed by it. Fields,
+        // methods, locals and functions keep their ordinary meaning.
+        if name.name == "InputError" {
+            self.error(
+                DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                format!(
+                    "`{}` is a compiler-provided type name and cannot be redefined; \
+                     choose a distinct type name for this declaration",
+                    name.name
+                ),
+                name.span,
+            );
+        }
         if Primitive::from_name(&name.name).is_some() {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
@@ -1301,6 +1436,29 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 return Type::Error;
             }
             return self.intern_result(ok_ty, err_ty, ty.span);
+        }
+        // Compiler-provided `InputError` (ADR-020, P3.23): available
+        // in type position everywhere, even without imports, and
+        // reserved against struct/enum declarations (`E2023` above)
+        // before ordinary lookup, so no user type shadows it here.
+        // It takes no type arguments.
+        if ty.name.name == "InputError" {
+            if let Some(args) = &ty.type_args {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`InputError` does not take type arguments, found {}; \
+                         write `InputError` as the type",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self.intern_input_error(ty.span);
         }
         if let Some(args) = &ty.type_args {
             for arg in args {
@@ -2699,7 +2857,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 && ((self.is_option_fallback_name(&arm.enum_name)
                     && self.option_payload(expected).is_some())
                     || (self.is_result_fallback_name(&arm.enum_name)
-                        && self.result_pair(expected).is_some()))
+                        && self.result_pair(expected).is_some())
+                    || (self.is_input_error_fallback_name(&arm.enum_name)
+                        && self.is_input_error_symbol(expected)))
             {
                 qualifier = Some(expected);
             }
@@ -3282,7 +3442,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if let ExprKind::Member { object, .. } = &callee.kind
                     && (self.enum_construction_symbol(object).is_some()
                         || self.option_fallback_ident(object).is_some()
-                        || self.result_fallback_ident(object).is_some())
+                        || self.result_fallback_ident(object).is_some()
+                        || self.input_error_fallback_ident(object).is_some())
                 {
                     for arg in args {
                         self.check_borrow_overlaps_expr(arg);
@@ -3977,7 +4138,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     SymbolKind::Builtin => Some(match info.name.as_str() {
                         "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
                         | "discard_result" => 1,
-                        "buffer_push" | "buffer_get" => 2,
+                        "buffer_push" | "buffer_get" | "__byte_at" => 2,
                         _ => 0,
                     }),
                     _ => None,
@@ -3998,6 +4159,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         "None" => Some(0),
                         _ => None,
                     };
+                }
+                if self.input_error_fallback_ident(object).is_some() {
+                    return Some(0);
                 }
                 if self.result_fallback_ident(object).is_some() {
                     return match field.name.as_str() {
@@ -4093,6 +4257,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 if self.result_fallback_ident(object).is_some() {
                     return self.infer_result_construction(object, field, &[], expr.span, expected);
+                }
+                if self.input_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
                 }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
@@ -4494,6 +4666,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.is_result_fallback_name(ident).then_some(ident)
     }
 
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `InputError` name (ADR-020), under the same true-absence rule
+    /// as [`Self::option_fallback_ident`]: a lexical binding named
+    /// `InputError` (local, parameter, match binding, module function
+    /// or import qualifier) wins and is never reinterpreted.
+    fn input_error_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_input_error_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns whether `ident` is the fallback `InputError` name
+    /// (ADR-020): exact spelling, no resolved symbol at all, and no
+    /// user struct/enum type of that name (such a declaration is
+    /// separately rejected `E2023`).
+    fn is_input_error_fallback_name(&self, ident: &Ident) -> bool {
+        self.is_fallback_name(ident, "InputError")
+    }
+
+    /// Returns whether `symbol` is this module's interned `InputError`.
+    fn is_input_error_symbol(&self, symbol: SymbolId) -> bool {
+        self.input_error_symbol == Some(symbol)
+    }
+
     /// Returns whether `ident` is the fallback `Option` name (ADR-016):
     /// spelled `Option`, with **no resolved symbol at all** in
     /// resolution, and no user struct/enum type of that name. True
@@ -4563,7 +4760,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// specialization (`Option[T]` or `Result[T, E]`), as opposed to a
     /// declared user enum.
     fn is_synthetic_enum(&self, symbol: SymbolId) -> bool {
-        self.option_payload(symbol).is_some() || self.result_pair(symbol).is_some()
+        self.option_payload(symbol).is_some()
+            || self.result_pair(symbol).is_some()
+            || self.is_input_error_symbol(symbol)
     }
 
     /// Readable type name using the early nominal table, for naming
@@ -4603,7 +4802,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
             Type::Enum(symbol) => {
-                if let Some(payload) = self.option_payload(symbol) {
+                if self.is_input_error_symbol(symbol) {
+                    // Unit variants only: always Copy (ADR-020).
+                    true
+                } else if let Some(payload) = self.option_payload(symbol) {
                     self.synthetic_copyable(payload)
                 } else if let Some((ok_ty, err_ty)) = self.result_pair(symbol) {
                     // Every *actual* payload must be Copy, regardless
@@ -4815,6 +5017,59 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.result_pair_by_symbol.insert(symbol, (ok_ty, err_ty));
         }
         ty
+    }
+
+    /// Interns the one compiler-provided `InputError` unit enum
+    /// (ADR-020, P3.23): variants `EndOfInput`, `Io`, `InvalidText`,
+    /// `LineTooLong`, `InvalidInteger`, `Overflow` in that order with
+    /// tags 0-5 and no payloads, hence Copy. Synthesized on demand
+    /// alongside `Option`/`Result` specialization metadata; there is
+    /// no source declaration anywhere.
+    fn intern_input_error(&mut self, span: SourceSpan) -> Type {
+        if let Some(symbol) = self.input_error_symbol {
+            return Type::Enum(symbol);
+        }
+        let variants = INPUT_ERROR_VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| ((*name).to_owned(), tag as u32, Vec::new()))
+            .collect();
+        let ty = self.intern_synthetic_enum("InputError".to_owned(), variants, span);
+        if let Type::Enum(symbol) = ty {
+            self.input_error_symbol = Some(symbol);
+        }
+        ty
+    }
+
+    /// Materializes a canonical type descriptor (ADR-020) with this
+    /// checker's own interners, so an imported signature and a local
+    /// annotation of the same semantic type share one symbol. Nested
+    /// canonical enums materialize recursively (payloads first, via
+    /// the ordinary interning calls).
+    fn materialize_canonical(&mut self, canonical: &CanonicalType, span: SourceSpan) -> Type {
+        match canonical {
+            CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
+            CanonicalType::InputError => self.intern_input_error(span),
+            CanonicalType::Option(payload) => {
+                let payload_ty = self.materialize_canonical(payload, span);
+                self.intern_option(payload_ty, span)
+            }
+            CanonicalType::Result(success, error) => {
+                let success_ty = self.materialize_canonical(success, span);
+                let error_ty = self.materialize_canonical(error, span);
+                self.intern_result(success_ty, error_ty, span)
+            }
+            CanonicalType::Array(element, length) => match &**element {
+                CanonicalType::Primitive(primitive) => Type::Array {
+                    element: ArrayElement::Primitive(*primitive),
+                    length: *length,
+                },
+                // Arrays of non-primitives have no array type in Yom
+                // (element restrictions); canonical arrays built by
+                // `canonical_type_of` never nest further kinds.
+                _ => Type::Error,
+            },
+        }
     }
 
     /// Returns the import symbol when `object` is exactly a name that
@@ -5591,6 +5846,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_input_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`InputError` alone is not a value; construct a variant \
+                     such as `InputError.Io` (the type `InputError` needs \
+                     no import)",
+                    ident.span,
+                );
+            }
             // Resolution should have reported other missing names; keep
             // the checker usable on partial resolution tables.
             return Type::Error;
@@ -6071,6 +6335,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.result_fallback_ident(object).is_some() {
                     return self.infer_result_construction(object, field, args, span, expected);
                 }
+                // `InputError.Variant(...)` construction (ADR-020):
+                // ordinary unit-enum construction against the one
+                // synthesized enum, so arity is `E2010` and unknown
+                // variants are `E2022` exactly as for a declared enum.
+                if self.input_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
                 // `qualifier.export(args...)` on an imported module is an
                 // ordinary direct call to the exported function, never a
                 // method call with the module as a receiver (ADR-015).
@@ -6218,6 +6494,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_input_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`InputError` alone is not callable; construct a variant \
+                     such as `InputError.Io`",
+                    ident.span,
+                );
+            }
             for arg in args {
                 let _ = self.infer_expr(arg, None);
             }
@@ -6309,7 +6593,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let expected_arity = match name {
             "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
             | "discard_result" => 1,
-            "buffer_push" | "buffer_get" => 2,
+            "buffer_push" | "buffer_get" | "__byte_at" => 2,
             _ => 0,
         };
         for arg in args.iter().take(expected_arity) {
@@ -6503,6 +6787,35 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 Type::void()
             }
+            // Trusted private operations (ADR-020): resolved by
+            // identity only inside their own bundled modules (the
+            // resolver capability), dispatched here by the builtin
+            // symbol's name. Arity/mode failures are `E2010` above
+            // and argument type failures `E2005` through the ordinary
+            // expected-type path; like every call they stay impure in
+            // predicates (`E2013`/`E2020`/`E2019`).
+            "__read_line" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                let success_ty = Type::Primitive(Primitive::String);
+                let error_ty = self.intern_input_error(span);
+                self.intern_result(success_ty, error_ty, span)
+            }
+            "__byte_at" => {
+                check_arity(self, 2);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
             "alloc_count" | "free_count" | "live_allocations" => {
                 check_arity(self, 0);
                 for arg in args {
@@ -6524,6 +6837,79 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 }
+
+/// Computes the canonical form of `ty` against one module's checked
+/// enum metadata (see [`TypeInfo::canonical_type_of`]). Compiler-known
+/// enums are recognized by variant shape (names, tags and payload
+/// arity), not by symbol number; anything else has no canonical form.
+fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
+    match ty {
+        Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
+        Type::Array { element, length } => match element {
+            ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
+                Box::new(CanonicalType::Primitive(primitive)),
+                length,
+            )),
+            ArrayElement::Struct(_) => None,
+        },
+        Type::Enum(symbol) => {
+            let info = enums.iter().find(|info| info.symbol == symbol)?;
+            let variant = |name: &str| info.variants.iter().find(|v| v.name == name);
+            if info.name == "InputError"
+                && info.variants.len() == INPUT_ERROR_VARIANTS.len()
+                && info.variants.iter().enumerate().all(|(tag, actual)| {
+                    actual.name == INPUT_ERROR_VARIANTS[tag]
+                        && actual.discriminant as usize == tag
+                        && actual.payload.is_empty()
+                })
+            {
+                return Some(CanonicalType::InputError);
+            }
+            if info.name.starts_with("Option[")
+                && info.variants.len() == 2
+                && let (Some(none_variant), Some(some_variant)) = (variant("None"), variant("Some"))
+                && none_variant.payload.is_empty()
+                && some_variant.payload.len() == 1
+                && none_variant.discriminant == 0
+                && some_variant.discriminant == 1
+            {
+                return Some(CanonicalType::Option(Box::new(canonical_type_of(
+                    some_variant.payload[0].ty,
+                    enums,
+                )?)));
+            }
+            if info.name.starts_with("Result[")
+                && info.variants.len() == 2
+                && let (Some(ok_variant), Some(err_variant)) = (variant("Ok"), variant("Err"))
+                && ok_variant.payload.len() <= 1
+                && err_variant.payload.len() == 1
+                && ok_variant.discriminant == 0
+                && err_variant.discriminant == 1
+            {
+                let success = match ok_variant.payload.first() {
+                    Some(field) => canonical_type_of(field.ty, enums)?,
+                    None => CanonicalType::Primitive(Primitive::Void),
+                };
+                return Some(CanonicalType::Result(
+                    Box::new(success),
+                    Box::new(canonical_type_of(err_variant.payload[0].ty, enums)?),
+                ));
+            }
+            None
+        }
+        Type::Struct(_) | Type::Error => None,
+    }
+}
+
+/// The `InputError` variant names in tag order (ADR-020, P3.23).
+pub const INPUT_ERROR_VARIANTS: [&str; 6] = [
+    "EndOfInput",
+    "Io",
+    "InvalidText",
+    "LineTooLong",
+    "InvalidInteger",
+    "Overflow",
+];
 
 /// Spelling of a mode at a call argument (`mut` / `move`), as opposed
 /// to its declaration spelling (`mut` / `take`) — diagnostics about a

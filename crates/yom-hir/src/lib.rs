@@ -399,6 +399,14 @@ pub enum CallTarget {
     /// has no runtime effect; the ownership pass acknowledges the
     /// outcome group there.
     DiscardResult,
+    /// Trusted private `__read_line()` (ADR-020): bound by resolved
+    /// identity only inside the bundled `std.io` source; reads one
+    /// stdin line as `Result[string, InputError]`.
+    ReadLine,
+    /// Trusted private `__byte_at(text, index)` (ADR-020): bound by
+    /// resolved identity only inside the bundled `std.convert`
+    /// source; checked UTF-8 byte access returning `int` 0-255.
+    StringByteAt,
 }
 
 /// Typed expression forms.

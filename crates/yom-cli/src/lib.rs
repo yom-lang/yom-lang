@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity, render_human, render_json};
@@ -146,7 +146,26 @@ enum Outcome {
 /// program terminates by signal, 2 for CLI usage errors, and 3 for internal
 /// compiler/tool failures.
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    match dispatch(args) {
+    run_inner(args, stdout, stderr, false)
+}
+
+/// Runs the CLI as the real `yom` binary does (ADR-020, P3.23):
+/// `yom run` passes the inherited stdin/stdout/stderr through to the
+/// built program and waits for its status, so prompts appear before
+/// input is read. Diagnostics, warning routing and exit mapping are
+/// exactly as in [`run`]; only the child program's streams differ
+/// (capture is kept for library callers of [`run`]).
+pub fn run_inherited_stdio(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    run_inner(args, stdout, stderr, true)
+}
+
+fn run_inner(
+    args: &[String],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+    inherit_child_stdio: bool,
+) -> u8 {
+    match dispatch(args, inherit_child_stdio) {
         Outcome::Stdout { text, exit } => {
             if write_stream(stdout, text.as_bytes()) {
                 exit
@@ -209,7 +228,7 @@ fn write_stream(stream: &mut dyn Write, bytes: &[u8]) -> bool {
         .is_ok()
 }
 
-fn dispatch(args: &[String]) -> Outcome {
+fn dispatch(args: &[String], inherit_child_stdio: bool) -> Outcome {
     let Some(first) = args.first() else {
         return usage_error(
             "missing command; run `yom --help` for usage".to_owned(),
@@ -240,7 +259,7 @@ fn dispatch(args: &[String]) -> Outcome {
         "help" => dispatch_help(rest),
         value => {
             if let Some(command) = Command::from_name(value) {
-                dispatch_command(command, rest)
+                dispatch_command(command, rest, inherit_child_stdio)
             } else if value.starts_with('-') {
                 usage_error(
                     format!("unknown option `{value}`; run `yom --help` for usage"),
@@ -326,7 +345,7 @@ struct ParsedOptions {
     positionals: Vec<String>,
 }
 
-fn dispatch_command(command: Command, rest: &[String]) -> Outcome {
+fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool) -> Outcome {
     let json_requested = has_json_flag(rest);
     let mut options_ended = false;
     let mut parsed = ParsedOptions::default();
@@ -416,7 +435,7 @@ fn dispatch_command(command: Command, rest: &[String]) -> Outcome {
                 .unwrap_or_else(|| default_output_path(&source));
             run_build(&source, &output, parsed.json)
         }
-        Command::Run => run_run(&source, parsed.json),
+        Command::Run => run_run(&source, parsed.json, inherit_child_stdio),
         Command::Test => run_test(&source, parsed.filter.as_deref(), parsed.json),
         Command::New | Command::Fmt | Command::Inspect => {
             unreachable!("unimplemented commands return before source validation")
@@ -495,7 +514,7 @@ fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
     }
 }
 
-fn run_run(source: &Path, json: bool) -> Outcome {
+fn run_run(source: &Path, json: bool, inherit_child_stdio: bool) -> Outcome {
     let suffix = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let executable = std::env::temp_dir().join(format!(
         "yom-run-{}-{suffix}{}",
@@ -516,7 +535,23 @@ fn run_run(source: &Path, json: bool) -> Outcome {
         sources,
         ..
     } = build;
-    let result = ProcessCommand::new(&executable).output();
+    // The real binary inherits stdin/stdout/stderr so interactive
+    // programs read the caller's terminal/pipes and prompts flush
+    // before waiting (ADR-020); library callers keep capture.
+    let result = if inherit_child_stdio {
+        ProcessCommand::new(&executable)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .map(|status| std::process::Output {
+                status,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+    } else {
+        ProcessCommand::new(&executable).output()
+    };
     let _ = fs::remove_file(&executable);
     match result {
         Ok(output) => {

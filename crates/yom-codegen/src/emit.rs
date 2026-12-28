@@ -1536,6 +1536,186 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::ReadLine => {
+                // Trusted private operation (ADR-020): `yom_read_line`
+                // flushes stdout, then returns -1 with an owned string
+                // through the out slot, or an `InputError` tag with a
+                // null out slot. Build the ordinary `Result` enum from
+                // that status: Ok stores the string payload, Err
+                // stores a fresh `InputError` enum carrying the tag as
+                // its discriminant.
+                let Some(dest_local) = dest else {
+                    return Err(CodegenError::Unsupported(
+                        "`__read_line` call has no destination".to_owned(),
+                    ));
+                };
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let out_slot = builder.func.create_sized_stack_slot(
+                    cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    ),
+                );
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(types::I64, zero, out_slot, 0);
+                let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+                let read_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.read_line, builder.func);
+                let call = builder
+                    .ins()
+                    .call(read_fn, &[out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_read_line returned no value".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                let Type::Enum(result_symbol) = dest_ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` destination type `{dest_ty}` is not a Result"
+                    )));
+                };
+                let result_info = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|info| info.symbol == result_symbol)
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for result enum {result_symbol}"
+                        ))
+                    })?;
+                let variant_named = |name: &str| {
+                    result_info
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == name)
+                        .cloned()
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "result enum `{}` has no `{name}` variant",
+                                result_info.name
+                            ))
+                        })
+                };
+                let ok_variant = variant_named("Ok")?;
+                let err_variant = variant_named("Err")?;
+                let ok_field = ok_variant.payload.first().cloned().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__read_line` result `Ok` variant has no payload".to_owned(),
+                    )
+                })?;
+                let err_field = err_variant.payload.first().cloned().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__read_line` result `Err` variant has no payload".to_owned(),
+                    )
+                })?;
+                let Type::Enum(input_symbol) = err_field.ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` error payload type `{}` is not an enum",
+                        err_field.ty
+                    )));
+                };
+                let input_info = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|info| info.symbol == input_symbol)
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for input error enum {input_symbol}"
+                        ))
+                    })?;
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_ok = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_ok, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let ok_ptr = self.emit_alloc(builder, result_info.layout, span)?;
+                let ok_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(ok_variant.discriminant));
+                builder.ins().store(MemFlagsData::new(), ok_tag, ok_ptr, 0);
+                let string_ptr = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let ok_offset = field_offset(ok_field.offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), string_ptr, ok_ptr, ok_offset);
+                store_local(builder, dest_local, slots, ok_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let input_ptr = self.emit_alloc(builder, input_info.layout, span)?;
+                // The runtime returns the `InputError` tag, which is
+                // the variant discriminant itself (tags 0-5).
+                let input_tag = builder.ins().ireduce(types::I32, status);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), input_tag, input_ptr, 0);
+                let err_ptr = self.emit_alloc(builder, result_info.layout, span)?;
+                let err_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(err_variant.discriminant));
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), err_tag, err_ptr, 0);
+                let err_offset = field_offset(err_field.offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), input_ptr, err_ptr, err_offset);
+                store_local(builder, dest_local, slots, err_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            CallTarget::StringByteAt => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__byte_at` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let string_ptr = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let byte_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_byte_at, builder.func);
+                let call = builder
+                    .ins()
+                    .call(byte_fn, &[string_ptr, index, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_byte_at returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
             CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                 let func_id = match target {
                     CallTarget::AllocCount => self.runtime.alloc_count,

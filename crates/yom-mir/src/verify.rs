@@ -1031,6 +1031,37 @@ impl Verifier {
         }
     }
 
+    /// Returns whether `ty` is structurally the reviewed
+    /// `Result[string, InputError]` specialization (ADR-020): the
+    /// enum name plus `Ok(string)`/`Err(InputError)` payloads with
+    /// tags 0/1, where the error payload is the `InputError` enum.
+    fn is_read_line_result_type(&self, ty: Type) -> bool {
+        let Type::Enum(symbol) = ty else {
+            return false;
+        };
+        let Some(info) = self.enums.get(&symbol) else {
+            return false;
+        };
+        if info.name != "Result[string, InputError]" || info.variants.len() != 2 {
+            return false;
+        }
+        let (Some(ok), Some(err)) = (
+            info.variants.iter().find(|variant| variant.name == "Ok"),
+            info.variants.iter().find(|variant| variant.name == "Err"),
+        ) else {
+            return false;
+        };
+        if ok.discriminant != 0 || err.discriminant != 1 {
+            return false;
+        }
+        let ok_is_string =
+            ok.payload.len() == 1 && ok.payload[0].ty == Type::primitive(Primitive::String);
+        let err_is_input = err.payload.len() == 1
+            && matches!(err.payload[0].ty, Type::Enum(err_symbol)
+                if self.enums.get(&err_symbol).is_some_and(|e| e.name == "InputError"));
+        ok_is_string && err_is_input
+    }
+
     fn local_type(
         &mut self,
         function: &MirFunction,
@@ -2488,6 +2519,83 @@ impl Verifier {
                         && dest_ty != Type::primitive(Primitive::String)
                     {
                         self.error(span, "`to_string` destination must be string");
+                    }
+                }
+                CallTarget::ReadLine => {
+                    // Trusted private operation (ADR-020): no
+                    // arguments, destination exactly the reviewed
+                    // `Result[string, InputError]` specialization
+                    // (recognized structurally by enum name and its
+                    // payload types, never by symbol number).
+                    if !args.is_empty() {
+                        self.error(
+                            span,
+                            format!("`__read_line` takes no arguments, found {}", args.len()),
+                        );
+                    }
+                    for arg in args {
+                        self.check_operand_exists(
+                            function,
+                            arg,
+                            initialized,
+                            span,
+                            "__read_line argument",
+                        );
+                    }
+                    match dest {
+                        Some(dest) => {
+                            if let Some(dest_ty) = self.local_type(function, *dest, span)
+                                && !self.is_read_line_result_type(dest_ty)
+                            {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "`__read_line` destination must be \
+                                         `Result[string, InputError]`, found `{dest_ty}`"
+                                    ),
+                                );
+                            }
+                        }
+                        None => {
+                            self.error(span, "`__read_line` call has no destination");
+                        }
+                    }
+                }
+                CallTarget::StringByteAt => {
+                    // Trusted private operation (ADR-020): checked
+                    // UTF-8 byte access, like `buffer_get` with
+                    // string/int arguments and an `int` destination.
+                    if args.len() != 2 {
+                        self.error(
+                            span,
+                            format!("`__byte_at` expects 2 arguments, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::String),
+                            initialized,
+                            span,
+                            "__byte_at text",
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "__byte_at index",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "`__byte_at` destination must be int");
                     }
                 }
                 CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {

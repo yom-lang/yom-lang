@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     let mut stdout = stdout.lock();
     let mut stderr = stderr.lock();
 
-    let code = yom_cli::run(&args, &mut stdout, &mut stderr);
+    let code = yom_cli::run_inherited_stdio(&args, &mut stdout, &mut stderr);
     let _ = stdout.flush();
     let _ = stderr.flush();
     ExitCode::from(code)

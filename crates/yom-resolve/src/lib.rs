@@ -13,7 +13,10 @@ mod resolve;
 mod scope;
 mod symbol;
 
-pub use resolve::{ResolveOutput, resolve_module, resolve_module_with_imports};
+pub use resolve::{
+    ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_imports,
+    resolve_module_with_trusted_ops,
+};
 pub use scope::ScopeStack;
 pub use symbol::{
     ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, ResolvedName,

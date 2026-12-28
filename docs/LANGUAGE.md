@@ -578,3 +578,71 @@ The rules that keep this predictable:
 - Only direct `std.NAME` imports against the bundled catalog resolve
   in this slice; there is no project, package or transitive loading
   yet, and no working-directory fallback (see [stdlib](STDLIB.md)).
+
+## Interactive input and decimal integers (P3.23)
+
+Before P3.23 a score had to be a literal in the program
+(`let score = 90`). With `std.io` and `std.convert` the same program
+reads the score and parses it, using only the existing import,
+`Result`, `?` and `match` rules (ADR-020):
+
+```yom
+import std.io
+import std.convert
+
+fn read_score() -> Result[int, InputError]:
+    print("Score:")
+    let text = io.read_line()?
+    return convert.parse_int(text)
+```
+
+Callers change nothing about how they handle results: `read_score`
+propagates the one shared error type, and the caller matches it,
+range-checks the score, and only then calls a contract-checked
+grading function. The new rules a reader must learn are only these:
+
+- `InputError` is a compiler-provided unit enum (`EndOfInput`, `Io`,
+  `InvalidText`, `LineTooLong`, `InvalidInteger`, `Overflow`; tags
+  0–5). It is spelled in type position everywhere without an import
+  and without a declaration, is `Copy`, and is constructed and
+  matched with the ordinary qualified spellings
+  (`InputError.Io`, `case InputError.Overflow:`). Declaring a
+  struct/enum named `InputError` is `E2023`; a lexical binding
+  (local, parameter, match binding or function) named `InputError`
+  wins over the fallback in value and pattern positions, exactly as
+  for `Option`/`Result`.
+- `io.read_line() -> Result[string, InputError]` reads one line
+  from stdin: the LF terminator and at most one preceding CR are
+  removed, a lone CR and all spaces survive, an empty terminated
+  line is `Ok("")`, and clean EOF after bytes returns that final
+  line once before `Err(EndOfInput)`. The payload limit is 65,536
+  bytes excluding the terminator; over-long, malformed-UTF-8 and
+  NUL-bearing lines are `Err` values the next read recovers from at
+  the next line, while a stream failure is `Err(Io)`. There is no
+  implicit prompt — printing a prompt is the program's own `print`,
+  and the read flushes stdout before waiting for input.
+- `convert.parse_int(text) -> Result[int, InputError]` borrows its
+  text and accepts exactly ASCII `[+-]?[0-9]+` over the full signed
+  64-bit range (including `-9223372036854775808` and signed zero).
+  Empty text, a sign alone, whitespace, non-ASCII digits and any
+  trailing garbage are `InvalidInteger` — invalid syntax wins over
+  overflow even after a long digit prefix — and a syntactically
+  valid value outside the range is `Overflow`. Nothing is trimmed,
+  defaulted or silently truncated.
+- Both outcomes are ordinary `Result`s under the mandatory handling
+  rule (ADR-019): losing one is `E2025`, `?` propagates across them
+  because the error type is identical, and translating to another
+  error type takes an explicit `match`. Both calls are impure in
+  contracts (`E2013`/`E2020`, `E2019` in `old(...)`), like every
+  call. The trusted private operations behind them (`__read_line`,
+  `__byte_at`) exist only inside their own bundled modules: in entry
+  code they are ordinary names (undefined without a declaration, and
+  a user declaration keeps its user meaning with no warning added).
+
+Handled input errors remain recoverable values on normal exits with
+ordinary cleanup; contract failures and arithmetic traps from
+*unhandled* invalid values (dividing by a parsed zero without
+checking, calling a graded function out of range) stay abort-only
+traps, exactly as before. See the
+[interactive examples](../examples/interactive/README.md) for
+transcripts and the before/after readability comparison.

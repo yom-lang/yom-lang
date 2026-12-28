@@ -1,0 +1,55 @@
+# Decimal-parsing conformance driver (ADR-020, P3.23).
+#
+# Reads lines until a terminal read error (`EndOfInput` or `Io`) and
+# prints, per line, `Ok:<value>` for a successful parse, the bare
+# parse-error variant name for a failed parse, or `Read:<variant>`
+# for a failed read. Recoverable read errors continue at the next
+# line; `convert.parse_int` borrows each line text.
+
+import std.io
+import std.convert
+
+fn tag_name(error: InputError) -> string:
+    match error:
+        case InputError.EndOfInput:
+            return "EndOfInput"
+        case InputError.Io:
+            return "Io"
+        case InputError.InvalidText:
+            return "InvalidText"
+        case InputError.LineTooLong:
+            return "LineTooLong"
+        case InputError.InvalidInteger:
+            return "InvalidInteger"
+        case InputError.Overflow:
+            return "Overflow"
+
+fn is_terminal(error: InputError) -> bool:
+    match error:
+        case InputError.EndOfInput:
+            return true
+        case InputError.Io:
+            return true
+        case InputError.InvalidText:
+            return false
+        case InputError.LineTooLong:
+            return false
+        case InputError.InvalidInteger:
+            return false
+        case InputError.Overflow:
+            return false
+
+fn main():
+    var finished = false
+    while not finished:
+        match io.read_line():
+            case Result.Ok(text):
+                match convert.parse_int(text):
+                    case Result.Ok(value):
+                        print("Ok:" + to_string(value))
+                    case Result.Err(error):
+                        print(tag_name(error))
+            case Result.Err(error):
+                print("Read:" + tag_name(error))
+                if is_terminal(error):
+                    finished = true

@@ -62,10 +62,11 @@ Selection is an explicit, versioned catalog inside the compiler:
 there is no current-directory, environment, network or package
 fallback, and a `std/math.yom` in the working directory is ignored.
 Only direct `import std.NAME` declarations resolve in this slice, and
-bundled sources may contain only top-level functions over primitive
-types (no transitive imports, nominal types or tests); unsupported
-shapes, unknown modules and missing or private exports are errors
-(`E2024`), never silent successes.
+bundled sources may contain only top-level functions (no transitive
+imports, declared nominal types or tests); signatures are primitive
+except the two reviewed interactive `Result[_, InputError]` shapes
+(P3.23, below). Unsupported shapes, unknown modules and missing or
+private exports are errors (`E2024`), never silent successes.
 
 ## Bundled helpers (P3.27–29, ADR-017)
 
@@ -88,6 +89,26 @@ test "limit a byte count":
 
 The [combined fixture](../fixtures/phase-3/std_math/combined.yom) also
 checks that the owned text is released after the function returns.
+
+## Interactive input (P3.23, ADR-020)
+
+| Import | Reference | Notes |
+|---|---|---|
+| `import std.io` | [read_line](stdlib/io.md) | One stdin line as a typed result; EOF, I/O failure, malformed text and over-long lines are distinct `InputError` values. |
+| `import std.convert` | [parse_int](stdlib/convert.md) | Signed decimal text to `int` with invalid-syntax-vs-overflow precedence and no silent defaults. |
+
+Both operations share the compiler-provided `InputError` unit enum
+(`EndOfInput`, `Io`, `InvalidText`, `LineTooLong`, `InvalidInteger`,
+`Overflow`, tags 0–5, `Copy`; see [io](stdlib/io.md) for the full
+reading/parsing rules). They are the first bundled signatures beyond
+primitives: only the two reviewed `Result[_, InputError]` shapes are
+allowed, imported by semantic (canonical) identity and interned once
+in the merged program. Decimal validation/accumulation and the
+public wrappers are ordinary bundled Yom; only two narrow trusted
+private operations (`__read_line`, `__byte_at`) are bound by resolved
+identity inside their own modules, never as user-callable functions.
+See [interactive examples](../examples/interactive/README.md) for
+transcripts and the before/after readability comparison.
 
 ## Common rules
 

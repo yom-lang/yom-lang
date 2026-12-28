@@ -1,0 +1,70 @@
+# Combined interactive identity, reuse and cleanup driver
+# (ADR-020, P3.23).
+#
+# Exercises, in order: `InputError` in type position with no import
+# needed for the type itself, Copy reuse of an error value, an
+# `Option[InputError]` specialization, an annotated
+# `Result[int, InputError]` construction, `?` propagation across
+# `read_line` and `parse_int` (one shared `InputError`), a borrowed
+# text reused after `parse_int`, and a zero live-allocation delta
+# once a helper has returned and dropped its temporaries.
+
+import std.convert
+import std.io
+
+fn tag_name(error: InputError) -> string:
+    match error:
+        case InputError.EndOfInput:
+            return "EndOfInput"
+        case InputError.Io:
+            return "Io"
+        case InputError.InvalidText:
+            return "InvalidText"
+        case InputError.LineTooLong:
+            return "LineTooLong"
+        case InputError.InvalidInteger:
+            return "InvalidInteger"
+        case InputError.Overflow:
+            return "Overflow"
+
+fn read_score() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return convert.parse_int(text)
+
+fn exercise() -> int:
+    let before = live_allocations()
+    match io.read_line():
+        case Result.Ok(text):
+            match convert.parse_int(text):
+                case Result.Ok(value):
+                    print("parsed:" + to_string(value))
+                case Result.Err(error):
+                    print(tag_name(error))
+            print("reuse:" + text)
+        case Result.Err(error):
+            print("Err:" + tag_name(error))
+    return live_allocations() - before
+
+fn main():
+    let error: InputError = InputError.Io
+    print(tag_name(error))
+    print(tag_name(error))
+    let maybe: Option[InputError] = Option.Some(InputError.InvalidText)
+    match maybe:
+        case Option.Some(inner):
+            print(tag_name(inner))
+        case Option.None:
+            print("none")
+    let annotated: Result[int, InputError] = Result.Err(InputError.Overflow)
+    match annotated:
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(tag_name(reason))
+    let delta = exercise()
+    print("delta:" + to_string(delta))
+    match read_score():
+        case Result.Ok(score):
+            print("score:" + to_string(score))
+        case Result.Err(reason):
+            print("score-err:" + tag_name(reason))

@@ -11,6 +11,7 @@
  *   - Fatal traps print one line to stderr and call abort(); they never return.
  */
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -223,6 +224,160 @@ char *yom_string_concat(const char *left, const char *right, int64_t line,
 
 int64_t yom_string_len(const char *string) {
     return string == NULL ? 0 : (int64_t)strlen(string);
+}
+
+/*
+ * Interactive line input (P3.23, ADR-020). `yom_read_line` flushes
+ * stdout before it can block, then reads one line from stdin with a
+ * bounded stack scratch buffer (at most 65,537 bytes are retained:
+ * the 65,536-byte payload limit plus one possible CR before LF;
+ * further bytes latch `excess` while draining through LF/EOF). On
+ * success it returns -1 and stores an ordinary owned string through
+ * `yom_string_new` (the only tracked allocation) in `*out`; otherwise
+ * it returns the `InputError` tag (0 EndOfInput, 1 Io, 2 InvalidText,
+ * 3 LineTooLong) with `*out` NULL and never returns partial data.
+ * Length is judged before encoding, and strict Unicode-scalar UTF-8
+ * (plus an embedded-NUL check) is validated before any string exists.
+ */
+static int yom_valid_utf8_payload(const unsigned char *data, uint64_t len) {
+    uint64_t i = 0;
+    while (i < len) {
+        unsigned char b0 = data[i];
+        if (b0 == 0) {
+            return 0;
+        }
+        if (b0 < 0x80) {
+            i += 1;
+            continue;
+        }
+        uint64_t need;
+        unsigned char lo = 0x80;
+        unsigned char hi = 0xBF;
+        if (b0 >= 0xC2 && b0 <= 0xDF) {
+            need = 1;
+        } else if (b0 == 0xE0) {
+            need = 2;
+            lo = 0xA0;
+        } else if (b0 >= 0xE1 && b0 <= 0xEC) {
+            need = 2;
+        } else if (b0 == 0xED) {
+            need = 2;
+            hi = 0x9F;
+        } else if (b0 == 0xEE || b0 == 0xEF) {
+            need = 2;
+        } else if (b0 == 0xF0) {
+            need = 3;
+            lo = 0x90;
+        } else if (b0 >= 0xF1 && b0 <= 0xF3) {
+            need = 3;
+        } else if (b0 == 0xF4) {
+            need = 3;
+            hi = 0x8F;
+        } else {
+            return 0;
+        }
+        if (i + need >= len) {
+            return 0;
+        }
+        if (data[i + 1] < lo || data[i + 1] > hi) {
+            return 0;
+        }
+        for (uint64_t k = 2; k <= need; k += 1) {
+            unsigned char cont = data[i + k];
+            if (cont < 0x80 || cont > 0xBF) {
+                return 0;
+            }
+        }
+        i += need + 1;
+    }
+    return 1;
+}
+
+int64_t yom_read_line(char **out, int64_t line, int64_t column) {
+    unsigned char buffer[65537];
+    uint64_t length = 0;
+    int any_bytes = 0;
+    int excess = 0;
+    if (out == NULL) {
+        return 1;
+    }
+    *out = NULL;
+    /* A prior prompt flush may already have failed stickily (the
+       print helpers ignore their flush result): an empty retry flush
+       can then succeed, so the sticky error indicator itself must
+       be checked before reading anything. */
+    if (ferror(stdout) || fflush(stdout) != 0) {
+        return 1;
+    }
+    for (;;) {
+        /* Clear errno first so a stale EINTR from an earlier,
+           unrelated failure cannot misclassify this read. */
+        errno = 0;
+        int c = fgetc(stdin);
+        if (c == EOF) {
+            if (ferror(stdin)) {
+                int saved_errno = errno;
+                if (saved_errno == EINTR) {
+                    /* The error indicator stays set after an
+                       interruption; clear it before retrying or the
+                       next clean EOF is misread as another EINTR
+                       and the loop spins. */
+                    clearerr(stdin);
+                    continue;
+                }
+                return 1;
+            }
+            if (!any_bytes) {
+                return 0;
+            }
+            if (excess || length > 65536) {
+                return 3;
+            }
+            if (!yom_valid_utf8_payload(buffer, length)) {
+                return 2;
+            }
+            *out = yom_string_new((const char *)buffer, length, line, column);
+            return -1;
+        }
+        unsigned char byte = (unsigned char)c;
+        any_bytes = 1;
+        if (byte == '\n') {
+            if (length > 0 && buffer[length - 1] == '\r') {
+                length -= 1;
+            }
+            if (excess || length > 65536) {
+                return 3;
+            }
+            if (!yom_valid_utf8_payload(buffer, length)) {
+                return 2;
+            }
+            *out = yom_string_new((const char *)buffer, length, line, column);
+            return -1;
+        }
+        if (length < sizeof(buffer)) {
+            buffer[length] = byte;
+            length += 1;
+        } else {
+            excess = 1;
+        }
+    }
+}
+
+/*
+ * Checked UTF-8 byte access (P3.23, ADR-020): the byte at a byte
+ * index as an integer in 0..255 against the string's actual byte
+ * length, or the ordinary bounds-check trap (kind 5) like
+ * `yom_buffer_get`. Strings are NUL-terminated and never contain an
+ * embedded NUL (validated at construction), so `strlen` is the byte
+ * length.
+ */
+uint64_t yom_string_byte_at(const char *string, int64_t index, int64_t line,
+                            int64_t column) {
+    if (string == NULL || index < 0 ||
+        (uint64_t)index >= (uint64_t)strlen(string)) {
+        yom_trap(5, line, column);
+    }
+    return (uint64_t)(unsigned char)string[index];
 }
 
 /*

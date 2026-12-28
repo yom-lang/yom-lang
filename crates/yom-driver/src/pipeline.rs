@@ -14,9 +14,13 @@ use yom_ownership::{validate_module as validate_ownership, validate_result_handl
 use yom_parser::parse;
 use yom_resolve::{
     ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
+    resolve_module_with_trusted_ops,
 };
-use yom_source::{SourceId, SourceMap};
-use yom_types::{check_module, check_module_with_external};
+use yom_source::{SourceId, SourceMap, SourceSpan};
+use yom_types::{
+    CanonicalType, ExternalFunctionInfo, FunctionInfo, Type, TypeInfo, check_module,
+    check_module_with_external_canonical,
+};
 
 /// Result of checking a source file through the frontend and MIR verifier.
 #[derive(Clone, Debug)]
@@ -201,10 +205,19 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         loaded: crate::modules::LoadedModule,
         resolution: yom_resolve::Resolution,
         info: yom_types::TypeInfo,
+        /// Canonical identity of each compiler-known enum in this
+        /// exporter, keyed by exporter-local symbol (ADR-020).
+        enum_keys: HashMap<SymbolId, CanonicalType>,
     }
     let mut prepared: Vec<Prepared> = Vec::with_capacity(bundled.len());
     for loaded in bundled {
-        let resolved = resolve_module(&loaded.parsed.module);
+        // Trusted private operations bind only under the catalog
+        // capability carried by this loaded module (ADR-020).
+        let resolved = if loaded.trusted_ops.is_empty() {
+            resolve_module(&loaded.parsed.module)
+        } else {
+            resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+        };
         if resolved.has_errors() {
             let mut diagnostics = warnings;
             diagnostics.extend(resolved.diagnostics);
@@ -228,10 +241,12 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             };
         }
         warnings.extend(checked.diagnostics);
+        let enum_keys = canonical_enum_keys(&checked.info);
         prepared.push(Prepared {
             loaded,
             resolution: resolved.resolution,
             info: checked.info,
+            enum_keys,
         });
     }
 
@@ -312,7 +327,23 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     // entry-module specialization symbol could collide with the
     // first bundled module's symbols.
     let entry_symbol_count = resolved.resolution.symbols().len();
-    let mut external_signatures: HashMap<SymbolId, yom_types::FunctionInfo> = HashMap::new();
+    // Materialize every compiler-known enum of every loaded bundled
+    // module in the entry checker (ADR-020), so included bodies of
+    // even an unused import have merge targets and share the entry's
+    // `InputError`/`Result` specializations.
+    let mut materialize: Vec<(CanonicalType, SourceSpan)> = Vec::new();
+    for prepared in &prepared {
+        for (symbol, canonical) in &prepared.enum_keys {
+            let span = prepared
+                .info
+                .enum_by_symbol(*symbol)
+                .and_then(|info| info.variants.first())
+                .map(|variant| variant.span)
+                .unwrap_or(prepared.loaded.parsed.module.span);
+            materialize.push((canonical.clone(), span));
+        }
+    }
+    let mut external_signatures: HashMap<SymbolId, ExternalFunctionInfo> = HashMap::new();
     for external in resolved.resolution.external_functions() {
         let Some(prepared) = prepared
             .iter()
@@ -344,11 +375,38 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
                 internal: true,
             };
         };
-        external_signatures.insert(external.symbol, info.clone());
+        // Exported signatures cross checkers only in canonical form
+        // (ADR-020): never an exporter-local enum symbol.
+        let export_span = bindings
+            .iter()
+            .flat_map(|module| module.exports.iter())
+            .find(|export| export.name == external.name && export.symbol == external.export_symbol)
+            .map(|export| export.span)
+            .unwrap_or(prepared.loaded.parsed.module.span);
+        let Some(canonical) = canonical_external_signature(info, &prepared.info, export_span)
+        else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has an unsupported signature shape",
+                external.name,
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        external_signatures.insert(external.symbol, canonical);
     }
 
-    let checked =
-        check_module_with_external(&parsed.module, &resolved.resolution, &external_signatures);
+    let checked = check_module_with_external_canonical(
+        &parsed.module,
+        &resolved.resolution,
+        &external_signatures,
+        &materialize,
+    );
     if checked.has_errors() {
         let mut diagnostics = warnings;
         diagnostics.extend(checked.diagnostics);
@@ -403,6 +461,7 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
                 hir,
                 symbol_count: prepared.resolution.symbols().len()
                     + prepared.info.synthetic_symbol_count(),
+                enum_keys: prepared.enum_keys.clone(),
             }),
             Err(error) => {
                 let mut diagnostics = warnings;
@@ -416,8 +475,14 @@ fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             }
         }
     }
-    let merged_hir =
-        crate::modules::merge_hir_modules(hir, entry_total, &external_targets, bundled_hirs);
+    let entry_enum_keys = canonical_enum_keys(&checked.info);
+    let merged_hir = crate::modules::merge_hir_modules(
+        hir,
+        entry_total,
+        &external_targets,
+        bundled_hirs,
+        &entry_enum_keys,
+    );
     let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {
@@ -868,6 +933,59 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
             }
         }
     }
+}
+
+/// Returns the canonical enum keys of one checked module: each
+/// compiler-known enum symbol mapped to its semantic identity
+/// (ADR-020). Source declarations have no canonical key.
+fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
+    info.enums()
+        .iter()
+        .filter_map(|enumeration| {
+            info.canonical_type_of(Type::Enum(enumeration.symbol))
+                .map(|canonical| (enumeration.symbol, canonical))
+        })
+        .collect()
+}
+
+/// Extracts one exported signature in canonical form (ADR-020):
+/// primitive parameters plus a primitive or reviewed
+/// `Result[success, InputError]` return (success primitive). Any
+/// other shape returns `None`; bundled shape validation rejects such
+/// signatures with `E2024` before checking, so this is fail-closed
+/// defense for the trusted catalog only.
+fn canonical_external_signature(
+    info: &FunctionInfo,
+    exporter: &TypeInfo,
+    span: SourceSpan,
+) -> Option<ExternalFunctionInfo> {
+    let mut params = Vec::with_capacity(info.params.len());
+    for param in &info.params {
+        let canonical = exporter.canonical_type_of(*param)?;
+        if !matches!(canonical, CanonicalType::Primitive(_)) {
+            return None;
+        }
+        params.push(canonical);
+    }
+    let return_type = exporter.canonical_type_of(info.return_type)?;
+    let return_ok = match &return_type {
+        CanonicalType::Primitive(_) => true,
+        CanonicalType::Result(success, error) => {
+            matches!(**success, CanonicalType::Primitive(_))
+                && matches!(**error, CanonicalType::InputError)
+        }
+        _ => false,
+    };
+    if !return_ok {
+        return None;
+    }
+    Some(ExternalFunctionInfo {
+        params,
+        param_modes: info.param_modes.clone(),
+        param_names: info.param_names.clone(),
+        return_type,
+        span,
+    })
 }
 
 pub(crate) fn internal_diagnostic(message: impl Into<String>) -> Diagnostic {

@@ -1,0 +1,52 @@
+# Line-reading conformance driver (ADR-020, P3.23).
+#
+# Reads lines until a terminal error (`EndOfInput` or `Io`) and
+# prints, per read, either `Ok:<byte-count>` followed by the line
+# itself when it is short enough to show exactly, or
+# `Err:<variant name>`. Recoverable read errors (`InvalidText`,
+# `LineTooLong`) print and the next read continues at the next line.
+
+import std.io
+
+fn tag_name(error: InputError) -> string:
+    match error:
+        case InputError.EndOfInput:
+            return "EndOfInput"
+        case InputError.Io:
+            return "Io"
+        case InputError.InvalidText:
+            return "InvalidText"
+        case InputError.LineTooLong:
+            return "LineTooLong"
+        case InputError.InvalidInteger:
+            return "InvalidInteger"
+        case InputError.Overflow:
+            return "Overflow"
+
+fn is_terminal(error: InputError) -> bool:
+    match error:
+        case InputError.EndOfInput:
+            return true
+        case InputError.Io:
+            return true
+        case InputError.InvalidText:
+            return false
+        case InputError.LineTooLong:
+            return false
+        case InputError.InvalidInteger:
+            return false
+        case InputError.Overflow:
+            return false
+
+fn main():
+    var finished = false
+    while not finished:
+        match io.read_line():
+            case Result.Ok(text):
+                print("Ok:" + to_string(string_len(text)))
+                if string_len(text) <= 64:
+                    print(text)
+            case Result.Err(error):
+                print("Err:" + tag_name(error))
+                if is_terminal(error):
+                    finished = true
