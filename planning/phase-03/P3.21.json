@@ -3,6 +3,7 @@
   "phase": 3,
   "title": "Windows x86-64",
   "status": "ready",
+  "design_review_1": "CHANGES_REQUESTED at dec2a11. Lead amended the normative abort contract, specified a single host selection gate for direct and driver emission and fail-closed E9002 identity handling with negative controls. Updated CRT startup and shared evidence requirements.",
   "readiness": "P2 approved, P3.20 complete, all four ADR-024 verdicts ACCEPT at 28f3d7a and Windows preflight passed. Refine implementation scope and host-specific validation before dispatch.",
   "builder_readiness": "PASS 2026-12-28 https://github.com/yom-lang/yom-lang/actions/runs/52210059162/job/161451634491; PR #1 head 94cc9d01e2e0726aa31d87a584e3cbf3703da652, merge SHA bb12cfb2f0f1b075bb68fb6571ddcd7d824c2097. win25-vs2026 20261213.340.1, MSVC 14.52.37025, SDK 10.0.26100.0, Rust/Cargo 1.101.0 x86_64-pc-windows-msvc. Toolchain only. Refine Windows build and test commands before implementation; current rbuild commands cover Linux only.",
   "release_milestone": "Required for Yom v0.1.0-alpha.1 alongside Linux x86-64; see planning/releases/v0.1.0-alpha.1.md.",
@@ -20,11 +21,12 @@
     "crates/yom-driver/src/{linker,pipeline,target,test_runner}.rs", "crates/yom-driver/src/modules/{interactive,std_string,std_math}.rs (test code only)", "crates/yom-driver/tests/**/*.rs",
     "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**/*.rs",
     ".github/workflows/windows-native.yml", "scripts/conformance/**",
-    "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING}.md", "planning/releases/windows-builder.md"
+    "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING,CONTRACTS}.md", "planning/releases/windows-builder.md"
   ],
   "inputs": ["Accepted P3.20 descriptors, verified MIR, bundled runtime bytes, ADR-020 stdin and ADR-025 detail ABI, x64 MSVC DevShell and Linux GNU tools."],
   "outputs": ["Host-native COFF/PE or ELF, exact CLI output paths, native runtime, conformance workflow and observations from the same revision."],
   "fixtures": [
+    "Foreign target with matching injected archive and unsupported host both refuse before emission or filesystem effects. Existing Windows output locked against handle lookup and injected source identity error: E9002 exit 3, actionable OS/path diagnostic, no files, directories or linker invocation; preserve aliases. Confirmed aliases remain E0104 exit 1.",
     "ADR-026 seven Core programs and hello addition; exact check/run/test/build and direct execution, PE AMD64 or ELF x86-64; default, spaces, explicit extensionless and temporary paths.",
     "Grammar and contract manifest rejects (10 + 18), runtime pre/post failures, E0104 hard link, case, symlink and missing-parent aliases with source intact, E2001 moved resource and E2025 unhandled Result. Reject foreign target and wrong runtime before linker; missing and failing linker controls.",
     "Interactive raw CRLF, lone CR, embedded Ctrl-Z, NUL, UTF-8, 65536/65537 bytes, EOF, prompt order, failed input/output and test null stdin. Trap CLI exit 1 versus normal 3 and 7. Exact LF and diagnostic parity, contract_details extremes, cleanup and abort suites."

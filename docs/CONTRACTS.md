@@ -203,8 +203,10 @@ Phase 1 uses a conservative syntactic whitelist for contract expressions:
   trapping expression's start position); no contract-clause wording replaces
   the underlying trap category.
 - The initial panic policy is abort-only: the native process flushes stdout,
-  writes the fatal line to stderr and calls `abort()` (nonzero termination);
-  no destructor or cleanup guarantee is made on contract failure. Normal
+  emits the fatal diagnostic and any opted-in comparison details, flushes
+  stderr and terminates immediately without Yom cleanup. Linux uses
+  `abort()`; the MSVC port uses `_exit(1)` under ADR-026. Require nonzero
+  termination, not the same host signal or status across platforms. Normal
   returns keep existing cleanup guarantees. The interpreter reports the same
   trap category and span to its caller without aborting the host process.
 - Checks are unconditional: no compiler/runtime option may disable them.
