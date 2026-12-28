@@ -23,21 +23,13 @@ fn read_integer() -> Result[int, InputError]:
     let text = io.read_line()?
     return convert.parse_int(text)
 
-# 1. Sum recursive Fibonacci values for i in 0..count.
+# 1. Compute a single recursive Fibonacci value.
 fn fibonacci(n: int) -> int:
     requires n >= 0
     ensures result >= 0
     if n < 2:
         return n
     return fibonacci(n - 1) + fibonacci(n - 2)
-
-fn run_fibonacci(count: int) -> int:
-    var answer = 0
-    var i = 0
-    while i < count:
-        answer += fibonacci(i)
-        i += 1
-    return answer
 
 # 2. Sieve a fresh zeroed 64-integer array on every iteration.
 fn run_prime_sieve(count: int) -> int:
@@ -193,7 +185,7 @@ fn compute(workload: int, count: int) -> int:
     requires workload <= 8
     requires count > 0
     if workload == 1:
-        return run_fibonacci(count)
+        return fibonacci(count)
     else if workload == 2:
         return run_prime_sieve(count)
     else if workload == 3:

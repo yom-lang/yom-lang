@@ -10,13 +10,11 @@ benchmarks/workloads/README.md; this file follows that contract exactly.
 """
 
 import sys
-from dataclasses import dataclass
-from typing import NoReturn
 
 MAX_I64 = 9223372036854775807
 
 
-def fail(message: str) -> NoReturn:
+def fail(message: str) -> None:
     sys.stderr.buffer.write((message + "\n").encode("ascii", "replace"))
     sys.stderr.buffer.flush()
     raise SystemExit(1)
@@ -210,31 +208,28 @@ def resource_workload(n: int) -> int:
 
 
 # 8. Result propagation with explicit tagged outcomes (no exceptions).
-@dataclass(frozen=True, slots=True)
-class Outcome:
-    ok: bool
-    value: int
+Outcome = tuple[bool, int]
 
 
 def inner(i: int) -> Outcome:
     if i % 5 == 0:
-        return Outcome(False, 0)
-    return Outcome(True, i % 101)
+        return False, 0
+    return True, i % 101
 
 
 def wrapper(i: int) -> Outcome:
-    outcome = inner(i)
-    if not outcome.ok:
-        return outcome
-    return Outcome(True, outcome.value + 1)
+    ok, value = inner(i)
+    if not ok:
+        return False, 0
+    return True, value + 1
 
 
 def result_workload(n: int) -> int:
     answer = 0
     for i in range(n):
-        outcome = wrapper(i)
-        if outcome.ok:
-            answer += outcome.value
+        ok, value = wrapper(i)
+        if ok:
+            answer += value
         else:
             answer += 3
     return answer

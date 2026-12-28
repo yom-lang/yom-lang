@@ -52,3 +52,24 @@ checks equivalent to the stated contracts in all languages.
 
 Answers are fixed by these sums (initially zero). Verify both sizes
 against an independent oracle. No timing conclusions from verification.
+
+## Early Linux run
+
+From the repository root, use `rbuild cargo build --release --locked -p yom-cli`,
+then `rbuild python3 -B benchmarks/workloads/prepare.py`. For the remaining
+commands use `rbuild --no-sync` so the generated manifests stay on the builder:
+
+```text
+python3 -B benchmarks/runner/run.py --verify --manifest benchmarks/workloads/small.json
+python3 -B benchmarks/runner/run.py --verify
+python3 -B benchmarks/runner/run.py --baseline --revision <full-git-sha> --output benchmarks/workloads/linux-early.json
+python3 -B benchmarks/runner/run.py --summarize benchmarks/workloads/linux-early.json
+```
+
+Each language has a separate startup control and a single suite executable.
+The first suite entry owns its build command. Use 2 warmups, 11 measured
+processes per case and shuffle seed 20261228. Report whole-process times
+including startup and input/output. No subtraction or claims of isolated
+contract overhead. Yom uses the release-built compiler and its default native
+code generation, including checked arithmetic and contracts. C and Rust use
+optimized builds, Go default compilation, Python the standard interpreter.
