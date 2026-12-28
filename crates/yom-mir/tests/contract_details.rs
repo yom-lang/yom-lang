@@ -50,7 +50,10 @@ fn with_trap<R>(
     ) -> R,
 ) -> R {
     let (function_index, block_index) = contract_trap_site(module);
-    match &mut module.functions[function_index].blocks[block_index].terminator.kind {
+    match &mut module.functions[function_index].blocks[block_index]
+        .terminator
+        .kind
+    {
         TerminatorKind::ContractTrap {
             kind,
             left,
@@ -155,7 +158,9 @@ fn contract_trap_operands_must_match_one_integer_type() {
     }
     // Declared type disagrees with the preserved operand locals.
     let mut module = base_module();
-    with_trap(&mut module, |_, _, _, ty, _| *ty = Type::primitive(Primitive::U8));
+    with_trap(&mut module, |_, _, _, ty, _| {
+        *ty = Type::primitive(Primitive::U8)
+    });
     expect_invalid(&module, "contract trap left operand");
     // Left/right carry different integer widths.
     let mut module = base_module();

@@ -17,10 +17,10 @@ pub use interpret::{
 };
 pub use ir::{
     BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
-    LocalId, MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct,
-    MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind, TrapKind,
-    MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES, MAX_CONTRACT_DETAIL_LINE_BYTES,
-    is_valid_contract_detail_label,
+    LocalId, MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES,
+    MAX_CONTRACT_DETAIL_LINE_BYTES, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
+    MirModule, MirStruct, MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind,
+    TrapKind, is_valid_contract_detail_label,
 };
 pub use lower::lower_module;
 pub use verify::{VerifiedMir, verify_module};

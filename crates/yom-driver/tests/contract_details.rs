@@ -192,7 +192,11 @@ fn assert_native_matches_interpreter(
     let plain = run_executable(&executable, None);
     assert!(!plain.status.success(), "{label}: native should abort");
     let plain_lines = stderr_lines(&plain);
-    assert_eq!(plain_lines.len(), 1, "{label}: default stderr is fatal only");
+    assert_eq!(
+        plain_lines.len(),
+        1,
+        "{label}: default stderr is fatal only"
+    );
 
     let text = run_executable(&executable, Some("text"));
     assert_eq!(
@@ -212,17 +216,14 @@ fn assert_native_matches_interpreter(
 #[test]
 fn wrong_debit_fixture_exact_detail_in_both_modes() {
     let source = fixture_source("wrong-debit.yom");
-    let expected_text =
-        "contract details: left=69 right=70 old(sender.balance)=100 amount=30";
+    let expected_text = "contract details: left=69 right=70 old(sender.balance)=100 amount=30";
 
     // Interpreter: default entry point, Off, Text and Json all agree
     // on the execution outcome; only the capture differs.
     let (_sources, plain_result, plain_detail) = run_interpreter(&source, DetailMode::Off);
     assert_eq!(plain_detail, None);
-    let (text_sources, text_result, text_detail) =
-        run_interpreter(&source, DetailMode::Text);
-    let (_json_sources, json_result, json_detail) =
-        run_interpreter(&source, DetailMode::Json);
+    let (text_sources, text_result, text_detail) = run_interpreter(&source, DetailMode::Text);
+    let (_json_sources, json_result, json_detail) = run_interpreter(&source, DetailMode::Json);
     assert_eq!(plain_result, text_result);
     assert_eq!(plain_result, json_result);
     assert_eq!(text_detail, json_detail);
@@ -250,10 +251,7 @@ fn wrong_debit_fixture_exact_detail_in_both_modes() {
         "ensures sender.balance == old(sender.balance) - amount"
     );
     let (line, column) = line_column(&text_sources, &detail);
-    assert_eq!(
-        detail.render_text_line().as_deref(),
-        Some(expected_text)
-    );
+    assert_eq!(detail.render_text_line().as_deref(), Some(expected_text));
     let expected_json = format!(
         "{{\"v\":1,\"kind\":\"postcondition\",\"function\":\"transfer\",\"line\":{line},\"column\":{column},\"left\":\"69\",\"right\":\"70\",\"inputs\":[{{\"label\":\"old(sender.balance)\",\"value\":\"100\"}},{{\"label\":\"amount\",\"value\":\"30\"}}]}}"
     );
@@ -283,10 +281,7 @@ fn wrong_debit_fixture_exact_detail_in_both_modes() {
         vec![expected_fatal.clone(), expected_text.to_owned()]
     );
     let json = run_executable(&executable, Some("json"));
-    assert_eq!(
-        stderr_lines(&json),
-        vec![expected_fatal, expected_json]
-    );
+    assert_eq!(stderr_lines(&json), vec![expected_fatal, expected_json]);
 }
 
 #[test]

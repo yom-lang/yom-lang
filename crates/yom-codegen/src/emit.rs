@@ -128,7 +128,10 @@ impl<'a> CodegenContext<'a> {
         // for a detail with no inputs), passed to
         // `yom_contract_trap_details` as a NUL-terminated string.
         let mut contract_detail_labels = HashMap::new();
-        for (index, labels) in collect_contract_detail_label_sets(mir).into_iter().enumerate() {
+        for (index, labels) in collect_contract_detail_label_sets(mir)
+            .into_iter()
+            .enumerate()
+        {
             let data_id = module
                 .declare_data(
                     &format!("yom_detail_labels_{index}"),
@@ -2058,15 +2061,19 @@ impl<'a> CodegenContext<'a> {
         let trap_ref = self
             .module
             .declare_func_in_func(self.runtime.contract_trap_details, builder.func);
+        let kind_value = builder.ins().iconst(types::I64, clause_code);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let mask_value = builder.ins().iconst(types::I64, unsigned_mask as i64);
         builder.ins().call(
             trap_ref,
             &[
-                builder.ins().iconst(types::I64, clause_code),
+                kind_value,
                 name_pointer,
-                builder.ins().iconst(types::I64, line),
-                builder.ins().iconst(types::I64, column),
+                line_value,
+                column_value,
                 labels_pointer,
-                builder.ins().iconst(types::I64, unsigned_mask as i64),
+                mask_value,
                 left_value,
                 right_value,
                 input_values[0],

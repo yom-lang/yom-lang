@@ -958,12 +958,7 @@ impl<'a> FunctionLowerer<'a> {
         expr: &HirExpr,
         inputs: &mut Vec<ContractDetailDraft>,
     ) {
-        fn push(
-            inputs: &mut Vec<ContractDetailDraft>,
-            label: String,
-            ty: Type,
-            source: Operand,
-        ) {
+        fn push(inputs: &mut Vec<ContractDetailDraft>, label: String, ty: Type, source: Operand) {
             if inputs.len() >= MAX_CONTRACT_DETAIL_INPUTS
                 || !is_valid_contract_detail_label(&label)
                 || inputs.iter().any(|draft| draft.label == label)
@@ -981,12 +976,7 @@ impl<'a> FunctionLowerer<'a> {
                     return;
                 };
                 if entry.is_param && expr.ty.is_integer() {
-                    push(
-                        inputs,
-                        entry.name.clone(),
-                        expr.ty,
-                        Operand::Local(local),
-                    );
+                    push(inputs, entry.name.clone(), expr.ty, Operand::Local(local));
                 }
             }
             HirExprKind::Old(inner) => {
@@ -1056,11 +1046,7 @@ impl<'a> FunctionLowerer<'a> {
         }
         let capture = self.old_locals.get(&old_expr.span).copied()?;
         let path = self.contract_old_path(inner)?;
-        Some((
-            format!("old({path})"),
-            inner.ty,
-            Operand::Local(capture),
-        ))
+        Some((format!("old({path})"), inner.ty, Operand::Local(capture)))
     }
 
     fn contract_old_path(&self, expr: &HirExpr) -> Option<String> {
@@ -1070,9 +1056,9 @@ impl<'a> FunctionLowerer<'a> {
                 let entry = self.locals.get(local.index())?;
                 entry.is_param.then(|| entry.name.clone())
             }
-            HirExprKind::Member {
-                object, field, ..
-            } => Some(format!("{}.{}", self.contract_old_path(object)?, field)),
+            HirExprKind::Member { object, field, .. } => {
+                Some(format!("{}.{}", self.contract_old_path(object)?, field))
+            }
             _ => None,
         }
     }

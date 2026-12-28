@@ -13,8 +13,8 @@ use yom_types::{
 };
 
 use crate::ir::{
-    BinaryOp, ContractTrapInput, Instruction, InstructionKind, MirFunction, MirModule,
-    MAX_CONTRACT_DETAIL_LINE_BYTES, Operand, TrapKind,
+    BinaryOp, ContractTrapInput, Instruction, InstructionKind, MAX_CONTRACT_DETAIL_LINE_BYTES,
+    MirFunction, MirModule, Operand, TrapKind,
 };
 use crate::verify::VerifiedMir;
 
@@ -84,7 +84,8 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
     ) -> ExecutionResult {
-        self.run_main_with_input_and_details(module, input, DetailMode::Off).0
+        self.run_main_with_input_and_details(module, input, DetailMode::Off)
+            .0
     }
 
     fn run_main_with_input_and_details(
@@ -337,7 +338,7 @@ impl ContractDetail {
             line.push('=');
             line.push_str(&input.value);
         }
-        (line.len() + 1 <= MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line)
+        (line.len() < MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line)
     }
 
     /// Renders the exact JSON detail object (without its trailing
@@ -368,7 +369,7 @@ impl ContractDetail {
             json_escape(&self.right),
             inputs
         );
-        (line_text.len() + 1 <= MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line_text)
+        (line_text.len() < MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line_text)
     }
 }
 

@@ -3493,10 +3493,7 @@ impl Verifier {
                     if !is_valid_contract_detail_label(&input.label) {
                         self.error(
                             span,
-                            format!(
-                                "contract trap input label `{}` is invalid",
-                                input.label
-                            ),
+                            format!("contract trap input label `{}` is invalid", input.label),
                         );
                     } else if !seen_labels.insert(input.label.as_str()) {
                         self.error(
