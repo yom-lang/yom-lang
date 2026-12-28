@@ -1,0 +1,245 @@
+# P3.35 equivalent Yom workloads.
+#
+# The suite reads a workload number and N, then prints one answer.
+# Inputs are exactly two positive decimal lines (see workloads
+# README.md); `read_line` handles LF/CRLF and a final unterminated
+# line, and the third read in `at_eof_after_two_lines` rejects any
+# trailing bytes. Malformed or unsupported input exits 1 without
+# printing an answer.
+
+import std.io
+import std.convert
+
+struct Account:
+    balance: int
+
+resource Ticket:
+    id: int
+    invariant self.id > 0
+
+    fn close(mut self):
+        self.id = 0
+
+enum InnerError:
+    MultipleOfFive
+
+fn read_integer() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return convert.parse_int(text)
+
+# True only when a third read finds clean EOF with no further bytes.
+# Any third line (including an empty one), an over-long line, invalid
+# text or another read error is trailing input, not EOF.
+fn at_eof_after_two_lines() -> bool:
+    match io.read_line():
+        case Result.Ok(extra):
+            return false
+        case Result.Err(error):
+            match error:
+                case InputError.EndOfInput:
+                    return true
+                case InputError.Io:
+                    return false
+                case InputError.InvalidText:
+                    return false
+                case InputError.LineTooLong:
+                    return false
+                case InputError.InvalidInteger:
+                    return false
+                case InputError.Overflow:
+                    return false
+
+# 1. Compute a single recursive Fibonacci value.
+fn fibonacci(n: int) -> int:
+    requires n >= 0
+    ensures result >= 0
+    if n < 2:
+        return n
+    return fibonacci(n - 1) + fibonacci(n - 2)
+
+# 2. Sieve a fresh zeroed 64-integer array on every iteration.
+fn run_prime_sieve(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        var marked: [int; 64] = [0; 64]
+        let limit = 48 + (i % 16)
+        var p = 2
+        while p * p <= limit:
+            if marked[p] == 0:
+                var multiple = p * p
+                while multiple <= limit:
+                    marked[multiple] = 1
+                    multiple += p
+            p += 1
+        var candidate = 2
+        while candidate <= limit:
+            if marked[candidate] == 0:
+                answer += 1
+            candidate += 1
+        i += 1
+    return answer
+
+# 3. Multiply two flat 4x4 matrices into a fresh product array.
+fn run_matrix_multiplication(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        var a_values: [int; 16] = [0; 16]
+        var b_values: [int; 16] = [0; 16]
+        var c_values: [int; 16] = [0; 16]
+        var index = 0
+        while index < 16:
+            a_values[index] = (i + index) % 17
+            b_values[index] = (i + 2 * index) % 13
+            index += 1
+        var row = 0
+        while row < 4:
+            var column = 0
+            while column < 4:
+                var total = 0
+                var k = 0
+                while k < 4:
+                    total += a_values[row * 4 + k] * b_values[k * 4 + column]
+                    k += 1
+                c_values[row * 4 + column] = total
+                column += 1
+            row += 1
+        answer += c_values[i % 16]
+        i += 1
+    return answer
+
+# 4. Bubble sort 16 entries with 15 full left-to-right passes.
+fn run_bubble_sort(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        var a_values: [int; 16] = [0; 16]
+        var index = 0
+        while index < 16:
+            a_values[index] = (i + 17 * index) % 31
+            index += 1
+        var pass_index = 0
+        while pass_index < 15:
+            var adjacent = 0
+            while adjacent < 15:
+                if a_values[adjacent] > a_values[adjacent + 1]:
+                    let held = a_values[adjacent]
+                    a_values[adjacent] = a_values[adjacent + 1]
+                    a_values[adjacent + 1] = held
+                adjacent += 1
+            pass_index += 1
+        answer += a_values[i % 16]
+        i += 1
+    return answer
+
+# 5. Append "-yom" to the decimal text eight times per iteration.
+fn run_string_building(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        var text = to_string(i)
+        var suffix = 0
+        while suffix < 8:
+            text = text + "-yom"
+            suffix += 1
+        answer += string_len(text)
+        i += 1
+    return answer
+
+# 6. Transfer between two accounts starting at 1000 each.
+fn transfer(mut sender: Account, mut receiver: Account, amount: int):
+    requires amount > 0
+    requires amount <= sender.balance
+    ensures sender.balance == old(sender.balance) - amount
+    ensures receiver.balance == old(receiver.balance) + amount
+    sender.balance -= amount
+    receiver.balance += amount
+
+fn run_bank_transfers(count: int) -> int:
+    var first = Account { balance: 1000 }
+    var second = Account { balance: 1000 }
+    var answer = 0
+    var i = 0
+    while i < count:
+        let amount = (i % 7) + 1
+        if i % 2 == 0:
+            transfer(mut first, mut second, amount)
+        else:
+            transfer(mut second, mut first, amount)
+        answer += first.balance
+        i += 1
+    return answer
+
+# 7. A scoped mock ticket closes once, clearing its id, each iteration.
+fn ticket_value(ticket: Ticket) -> int:
+    return ticket.id % 97
+
+fn run_resource_cleanup(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        with ticket = Ticket { id: i + 1 }:
+            answer += ticket_value(ticket)
+        i += 1
+    return answer
+
+# 8. Propagate the inner error with ?; add 1 only on success.
+fn inner_operation(i: int) -> Result[int, InnerError]:
+    if i % 5 == 0:
+        return Result.Err(InnerError.MultipleOfFive)
+    return Result.Ok(i % 101)
+
+fn wrapper_operation(i: int) -> Result[int, InnerError]:
+    let value = inner_operation(i)?
+    return Result.Ok(value + 1)
+
+fn run_result_propagation(count: int) -> int:
+    var answer = 0
+    var i = 0
+    while i < count:
+        match wrapper_operation(i):
+            case Result.Ok(value):
+                answer += value
+            case Result.Err(error):
+                answer += 3
+        i += 1
+    return answer
+
+fn compute(workload: int, count: int) -> int:
+    requires workload >= 1
+    requires workload <= 8
+    requires count > 0
+    if workload == 1:
+        return fibonacci(count)
+    else if workload == 2:
+        return run_prime_sieve(count)
+    else if workload == 3:
+        return run_matrix_multiplication(count)
+    else if workload == 4:
+        return run_bubble_sort(count)
+    else if workload == 5:
+        return run_string_building(count)
+    else if workload == 6:
+        return run_bank_transfers(count)
+    else if workload == 7:
+        return run_resource_cleanup(count)
+    else if workload == 8:
+        return run_result_propagation(count)
+    return 0
+
+fn main() -> int:
+    match read_integer():
+        case Result.Ok(workload):
+            match read_integer():
+                case Result.Ok(count):
+                    if not at_eof_after_two_lines():
+                        return 1
+                    if workload < 1 or workload > 8 or count < 1:
+                        return 1
+                    print(compute(workload, count))
+                    return 0
+                case Result.Err(error):
+                    return 1
+        case Result.Err(error):
+            return 1

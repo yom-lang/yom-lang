@@ -1,0 +1,10 @@
+# P3.25: the first user print warns (W2001); the duplicate user
+# declaration is still a hard error (E2003), with no second warning.
+fn print(x: int) -> int:
+    return x
+
+fn print(x: int) -> int:
+    return x
+
+fn main():
+    let y = 1

@@ -2,12 +2,32 @@
   "id": "P3.01",
   "phase": 3,
   "title": "Parameter ownership modes",
-  "status": "pending",
+  "status": "completed",
+  "review_round_4": "ACCEPT. Independent reviewer rechecked B1–B6, R2.1–R2.3 and R3.1–R3.3 including completed buffer target index snapshots. No blockers. Independent rbuild focused 20261226T202133Z-508172fbeeed and --profile check 20261226T203009Z-915e2d2c7d99 passed. Release, rustdoc and sanitizer evidence from Lead.",
+  "readability": "Before: n = increment(n) needed a returned replacement. After: increment(mut n) makes caller-visible mutation explicit without a return. Plain calls read; consume(move s) transfers to a take parameter. Conflicting reads such as f(mut i, a[i]) must be separated, with diagnostics pointing to both accesses. Methods may change contents but not replace self.",
+  "non_blocking_notes": "Deferred: ownership E9000 malformed metadata classification as non-internal in the driver (not source-reachable); invalid nested modifiers may yield secondary E2021. Before/after assessment recorded here rather than changing reviewed language prose.",
+  "lead_validation_round_4": "All rbuild validation_commands passed in order: focused 369 20261226T201132Z-a6202bb8d5e0; check 545 20261226T201227Z-06bde0a94953; release 545 20261226T201339Z-4864f08999ed; rustdoc 20261226T201503Z-fe246b2fcfd7; expanded C runtime sanitizer smoke 20261226T201522Z-64c1a9cb9ed5 (generated instructions uninstrumented).",
+  "correction_round_4": "Builder reports computed-index traversal, argument spelling and declared arity checks with exact diagnostic tests. Focused 20261226T200938Z-270c9fc1716c, fmt 20261226T200912Z-84681362c94a and clippy 20261226T200847Z-804560973b1b passed. Check buffer_push target snapshots against ADR-009.",
+  "review_round_3": "CHANGES_REQUESTED. Reviewer verified all five remote jobs; source inspection found R3.1 missed index-variable reads under projections/receivers, R3.2 wrong take vs move diagnostic wording, R3.3 extra arguments trigger spurious E2021. Correct together with exact span/message/count regressions; preserve P2.26 and ADR-009. No memory safety or backend blocker reported this round.",
+  "lead_validation_round_3": "All rbuild validation_commands passed in order: focused 363 20261226T192352Z-a00846c28d36; check 539 20261226T192421Z-392212ee314f; release 539 20261226T192500Z-b9740d17b85b; rustdoc 20261226T192546Z-8de298c963e1; expanded C runtime sanitizer smoke 20261226T192555Z-0aec5aebbb59 (generated instructions uninstrumented).",
+  "correction_round_3": "Builder reports wrapped-read conflicts, ownership duplicate/alias and drop checks, documentation and coverage fixes. Focused 20261226T192229Z-acd36a65ad59, fmt 20261226T192202Z-d49a7431177a, clippy 20261226T192209Z-4176f15dc65e passed. Review clone exception against P2.26 and nested effects.",
+  "review_round_2": "CHANGES_REQUESTED. Independent focused 357 passed 20261226T185801Z-c9d5bb653d8c. R2.1 enforce whole-root conflicts through expressions (pair(mut x, x + 0), reverse, pair(x + 0, move x), f(mut n, g(n))) with E2021 spans; preserve ADR-009 snapshots and P2.26 controls. R2.2 ownership reject duplicate non-read arguments and exclusive destination aliases like verifier. R2.3 remove contradictory self forwarding and unsupported local move advice. Revalidate and review together.",
+  "lead_validation_round_2": "All five rbuild validation_commands passed in order: focused 357 20261226T164541Z-f1453a93a76b; check 533 20261226T164630Z-28cd3b0575f7; release 533 20261226T164721Z-3ba1cb090e2f; rustdoc 20261226T164830Z-948ccf5a648b; C runtime sanitizer smoke 20261226T164844Z-3cdee42ea54a (generated code uninstrumented).",
+  "correction_round_2": "Builder addressed B1–B6 with distinct receiver mode, scalar snapshots, held-root checks, exclusive return liveness, metadata checks, docs and regressions. Builder rbuild focused 20261226T164419Z-6cf38da30216, fmt 20261226T164341Z-b30159213dbc, clippy 20261226T164356Z-6d176b253063 passed. Pending independent review.",
+  "review_round_1": "CHANGES_REQUESTED by independent review. Focused 338 passed 20261226T161612Z-33f72b2938d5; inspection found B1 projected receiver replacement loses writeback, B2 nested effects invalidate prior operands, B3 dead mut return and invalid drop, B4 inconsistent mode checks, B5 specification gaps, B6 missing negative/span and parity coverage. Correct together; prior validation is not acceptance.",
+  "correction_scope": "Apply ADR-009 within ADR-005. Recheck all B1-B6, old/ensures, invariants and both backends. Include a before/after example and readability assessment.",
+  "evidence": [
+    "Lead rbuild in validation_commands order: focused 338 passed 20261226T155927Z-8b7594bc7903; check 514 passed 20261226T160019Z-f693b6b40998; release 514 passed 20261226T160135Z-11f17a5a8db8; rustdoc passed 20261226T160252Z-6d24aa514f27; C runtime aggregate sanitizer smoke passed 20261226T160309Z-5ac369192b58 (generated instructions uninstrumented)."
+  ],
   "dependencies": [
     "P2.18"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-005.md",
+    "docs/ADR-009.md",
+    "docs/GRAMMAR.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -30,14 +50,34 @@
   ],
   "acceptance_criteria": [
     "Check read mut and take calls",
+    "Preserve ordinary calls and receivers. Check signatures and explicit arguments for functions and methods, including forward calls. Reject unsafe overlaps and invalid transfers before execution with stable diagnostics and spans.",
+    "Interpreter and native agree on visible mutation, transfer, cleanup and contracts. Preserve ownership validation and MIR verification; never execute unsupported modes as ordinary reads.",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],
+  "allowed_files": [
+    "crates/yom-{lexer,ast,parser,resolve,types,hir,mir,ownership,codegen,diagnostics}/src/**/*.rs",
+    "crates/yom-{lexer,ast,parser,resolve,types,hir,mir,ownership,codegen,diagnostics,driver}/tests/**/*.rs",
+    "fixtures/phase-3/parameters/**", "crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/TYPE_SYSTEM.md", "docs/IR.md", "docs/ADR-004.md", "docs/CONTRACTS.md"
+  ],
+  "inputs": ["Source declarations x: T, mut x: T, take x: T; calls f(expr), f(mut x), f(move x); existing method receiver syntax and contracts."],
+  "outputs": ["Checked modes propagated through lowering and verification, observable caller updates, exactly-once owned cleanup on normal exits, errors on invalid calls."],
+  "fixtures": [
+    "fixtures/phase-3/parameters/valid.yom: read string twice; deposit(mut account, 50) on 100 prints 150; increment(mut n) on 2 prints 3; consume(move message) prints Yom and restores live allocation baseline.",
+    "Parser positive and negative modifier cases. Driver and ownership tests: method and forwarded modes, early return, reinitialization, old/ensures, take-return, Copy move, branch/loop use after move, missing/extra/wrong modifiers, immutable or read-only mut, borrowed or partial move, same-root mut/read, mut/mut and move/read conflicts in both orders, nested calls, protected invariant access and disjoint controls. Check diagnostics, spans and no artifact.",
+    "MIR tests reject inconsistent mode metadata and invalid ownership transfers. Regression: all seven core applications and P2.26 controls."
+  ],
+  "unresolved_semantics": [
+    "Apply ADR-005 literally: explicit move invalidates even Copy bindings. Start with specified named bindings for explicit arguments; no partial moves or arbitrary move expressions. Preserve existing identifiers take/move contextually. Do not introduce lifetime syntax, generalized borrow IR or escape analysis assigned to P3.02-P3.05.",
+    "Preserve current let and mut self rules, protected invariants, pure contracts and left-to-right evaluation. Reject unsafe forms rather than silently copy, alias or skip cleanup. Report any need for new semantics or ABI/spec decision to Lead before proceeding."
+  ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-parser -p yom-types -p yom-mir -p yom-ownership -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

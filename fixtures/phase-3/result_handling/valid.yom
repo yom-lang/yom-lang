@@ -1,0 +1,30 @@
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("bad")
+    return Result.Ok(n)
+
+fn traced() -> Result[void, string]:
+    print("discard")
+    return Result.Ok()
+
+fn propagate(n: int) -> Result[int, string]:
+    let value = quantity(n)?
+    return Result.Ok(value)
+
+fn exercise():
+    match quantity(7):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match propagate(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    discard_result(traced())
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

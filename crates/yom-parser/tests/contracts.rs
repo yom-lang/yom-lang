@@ -105,7 +105,6 @@ fn valid_contract_fixtures_parse_with_prefix_clauses() {
                     ContractKind::Ensures => seen_ensures = true,
                 }
                 assert!(clause.span.start() < clause.span.end());
-                assert_eq!(clause.span.end(), clause.expr.span.end());
                 let keyword = match clause.kind {
                     ContractKind::Requires => "requires",
                     ContractKind::Ensures => "ensures",
@@ -115,7 +114,17 @@ fn valid_contract_fixtures_parse_with_prefix_clauses() {
                     "{}: clause span starts at keyword",
                     fixture.id
                 );
-                assert_eq!(clause.expr.span.end(), clause.span.end());
+                // The clause runs through the predicate's final closing
+                // delimiter; beyond the inner expression's own span only
+                // grouping `)` characters may follow.
+                assert!(clause.span.end() >= clause.expr.span.end());
+                assert!(
+                    source[clause.expr.span.end()..clause.span.end()]
+                        .chars()
+                        .all(|ch| ch == ')'),
+                    "{}: clause span extends past the expression only over grouping parens",
+                    fixture.id
+                );
             }
         }
     }
@@ -141,7 +150,6 @@ fn parser_stage_invalid_fixtures_report_exact_expected_codes() {
         "invalid_ensures_in_test",
         "invalid_clause_in_nested_block",
         "invalid_requires_at_top_level",
-        "invalid_old_capture_p1",
         "invalid_invariant_p1",
         "invalid_malformed_clause_missing_expr",
     ];
@@ -169,6 +177,7 @@ fn remaining_invalid_contract_fixtures_parse_cleanly_for_later_stages() {
         "invalid_print_in_ensures",
         "invalid_member_access_in_contract",
         "invalid_local_in_requires",
+        "invalid_old_capture_p1",
     ];
     let fixtures = manifest();
     for id in later_stage {
@@ -208,24 +217,13 @@ fn misplaced_contract_clauses_are_rejected_with_e1106() {
 }
 
 #[test]
-fn reserved_contract_keywords_are_rejected_with_e1107() {
+fn invariant_keyword_remains_rejected_with_e1107_and_old_parses() {
     let old_call = codes("fn f(x: int) -> int:\n    ensures result == old(x)\n    return x\n");
-    assert_eq!(
-        old_call,
-        vec![
-            DiagnosticCode::RESERVED_CONTRACT_KEYWORD
-                .as_str()
-                .to_owned()
-        ]
-    );
+    assert!(old_call.is_empty(), "old(...) should parse: {old_call:?}");
     let old_expr = codes("fn f(x: int) -> bool:\n    requires old(x) > 0\n    return true\n");
-    assert_eq!(
-        old_expr,
-        vec![
-            DiagnosticCode::RESERVED_CONTRACT_KEYWORD
-                .as_str()
-                .to_owned()
-        ]
+    assert!(
+        old_expr.is_empty(),
+        "old(...) placement is a type-stage diagnostic: {old_expr:?}"
     );
     let invariant = codes("fn f(x: int):\n    invariant x > 0\n    return\n");
     assert_eq!(
@@ -244,6 +242,92 @@ fn missing_contract_expression_is_e1104() {
     assert_eq!(
         found,
         vec![DiagnosticCode::EXPECTED_EXPRESSION.as_str().to_owned()]
+    );
+}
+
+#[test]
+fn grouped_clause_spans_run_through_the_final_closing_delimiter() {
+    let source = concat!(
+        "fn f(x: int) -> int:\n",
+        "    requires ((x > 0))\n",
+        "    requires ((false)) # trailing comment stays outside the span\n",
+        "    ensures (result == x)\n",
+        "    return x\n",
+        "\n",
+        "fn g(x: int) -> int:\n",
+        "    requires x > 0\n",
+        "    return x\n",
+        "\n",
+        "struct Guard:\n",
+        "    v: int\n",
+        "    invariant ((self.v > 0))\n",
+        "\n",
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while i < 1:\n",
+        "        invariant ((i >= 0))\n",
+        "        i += 1\n",
+    );
+    let module = parse_ok(source);
+    let text = |start: usize, end: usize| &source[start..end];
+
+    let clauses = &module.functions[0].contracts;
+    assert_eq!(clauses.len(), 3);
+    assert_eq!(
+        text(clauses[0].span.start(), clauses[0].span.end()),
+        "requires ((x > 0))"
+    );
+    assert_eq!(
+        text(clauses[0].expr.span.start(), clauses[0].expr.span.end()),
+        "x > 0"
+    );
+    assert_eq!(
+        text(clauses[1].span.start(), clauses[1].span.end()),
+        "requires ((false))"
+    );
+    assert_eq!(
+        text(clauses[1].expr.span.start(), clauses[1].expr.span.end()),
+        "false"
+    );
+    assert_eq!(
+        text(clauses[2].span.start(), clauses[2].span.end()),
+        "ensures (result == x)"
+    );
+    assert_eq!(
+        text(clauses[2].expr.span.start(), clauses[2].expr.span.end()),
+        "result == x"
+    );
+
+    // An ungrouped clause keeps the expression end as its span end.
+    let plain = &module.functions[1].contracts[0];
+    assert_eq!(text(plain.span.start(), plain.span.end()), "requires x > 0");
+    assert_eq!(plain.span.end(), plain.expr.span.end());
+
+    let invariant = &module.structs[0].invariants[0];
+    assert_eq!(
+        text(invariant.span.start(), invariant.span.end()),
+        "invariant ((self.v > 0))"
+    );
+    assert_eq!(
+        text(invariant.expr.span.start(), invariant.expr.span.end()),
+        "self.v > 0"
+    );
+
+    let main_body = &module.functions[2].body.statements;
+    let yom_ast::StmtKind::While { invariants, .. } = &main_body[1].kind else {
+        panic!("main's second statement should be a while loop");
+    };
+    assert_eq!(invariants.len(), 1);
+    assert_eq!(
+        text(invariants[0].span.start(), invariants[0].span.end()),
+        "invariant ((i >= 0))"
+    );
+    assert_eq!(
+        text(
+            invariants[0].expr.span.start(),
+            invariants[0].expr.span.end()
+        ),
+        "i >= 0"
     );
 }
 

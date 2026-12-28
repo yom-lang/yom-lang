@@ -1,14 +1,19 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
-use yom_ast::{Block, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind, Test, UnaryOp};
+use yom_ast::{
+    Block, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt,
+    StmtKind, StructDecl, Test, UnaryOp,
+};
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 use yom_types::{ConstValue, Primitive, Type, TypeInfo};
 
 use crate::{
-    CallTarget, HirBlock, HirContractClause, HirExpr, HirExprKind, HirFunction, HirImport,
-    HirModule, HirParam, HirStmt, HirStmtKind, HirTest,
+    CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
+    HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFunction, HirImport,
+    HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt, HirStmtKind, HirStruct,
+    HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.
@@ -23,8 +28,10 @@ pub fn lower_module(
     type_info: &TypeInfo,
 ) -> Result<HirModule, Box<Diagnostic>> {
     let mut lowerer = Lowerer {
+        module,
         resolution,
         type_info,
+        propagation_return: None,
     };
     let imports = module
         .imports
@@ -34,9 +41,74 @@ pub fn lower_module(
             span: import.span,
         })
         .collect();
+    let mut structs = Vec::with_capacity(module.structs.len());
+    let mut enums = Vec::with_capacity(module.enums.len());
     let mut functions = Vec::with_capacity(module.functions.len());
+    for structure in &module.structs {
+        structs.push(lowerer.lower_struct_decl(structure)?);
+    }
+    for enumeration in &module.enums {
+        enums.push(lowerer.lower_enum_decl(enumeration)?);
+    }
+    // Interned `Option[T]`/`Result[T, E]` specializations (ADR-016,
+    // P3.08/P3.09) have no AST declaration; carry every checked enum
+    // without a declaration into HIR after the declared ones, in
+    // interning order. Their checked metadata (variants,
+    // discriminants, offsets, copyability, layout) is already exactly
+    // the ADR-012 enum shape downstream expects.
+    let declared: std::collections::HashSet<SymbolId> =
+        enums.iter().map(|enumeration| enumeration.symbol).collect();
+    for info in type_info.enums() {
+        if declared.contains(&info.symbol) {
+            continue;
+        }
+        let variants = info
+            .variants
+            .iter()
+            .map(|variant| HirEnumVariant {
+                name: variant.name.clone(),
+                discriminant: variant.discriminant,
+                payload: variant
+                    .payload
+                    .iter()
+                    .map(|field| HirEnumField {
+                        ty: field.ty,
+                        offset: field.offset,
+                        span: field.span,
+                    })
+                    .collect(),
+                span: variant.span,
+            })
+            .collect();
+        let span = info
+            .variants
+            .first()
+            .map(|variant| variant.span)
+            .unwrap_or(module.span);
+        enums.push(HirEnum {
+            symbol: info.symbol,
+            name: info.name.clone(),
+            is_pub: false,
+            variants,
+            copyable: info.copyable,
+            payload_offset: info.payload_offset,
+            layout: info.layout,
+            span,
+        });
+    }
     for function in &module.functions {
-        functions.push(lowerer.lower_function(function)?);
+        functions.push(lowerer.lower_function(function, None, None)?);
+    }
+    for structure in &module.structs {
+        let struct_symbol = lowerer.symbol_at(&structure.name, "struct")?;
+        let struct_name = structure.name.name.clone();
+        for method in &structure.methods {
+            functions.push(lowerer.lower_function(
+                method,
+                Some(struct_symbol),
+                Some(&struct_name),
+            )?);
+        }
     }
     let mut tests = Vec::with_capacity(module.tests.len());
     for test in &module.tests {
@@ -44,6 +116,8 @@ pub fn lower_module(
     }
     Ok(HirModule {
         imports,
+        structs,
+        enums,
         functions,
         tests,
         span: module.span,
@@ -70,6 +144,18 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
         ExprKind::Member { object, .. } => collect_result_symbol(object, resolution),
         ExprKind::Index { object, index } => collect_result_symbol(object, resolution)
             .or_else(|| collect_result_symbol(index, resolution)),
+        ExprKind::StructLit { fields, .. } => fields
+            .iter()
+            .find_map(|field| collect_result_symbol(&field.value, resolution)),
+        ExprKind::ArrayLit(elements) => elements
+            .iter()
+            .find_map(|element| collect_result_symbol(element, resolution)),
+        ExprKind::ArrayRepeat { value, .. } => collect_result_symbol(value, resolution),
+        ExprKind::Old(inner) => collect_result_symbol(inner, resolution),
+        ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+            collect_result_symbol(inner, resolution)
+        }
+        ExprKind::Propagate(inner) => collect_result_symbol(inner, resolution),
         ExprKind::IntLit(_)
         | ExprKind::FloatLit(_)
         | ExprKind::BoolLit(_)
@@ -78,8 +164,16 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
 }
 
 struct Lowerer<'a> {
+    module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
+    /// Checked return type of the function body currently being
+    /// lowered (P3.10): `?` propagation needs the enclosing
+    /// `Result[U, E]` specialization, which only the function context
+    /// knows. `None` outside function bodies (contracts, invariants,
+    /// field defaults, tests), where the checker has already rejected
+    /// propagation, so reaching one here fails closed internally.
+    propagation_return: Option<Type>,
 }
 
 impl Lowerer<'_> {
@@ -126,7 +220,310 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_function(&mut self, function: &Function) -> Result<HirFunction, Box<Diagnostic>> {
+    fn lower_struct_decl(&mut self, structure: &StructDecl) -> Result<HirStruct, Box<Diagnostic>> {
+        let symbol = self.symbol_at(&structure.name, "struct")?;
+        let info = self
+            .type_info
+            .struct_by_symbol(symbol)
+            .cloned()
+            .ok_or_else(|| {
+                self.internal(
+                    structure.name.span,
+                    format!("missing struct info for `{}`", structure.name.name),
+                )
+            })?;
+        let mut fields = Vec::with_capacity(structure.fields.len());
+        for (index, field) in structure.fields.iter().enumerate() {
+            let field_info = info
+                .fields
+                .get(index)
+                .ok_or_else(|| self.internal(field.span, "missing checked field metadata"))?;
+            let default = field
+                .default
+                .as_ref()
+                .map(|expr| self.lower_expr(expr))
+                .transpose()?;
+            fields.push(HirField {
+                name: field.name.name.clone(),
+                ty: field_info.ty,
+                offset: field_info.offset,
+                default,
+                span: field.span,
+            });
+        }
+        let mut invariants = Vec::with_capacity(structure.invariants.len());
+        for invariant in &structure.invariants {
+            let self_symbol = self.resolution.symbol_at(invariant.span);
+            let expr = self.lower_expr(&invariant.expr)?;
+            invariants.push(HirInvariant {
+                self_symbol,
+                expr,
+                span: invariant.span,
+            });
+        }
+        let mut methods = Vec::with_capacity(structure.methods.len());
+        for method in &structure.methods {
+            methods.push(self.symbol_at(&method.name, "method")?);
+        }
+        Ok(HirStruct {
+            symbol,
+            name: structure.name.name.clone(),
+            is_pub: structure.is_pub,
+            fields,
+            invariants,
+            methods,
+            is_resource: info.is_resource,
+            destruction_hook: info.close_symbol,
+            copyable: info.copyable,
+            layout: info.layout,
+            span: structure.span,
+        })
+    }
+
+    fn lower_enum_decl(&mut self, enumeration: &EnumDecl) -> Result<HirEnum, Box<Diagnostic>> {
+        let symbol = self.symbol_at(&enumeration.name, "enum")?;
+        let info = self
+            .type_info
+            .enum_by_symbol(symbol)
+            .cloned()
+            .ok_or_else(|| {
+                self.internal(
+                    enumeration.name.span,
+                    format!("missing enum info for `{}`", enumeration.name.name),
+                )
+            })?;
+        let mut variants = Vec::with_capacity(info.variants.len());
+        for variant in &info.variants {
+            let mut payload = Vec::with_capacity(variant.payload.len());
+            for field in &variant.payload {
+                payload.push(HirEnumField {
+                    ty: field.ty,
+                    offset: field.offset,
+                    span: field.span,
+                });
+            }
+            variants.push(HirEnumVariant {
+                name: variant.name.clone(),
+                discriminant: variant.discriminant,
+                payload,
+                span: variant.span,
+            });
+        }
+        Ok(HirEnum {
+            symbol,
+            name: enumeration.name.name.clone(),
+            is_pub: enumeration.is_pub,
+            variants,
+            copyable: info.copyable,
+            payload_offset: info.payload_offset,
+            layout: info.layout,
+            span: enumeration.span,
+        })
+    }
+
+    /// Returns `(enum symbol, variant index)` when `object.field` is an
+    /// enum construction (`Enum.Variant`), else `None`. Fallback
+    /// `Option.Some`/`Option.None` and `Result.Ok`/`Result.Err`
+    /// constructions (ADR-016) carry no resolved symbol for the
+    /// qualifier name; their specialization is the checked type of
+    /// the whole construction expression (`ty`), which the checker
+    /// interned from the payload/expected type.
+    fn enum_construction(
+        &self,
+        object: &Expr,
+        field: &Ident,
+        ty: Type,
+    ) -> Option<Result<(SymbolId, usize), Box<Diagnostic>>> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = match self.resolution.symbol_at(ident.span) {
+            Some(symbol) => {
+                let is_enum = self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|entry| entry.kind == SymbolKind::Enum);
+                if !is_enum {
+                    return None;
+                }
+                symbol
+            }
+            None => {
+                // Only the matching interned specialization may be
+                // adopted from `ty`: an `Option[...]` type behind a
+                // `Result` qualifier (or vice versa) is inconsistent
+                // checked input and must fail closed below as an
+                // internal error, never silently lower as the wrong
+                // enum. Checker-accepted fallback constructions always
+                // carry their own specialization name.
+                // `InputError` (ADR-020) adopts only the exact
+                // synthesized type; `Option`/`Result` adopt their
+                // own checked specialization by name prefix.
+                let name_matches = |info_name: &str| match ident.name.as_str() {
+                    "InputError" => info_name == "InputError",
+                    "Option" => info_name.starts_with("Option["),
+                    "Result" => info_name.starts_with("Result["),
+                    _ => false,
+                };
+                match ty {
+                    Type::Enum(symbol)
+                        if self
+                            .type_info
+                            .enum_by_symbol(symbol)
+                            .is_some_and(|info| name_matches(&info.name)) =>
+                    {
+                        symbol
+                    }
+                    _ => return None,
+                }
+            }
+        };
+        let index = self.type_info.enum_by_symbol(symbol).and_then(|info| {
+            info.variants
+                .iter()
+                .position(|variant| variant.name == field.name)
+        });
+        Some(match index {
+            Some(index) => Ok((symbol, index)),
+            None => Err(self.internal(
+                field.span,
+                format!("missing enum variant `{}` in HIR lowering", field.name),
+            )),
+        })
+    }
+
+    /// Returns `(symbol, Ok index, Err index, Err payload type)` when
+    /// `ty` is a compiler-known `Result[T, E]` specialization
+    /// (P3.10), failing closed as an internal error on any other type:
+    /// HIR lowering runs only on checker-accepted programs, where a
+    /// propagation operand and its enclosing return are both such
+    /// specializations with identical canonical error payloads.
+    fn result_specialization(
+        &self,
+        ty: Type,
+        span: SourceSpan,
+        what: &str,
+    ) -> Result<(SymbolId, usize, usize, Type), Box<Diagnostic>> {
+        let Type::Enum(symbol) = ty else {
+            return Err(self.internal(
+                span,
+                format!("{what} has non-enum type `{ty}` in HIR lowering"),
+            ));
+        };
+        let info = self.type_info.enum_by_symbol(symbol).ok_or_else(|| {
+            self.internal(
+                span,
+                format!("missing enum metadata for {what} in HIR lowering"),
+            )
+        })?;
+        if !info.name.starts_with("Result[") {
+            return Err(self.internal(
+                span,
+                format!(
+                    "{what} type `{}` is not a `Result` specialization",
+                    info.name
+                ),
+            ));
+        }
+        let index_of = |variant_name: &str| {
+            info.variants
+                .iter()
+                .position(|variant| variant.name == variant_name)
+                .ok_or_else(|| {
+                    self.internal(
+                        span,
+                        format!(
+                            "`Result` specialization `{}` has no `{variant_name}` variant",
+                            info.name
+                        ),
+                    )
+                })
+        };
+        let ok_variant = index_of("Ok")?;
+        let err_variant = index_of("Err")?;
+        let err_ty = info
+            .variants
+            .get(err_variant)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty)
+            .ok_or_else(|| {
+                self.internal(
+                    span,
+                    format!(
+                        "`Result` specialization `{}` has a payload-free `Err` variant",
+                        info.name
+                    ),
+                )
+            })?;
+        Ok((symbol, ok_variant, err_variant, err_ty))
+    }
+
+    /// Returns the placeholder symbol recorded for `qualifier.export`
+    /// when `object` resolved to an import qualifier (ADR-015), or
+    /// `None` for an ordinary member call.
+    fn module_call_target(
+        &self,
+        object: &Expr,
+        field: &Ident,
+    ) -> Option<Result<SymbolId, Box<Diagnostic>>> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        let is_module = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Module);
+        if !is_module {
+            return None;
+        }
+        let placeholder = self
+            .resolution
+            .symbol_at(field.span)
+            .filter(|target| self.resolution.external_function(*target).is_some());
+        Some(match placeholder {
+            Some(symbol) => Ok(symbol),
+            None => Err(self.internal(
+                field.span,
+                format!(
+                    "missing resolved export for module member `{}` in HIR lowering",
+                    field.name
+                ),
+            )),
+        })
+    }
+
+    /// Returns the caller-location assertion target for a placeholder
+    /// symbol denoting a bundled `std.testing` assertion (ADR-027,
+    /// P3.40), keyed by the resolved external identity recorded at
+    /// resolution time (module path plus export name), never by the
+    /// written spelling or the placeholder's local symbol number.
+    /// Every other function — including a user function or another
+    /// module's export with the same name — returns `None` and keeps
+    /// ordinary function dispatch.
+    fn testing_assert_target(&self, symbol: SymbolId) -> Option<CallTarget> {
+        let external = self.resolution.external_function(symbol)?;
+        if external.module_path.len() != 2
+            || external.module_path[0] != "std"
+            || external.module_path[1] != "testing"
+        {
+            return None;
+        }
+        match external.name.as_str() {
+            "assert_eq_int" => Some(CallTarget::AssertEqInt),
+            "assert_ne_int" => Some(CallTarget::AssertNeInt),
+            _ => None,
+        }
+    }
+
+    fn lower_function(
+        &mut self,
+        function: &Function,
+        self_struct: Option<SymbolId>,
+        struct_name: Option<&str>,
+    ) -> Result<HirFunction, Box<Diagnostic>> {
         let symbol = self.symbol_at(&function.name, "function")?;
         let return_type = self.type_info.function_return_type(symbol).ok_or_else(|| {
             self.internal(
@@ -134,13 +531,35 @@ impl Lowerer<'_> {
                 format!("missing return type for function `{}`", function.name.name),
             )
         })?;
-        let mut params = Vec::with_capacity(function.params.len());
+        let mut params = Vec::new();
+        if let Some(receiver) = function.receiver {
+            let receiver_symbol = self
+                .resolution
+                .symbol_at(receiver.span)
+                .ok_or_else(|| self.internal(receiver.span, "missing receiver symbol"))?;
+            let receiver_ty = self
+                .type_info
+                .symbol_type(receiver_symbol)
+                .or_else(|| self_struct.map(Type::Struct))
+                .ok_or_else(|| self.internal(receiver.span, "missing receiver type"))?;
+            params.push(HirParam {
+                symbol: receiver_symbol,
+                name: "self".to_owned(),
+                mode: match receiver.mode {
+                    ReceiverMode::Mut => ParamMode::MutReceiver,
+                    ReceiverMode::Value => ParamMode::Read,
+                },
+                ty: receiver_ty,
+                span: receiver.span,
+            });
+        }
         for param in &function.params {
             let param_symbol = self.symbol_at(&param.name, "parameter")?;
             let ty = self.symbol_type(param_symbol, param.name.span)?;
             params.push(HirParam {
                 symbol: param_symbol,
                 name: param.name.name.clone(),
+                mode: param.mode,
                 ty,
                 span: param.span,
             });
@@ -152,19 +571,76 @@ impl Lowerer<'_> {
                 result_symbol = collect_result_symbol(&clause.expr, self.resolution);
             }
             let expr = self.lower_expr(&clause.expr)?;
+            // Guarded `ensures` selector (P3.32, ADR-025): the checker
+            // has already rejected unknown tags and non-`Result`
+            // returns with `E2027`, so re-adopt the return
+            // specialization fail-closed (exactly like `?`
+            // propagation) and carry its symbol as selector metadata
+            // for MIR dispatch and module-merge relocation.
+            let selector = match &clause.selector {
+                None => None,
+                Some(selector) => {
+                    if clause.kind != ContractKind::Ensures {
+                        return Err(self.internal(
+                            selector.span,
+                            "outcome selector on a non-`ensures` clause in checked AST",
+                        ));
+                    }
+                    let tag = match selector.tag.name.as_str() {
+                        "Ok" => HirResultTag::Ok,
+                        "Err" => HirResultTag::Err,
+                        other => {
+                            return Err(self.internal(
+                                selector.span,
+                                format!("unknown `Result` selector tag `{other}` in checked AST"),
+                            ));
+                        }
+                    };
+                    let (enum_symbol, _, _, _) = self.result_specialization(
+                        return_type,
+                        selector.span,
+                        "guarded `ensures` return",
+                    )?;
+                    Some(HirContractSelector {
+                        tag,
+                        enum_symbol,
+                        span: selector.span,
+                    })
+                }
+            };
             contracts.push(HirContractClause {
                 owner: symbol,
                 ordinal,
                 kind: clause.kind,
+                selector,
                 expr,
                 span: clause.span,
             });
         }
-        let body = self.lower_block(&function.body)?;
+        let previous_return = self.propagation_return.replace(return_type);
+        let body_result = self.lower_block(&function.body);
+        self.propagation_return = previous_return;
+        let body = body_result?;
+        let name = if let Some(struct_name) = struct_name {
+            format!("{struct_name}.{}", function.name.name)
+        } else {
+            function.name.name.clone()
+        };
+        // ADR-021: a function is a destruction hook exactly when it is
+        // the checked close hook of its owner resource (identity from
+        // the checker, never the `close` spelling).
+        let destruction_hook_for = self_struct.filter(|owner| {
+            self.type_info
+                .struct_by_symbol(*owner)
+                .is_some_and(|info| info.is_resource && info.close_symbol == Some(symbol))
+        });
         Ok(HirFunction {
             symbol,
-            name: function.name.name.clone(),
+            name,
             is_pub: function.is_pub,
+            receiver: function.receiver.map(|receiver| receiver.mode),
+            owner_struct: self_struct,
+            destruction_hook_for,
             params,
             return_type,
             contracts,
@@ -204,7 +680,10 @@ impl Lowerer<'_> {
             } => {
                 let symbol = self.symbol_at(name, "binding")?;
                 let ty = self.symbol_type(symbol, name.span)?;
-                let value = self.lower_expr(value)?;
+                let value = value
+                    .as_ref()
+                    .map(|value| self.lower_expr(value))
+                    .transpose()?;
                 HirStmtKind::Let {
                     symbol,
                     name: name.name.clone(),
@@ -214,11 +693,34 @@ impl Lowerer<'_> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let symbol = self.symbol_at(target, "assignment target")?;
-                let target_ty = self.symbol_type(symbol, target.span)?;
+                let lowered_target = self.lower_lvalue(target)?;
+                let target_ty = self
+                    .type_info
+                    .expr_type(target.span)
+                    .filter(|ty| !ty.is_error())
+                    .or_else(|| match &lowered_target {
+                        HirLValue::Local(symbol) => self.type_info.symbol_type(*symbol),
+                        HirLValue::Field {
+                            struct_symbol,
+                            field_index,
+                            ..
+                        } => self
+                            .type_info
+                            .struct_by_symbol(*struct_symbol)
+                            .and_then(|info| info.fields.get(*field_index))
+                            .map(|field| field.ty),
+                        HirLValue::Index { object, .. } => self
+                            .type_info
+                            .expr_type(object.span)
+                            .and_then(|ty| match ty {
+                                Type::Array { element, .. } => Some(element.to_type()),
+                                _ => None,
+                            }),
+                    })
+                    .unwrap_or(Type::Error);
                 let value = self.lower_expr(value)?;
                 HirStmtKind::Assign {
-                    target: symbol,
+                    target: lowered_target,
                     target_ty,
                     op: *op,
                     value,
@@ -246,10 +748,122 @@ impl Lowerer<'_> {
                     .map(|block| self.lower_block(block))
                     .transpose()?,
             },
-            StmtKind::While { condition, body } => HirStmtKind::While {
-                condition: self.lower_expr(condition)?,
-                body: self.lower_block(body)?,
-            },
+            StmtKind::With { name, value, body } => {
+                let symbol = self.symbol_at(name, "scoped binding")?;
+                let ty = self.symbol_type(symbol, name.span)?;
+                HirStmtKind::With {
+                    symbol,
+                    name: name.name.clone(),
+                    ty,
+                    value: self.lower_expr(value)?,
+                    body: self.lower_block(body)?,
+                }
+            }
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
+                let condition = self.lower_expr(condition)?;
+                let mut lowered_invariants = Vec::with_capacity(invariants.len());
+                for invariant in invariants {
+                    lowered_invariants.push(HirInvariant {
+                        self_symbol: None,
+                        expr: self.lower_expr(&invariant.expr)?,
+                        span: invariant.span,
+                    });
+                }
+                HirStmtKind::While {
+                    condition,
+                    invariants: lowered_invariants,
+                    body: self.lower_block(body)?,
+                }
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                let scrutinee = self.lower_expr(scrutinee)?;
+                let mut lowered_arms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    // Fallback `Option`/`Result` qualifiers carry no
+                    // resolved symbol at all (ADR-016); the matched
+                    // specialization is the scrutinee's checked enum
+                    // type. A resolved
+                    // symbol is taken only when it is an enum: a
+                    // non-enum shadow (parameter/local named like the
+                    // enum) is checker-rejected `E2022` before lowering,
+                    // so reaching it here means inconsistent inputs and
+                    // fails closed as an internal error rather than
+                    // silently adopting the shadowed symbol.
+                    let enum_symbol = match self.resolution.symbol_at(arm.enum_name.span) {
+                        Some(symbol)
+                            if self
+                                .resolution
+                                .symbols()
+                                .get(symbol)
+                                .is_some_and(|entry| entry.kind == SymbolKind::Enum) =>
+                        {
+                            symbol
+                        }
+                        Some(symbol) => {
+                            return Err(self.internal(
+                                arm.enum_name.span,
+                                format!(
+                                    "match arm enum qualifier resolved to non-enum symbol {symbol}"
+                                ),
+                            ));
+                        }
+                        None => match scrutinee.ty {
+                            Type::Enum(symbol) => symbol,
+                            _ => {
+                                return Err(self.internal(
+                                    arm.enum_name.span,
+                                    "missing resolved symbol for match arm enum",
+                                ));
+                            }
+                        },
+                    };
+                    let variant_index = self
+                        .type_info
+                        .enum_by_symbol(enum_symbol)
+                        .and_then(|info| {
+                            info.variants
+                                .iter()
+                                .position(|variant| variant.name == arm.variant.name)
+                        })
+                        .ok_or_else(|| {
+                            self.internal(
+                                arm.variant.span,
+                                format!(
+                                    "match arm variant `{}` not found in enum {enum_symbol}",
+                                    arm.variant.name
+                                ),
+                            )
+                        })?;
+                    let mut bindings = Vec::with_capacity(arm.bindings.len());
+                    for binding in &arm.bindings {
+                        let symbol = self.symbol_at(binding, "match binding")?;
+                        let ty = self.symbol_type(symbol, binding.span)?;
+                        bindings.push(crate::HirBinding {
+                            symbol,
+                            name: binding.name.clone(),
+                            ty,
+                            span: binding.span,
+                        });
+                    }
+                    lowered_arms.push(crate::HirMatchArm {
+                        enum_symbol,
+                        variant_index,
+                        variant_name: arm.variant.name.clone(),
+                        bindings,
+                        body: self.lower_block(&arm.body)?,
+                        pattern_span: arm.pattern_span,
+                        span: arm.span,
+                    });
+                }
+                HirStmtKind::Match {
+                    scrutinee,
+                    arms: lowered_arms,
+                }
+            }
             StmtKind::Break => HirStmtKind::Break,
             StmtKind::Continue => HirStmtKind::Continue,
         };
@@ -284,6 +898,17 @@ impl Lowerer<'_> {
                     Some(SymbolKind::Function | SymbolKind::Builtin) => {
                         HirExprKind::FunctionRef(symbol)
                     }
+                    Some(
+                        SymbolKind::Struct
+                        | SymbolKind::Enum
+                        | SymbolKind::Method
+                        | SymbolKind::Module,
+                    ) => {
+                        return Err(self.internal(
+                            ident.span,
+                            format!("`{}` is not a value in HIR lowering", ident.name),
+                        ));
+                    }
                     None => {
                         return Err(self.internal(
                             ident.span,
@@ -311,30 +936,275 @@ impl Lowerer<'_> {
                 right: Box::new(self.lower_expr(right)?),
             },
             ExprKind::Call { callee, args } => {
-                let target = self.lower_call_target(callee)?;
-                let mut lowered_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    lowered_args.push(self.lower_expr(arg)?);
-                }
-                HirExprKind::Call {
-                    target,
-                    args: lowered_args,
+                if let ExprKind::Member { object, field } = &callee.kind
+                    && let Some(construction) = self.enum_construction(object, field, ty)
+                {
+                    let (enum_symbol, variant_index) = construction?;
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::EnumLit {
+                        enum_symbol,
+                        variant_index,
+                        args: lowered_args,
+                    }
+                } else if let ExprKind::Member { object, field } = &callee.kind
+                    && let Some(target) = self.module_call_target(object, field)
+                {
+                    let target = target?;
+                    // `qualifier.export(args...)` is an ordinary direct
+                    // call to the exported function (ADR-015): the module
+                    // qualifier is not a receiver and contributes no
+                    // argument, so evaluation order and ownership are
+                    // exactly those of the written arguments. The two
+                    // bundled `std.testing` assertions are the one
+                    // exception (ADR-027, P3.40): dispatched by the
+                    // resolved external identity, they lower to the
+                    // caller-location assertion targets below while
+                    // keeping the written arguments and call span.
+                    let target = self
+                        .testing_assert_target(target)
+                        .unwrap_or(CallTarget::Function(target));
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target,
+                        args: lowered_args,
+                    }
+                } else if let ExprKind::Member { object, .. } = &callee.kind {
+                    let method_symbol = self
+                        .type_info
+                        .method_target(expr.span)
+                        .ok_or_else(|| self.internal(expr.span, "missing method call target"))?;
+                    let mut lowered_args = Vec::with_capacity(args.len() + 1);
+                    lowered_args.push(self.lower_expr(object)?);
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target: CallTarget::Function(method_symbol),
+                        args: lowered_args,
+                    }
+                } else {
+                    let target = self.lower_call_target(callee)?;
+                    let mut lowered_args = Vec::with_capacity(args.len());
+                    for arg in args {
+                        lowered_args.push(self.lower_expr(arg)?);
+                    }
+                    HirExprKind::Call {
+                        target,
+                        args: lowered_args,
+                    }
                 }
             }
-            ExprKind::Member { object, field } => HirExprKind::Member {
-                object: Box::new(self.lower_expr(object)?),
-                field: field.name.clone(),
-            },
+            ExprKind::Member { object, field } => {
+                if let Some(construction) = self.enum_construction(object, field, ty) {
+                    let (enum_symbol, variant_index) = construction?;
+                    HirExprKind::EnumLit {
+                        enum_symbol,
+                        variant_index,
+                        args: Vec::new(),
+                    }
+                } else {
+                    let lowered_object = self.lower_expr(object)?;
+                    let (struct_symbol, field_index) = self.member_metadata(object, field)?;
+                    HirExprKind::Member {
+                        object: Box::new(lowered_object),
+                        field: field.name.clone(),
+                        struct_symbol,
+                        field_index,
+                    }
+                }
+            }
             ExprKind::Index { object, index } => HirExprKind::Index {
                 object: Box::new(self.lower_expr(object)?),
                 index: Box::new(self.lower_expr(index)?),
             },
+            ExprKind::StructLit { type_name, fields } => {
+                let info = self
+                    .type_info
+                    .struct_by_name(&type_name.name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.internal(
+                            type_name.span,
+                            format!("missing struct metadata for `{}`", type_name.name),
+                        )
+                    })?;
+                let declaration = self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|structure| structure.name.name == type_name.name)
+                    .cloned()
+                    .ok_or_else(|| self.internal(type_name.span, "missing struct declaration"))?;
+                // ADR-008 evaluation order: explicit initializers are
+                // evaluated once, left to right as written, then only the
+                // omitted fields' defaults, once each in declaration order.
+                // Each entry still carries its declaration index, so storage
+                // layout, ownership/drop handling and the invariant checks
+                // MIR emits after every field store are unchanged; only the
+                // order in which MIR evaluates the initializers changes.
+                let mut ordered: Vec<(usize, Expr)> = Vec::with_capacity(info.fields.len());
+                for field in fields {
+                    let index = info
+                        .fields
+                        .iter()
+                        .position(|field_info| field_info.name == field.name.name)
+                        .ok_or_else(|| {
+                            self.internal(
+                                field.name.span,
+                                format!(
+                                    "missing field `{}` on struct `{}`",
+                                    field.name.name, type_name.name
+                                ),
+                            )
+                        })?;
+                    if ordered.iter().any(|(existing, _)| *existing == index) {
+                        return Err(self.internal(
+                            field.name.span,
+                            format!(
+                                "duplicate initializer for field `{}` on struct `{}`",
+                                field.name.name, type_name.name
+                            ),
+                        ));
+                    }
+                    ordered.push((index, field.value.clone()));
+                }
+                for (index, field_info) in info.fields.iter().enumerate() {
+                    if fields
+                        .iter()
+                        .any(|field| field.name.name == field_info.name)
+                    {
+                        continue;
+                    }
+                    let default = declaration
+                        .fields
+                        .get(index)
+                        .and_then(|field| field.default.clone())
+                        .ok_or_else(|| {
+                            self.internal(
+                                type_name.span,
+                                format!("missing initializer for field `{}`", field_info.name),
+                            )
+                        })?;
+                    ordered.push((index, default));
+                }
+                let mut declarations = Vec::with_capacity(ordered.len());
+                for (index, value_expr) in &ordered {
+                    declarations.push((*index, self.lower_expr(value_expr)?));
+                }
+                HirExprKind::StructLit {
+                    struct_symbol: info.symbol,
+                    fields: declarations,
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                let mut lowered = Vec::with_capacity(elements.len());
+                for element in elements {
+                    lowered.push(self.lower_expr(element)?);
+                }
+                HirExprKind::ArrayLit(lowered)
+            }
+            ExprKind::ArrayRepeat { value, count } => HirExprKind::ArrayRepeat {
+                value: Box::new(self.lower_expr(value)?),
+                count: *count,
+            },
+            ExprKind::Old(inner) => HirExprKind::Old(Box::new(self.lower_expr(inner)?)),
+            ExprKind::MutArg(inner) => HirExprKind::MutArg(Box::new(self.lower_expr(inner)?)),
+            ExprKind::MoveArg(inner) => HirExprKind::MoveArg(Box::new(self.lower_expr(inner)?)),
+            ExprKind::Propagate(operand) => {
+                let operand_ty = self
+                    .type_info
+                    .expr_type(operand.span)
+                    .filter(|operand_ty| !operand_ty.is_error())
+                    .ok_or_else(|| {
+                        self.internal(operand.span, "missing checked type for `?` operand")
+                    })?;
+                let (operand_enum, ok_variant, err_variant, operand_err_ty) =
+                    self.result_specialization(operand_ty, operand.span, "`?` operand")?;
+                let return_ty = self.propagation_return.ok_or_else(|| {
+                    self.internal(expr.span, "`?` propagation outside a function body")
+                })?;
+                let (return_enum, _, return_err_variant, return_err_ty) =
+                    self.result_specialization(return_ty, expr.span, "enclosing return")?;
+                if operand_err_ty != return_err_ty {
+                    return Err(self.internal(
+                        expr.span,
+                        "`?` operand and enclosing return error types differ",
+                    ));
+                }
+                HirExprKind::Propagate {
+                    operand: Box::new(self.lower_expr(operand)?),
+                    operand_enum,
+                    ok_variant,
+                    err_variant,
+                    return_enum,
+                    return_err_variant,
+                }
+            }
         };
         Ok(HirExpr {
             kind,
             ty,
             span: expr.span,
         })
+    }
+
+    fn member_metadata(
+        &self,
+        object: &Expr,
+        field: &Ident,
+    ) -> Result<(SymbolId, usize), Box<Diagnostic>> {
+        let object_ty = self
+            .type_info
+            .expr_type(object.span)
+            .ok_or_else(|| self.internal(object.span, "missing object type for member access"))?;
+        let Type::Struct(struct_symbol) = object_ty else {
+            return Err(self.internal(
+                object.span,
+                format!("member access on non-struct type `{object_ty}`"),
+            ));
+        };
+        let field_index = self
+            .type_info
+            .struct_by_symbol(struct_symbol)
+            .and_then(|info| info.fields.iter().position(|f| f.name == field.name))
+            .ok_or_else(|| {
+                self.internal(
+                    field.span,
+                    format!("missing field `{}` on struct", field.name),
+                )
+            })?;
+        Ok((struct_symbol, field_index))
+    }
+
+    fn lower_lvalue(&mut self, target: &Expr) -> Result<HirLValue, Box<Diagnostic>> {
+        match &target.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.symbol_at(ident, "assignment target")?;
+                Ok(HirLValue::Local(symbol))
+            }
+            ExprKind::Member { object, field } => {
+                let lowered_object = self.lower_expr(object)?;
+                let (struct_symbol, field_index) = self.member_metadata(object, field)?;
+                Ok(HirLValue::Field {
+                    object: Box::new(lowered_object),
+                    struct_symbol,
+                    field_index,
+                    span: target.span,
+                })
+            }
+            ExprKind::Index { object, index } => Ok(HirLValue::Index {
+                object: Box::new(self.lower_expr(object)?),
+                index: Box::new(self.lower_expr(index)?),
+                span: target.span,
+            }),
+            _ => Err(self.internal(target.span, "unsupported assignment target in HIR lowering")),
+        }
     }
 
     fn lower_call_target(&self, callee: &Expr) -> Result<CallTarget, Box<Diagnostic>> {
@@ -349,10 +1219,45 @@ impl Lowerer<'_> {
             .resolution
             .symbols()
             .get(symbol)
-            .map(|symbol| symbol.kind)
+            .map(|symbol| (symbol.kind, symbol.name.as_str()))
         {
-            Some(SymbolKind::Builtin) => Ok(CallTarget::Print),
-            Some(SymbolKind::Function) => Ok(CallTarget::Function(symbol)),
+            Some((SymbolKind::Builtin, name)) => match name {
+                "print" => Ok(CallTarget::Print),
+                "clone" => Ok(CallTarget::Clone),
+                "buffer_new" => Ok(CallTarget::BufferNew),
+                "buffer_push" => Ok(CallTarget::BufferPush),
+                "buffer_get" => Ok(CallTarget::BufferGet),
+                "buffer_len" => Ok(CallTarget::BufferLen),
+                "__write_stdout" => Ok(CallTarget::WriteStdout),
+                "__write_stderr" => Ok(CallTarget::WriteStderr),
+                "__decode_utf8" => Ok(CallTarget::DecodeUtf8),
+                "__encode_utf8" => Ok(CallTarget::EncodeUtf8),
+                "string_len" => Ok(CallTarget::StringLen),
+                "len" => Ok(CallTarget::ArrayLen),
+                "to_string" => Ok(CallTarget::IntToString),
+                "alloc_count" => Ok(CallTarget::AllocCount),
+                "free_count" => Ok(CallTarget::FreeCount),
+                "live_allocations" => Ok(CallTarget::LiveAllocations),
+                "discard_result" => Ok(CallTarget::DiscardResult),
+                "__monotonic_ns" => Ok(CallTarget::MonotonicNs),
+                "__unix_ns" => Ok(CallTarget::UnixNs),
+                "__read_line" => Ok(CallTarget::ReadLine),
+                "__byte_at" => Ok(CallTarget::StringByteAt),
+                "__slice" => Ok(CallTarget::StringSlice),
+                _ => Err(self.internal(
+                    callee.span,
+                    format!("unknown builtin `{name}` in HIR lowering"),
+                )),
+            },
+            Some((SymbolKind::Function | SymbolKind::Method, _)) => {
+                // Defensive parity with the qualified-call branch:
+                // a placeholder symbol can only be recorded for a
+                // qualified use, but dispatching by the same resolved
+                // identity here keeps both spellings on one rule.
+                Ok(self
+                    .testing_assert_target(symbol)
+                    .unwrap_or(CallTarget::Function(symbol)))
+            }
             _ => Err(self.internal(
                 callee.span,
                 format!("call target `{}` is not callable", ident.name),

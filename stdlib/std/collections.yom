@@ -1,0 +1,45 @@
+# Ordered byte sets. Inputs may contain duplicates. Always preserve
+# first occurrence order; returned buffers never alias either input.
+pub fn contains(data: buffer, key: u8) -> bool:
+    var i = 0
+    while i < buffer_len(data):
+        if buffer_get(data, i) == key:
+            return true
+        i += 1
+    return false
+
+pub fn unique(data: buffer) -> buffer:
+    let output = buffer_new()
+    var i = 0
+    while i < buffer_len(data):
+        let key = buffer_get(data, i)
+        if not contains(output, key):
+            buffer_push(output, key)
+        i += 1
+    return output
+
+pub fn union(left: buffer, right: buffer) -> buffer:
+    let output = unique(left)
+    var i = 0
+    while i < buffer_len(right):
+        let key = buffer_get(right, i)
+        if not contains(output, key):
+            buffer_push(output, key)
+        i += 1
+    return output
+
+pub fn intersection(left: buffer, right: buffer) -> buffer:
+    return select_keys(left, right, true)
+
+pub fn difference(left: buffer, right: buffer) -> buffer:
+    return select_keys(left, right, false)
+
+fn select_keys(left: buffer, right: buffer, keep: bool) -> buffer:
+    let output = buffer_new()
+    var i = 0
+    while i < buffer_len(left):
+        let key = buffer_get(left, i)
+        if not contains(output, key) and contains(right, key) == keep:
+            buffer_push(output, key)
+        i += 1
+    return output

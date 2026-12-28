@@ -1,0 +1,9 @@
+fn show(value: Option[string]):
+    match value:
+        case Option.Some(text):
+            print(text)
+        case Option.None:
+            print(0)
+
+fn main():
+    show(Option.Some("x"))

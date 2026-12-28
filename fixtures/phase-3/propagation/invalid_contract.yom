@@ -1,0 +1,6 @@
+fn f(value: Result[int, int]) -> Result[int, int]:
+    ensures value? == 1
+    return value
+
+fn main():
+    print(1)

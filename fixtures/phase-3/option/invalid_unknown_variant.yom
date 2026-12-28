@@ -1,0 +1,3 @@
+fn main():
+    let other = Option.Other(1)
+    print(1)

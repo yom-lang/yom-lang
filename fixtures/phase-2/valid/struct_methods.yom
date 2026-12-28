@@ -1,0 +1,26 @@
+struct Point:
+    x: int
+    y: int = 2
+    fn sum(self) -> int:
+        return self.x + self.y
+    fn shift(mut self, dx: int, dy: int):
+        self.x += dx
+        self.y += dy
+
+struct Label:
+    text: string
+    count: int = 1
+    fn copy_text(self) -> string:
+        return clone(self.text)
+
+fn main():
+    let base = live_allocations()
+    var p = Point { x: 3 }
+    print(p.sum())
+    p.shift(4, 5)
+    print(p.x)
+    print(p.y)
+    var l = Label { text: "tag" }
+    print(l.copy_text())
+    print(l.count)
+    print(live_allocations() - base)

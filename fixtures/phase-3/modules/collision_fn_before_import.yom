@@ -1,0 +1,7 @@
+fn math(a: int) -> int:
+    return a
+
+import std.math
+
+fn main():
+    print(1)

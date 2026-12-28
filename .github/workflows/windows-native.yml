@@ -1,0 +1,280 @@
+name: Native conformance (Linux and Windows)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: Native conformance (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux
+            os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+          - label: windows
+            os: windows-2025
+            triple: x86_64-pc-windows-msvc
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      HOST_TRIPLE: ${{ matrix.triple }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="stable-${HOST_TRIPLE}"
+          rustup toolchain install "${toolchain}" --profile minimal --component rustfmt,clippy
+          rustup default "${toolchain}"
+          echo "RUSTUP_TOOLCHAIN=${toolchain}" >> "${GITHUB_ENV}"
+          rustc -vV
+          rustc -vV | grep -Fx "host: ${HOST_TRIPLE}"
+          cargo -V
+          cargo fmt --version
+          cargo clippy --version
+          python --version
+          git --version
+
+      - name: Format and lint (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Format and lint (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 developer environment'
+          }
+          foreach ($name in 'cl.exe', 'lib.exe', 'link.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $env:RUSTUP_TOOLCHAIN = "stable-$env:HOST_TRIPLE"
+          rustc -vV
+          cargo -V
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Debug build and test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
+
+      - name: Debug build and test (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 developer environment'
+          }
+          foreach ($name in 'cl.exe', 'lib.exe', 'link.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $env:RUSTUP_TOOLCHAIN = "stable-$env:HOST_TRIPLE"
+          rustc -vV
+          cargo -V
+          cargo build --workspace --locked
+          cargo test --workspace --locked --no-fail-fast
+
+      - name: Release build and test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --workspace --release --locked
+          cargo test --workspace --release --locked
+
+      - name: Release build and test (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 developer environment'
+          }
+          foreach ($name in 'cl.exe', 'lib.exe', 'link.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $env:RUSTUP_TOOLCHAIN = "stable-$env:HOST_TRIPLE"
+          rustc -vV
+          cargo -V
+          cargo build --workspace --release --locked
+          cargo test --workspace --release --locked
+
+      - name: Native conformance observations (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/conformance/native.py --output observations.json
+
+      - name: Native conformance observations (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 developer environment'
+          }
+          foreach ($name in 'cl.exe', 'lib.exe', 'link.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $env:RUSTUP_TOOLCHAIN = "stable-$env:HOST_TRIPLE"
+          rustc -vV
+          cargo -V
+          python scripts/conformance/native.py --output observations.json
+
+      - name: Upload observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: native-conformance-${{ matrix.label }}-${{ github.run_attempt }}
+          path: observations.json
+          if-no-files-found: error
+
+  compare:
+    name: Compare Linux and Windows observations
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Download Linux observations
+        uses: actions/download-artifact@v7
+        with:
+          name: native-conformance-linux-${{ github.run_attempt }}
+          path: linux
+
+      - name: Download Windows observations
+        uses: actions/download-artifact@v7
+        with:
+          name: native-conformance-windows-${{ github.run_attempt }}
+          path: windows
+
+      - name: Compare observations
+        shell: bash
+        run: python scripts/conformance/native.py --compare linux/observations.json windows/observations.json

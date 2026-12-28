@@ -1,0 +1,9 @@
+struct Holder:
+    text: string
+    fn check(self) -> bool:
+        ensures old(self.text) == "x"
+        return true
+
+fn main():
+    let h = Holder { text: "x" }
+    print(h.check())

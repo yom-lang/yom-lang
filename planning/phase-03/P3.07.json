@@ -2,17 +2,48 @@
   "id": "P3.07",
   "phase": 3,
   "title": "Pattern matching",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT round 2: F1 fixed, complete revision rechecked. Independent check 20261227T164831Z-2118f9b2a47f, release 20261227T164923Z-526825d7b917, rustdoc 20261227T164959Z-420310cb69ab, C sanitizer smoke 20261227T165028Z-19777de8491d passed.",
+  "lead_validation_2": "After F1: focused 20261227T164201Z-c92a8fbf02b3, check 20261227T164329Z-7dc562c12487, release 20261227T164425Z-b3c1940bb8db, rustdoc 20261227T164551Z-d78395131f15, C runtime sanitizer smoke 20261227T164615Z-2a70e1118bc4 all passed.",
+  "correction_1": "Per-variant completeness flags survive verifier joins and refinement. Ownership pads different-length joins with LIVE. Added partial/complete, untracked, loop, transfer, stale refinement, ownership and source parity controls. Focused suites passed 20261227T163835Z-2e567a0a7fcb and 20261227T164201Z-c92a8fbf02b3, fmt 20261227T164135Z-7188cfbf2559, clippy 20261227T164115Z-0771ec048ef4.",
+  "review_1": "CHANGES_REQUESTED F1: incomplete enum payload may lose its initialization state at different-variant or tracked/untracked CFG joins in both MIR verifier and ownership. Preserve possible incompleteness across joins and refinement, retain complete mixed-variant controls, add verifier/ownership regressions and source parity coverage. Reviewer rechecked debug gate 7febbf6e72bb, release pattern tests 944c450b5f5c, docs 69994e0449e6, C sanitizer 6ffd34a25e0c.",
+  "lead_validation": "Passed check 20261227T160855Z-d69fe9f5fe94, release 20261227T161331Z-51837658e287 and C runtime sanitizer smoke 20261227T161451Z-089b6fb62d0d (generated code not instrumented).",
+  "builder_validation": "Focused 20261227T160513Z-70e0d52aa377 plus final 15 driver tests 20261227T160708Z-b63b9f65b60b passed. fmt 20261227T160732Z-2e8c98726da0, clippy 20261227T160342Z-840b98c25d0b, rustdoc 20261227T160622Z-a3f8803754f9 passed.",
+  "baseline": "8f7956a; P3.06 completed, P2 approved. P3.08–10 research only.",
   "dependencies": [
     "P3.06"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-013.md",
+    "docs/ADR-012.md",
+    "docs/ADR-005.md",
+    "docs/ADR-002.md",
+    "docs/CORE.md",
+    "docs/CONTRACTS.md",
+    "docs/GRAMMAR.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": [
+    "crates/yom-{lexer,ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen,runtime,driver}/src/**/*.rs",
+    "crates/yom-runtime/src/runtime.c",
+    "crates/yom-*/tests/**/*.rs",
+    "crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "fixtures/phase-3/match/**",
+    "docs/{ADR-004,GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,RUNTIME}.md"
+  ],
+  "inputs": ["ADR-012 enums, ADR-013 statements and malformed source or MIR."],
+  "outputs": ["Checked exhaustive control flow, owned bindings, interpreter/native parity or stable diagnostics."],
+  "unresolved_semantics": ["Follow ADR-013; report conflicts to Lead. No Option, Result, propagation, new ABI or dependency."],
+  "fixtures": [
+    "fixtures/phase-3/match/valid.yom: enum Message with Empty = 4294967295, Text(string) = 7 and Pair(int, int) = 0. Match in reverse order; print sum for Pair(3,4), text for Text(\"hello\"), 0 for Empty, then live_allocations delta after function exit. Exact stdout 7\\nhello\\n0\\n0\\n, exit 0 both backends.",
+    "Positive controls: single evaluation, Copy reuse, nested enum, multiple owned fields, returns with ensures, loop cleanup, unit parentheses, sparse tags and arm-local scope.",
+    "Negative source: missing/repeated/wrong/unknown variant E2022, wrong arity E2010, non-enum E2005, duplicate binding E2003, borrowed non-Copy, partial move and moved reuse E2001. Check malformed suites and parser limits, scope and joins. No internal errors or artifact.",
+    "Reject malformed MIR E9000: missing/duplicate targets by variant, wrong enum/variant/type/arity, uninitialized payload, invalid ownership, aliased or repeated extraction, wrong path. Never execute invalid MIR. Preserve existing borrow, contract and Core application controls."
   ],
   "scope": [
     "Pattern matching",
@@ -34,10 +65,11 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-lexer -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-runtime -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

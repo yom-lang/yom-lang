@@ -1,0 +1,55 @@
+struct Holder:
+    maybe: Option[int]
+    label: Option[string]
+
+fn show_maybe(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn inner_value(take value: Option[Option[int]]) -> int:
+    match value:
+        case Option.Some(inner):
+            match inner:
+                case Option.Some(n):
+                    return n
+                case Option.None:
+                    return -1
+        case Option.None:
+            return -2
+
+fn make_missing() -> Option[int]:
+    return Option.None
+
+fn exercise():
+    var holder = Holder { maybe: Option.Some(9), label: Option.Some("hi") }
+    print(show_maybe(holder.maybe))
+    var nested = Option.Some(Option.Some(4))
+    print(inner_value(move nested))
+    let missing_inner: Option[Option[int]] = Option.Some(Option.None)
+    print(inner_value(move missing_inner))
+    var opt: Option[int] = Option.None
+    opt = Option.Some(3)
+    print(show_maybe(opt))
+    opt = Option.None
+    print(show_maybe(opt))
+    print(show_maybe(make_missing()))
+    var text_opt = Option.Some("seed")
+    let copy_opt = clone(text_opt)
+    match copy_opt:
+        case Option.Some(text):
+            print(text)
+        case Option.None:
+            print("none")
+    match text_opt:
+        case Option.Some(text):
+            print(text)
+        case Option.None:
+            print("none")
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

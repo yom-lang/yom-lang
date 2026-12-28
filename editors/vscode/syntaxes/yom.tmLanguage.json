@@ -1,0 +1,109 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Yom",
+  "scopeName": "source.yom",
+  "patterns": [
+    {
+      "name": "comment.line.number-sign.yom",
+      "match": "#.*$"
+    },
+    {
+      "name": "string.quoted.double.yom",
+      "match": "\"(?:\\\\.|[^\"\\\\])*\""
+    },
+    {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.yom" },
+        "2": { "name": "entity.name.function.yom" }
+      }
+    },
+    {
+      "match": "\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.struct.yom" },
+        "2": { "name": "entity.name.type.struct.yom" }
+      }
+    },
+    {
+      "name": "keyword.control.contract.yom",
+      "match": "\\b(requires|ensures|invariant|old)\\b"
+    },
+    {
+      "name": "keyword.control.yom",
+      "match": "\\b(if|else|while|break|continue|return|assert|and|or|not)\\b"
+    },
+    {
+      "name": "storage.type.yom",
+      "match": "\\b(fn|let|var|struct|test|import)\\b"
+    },
+    {
+      "name": "storage.modifier.yom",
+      "match": "\\b(pub)\\b"
+    },
+    {
+      "name": "storage.modifier.ownership.yom",
+      "match": "\\b(mut|take)(?=\\s+[A-Za-z_])"
+    },
+    {
+      "name": "storage.modifier.ownership.yom",
+      "match": "\\bmove(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*(?:,|\\)))"
+    },
+    {
+      "name": "variable.language.self.yom",
+      "match": "\\bself\\b"
+    },
+    {
+      "name": "constant.language.yom",
+      "match": "\\b(true|false)\\b"
+    },
+    {
+      "name": "support.type.primitive.yom",
+      "match": "\\b(bool|int|i8|i16|i32|i64|u8|u16|u32|u64|usize|f32|f64|float|string|void)\\b"
+    },
+    {
+      "name": "support.function.builtin.yom",
+      "match": "\\b(print|clone|buffer_new|buffer_push|buffer_get|buffer_len|string_len|alloc_count|free_count|live_allocations|len|to_string)(?=\\s*\\()"
+    },
+    {
+      "name": "entity.name.type.yom",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    {
+      "name": "entity.name.function.call.yom",
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    {
+      "name": "constant.numeric.float.yom",
+      "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?\\b"
+    },
+    {
+      "name": "constant.numeric.integer.yom",
+      "match": "\\b[0-9]+(?:[eE][+-]?[0-9]+)?\\b"
+    },
+    {
+      "name": "keyword.operator.comparison.yom",
+      "match": "==|!=|<=|>=|->"
+    },
+    {
+      "name": "keyword.operator.assignment.yom",
+      "match": "\\+=|-=|=(?!=)"
+    },
+    {
+      "name": "keyword.operator.arithmetic.yom",
+      "match": "[+\\-*/%<>]"
+    },
+    {
+      "name": "punctuation.separator.yom",
+      "match": "[:;,]"
+    },
+    {
+      "name": "punctuation.accessor.yom",
+      "match": "\\."
+    },
+    {
+      "name": "punctuation.section.brackets.yom",
+      "match": "[()\\[\\]{}]"
+    }
+  ]
+}

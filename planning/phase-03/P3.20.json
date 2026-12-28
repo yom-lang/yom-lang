@@ -1,0 +1,74 @@
+{
+  "id": "P3.20",
+  "phase": 3,
+  "title": "Target abstraction",
+  "status": "completed",
+  "integration_validation": "Merged with accepted P3.03 6591e92 using merge commit on phase-2. Combined rbuild gates passed: focused 356 20261227T061902Z-1f75346a9bc1; --profile check 650 20261227T062025Z-f68fc1321dba; release 650 20261227T062121Z-65256c2ad016; rustdoc 20261227T062215Z-e95289f0529f; C runtime sanitizer 20261227T062234Z-81ec5a0d6da5.",
+  "review_2": "ACCEPT. No blockers. Reviewer independently verified target plumbing, P3.02 preservation, ISA validation, sentinel rejection tests and CLI compatibility. Focused rbuild 233 passed 20261227T032507Z-47380a6ae467; --profile check passed 20261227T032609Z-f35517fdce0e. Release, rustdoc and sanitizer evidence from Lead. Native Windows execution remains P3.21.",
+  "residuals": "Both descriptors are 64-bit. Runtime import calling conventions are selected, but import widths and some stack slots remain fixed; support and runtime compatibility are distinct gates. Future cleanup: clarify docs, consolidate temporary executable naming and improve sentinel cleanup on assertion failure.",
+  "lead_validation_2": "YomP320Target with P3.02 at 61c9c57: all five rbuild validation_commands passed in order: focused 233 20261227T031703Z-ff65783b37f1; check 618 20261227T031806Z-4575cd526c04; release 618 20261227T031915Z-32ba3cfe3904; rustdoc 20261227T032038Z-bcd8a1a51044; C runtime sanitizer 20261227T032102Z-ead43d3702f5 (generated instructions uninstrumented). Linux only.",
+  "correction_2": "On accepted P3.02 baseline 61c9c57, selected descriptor threaded through codegen, signatures and ISA checks. Linker runtime mismatch/unsupported selection tests use isolated injected environment and sentinel with positive control. Builder focused 233 passed 20261227T031341Z-53648b9964d9, fmt 20261227T031250Z-d32583951eb3, clippy 20261227T031312Z-8568e2d10ae8. Windows metadata only.",
+  "review_1": "CHANGES_REQUESTED despite five independent passing checks. B1 thread selected descriptor through codegen context, signatures, ABI and layout; validate actual ISA facts, not just metadata. B2 test wrong/unknown runtime and unsupported selection through actual linker path using isolated sentinel and missing parent; verify no files or invocation and source intact. Correct testing documentation, share gate logic, clarify Linux GNU.",
+  "lead_validation": "YomP320Target: all five rbuild validation_commands passed in order: focused 220 20261227T024724Z-32796fd36c95; check 598 20261227T024803Z-34537457e2b6; release 598 20261227T024914Z-82470d73882f; rustdoc 20261227T025455Z-9e17b2a2e854; C runtime sanitizer 20261227T025517Z-f134688f123e (generated instructions uninstrumented). Linux only.",
+  "builder_evidence": "YomP320Target: focused 220 passed 20261227T024515Z-acb7e3cae93b, fmt 20261227T024318Z-0de31c4de833, clippy 20261227T024342Z-8ec9ee216f3b. Linux default; Windows descriptors and rejection only. Runtime mismatch tested via pure helper, not actual incompatible archive.",
+  "parallel_scope": "Owner authorized separate branch phase-3/p3.20-target. P2 approved; P2.18 and P2.26 completed. Round 2 uses accepted P3.02 baseline 61c9c57; emit.rs released for target plumbing only. Preserve marker handling, VerifiedMir and emit_object interface. No MIR, ownership or docs/IR.md edits. Validate combined work before integration.",
+  "allowed_files": [
+    "crates/yom-codegen/src/{lib,abi,target,emit}.rs",
+    "crates/yom-codegen/tests/{object,target}.rs",
+    "crates/yom-runtime/{build.rs,src/lib.rs,src/target.rs,tests/target.rs}",
+    "crates/yom-driver/src/{lib,linker,test_runner,target}.rs",
+    "crates/yom-driver/tests/target.rs",
+    "crates/yom-cli/src/lib.rs",
+    "crates/yom-cli/tests/{cli,target}.rs",
+    "docs/{COMPILER,RUNTIME,TESTING,TOOLCHAIN}.md"
+  ],
+  "inputs": ["Existing verified MIR, Linux x86-64 GNU runtime archive, YOM_CC override, source path and optional explicit output; target descriptions for Linux and Windows x86-64."],
+  "outputs": ["Small shared target description and selection boundary for layout, calling convention, object format, runtime compatibility, linking and executable naming. Same Linux ELF objects and observable CLI behavior; Windows described but not enabled."],
+  "unresolved_semantics": ["No new target flag or config, ABI, dependencies, Windows execution or cross-compilation. Keep Linux default and explicit -o semantics. Use existing crate graph; one possible design is codegen descriptors consumed by driver, reexported naming through driver to CLI, runtime reports its build target to driver. Reject unsupported selection or mismatched archive before emission/linking. Windows x64 COFF and .exe metadata only; no decision on Windows toolchain. Stop on conflicts or additional file needs."],
+  "fixtures": [
+    "Linux x86_64-unknown-linux-gnu: little-endian 8-byte pointers, System V x64 C convention, ELF EM_X86_64, .o/.a and no executable suffix. Windows x64 metadata: little-endian 8-byte pointers, Windows x64 ABI, COFF and .exe; reject native emission here. Reject unknown target and wrong runtime with no artifact or linker invocation.",
+    "examples/hello.yom default target/x86_64-unknown-linux-gnu/debug/hello, explicit output with spaces unchanged, run stdout Yom three times on separate lines, addition test passes. Preserve E0104 alias rejection, YOM_CC, missing/failing linker and temp cleanup. Use isolated temp directories. Reuse existing equivalent tests and all seven Core interpreter/native parity tests."
+  ],
+  "dependencies": [
+    "P2.18",
+    "P2.26"
+  ],
+  "required_phase_gate": "P2",
+  "specifications": [
+    "docs/PHASES.md",
+    "docs/CORE.md",
+    "docs/TOOLCHAIN.md",
+    "docs/RUNTIME.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md",
+    "docs/INTEROP.md"
+  ],
+  "scope": [
+    "Share target selection for Linux and Windows x86-64 across code generation, runtime, linking and output naming. Preserve the Linux baseline.",
+    "Separate target layouts and ABI"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Implementation or reviewed design artifact",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Separate target layouts and ABI",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_environment": "In this worktree only set $env:RBUILD_PROJECT='YomP320Target' in EACH PowerShell invocation including downloads. Verify rbuild --print-config first: remote src/YomP320Target, container rbuild-yomp320target and rbuild-yomp320target-target. Never touch default Yom remote tree.",
+  "validation_commands": [
+    "rbuild cargo test --locked -p yom-codegen -p yom-runtime -p yom-driver -p yom-cli",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
+  ],
+  "review_required": true
+}

@@ -1,0 +1,6 @@
+fn check(value: int):
+    requires value == 0
+    print("unreachable")
+
+fn main():
+    check(-9223372036854775807 - 1)

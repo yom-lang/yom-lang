@@ -2,16 +2,18 @@
   "id": "P2.01",
   "phase": 2,
   "title": "Target data layout",
-  "status": "pending",
+  "status": "completed",
+  "final_review": "Independent PASS; Lead accepted after P1.30. See docs/phase-2/REVIEW-CONSOLIDATED.md at 219fe14: 75 type tests and workspace check passed.",
   "dependencies": [
     "P1.30"
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/MEMORY_MODEL.md",
-    "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Target data layout",
@@ -33,10 +35,42 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test -p yom-types --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/src/layout.rs",
+    "crates/yom-types/src/lib.rs",
+    "crates/yom-types/tests/layout.rs"
+  ],
+  "inputs": [
+    "x86-64 System V field and array layout descriptors",
+    "docs/phase-2/PLAN.md P2.01"
+  ],
+  "outputs": [
+    "align_up",
+    "struct_layout",
+    "array_layout",
+    "describe_struct",
+    "LayoutError"
+  ],
+  "fixtures": [
+    "unit layout fixtures in crates/yom-types/src/layout.rs tests"
+  ],
+  "unresolved_semantics": [
+    "Struct/array syntax integration in P2.09/P2.12"
+  ],
+  "evidence": [
+    "docs/phase-2/PLAN.md refined work order",
+    "Three-layer layout implementation: crates/yom-types/src/layout.rs and crates/yom-types/tests/layout.rs",
+    "rbuild cargo test -p yom-types -p yom-runtime --locked (job 20261225T230718Z-1bfa7634e666) and rbuild --profile check (job 20261225T230818Z-a37845a2c92f) passed; release job 20261225T230900Z-735ab7ad4be3; docs job 20261225T230953Z-66b9c26d4fe0",
+    "crates/yom-types/tests/layout.rs integration tests cover align_up, System V struct offsets/size, nested struct/array layout, empty/overflow/invalid-alignment errors",
+    "Type checker struct/array layout metadata integration tested in crates/yom-types/tests/phase2.rs",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)",
+    "Independent review docs/phase-2/REVIEW-INDEPENDENT.md findings B1-B9 addressed with regression tests; post-review gates passed: rbuild --profile check job 20261226T043832Z-48cbeeeadd04 (395 tests), release job 20261226T043832Z-6e75004d1923 (395 tests), docs job 20261226T043942Z-c0091d186b61; awaiting independent re-review",
+    "Independent re-review docs/phase-2/REVIEW-RECHECK.md returned PASS on 896bd0c (B1-B9 resolved); minor B6 guard-provenance, B8 ownership message and B9 grammar nits fixed in follow-up commit; post-fix gates passed: rbuild --profile check job 20261226T045701Z-33ff70be7f7b (396 tests), release job 20261226T045701Z-227b8b1ef2f5 (396 tests), docs job 20261226T045701Z-60f8c15d9719; tasks remain review pending Lead/owner gate approval"
+  ]
 }

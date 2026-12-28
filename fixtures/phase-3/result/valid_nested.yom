@@ -1,0 +1,82 @@
+struct Holder:
+    qualified: Result[int, int]
+    state: Result[void, string]
+    maybe: Option[int]
+
+fn show_copy(value: Result[int, int]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(n):
+            return n
+
+fn show_maybe(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn inner_value(take value: Result[Option[int], string]) -> int:
+    match value:
+        case Result.Ok(inner):
+            match inner:
+                case Option.Some(n):
+                    return n
+                case Option.None:
+                    return -1
+        case Result.Err(reason):
+            return -2
+
+fn show_option_result(take value: Option[Result[int, int]]) -> int:
+    match value:
+        case Option.Some(result):
+            match result:
+                case Result.Ok(n):
+                    return n
+                case Result.Err(n):
+                    return -n
+        case Option.None:
+            return 0
+
+fn make_missing() -> Option[int]:
+    return Option.None
+
+fn make_result() -> Result[int, int]:
+    return Result.Err(6)
+
+fn exercise():
+    var holder = Holder { qualified: Result.Ok(9), state: Result.Err("field-err"), maybe: Option.Some(2) }
+    print(show_copy(holder.qualified))
+    match clone(holder.state):
+        case Result.Ok():
+            print("ok")
+        case Result.Err(reason):
+            print(reason)
+    print(show_maybe(holder.maybe))
+    var nested: Result[Option[int], string] = Result.Ok(Option.Some(4))
+    print(inner_value(move nested))
+    var missing_inner: Result[Option[int], string] = Result.Ok(Option.None)
+    print(inner_value(move missing_inner))
+    var nested_err: Result[Option[int], string] = Result.Err("nope")
+    print(inner_value(move nested_err))
+    var option_result: Option[Result[int, int]] = Option.Some(Result.Ok(7))
+    print(show_option_result(move option_result))
+    var option_err_result: Option[Result[int, int]] = Option.Some(Result.Err(8))
+    print(show_option_result(move option_err_result))
+    var chosen: Result[int, int] = Result.Ok(1)
+    # P3.30: the Ok(1) outcome is explicitly discarded before the
+    # overwrite below (previously it was silently lost).
+    discard_result(chosen)
+    chosen = Result.Err(5)
+    print(show_copy(chosen))
+    chosen = Result.Ok(6)
+    print(show_copy(chosen))
+    print(show_copy(chosen))
+    print(show_copy(make_result()))
+    print(show_maybe(make_missing()))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

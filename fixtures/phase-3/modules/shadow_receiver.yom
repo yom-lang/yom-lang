@@ -1,0 +1,17 @@
+import std.math
+
+struct Greeter:
+    v: int
+
+    fn value(self) -> int:
+        return self.v
+
+fn probe(math: int) -> int:
+    return math + 1
+
+fn main():
+    if true:
+        let math = Greeter { v: 42 }
+        print(math.value())
+    print(probe(41))
+    print(math.min(7, 3))

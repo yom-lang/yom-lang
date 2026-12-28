@@ -1,6 +1,6 @@
 //! Expression parsing with foundation precedence and associativity.
 
-use yom_ast::{BinaryOp, Expr, ExprKind, Ident, UnaryOp};
+use yom_ast::{BinaryOp, Expr, ExprKind, FieldInit, Ident, UnaryOp};
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::{Keyword, TokenKind};
 
@@ -8,8 +8,21 @@ use crate::parser::{MAX_NESTING_DEPTH, Parser};
 
 impl Parser<'_> {
     pub(crate) fn parse_expr(&mut self) -> Expr {
-        let outermost = self.expression_nesting == 0;
-        if outermost {
+        if let Some(error) = self.begin_bounded_expression() {
+            return error;
+        }
+        let expr = self.parse_expr_inner();
+        self.end_bounded_expression();
+        expr
+    }
+
+    /// Starts one independent expression budget: an outermost expression
+    /// (nesting level zero) starts with a fresh node count and reports,
+    /// while nested expressions share the enclosing expression's budget.
+    /// Returns the recovery expression when the nesting limit is already
+    /// reached, after reporting it once and skipping to the end of the line.
+    fn begin_bounded_expression(&mut self) -> Option<Expr> {
+        if self.expression_nesting == 0 {
             self.expression_nodes = 0;
             self.expression_limit_reported = false;
             self.suppress_cascades = false;
@@ -23,12 +36,14 @@ impl Parser<'_> {
             self.suppress_cascades = true;
             self.skip_to_line_end_keep_newline();
             let empty = self.make_span(span.start(), span.start());
-            return self.error_expression(empty);
+            return Some(self.error_expression(empty));
         }
         self.expression_nesting += 1;
-        let expr = self.parse_expr_inner();
+        None
+    }
+
+    fn end_bounded_expression(&mut self) {
         self.expression_nesting -= 1;
-        expr
     }
 
     fn parse_expr_inner(&mut self) -> Expr {
@@ -221,6 +236,12 @@ impl Parser<'_> {
                         span,
                     );
                 }
+                TokenKind::Question => {
+                    let question = self.bump();
+                    let span =
+                        self.make_span(expr.span.start(), question.span.end().max(expr.span.end()));
+                    expr = self.make_expr(ExprKind::Propagate(Box::new(expr)), span);
+                }
                 TokenKind::LBracket => {
                     let open = self.bump();
                     let index = self.parse_expr();
@@ -259,7 +280,7 @@ impl Parser<'_> {
                 self.unexpected("an argument expression or `)`");
                 break;
             }
-            args.push(self.parse_expr());
+            args.push(self.parse_call_argument());
             if self.eat(&TokenKind::Comma).is_some() {
                 if self.check(&TokenKind::RParen) {
                     let span = self.current().span;
@@ -275,6 +296,53 @@ impl Parser<'_> {
             break;
         }
         args
+    }
+
+    /// Parses one call argument, recognising the explicit ownership
+    /// modifiers of P3.01 only in this position: `mut x` for a `mut`
+    /// parameter and `move x` for a `take` parameter. `move` stays a
+    /// contextual identifier: it is a modifier only when followed by a
+    /// name/`self` operand, so a variable actually named `move` passed
+    /// plainly (`f(move)`, `f(move, x)`, `f(move + 1)`) still parses as an
+    /// ordinary read. The operand is parsed as a full expression so
+    /// unsupported forms (`mut x.y`, `move x + 1`) reach the checker,
+    /// which rejects anything but a plain named binding, instead of
+    /// silently reading as a different expression.
+    fn parse_call_argument(&mut self) -> Expr {
+        if self.check_keyword(Keyword::Mut) {
+            let start = self.bump().span;
+            let operand = self.parse_expr();
+            let span = self.make_span(start.start(), operand.span.end().max(start.end()));
+            return self.make_expr(ExprKind::MutArg(Box::new(operand)), span);
+        }
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "move")
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Identifier(_) | TokenKind::Keyword(Keyword::SelfParam)
+            )
+        {
+            let start = self.bump().span;
+            let operand = self.parse_expr();
+            let span = self.make_span(start.start(), operand.span.end().max(start.end()));
+            return self.make_expr(ExprKind::MoveArg(Box::new(operand)), span);
+        }
+        self.parse_expr()
+    }
+
+    pub(crate) fn parse_lvalue_expr(&mut self) -> Expr {
+        // The assignment target is parsed through `parse_postfix` alone,
+        // but for budgets it is an independent expression just like the
+        // right-hand side parsed afterwards by `parse_assignment`: each
+        // starts with a fresh node count instead of inheriting the
+        // previous statement's count. Entering it as a bounded expression
+        // also keeps subexpressions (indices, call arguments) counting
+        // toward the target rather than resetting the budget.
+        if let Some(error) = self.begin_bounded_expression() {
+            return error;
+        }
+        let expr = self.parse_postfix();
+        self.end_bounded_expression();
+        expr
     }
 
     fn parse_primary(&mut self) -> Expr {
@@ -302,8 +370,18 @@ impl Parser<'_> {
             }
             TokenKind::Identifier(name) => {
                 let span = self.bump().span;
-                self.make_expr(ExprKind::Name(Ident::new(name, span)), span)
+                let ident = Ident::new(name, span);
+                if self.check(&TokenKind::LBrace) {
+                    self.parse_struct_literal(ident)
+                } else {
+                    self.make_expr(ExprKind::Name(ident), span)
+                }
             }
+            TokenKind::Keyword(Keyword::SelfParam) => {
+                let span = self.bump().span;
+                self.make_expr(ExprKind::Name(Ident::new("self", span)), span)
+            }
+            TokenKind::LBracket => self.parse_array_literal(),
             TokenKind::LParen => {
                 self.bump();
                 let inner = self.parse_expr();
@@ -323,48 +401,38 @@ impl Parser<'_> {
             }
             TokenKind::Keyword(Keyword::Old) => {
                 let old_token = self.bump();
-                self.diagnostic(
-                    DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    "`old` is reserved for Phase 2 contracts (old-value capture) and is not supported in Phase 1",
-                    old_token.span,
-                );
-                let mut end = old_token.span.end();
-                if self.eat(&TokenKind::LParen).is_some() {
-                    if !self.check(&TokenKind::RParen) {
-                        loop {
-                            let before = self.pos;
-                            let _ = self.parse_expr();
-                            if self.eat(&TokenKind::Comma).is_some() {
-                                if self.check(&TokenKind::RParen) {
-                                    break;
-                                }
-                                continue;
-                            }
-                            if self.pos == before
-                                && !self.at_eof()
-                                && !self.check(&TokenKind::RParen)
-                            {
-                                self.bump();
-                            }
-                            break;
+                self.expect_kind(&TokenKind::LParen, "`(` after `old`");
+                let inner = if self.check(&TokenKind::RParen) {
+                    let span = self.current().span;
+                    self.diagnostic(
+                        DiagnosticCode::EXPECTED_EXPRESSION,
+                        "expected a scalar projection expression inside `old(...)`",
+                        span,
+                    );
+                    let empty = self.make_span(span.start(), span.start());
+                    self.error_expression(empty)
+                } else {
+                    self.parse_expr()
+                };
+                let close = self.expect_kind(&TokenKind::RParen, "`)` after `old(...)`");
+                let end = close
+                    .map(|token| token.span)
+                    .or_else(|| {
+                        if inner.span.end() > inner.span.start() {
+                            Some(inner.span)
+                        } else {
+                            None
                         }
-                    }
-                    if let Some(close) =
-                        self.expect_kind(&TokenKind::RParen, "`)` after `old(...)`")
-                    {
-                        end = close.span.end();
-                    } else {
-                        end = self.current().span.end().max(old_token.span.end());
-                    }
-                }
-                let span = self.make_span(old_token.span.start(), end);
-                self.make_expr(ExprKind::Name(error_ident(span)), span)
+                    })
+                    .unwrap_or(old_token.span);
+                let span = self.make_span(old_token.span.start(), end.end());
+                self.make_expr(ExprKind::Old(Box::new(inner)), span)
             }
             TokenKind::Keyword(Keyword::Invariant) => {
                 let token = self.bump();
                 self.diagnostic(
                     DiagnosticCode::RESERVED_CONTRACT_KEYWORD,
-                    "`invariant` is reserved for Phase 2 contracts and is not supported in Phase 1",
+                    "`invariant` is only allowed in struct declarations or at the start of a `while` body",
                     token.span,
                 );
                 self.make_expr(ExprKind::Name(error_ident(token.span)), token.span)
@@ -381,6 +449,103 @@ impl Parser<'_> {
                 self.make_expr(ExprKind::Name(error_ident(empty)), empty)
             }
         }
+    }
+
+    fn parse_struct_literal(&mut self, type_name: Ident) -> Expr {
+        let open = self.bump(); // `{`
+        let mut fields = Vec::new();
+        if !self.check(&TokenKind::RBrace) {
+            loop {
+                if self.at_eof()
+                    || matches!(
+                        self.current().kind,
+                        TokenKind::Newline | TokenKind::Dedent | TokenKind::Indent
+                    )
+                {
+                    self.unexpected("a struct field initializer or `}`");
+                    break;
+                }
+                let name = self.expect_identifier("a struct field name");
+                self.expect_kind(&TokenKind::Colon, "`:` after field name");
+                let value = self.parse_expr();
+                let span = self.join(name.span, value.span);
+                fields.push(FieldInit { name, value, span });
+                if self.eat(&TokenKind::Comma).is_some() {
+                    if self.check(&TokenKind::RBrace) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
+            }
+        }
+        let close = self.expect_kind(&TokenKind::RBrace, "`}` after struct literal");
+        let end = close
+            .map(|token| token.span)
+            .or_else(|| fields.last().map(|field| field.span))
+            .unwrap_or(open.span);
+        let span = self.make_span(type_name.span.start(), end.end());
+        self.make_expr(ExprKind::StructLit { type_name, fields }, span)
+    }
+
+    fn parse_array_literal(&mut self) -> Expr {
+        let open = self.bump(); // `[`
+        if self.check(&TokenKind::RBracket) {
+            let close = self.bump();
+            let span = self.make_span(open.span.start(), close.span.end());
+            return self.make_expr(ExprKind::ArrayLit(Vec::new()), span);
+        }
+        let first = self.parse_expr();
+        if self.eat(&TokenKind::Semicolon).is_some() {
+            let count_token = self.current().clone();
+            let count = match count_token.kind {
+                TokenKind::Int(value) => {
+                    self.bump();
+                    usize::try_from(value).unwrap_or_else(|_| {
+                        self.diagnostic(
+                            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                            "array repeat count is too large for this target",
+                            count_token.span,
+                        );
+                        1
+                    })
+                }
+                _ => {
+                    self.unexpected("a non-negative integer array repeat count");
+                    1
+                }
+            };
+            let close = self.expect_kind(&TokenKind::RBracket, "`]` after array repeat");
+            let end = close.map(|t| t.span).unwrap_or(first.span);
+            let span = self.make_span(open.span.start(), end.end());
+            return self.make_expr(
+                ExprKind::ArrayRepeat {
+                    value: Box::new(first),
+                    count,
+                },
+                span,
+            );
+        }
+        let mut elements = vec![first];
+        while self.eat(&TokenKind::Comma).is_some() {
+            if self.check(&TokenKind::RBracket) {
+                let span = self.current().span;
+                self.diagnostic(
+                    DiagnosticCode::SYNTAX_ERROR,
+                    "trailing comma in array literal is not allowed",
+                    span,
+                );
+                break;
+            }
+            elements.push(self.parse_expr());
+        }
+        let close = self.expect_kind(&TokenKind::RBracket, "`]` after array literal");
+        let end = close
+            .map(|t| t.span)
+            .or_else(|| elements.last().map(|e| e.span))
+            .unwrap_or(open.span);
+        let span = self.make_span(open.span.start(), end.end());
+        self.make_expr(ExprKind::ArrayLit(elements), span)
     }
 
     fn binary(&mut self, op: BinaryOp, left: Expr, right: Expr) -> Expr {

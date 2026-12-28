@@ -1,0 +1,4 @@
+import std.math
+
+fn main():
+    print(math.less(1, 2))

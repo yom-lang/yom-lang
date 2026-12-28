@@ -1,0 +1,17 @@
+import std.math
+
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn show(ticket: Ticket):
+    print(ticket.id)
+
+fn main():
+    assert math.min(7, 3) == 3
+    let first = Ticket { id: 7 }
+    show(first)
+    let last = first
+    show(last)

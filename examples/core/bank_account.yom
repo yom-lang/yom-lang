@@ -1,0 +1,36 @@
+# Bank account with amounts in integer cents.
+# Withdrawing more than the balance is a handled error: try_withdraw
+# returns false and leaves the balance unchanged. Passing a zero or
+# negative amount to deposit or try_withdraw breaks their requires
+# clauses and aborts, so contracts describe programmer errors here,
+# not recoverable application errors.
+
+struct Account:
+    owner: string
+    balance_cents: int
+    invariant self.balance_cents >= 0
+    fn deposit(mut self, amount_cents: int):
+        requires amount_cents > 0
+        ensures self.balance_cents == old(self.balance_cents) + amount_cents
+        self.balance_cents += amount_cents
+    fn try_withdraw(mut self, amount_cents: int) -> bool:
+        requires amount_cents > 0
+        if amount_cents > self.balance_cents:
+            return false
+        self.balance_cents -= amount_cents
+        return true
+
+fn main():
+    var account = Account { owner: "Amina", balance_cents: 12500 }
+    print(account.owner)
+    print("Starting balance (cents): " + to_string(account.balance_cents))
+    account.deposit(2500)
+    print("Balance after deposit (cents): " + to_string(account.balance_cents))
+    let withdrew = account.try_withdraw(4000)
+    print("Withdrew 4000 cents:")
+    print(withdrew)
+    print("Balance after withdrawal (cents): " + to_string(account.balance_cents))
+    let overdraft = account.try_withdraw(20000)
+    print("Withdrew 20000 cents:")
+    print(overdraft)
+    print("Balance after failed withdrawal (cents): " + to_string(account.balance_cents))

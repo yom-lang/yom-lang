@@ -1,0 +1,92 @@
+# Bundled standard module `std.random` (P3.40).
+#
+# Deterministic seeded bounded sampling implemented in Yom itself:
+# a Park-Miller multiplicative generator (multiplier 48271, modulus
+# 2147483647 = 2^31 - 1, which is prime) threaded through explicit
+# state. Bundled modules in this slice hold no mutable global state,
+# so the caller threads the state through every draw. The largest
+# product the recurrence ever forms is 48271 * 2147483646, about
+# 1.04e14, far inside `int`, so the sequence is identical on the
+# interpreter and native backends and can never overflow. For a
+# valid state the period is 2147483646 (`period`); state 0 is a fixed
+# point of the recurrence and is therefore never a valid state.
+#
+# `next_bounded` advances the state and samples uniformly in
+# 0..bound-1 by rejection: raw values are `state - 1`, in
+# 0..2147483645 (2147483646 values), and raw values at or above the
+# largest multiple of `bound` not exceeding `raw_count` are redrawn
+# (by advancing again, internally), so there is no modulo bias for
+# any bound from 1 to 2147483646. The result packs the new state and
+# the drawn value into one `int` as `new_state * 2147483647 + value`;
+# `state_of` and `value_of` unpack them:
+#
+#     var packed = random.next_bounded(random.new_state(1), 100)
+#     match packed:
+#         case Option.Some(draw):
+#             print(random.value_of(draw))
+#             packed = random.next_bounded(random.state_of(draw), 100)
+#         case Option.None:
+#             print("invalid bound")
+#
+# This is a small, fast, reproducible generator for simulations,
+# games and tests. It is not cryptographic: the sequence is fully
+# determined by the seed, successive states are related by one
+# multiplication, and anyone who knows one state knows every past
+# and future draw. Never use it for secrets, keys or lotteries.
+
+pub fn modulus() -> int:
+    return 2147483647
+
+pub fn period() -> int:
+    return 2147483646
+
+pub fn valid_state(state: int) -> bool:
+    return state >= 1 and state <= 2147483646
+
+pub fn new_state(seed: int) -> int:
+    var reduced = seed % 2147483646
+    if reduced < 0:
+        reduced += 2147483646
+    if reduced == 0:
+        return 2147483646
+    return reduced
+
+pub fn next_state(state: int) -> int:
+    requires state >= 1
+    requires state <= 2147483646
+    return (48271 * state) % 2147483647
+
+pub fn raw_value(state: int) -> int:
+    requires state >= 1
+    requires state <= 2147483646
+    return state - 1
+
+pub fn next_raw(state: int) -> int:
+    requires state >= 1
+    requires state <= 2147483646
+    return next_state(state) - 1
+
+pub fn next_bounded(state: int, bound: int) -> Option[int]:
+    requires state >= 1
+    requires state <= 2147483646
+    if bound < 1 or bound > 2147483646:
+        return Option.None
+    let limit = 2147483646 - (2147483646 % bound)
+    var current = state
+    var packed = 0
+    var accepted = false
+    while not accepted:
+        current = next_state(current)
+        let raw = current - 1
+        if raw < limit:
+            packed = current * 2147483647 + raw % bound
+            accepted = true
+    return Option.Some(packed)
+
+pub fn state_of(packed: int) -> int:
+    requires packed >= 0
+    return packed / 2147483647
+
+pub fn value_of(packed: int) -> int:
+    requires packed >= 0
+    return packed % 2147483647

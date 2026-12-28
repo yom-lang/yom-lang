@@ -1,0 +1,18 @@
+import std.io
+import std.log
+
+fn send() -> Result[int, InputError]:
+    let first = io.write("é")?
+    let second = io.write_line("!")?
+    let info = log.info("start")?
+    let warning = log.warn("check")?
+    let failure = log.error("failed")?
+    return Result.Ok(first + second + info + warning + failure)
+
+fn main() -> int:
+    match send():
+        case Result.Ok(total):
+            print(total)
+            return 0
+        case Result.Err(error):
+            return 9

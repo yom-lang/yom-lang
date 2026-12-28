@@ -5,12 +5,20 @@
 //! every declaration and name-use span. It enforces same-scope duplicate
 //! rejection, allows nested-block shadowing, resolves forward/recursive
 //! function calls, and reports `E2002` (undefined name) and `E2003` (duplicate
-//! name).
+//! name). A user declaration hiding a built-in function name is accepted
+//! with its user meaning and reports the non-fatal warning `W2001` once
+//! per declaration (ADR-014).
 
 mod resolve;
 mod scope;
 mod symbol;
 
-pub use resolve::{ResolveOutput, resolve_module};
+pub use resolve::{
+    ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_imports,
+    resolve_module_with_trusted_ops,
+};
 pub use scope::ScopeStack;
-pub use symbol::{Resolution, ResolvedName, Symbol, SymbolId, SymbolKind, SymbolTable};
+pub use symbol::{
+    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, ResolvedName,
+    Symbol, SymbolId, SymbolKind, SymbolTable,
+};

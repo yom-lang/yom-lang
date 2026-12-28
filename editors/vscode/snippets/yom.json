@@ -1,0 +1,97 @@
+{
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:argument}: ${3:int}) -> ${4:int}:",
+      "    ${0:return}"
+    ],
+    "description": "Yom function"
+  },
+  "Main function": {
+    "prefix": "main",
+    "body": [
+      "fn main():",
+      "    $0"
+    ],
+    "description": "Yom main function"
+  },
+  "If statement": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition}:",
+      "    $0"
+    ],
+    "description": "Yom if statement"
+  },
+  "Else if": {
+    "prefix": "else if",
+    "body": [
+      "else if ${1:condition}:",
+      "    $0"
+    ],
+    "description": "Yom else if branch (ADR-011 spelling, no extra indentation)"
+  },
+  "Else": {
+    "prefix": "else",
+    "body": [
+      "else:",
+      "    $0"
+    ],
+    "description": "Yom else branch"
+  },
+  "While loop": {
+    "prefix": "while",
+    "body": [
+      "while ${1:condition}:",
+      "    $0"
+    ],
+    "description": "Yom while loop"
+  },
+  "Let binding": {
+    "prefix": "let",
+    "body": "let ${1:name} = ${0:value}",
+    "description": "Yom immutable binding"
+  },
+  "Var binding": {
+    "prefix": "var",
+    "body": "var ${1:name} = ${0:value}",
+    "description": "Yom mutable binding"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name}:",
+      "    ${2:field}: ${3:int} = ${4:0}",
+      "    $0"
+    ],
+    "description": "Yom struct declaration"
+  },
+  "Test": {
+    "prefix": "test",
+    "body": [
+      "test \"${1:name}\":",
+      "    assert ${0:condition}"
+    ],
+    "description": "Yom test declaration"
+  },
+  "Print": {
+    "prefix": "print",
+    "body": "print(${0:value})",
+    "description": "Yom print builtin"
+  },
+  "Len": {
+    "prefix": "len",
+    "body": "len(${0:values})",
+    "description": "Fixed-array length (ADR-011 fallback builtin; reads, does not consume)"
+  },
+  "To string": {
+    "prefix": "to_string",
+    "body": "to_string(${0:number})",
+    "description": "Integer to decimal string (ADR-011 fallback builtin)"
+  },
+  "Requires": {
+    "prefix": "requires",
+    "body": "requires ${0:condition}",
+    "description": "Function precondition clause"
+  }
+}

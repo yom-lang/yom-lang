@@ -25,20 +25,70 @@ impl Ident {
     }
 }
 
-/// A type annotation. The foundation grammar allows only a single identifier.
+/// A type annotation (named type, fixed-size array `[T; N]`, or a
+/// compiler-known type application such as `Option[T]`/`Result[T, E]`,
+/// P3.08/P3.09).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypeExpr {
-    /// The type name.
+    /// The type name (`[]` for array annotations).
     pub name: Ident,
+    /// Fixed-size array element/length details.
+    pub array: Option<ArrayTypeExpr>,
+    /// Type arguments of a bracket application (`Option[int]`,
+    /// `Result[int, string]`) when the annotation is written with
+    /// square brackets; `None` for an ordinary named or array type.
+    /// An empty list means the brackets were written but contain no
+    /// arguments (`Option[]`), which the checker rejects.
+    pub type_args: Option<Vec<TypeExpr>>,
     /// The full annotation span.
     pub span: SourceSpan,
 }
 
+/// Fixed-size array type details for `[T; N]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrayTypeExpr {
+    /// Element type.
+    pub element: Box<TypeExpr>,
+    /// Constant length.
+    pub length: usize,
+}
+
 impl TypeExpr {
-    /// Creates a type annotation from an identifier.
+    /// Creates a named type annotation from an identifier.
     pub fn new(name: Ident) -> Self {
         let span = name.span;
-        Self { name, span }
+        Self {
+            name,
+            array: None,
+            type_args: None,
+            span,
+        }
+    }
+
+    /// Creates a fixed-size array type annotation.
+    pub fn array(name: Ident, element: TypeExpr, length: usize, span: SourceSpan) -> Self {
+        Self {
+            name,
+            array: Some(ArrayTypeExpr {
+                element: Box::new(element),
+                length,
+            }),
+            type_args: None,
+            span,
+        }
+    }
+
+    /// Creates a bracket type application such as `Option[T]` or
+    /// `Result[T, E]` (P3.08/P3.09, ADR-016). Only the compiler-known
+    /// `Option`/`Result` constructors accept arguments; the checker
+    /// diagnoses every other application.
+    pub fn application(name: Ident, args: Vec<TypeExpr>, span: SourceSpan) -> Self {
+        Self {
+            name,
+            array: None,
+            type_args: Some(args),
+            span,
+        }
     }
 }
 
@@ -47,6 +97,10 @@ impl TypeExpr {
 pub struct Module {
     /// Import declarations in source order.
     pub imports: Vec<Import>,
+    /// Struct declarations in source order.
+    pub structs: Vec<StructDecl>,
+    /// Enum declarations in source order.
+    pub enums: Vec<EnumDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -58,8 +112,105 @@ pub struct Module {
 impl Module {
     /// Returns whether the module has no declarations.
     pub fn is_empty(&self) -> bool {
-        self.imports.is_empty() && self.functions.is_empty() && self.tests.is_empty()
+        self.imports.is_empty()
+            && self.structs.is_empty()
+            && self.enums.is_empty()
+            && self.functions.is_empty()
+            && self.tests.is_empty()
     }
+}
+
+/// A nominal struct declaration (or, with `is_resource`, a `resource`
+/// declaration: the same syntax with a mandatory destruction hook,
+/// P3.11/ADR-021).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructDecl {
+    /// Whether the struct is marked `pub`.
+    pub is_pub: bool,
+    /// Whether this is a `resource` declaration rather than an ordinary
+    /// `struct` declaration.
+    pub is_resource: bool,
+    /// The struct name.
+    pub name: Ident,
+    /// Fields in declaration order.
+    pub fields: Vec<Field>,
+    /// Structure invariants in source order.
+    pub invariants: Vec<InvariantClause>,
+    /// Methods in declaration order.
+    pub methods: Vec<Function>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// A nominal enum declaration (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumDecl {
+    /// Whether the enum is marked `pub`.
+    pub is_pub: bool,
+    /// The enum name.
+    pub name: Ident,
+    /// Variants in declaration order.
+    pub variants: Vec<EnumVariant>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// One enum variant: a name, positional payload types in declaration order
+/// (empty for a unit variant), and an optional explicit discriminant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumVariant {
+    /// Variant name.
+    pub name: Ident,
+    /// Positional payload types in declaration order (no field names).
+    pub payload: Vec<TypeExpr>,
+    /// Explicit discriminant literal as written (the raw `u128` token value,
+    /// so an out-of-`u32` literal survives parsing for the checker to
+    /// diagnose); `None` means the implicit previous-plus-one rule.
+    pub discriminant: Option<u128>,
+    /// Span of the explicit discriminant token, when present.
+    pub discriminant_span: Option<SourceSpan>,
+    /// The full variant span.
+    pub span: SourceSpan,
+}
+
+/// A struct field declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Field name.
+    pub name: Ident,
+    /// Field type.
+    pub ty: TypeExpr,
+    /// Optional default expression evaluated per construction.
+    pub default: Option<Expr>,
+    /// The full field span.
+    pub span: SourceSpan,
+}
+
+/// An invariant clause (`invariant expr`) on a struct or loop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InvariantClause {
+    /// The invariant predicate expression.
+    pub expr: Expr,
+    /// The span from the `invariant` keyword through the expression end.
+    pub span: SourceSpan,
+}
+
+/// A method receiver mode (`self` or `mut self`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReceiverMode {
+    /// Read-only receiver (`self`).
+    Value,
+    /// Mutable exclusive receiver (`mut self`).
+    Mut,
+}
+
+/// A method receiver declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Receiver {
+    /// Receiver mode.
+    pub mode: ReceiverMode,
+    /// Receiver source span.
+    pub span: SourceSpan,
 }
 
 /// An `import path.to.module` declaration.
@@ -80,11 +231,31 @@ pub enum ContractKind {
     Ensures,
 }
 
+/// An outcome selector on an `ensures` clause (`ensures Result.Ok: expr`
+/// or `ensures Result.Err: expr`, P3.32, ADR-025): the predicate runs
+/// only when the function's actual `Result` return carries this tag.
+/// The selector is contextual syntax, not a value lookup, so the tag
+/// spelling is preserved verbatim here (including an unknown tag, which
+/// the checker later rejects with `E2027` after the parser's syntax
+/// checks); no payload is bound, moved or extracted by a selector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultSelector {
+    /// The tag identifier after `Result.` (`Ok`, `Err`, or an unknown
+    /// name reported by the checker).
+    pub tag: Ident,
+    /// The span from `Result` through the tag, excluding the colon.
+    pub span: SourceSpan,
+}
+
 /// A contract clause (`requires expr` or `ensures expr`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContractClause {
     /// Whether this is a precondition or postcondition.
     pub kind: ContractKind,
+    /// The optional `Result.<tag>:` outcome selector guarding an
+    /// `ensures` predicate (P3.32, ADR-025); `None` for an unconditional
+    /// clause and for every `requires` clause.
+    pub selector: Option<ResultSelector>,
     /// The predicate expression.
     pub expr: Expr,
     /// The span from the clause keyword through the end of the expression,
@@ -103,6 +274,8 @@ pub struct Function {
     pub params: Vec<Param>,
     /// The declared return type; `None` means `void`.
     pub return_type: Option<TypeExpr>,
+    /// Method receiver (`None` for module-level functions).
+    pub receiver: Option<Receiver>,
     /// Contract clauses in source order (requires before ensures).
     pub contracts: Vec<ContractClause>,
     /// The function body block.
@@ -111,14 +284,54 @@ pub struct Function {
     pub span: SourceSpan,
 }
 
+/// Ownership mode of a function parameter (P3.01, ADR-005 INV-BORROW-1 /
+/// INV-MOVE-2): `x: T` reads, `mut x: T` exclusively borrows for mutation,
+/// `take x: T` owns the transferred value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum ParamMode {
+    /// Ordinary read-only parameter (`x: T`), passed as `f(x)`.
+    #[default]
+    Read,
+    /// Exclusive mutable borrow (`mut x: T`), called as `f(mut x)`.
+    Mut,
+    /// Owning consuming parameter (`take x: T`), called as `f(move x)`.
+    Take,
+    /// Mutable method receiver (`mut self`), internal to HIR/MIR mode
+    /// metadata (P3.01 review B1/B4, ADR-009): distinct from an ordinary
+    /// `mut` parameter because the receiver binding may change contents
+    /// but may never be replaced, and may not be forwarded as an explicit
+    /// `mut` argument. Never produced by the parser for a declaration.
+    MutReceiver,
+}
+
+impl ParamMode {
+    /// Returns the source modifier spelling (`""` for an ordinary parameter).
+    pub const fn modifier(self) -> &'static str {
+        match self {
+            Self::Read => "",
+            Self::Mut | Self::MutReceiver => "mut ",
+            Self::Take => "take ",
+        }
+    }
+
+    /// Returns whether this mode receives a copy-in/copy-out exclusive
+    /// slot at call boundaries (ordinary `mut` and mutable receivers).
+    pub const fn is_exclusive(self) -> bool {
+        matches!(self, Self::Mut | Self::MutReceiver)
+    }
+}
+
 /// A function parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Param {
     /// Parameter name.
     pub name: Ident,
+    /// Ownership mode declared for the parameter.
+    pub mode: ParamMode,
     /// Parameter type annotation.
     pub ty: TypeExpr,
-    /// The span from the parameter name through the type annotation.
+    /// The span from the mode modifier (when present) or parameter name
+    /// through the type annotation.
     pub span: SourceSpan,
 }
 
@@ -156,7 +369,7 @@ pub struct Stmt {
 /// The statement forms of the foundation grammar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StmtKind {
-    /// `let name [: type] = value` or `var name [: type] = value`.
+    /// `let name [: type] = value` or uninitialized `var name: type`.
     Let {
         /// Whether the binding is mutable (`var`) or immutable (`let`).
         mutable: bool,
@@ -164,14 +377,14 @@ pub enum StmtKind {
         name: Ident,
         /// Optional type annotation.
         ty: Option<TypeExpr>,
-        /// The initializer expression.
-        value: Expr,
+        /// Initializer expression (`None` for uninitialized `var`).
+        value: Option<Expr>,
     },
-    /// `name = value`, `name += value` or `name -= value`.
+    /// Assignment to a name, field, or index lvalue.
     Assign {
-        /// The assigned identifier.
-        target: Ident,
-        /// The assignment operator.
+        /// Assignment target expression.
+        target: Expr,
+        /// Assignment operator.
         op: AssignOp,
         /// The right-hand expression.
         value: Expr,
@@ -197,17 +410,61 @@ pub enum StmtKind {
         /// The optional `else` body.
         else_block: Option<Block>,
     },
-    /// `while condition: block`.
+    /// `while condition: invariant* body`.
     While {
         /// The loop condition.
         condition: Expr,
+        /// Loop invariants at the start of the loop body.
+        invariants: Vec<InvariantClause>,
         /// The loop body.
         body: Block,
+    },
+    /// `with name = initializer:` followed by an indented suite
+    /// (P3.12, ADR-023): the initializer evaluates once in the
+    /// enclosing scope into a mutable binding that lives only in the
+    /// suite block and cannot be moved or replaced there.
+    With {
+        /// The scoped binding name.
+        name: Ident,
+        /// The initializer expression, evaluated in the enclosing scope.
+        value: Expr,
+        /// The suite block introducing the binding.
+        body: Block,
+    },
+    /// `match scrutinee:` with one `case Enum.Variant(bindings):` arm per
+    /// variant (P3.07, ADR-013). Exhaustiveness and ownership are checked
+    /// in later passes; the AST preserves them in source order.
+    Match {
+        /// The value evaluated once and destructured by the arms.
+        scrutinee: Expr,
+        /// Arms in source order (any order is allowed semantically).
+        arms: Vec<MatchArm>,
     },
     /// `break`.
     Break,
     /// `continue`.
     Continue,
+}
+
+/// One `case Enum.Variant(bindings): suite` arm of a `match` statement
+/// (P3.07, ADR-013).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MatchArm {
+    /// The enum qualifier as written (`Enum` in `Enum.Variant`).
+    pub enum_name: Ident,
+    /// The variant name as written.
+    pub variant: Ident,
+    /// Positional binding names in payload order (empty when the arm
+    /// writes no parentheses or empty parentheses). `_` is an ordinary
+    /// identifier here, with no special meaning.
+    pub bindings: Vec<Ident>,
+    /// The arm body block.
+    pub body: Block,
+    /// The span from the enum qualifier through the closing `)` of the
+    /// bindings (or the variant name when no parentheses are written).
+    pub pattern_span: SourceSpan,
+    /// The full arm span from `case` through the body block.
+    pub span: SourceSpan,
 }
 
 /// An assignment operator.
@@ -287,6 +544,49 @@ pub enum ExprKind {
         /// The index expression.
         index: Box<Expr>,
     },
+    /// Struct literal `Name { field: value, ... }`.
+    StructLit {
+        /// The struct type name.
+        type_name: Ident,
+        /// Named field initializers in source order.
+        fields: Vec<FieldInit>,
+    },
+    /// Fixed-size array literal `[a, b, c]`.
+    ArrayLit(Vec<Expr>),
+    /// Repeat array literal `[value; count]`.
+    ArrayRepeat {
+        /// Repeated value expression.
+        value: Box<Expr>,
+        /// Constant element count.
+        count: usize,
+    },
+    /// Old-value capture `old(expr)` (valid only in `ensures`).
+    Old(Box<Expr>),
+    /// Explicit mutable argument `mut x` in a call argument list (P3.01).
+    /// Only valid directly as an argument to a `mut` parameter; P3.01
+    /// requires the operand to be a plain named binding.
+    MutArg(Box<Expr>),
+    /// Explicit owning argument `move x` in a call argument list (P3.01).
+    /// Only valid directly as an argument to a `take` parameter; P3.01
+    /// requires the operand to be a plain named binding and invalidates
+    /// that binding (including Copy bindings) exactly once.
+    MoveArg(Box<Expr>),
+    /// Postfix Result propagation `operand?` (P3.10, ADR-018): yields
+    /// the success payload, or returns the error through the enclosing
+    /// function's ordinary return path. The node joins the postfix
+    /// chain, so `operand??` and `operand?.field` nest naturally.
+    Propagate(Box<Expr>),
+}
+
+/// A named field initializer in a struct literal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldInit {
+    /// Field name.
+    pub name: Ident,
+    /// Initializer expression.
+    pub value: Expr,
+    /// The field initializer span.
+    pub span: SourceSpan,
 }
 
 /// A prefix unary operator.
@@ -369,6 +669,7 @@ mod tests {
         let name = ident("add", 3, 6);
         let param = Param {
             name: ident("a", 7, 8),
+            mode: super::ParamMode::Read,
             ty: TypeExpr::new(ident("int", 10, 13)),
             span: span(7, 13),
         };
@@ -396,19 +697,19 @@ mod tests {
                 mutable: false,
                 name: ident("x", 8, 9),
                 ty: Some(TypeExpr::new(ident("i8", 11, 13))),
-                value: Expr::new(
+                value: Some(Expr::new(
                     ExprKind::Unary {
                         op: UnaryOp::Neg,
                         operand: Box::new(init),
                     },
                     span(39, 41),
-                ),
+                )),
             },
             span: span(4, 41),
         };
         let assign_stmt = Stmt {
             kind: StmtKind::Assign {
-                target: ident("x", 4, 5),
+                target: Expr::new(ExprKind::Name(ident("x", 4, 5)), span(4, 5)),
                 op: AssignOp::AddAssign,
                 value: Expr::new(
                     ExprKind::Binary {
@@ -450,8 +751,10 @@ mod tests {
             name,
             params: vec![param],
             return_type: Some(ret),
+            receiver: None,
             contracts: vec![super::ContractClause {
                 kind: super::ContractKind::Requires,
+                selector: None,
                 expr: Expr::new(ExprKind::BoolLit(true), span(24, 24)),
                 span: span(24, 24),
             }],
@@ -473,6 +776,8 @@ mod tests {
         };
         let module = Module {
             imports: vec![import],
+            structs: Vec::new(),
+            enums: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -507,6 +812,8 @@ mod tests {
     fn empty_module_reports_empty() {
         let module = Module {
             imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),

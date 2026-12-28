@@ -2,16 +2,33 @@
   "id": "P3.17",
   "phase": 3,
   "title": "Resource contracts",
-  "status": "pending",
+  "status": "completed",
+  "implementation_review": "P3.17 ACCEPT and combined ACCEPT at 28f3d7a. Independent review confirmed construction, protected paths, method entry/exit, verified hook exemption, transfers, tests and Linux evidence. All four ADR-024 verdicts ACCEPT.",
+  "lead_validation": "Linux 28f3d7a passed: resources and resource_contracts 20261228T124859Z-beedb5d385a2, workspace check 20261228T124716Z-24ad6103db7f, release 20261228T125006Z-21cb74e0b3c2, sanitizer smoke 20261228T125311Z-cabe07adcd80 (C runtime only; Cranelift code uninstrumented).",
+  "preliminary_validation": "At df6fd1c resource targets passed 20261228T124444Z-1ad966db0c75. Workspace check 20261228T124625Z-b716fcfb63f4 flagged a needless borrow in the exit invariant test. Removed in 28f3d7a; rerun all gates on this revision.",
+  "corrections": "20261228T123854Z-b09bc483216d: MIR test counted only Trap, missing ADR-025 ContractTrap. Count both, preserving expected multiplicity. Remote rustfmt 20261228T124045Z-a60fdc0f622a after 20261228T124015Z-f872d98569fb. All 45 combined focused tests passed 20261228T124114Z-2e292ec3424a before final lint and fixture edits in df6fd1c.",
+  "integration": "Combined d6a9e9b integrated as 1c7f357. Added guarded resource receiver regression with scoped cleanup, helper and invariant precedence.",
+  "design_review": "ADR-024 and combined dispatch amendment accepted at 19aec76 and 819efb6. P3.16 accepted at c2b79a2, P2 approved.",
+  "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.18 and P3.19. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
     "P3.16"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-021.md",
     "docs/CONTRACTS.md",
     "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
     "docs/PHASES.md"
+  ],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-hir/src/lower.rs", "crates/yom-mir/src/{lower,verify}.rs", "crates/yom-{driver,mir}/tests/{resources,resource_contracts}.rs", "fixtures/phase-3/resource-contracts/**", "docs/{CONTRACTS,LANGUAGE,TYPE_SYSTEM,MEMORY_MODEL,IR,DIAGNOSTICS}.md"],
+  "inputs": ["Accepted P3.16 corpus, ADR-024 B and existing protected struct paths"],
+  "outputs": ["Resource invariants at complete construction and ordinary method boundaries; updated P3.11 temporary-ban expectations with replacement negative coverage"],
+  "fixtures": [
+    "ticket.yom: ADR-024 Ticket id 7, renumber to 8, close prints 8 then clears field without exit check. Invalid id 0 traps at invariant before body. Include zero-field false invariant and ? before final initializer with no invariant or hook.",
+    "Inline: external direct and nested writes E2018, non-bool or impure invariant E2020, whole old capture E2019, scalar old allowed. Ordinary struct close still checks invariants. Method returning invalid state traps at invariant; failing ensures takes precedence.",
+    "Inspect MIR for checks after stores, before requires and after ensures, none on hook entry/exit or move. Exercise receiver reentry while invalid and ordinary resource without invariant."
   ],
   "scope": [
     "Resource contracts",
@@ -32,10 +49,10 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver -p yom-mir --test resource_contracts --test resources",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

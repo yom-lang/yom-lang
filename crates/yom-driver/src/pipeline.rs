@@ -1,16 +1,26 @@
 //! Compilation pipeline orchestration for the driver.
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use yom_codegen::EntryPoint;
-use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, Severity};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
+use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::parse;
-use yom_resolve::resolve_module;
-use yom_source::{SourceId, SourceMap};
-use yom_types::check_module;
+use yom_resolve::{
+    ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
+    resolve_module_with_trusted_ops,
+};
+use yom_source::{SourceId, SourceMap, SourceSpan};
+use yom_types::{
+    CanonicalType, ExternalFunctionInfo, FunctionInfo, Primitive, Type, TypeInfo, check_module,
+    check_module_with_external_canonical,
+};
 
 /// Result of checking a source file through the frontend and MIR verifier.
 #[derive(Clone, Debug)]
@@ -23,10 +33,21 @@ pub struct CheckOutcome {
     pub internal: bool,
 }
 
+/// Returns whether any diagnostic has error severity.
+///
+/// Warnings (for example `W2001`, P3.25) never fail a stage on their
+/// own: compilation continues, artifacts are produced, and the
+/// warnings travel with the outcome alongside any real errors.
+fn has_error_diagnostics(diagnostics: &[Diagnostic]) -> bool {
+    diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error)
+}
+
 impl CheckOutcome {
-    /// Returns whether any diagnostic was reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -44,9 +65,9 @@ pub struct BuildOutcome {
 }
 
 impl BuildOutcome {
-    /// Returns whether any diagnostic was reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -64,9 +85,9 @@ pub struct TestRunOutcome {
 }
 
 impl TestRunOutcome {
-    /// Returns whether any diagnostics were reported.
+    /// Returns whether any error-severity diagnostic was reported.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        has_error_diagnostics(&self.diagnostics)
     }
 }
 
@@ -121,7 +142,7 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
     }
 }
 
-fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
+fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,
@@ -151,59 +172,376 @@ fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
             internal: false,
         };
     }
-    let resolved = resolve_module(&parsed.module);
+    // Bundled imports (ADR-015): load the distinct modules the entry
+    // requests from the explicit catalog into separate source-map
+    // entries. Unknown paths fail here with `E2024` and no fallback;
+    // each bundled source then goes through the ordinary pipeline in
+    // its own namespace before the entry is resolved against its
+    // public exports.
+    let bundled = match crate::modules::load_bundled_modules(
+        &mut sources,
+        &parsed,
+        crate::modules::BUNDLED_MODULES,
+    ) {
+        Ok(loaded) => loaded,
+        Err(diagnostics) => {
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+    };
+
+    // Warning-severity diagnostics from an earlier stage (currently
+    // the resolver's `W2001` shadow warnings) must not stop the
+    // pipeline, must not suppress a later stage's real errors, and
+    // must reach the final outcome even on success. Carry them
+    // alongside every subsequent stage's diagnostics.
+    let mut warnings: Vec<Diagnostic> = Vec::new();
+
+    struct Prepared {
+        loaded: crate::modules::LoadedModule,
+        resolution: yom_resolve::Resolution,
+        info: yom_types::TypeInfo,
+        /// Canonical identity of each compiler-known enum in this
+        /// exporter, keyed by exporter-local symbol (ADR-020).
+        enum_keys: HashMap<SymbolId, CanonicalType>,
+    }
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(bundled.len());
+    for loaded in bundled {
+        // Trusted private operations bind only under the catalog
+        // capability carried by this loaded module (ADR-020).
+        let resolved = if loaded.trusted_ops.is_empty() {
+            resolve_module(&loaded.parsed.module)
+        } else {
+            resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+        };
+        if resolved.has_errors() {
+            let mut diagnostics = warnings;
+            diagnostics.extend(resolved.diagnostics);
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+        warnings.extend(resolved.diagnostics);
+        let checked = check_module(&loaded.parsed.module, &resolved.resolution);
+        if checked.has_errors() {
+            let mut diagnostics = warnings;
+            diagnostics.extend(checked.diagnostics);
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: false,
+            };
+        }
+        warnings.extend(checked.diagnostics);
+        let enum_keys = canonical_enum_keys(&checked.info);
+        prepared.push(Prepared {
+            loaded,
+            resolution: resolved.resolution,
+            info: checked.info,
+            enum_keys,
+        });
+    }
+
+    // Every bundled declaration span must carry that module's own
+    // source identity: separate files are never concatenated or mixed.
+    for prepared in &prepared {
+        let identity_ok = prepared
+            .loaded
+            .parsed
+            .module
+            .functions
+            .iter()
+            .all(|function| function.name.span.file() == prepared.loaded.source_id)
+            && prepared.loaded.parsed.module.span.file() == prepared.loaded.source_id;
+        if !identity_ok {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "bundled module `{}` lost its source identity",
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        }
+    }
+
+    // Public exports of each bundled module, by exporter-local symbol.
+    let bindings: Vec<ImportedModule> = prepared
+        .iter()
+        .map(|prepared| ImportedModule {
+            path: prepared.loaded.path.clone(),
+            exports: prepared
+                .loaded
+                .parsed
+                .module
+                .functions
+                .iter()
+                .filter(|function| function.is_pub)
+                .filter_map(|function| {
+                    prepared
+                        .resolution
+                        .symbol_at(function.name.span)
+                        .map(|symbol| ModuleExport {
+                            name: function.name.name.clone(),
+                            symbol,
+                            span: function.name.span,
+                        })
+                })
+                .collect(),
+        })
+        .collect();
+
+    let resolved = resolve_module_with_imports(&parsed.module, &bindings);
     if resolved.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(resolved.diagnostics);
         return Analysis {
             sources,
             verified: None,
-            diagnostics: resolved.diagnostics,
+            diagnostics,
             internal: false,
         };
     }
-    let checked = check_module(&parsed.module, &resolved.resolution);
+    warnings.extend(resolved.diagnostics);
+
+    // Bind every external-function placeholder created for a qualified
+    // use to the exporter's checked signature (for type checking) and,
+    // after the entry module is checked, to its merged global symbol
+    // (for HIR/MIR). Offsets follow the same order
+    // `merge_hir_modules` applies: entry table first, then each bundled
+    // table in load order. Interned `Option[T]`/`Result[T, E]`
+    // specializations (ADR-016) allocate synthetic symbols past each
+    // module's resolution table, so each module's merged range is its
+    // resolution size plus its synthetic count; otherwise an
+    // entry-module specialization symbol could collide with the
+    // first bundled module's symbols.
+    let entry_symbol_count = resolved.resolution.symbols().len();
+    // Materialize every compiler-known enum of every loaded bundled
+    // module in the entry checker (ADR-020), so included bodies of
+    // even an unused import have merge targets and share the entry's
+    // `InputError`/`Result` specializations.
+    let mut materialize: Vec<(CanonicalType, SourceSpan)> = Vec::new();
+    for prepared in &prepared {
+        for (symbol, canonical) in &prepared.enum_keys {
+            let span = prepared
+                .info
+                .enum_by_symbol(*symbol)
+                .and_then(|info| info.variants.first())
+                .map(|variant| variant.span)
+                .unwrap_or(prepared.loaded.parsed.module.span);
+            materialize.push((canonical.clone(), span));
+        }
+    }
+    let mut external_signatures: HashMap<SymbolId, ExternalFunctionInfo> = HashMap::new();
+    for external in resolved.resolution.external_functions() {
+        let Some(prepared) = prepared
+            .iter()
+            .find(|prepared| prepared.loaded.path == external.module_path)
+        else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "placeholder for `{}` names an unloaded module",
+                external.name
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        let Some(info) = prepared.info.function_info(external.export_symbol) else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has no checked signature",
+                external.name,
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        // Exported signatures cross checkers only in canonical form
+        // (ADR-020): never an exporter-local enum symbol.
+        let export_span = bindings
+            .iter()
+            .flat_map(|module| module.exports.iter())
+            .find(|export| export.name == external.name && export.symbol == external.export_symbol)
+            .map(|export| export.span)
+            .unwrap_or(prepared.loaded.parsed.module.span);
+        let Some(canonical) = canonical_external_signature(info, &prepared.info, export_span)
+        else {
+            let mut diagnostics = warnings;
+            diagnostics.push(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has an unsupported signature shape",
+                external.name,
+                prepared.loaded.dotted_path()
+            )));
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal: true,
+            };
+        };
+        external_signatures.insert(external.symbol, canonical);
+    }
+
+    let checked = check_module_with_external_canonical(
+        &parsed.module,
+        &resolved.resolution,
+        &external_signatures,
+        &materialize,
+    );
     if checked.has_errors() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(checked.diagnostics);
         return Analysis {
             sources,
             verified: None,
-            diagnostics: checked.diagnostics,
+            diagnostics,
             internal: false,
         };
+    }
+    warnings.extend(checked.diagnostics);
+    // Merged-global targets for qualified calls, now that the entry
+    // module's synthetic `Option[T]`/`Result[T, E]` symbols are known
+    // (see above).
+    let entry_total = entry_symbol_count + checked.info.synthetic_symbol_count();
+    let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut next_base = entry_total;
+    for prepared in &prepared {
+        bases.insert(prepared.loaded.path.clone(), next_base);
+        next_base += prepared.resolution.symbols().len() + prepared.info.synthetic_symbol_count();
+    }
+    let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+    for external in resolved.resolution.external_functions() {
+        let base = bases[&external.module_path];
+        external_targets.insert(
+            external.symbol,
+            SymbolId::from_index(base + external.export_symbol.index()),
+        );
     }
     let hir = match lower_hir(&parsed.module, &resolved.resolution, &checked.info) {
         Ok(hir) => hir,
         Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
             return Analysis {
                 sources,
                 verified: None,
-                diagnostics: vec![*error],
+                diagnostics,
                 internal: true,
             };
         }
     };
-    let mir = match lower_mir(&hir) {
+    let mut bundled_hirs = Vec::with_capacity(prepared.len());
+    for prepared in &prepared {
+        match lower_hir(
+            &prepared.loaded.parsed.module,
+            &prepared.resolution,
+            &prepared.info,
+        ) {
+            Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
+                path: prepared.loaded.path.clone(),
+                hir,
+                symbol_count: prepared.resolution.symbols().len()
+                    + prepared.info.synthetic_symbol_count(),
+                enum_keys: prepared.enum_keys.clone(),
+            }),
+            Err(error) => {
+                let mut diagnostics = warnings;
+                diagnostics.push(*error);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    diagnostics,
+                    internal: true,
+                };
+            }
+        }
+    }
+    let entry_enum_keys = canonical_enum_keys(&checked.info);
+    let merged_hir = crate::modules::merge_hir_modules(
+        hir,
+        entry_total,
+        &external_targets,
+        bundled_hirs,
+        &entry_enum_keys,
+    );
+    let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {
+            let mut diagnostics = warnings;
+            diagnostics.push(*error);
             return Analysis {
                 sources,
                 verified: None,
-                diagnostics: vec![*error],
+                diagnostics,
                 internal: true,
             };
         }
     };
+    let ownership_diagnostics = validate_ownership(&mir);
+    if !ownership_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(ownership_diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            diagnostics,
+            internal: false,
+        };
+    }
+    // Mandatory Result handling (P3.30, ADR-019): a separate
+    // `yom-ownership` analysis on the merged MIR, after ordinary
+    // ownership succeeds and before verification. Every ordinary
+    // driver path (`check`/`build`/`run`/`test`) shares this
+    // pipeline, so none of them can bypass it; failures produce no
+    // artifact. Earlier-stage warnings ride along and never mask
+    // these errors.
+    let result_diagnostics = validate_result_handling(&mir);
+    if !result_diagnostics.is_empty() {
+        let mut diagnostics = warnings;
+        diagnostics.extend(result_diagnostics);
+        return Analysis {
+            sources,
+            verified: None,
+            diagnostics,
+            internal: false,
+        };
+    }
     match verify_module(&mir) {
         Ok(verified) => Analysis {
             sources,
             verified: Some(verified),
-            diagnostics: Vec::new(),
+            diagnostics: warnings,
             internal: false,
         },
-        Err(diagnostics) => Analysis {
-            sources,
-            verified: None,
-            diagnostics,
-            internal: true,
-        },
+        Err(diagnostics) => {
+            let mut all = warnings;
+            all.extend(diagnostics);
+            Analysis {
+                sources,
+                verified: None,
+                diagnostics: all,
+                internal: true,
+            }
+        }
     }
 }
 
@@ -222,7 +560,7 @@ pub fn check_file(path: &Path) -> CheckOutcome {
 /// minimal runtime archive into `output`. No artifact is produced on error.
 pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
     let analysis = analyze_path(path);
-    if !analysis.diagnostics.is_empty() {
+    if has_error_diagnostics(&analysis.diagnostics) {
         return BuildOutcome {
             diagnostics: analysis.diagnostics,
             sources: analysis.sources,
@@ -230,9 +568,13 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: None,
         };
     }
+    // Only warnings (if any) remain: they ride along on every outcome
+    // below and never block the artifact.
     let Some(verified) = analysis.verified.as_ref() else {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(internal_diagnostic("pipeline produced no verified MIR"));
         return BuildOutcome {
-            diagnostics: vec![internal_diagnostic("pipeline produced no verified MIR")],
+            diagnostics,
             sources: analysis.sources,
             internal: true,
             artifact: None,
@@ -244,30 +586,486 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
         .iter()
         .any(|function| function.name == "main")
     {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(Diagnostic::error(
+            DiagnosticCode::MISSING_ENTRY_POINT,
+            "missing entry point: function `main` was not found",
+        ));
         return BuildOutcome {
-            diagnostics: vec![Diagnostic::error(
-                DiagnosticCode::MISSING_ENTRY_POINT,
-                "missing entry point: function `main` was not found",
-            )],
+            diagnostics,
             sources: analysis.sources,
             internal: false,
             artifact: None,
         };
     }
-    match crate::linker::link_entry(&analysis.sources, verified, EntryPoint::Main, output) {
+    match crate::linker::link_entry_for_source(
+        &analysis.sources,
+        verified,
+        EntryPoint::Main,
+        output,
+        path,
+    ) {
         Ok(()) => BuildOutcome {
-            diagnostics: Vec::new(),
+            diagnostics: analysis.diagnostics.clone(),
             sources: analysis.sources,
             internal: false,
             artifact: Some(output.to_path_buf()),
         },
-        Err(diagnostic) => BuildOutcome {
-            diagnostics: vec![*diagnostic],
-            sources: analysis.sources,
-            internal: true,
-            artifact: None,
+        Err(diagnostic) => {
+            let internal = diagnostic.code != DiagnosticCode::OUTPUT_ALIASES_SOURCE;
+            let mut diagnostics = analysis.diagnostics.clone();
+            diagnostics.push(*diagnostic);
+            BuildOutcome {
+                diagnostics,
+                sources: analysis.sources,
+                internal,
+                artifact: None,
+            }
+        }
+    }
+}
+
+/// Checks whether `output` identifies `source`, either by resolved path
+/// spelling or by filesystem identity (including symlinks and hard
+/// links), even if `output`'s parent does not exist yet.
+///
+/// Returns `Ok(Some(diagnostic))` for a confirmed alias (`E0104`),
+/// `Ok(None)` when `output` is confirmed distinct from `source` (or
+/// confirmed absent after prospective resolution), and `Err(diagnostic)`
+/// with `E9002` when identity cannot be established. Only the confirmed
+/// cases may proceed to a build: a failed identity lookup — on Windows
+/// a locked existing output, a source handle error, or indeterminate
+/// prospective resolution — is never permission to overwrite (ADR-026).
+/// Unix keeps its established resolution semantics, which report only
+/// confirmed aliases here and leave other failures to later stages.
+pub(crate) fn output_alias_diagnostic(
+    source: &Path,
+    output: &Path,
+) -> Result<Option<Diagnostic>, Box<Diagnostic>> {
+    #[cfg(unix)]
+    {
+        Ok(output_identifies_source(source, output)
+            .then(|| confirmed_alias_diagnostic(source, output)))
+    }
+    #[cfg(windows)]
+    {
+        windows_output_alias_diagnostic(source, output)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, output);
+        Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no file-identity support on this platform",
+            ),
+        ))
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn confirmed_alias_diagnostic(source: &Path, output: &Path) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticCode::OUTPUT_ALIASES_SOURCE,
+        format!(
+            "output path `{}` refers to the source file `{}`; refusing to overwrite source",
+            output.display(),
+            source.display()
+        ),
+    )
+}
+
+/// Builds the fail-closed `E9002` diagnostic for an identity error: it
+/// names both paths, carries the OS error, and states the corrective
+/// action, so the caller can refuse the build before any directory,
+/// temp file, or linker invocation (exit 3 through the usual
+/// internal-error mapping in `build_file`).
+#[cfg(not(unix))]
+fn identity_error_diagnostic(
+    source: &Path,
+    output: &Path,
+    error: &std::io::Error,
+) -> Box<Diagnostic> {
+    Box::new(Diagnostic::error(
+        DiagnosticCode::CODEGEN_ERROR,
+        format!(
+            "cannot verify that output path `{}` is distinct from source \
+             file `{}`: {error}; refusing to risk overwriting the source \
+             — close any program holding these files open (for example \
+             if the output is locked), check the paths, and retry",
+            output.display(),
+            source.display()
+        ),
+    ))
+}
+
+#[cfg(unix)]
+fn output_identifies_source(source: &Path, output: &Path) -> bool {
+    let Ok(source_metadata) = fs::metadata(source) else {
+        return false;
+    };
+    match fs::metadata(output) {
+        Ok(output_metadata) => {
+            return same_file_identity(&source_metadata, &output_metadata);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return false,
+    }
+    let Some(resolved_output) = simulate_output_resolution(output) else {
+        return false;
+    };
+    match fs::metadata(&resolved_output) {
+        Ok(output_metadata) => same_file_identity(&source_metadata, &output_metadata),
+        Err(_) => false,
+    }
+}
+
+#[cfg(unix)]
+fn same_file_identity(first: &fs::Metadata, second: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    first.dev() == second.dev() && first.ino() == second.ino()
+}
+
+#[cfg(windows)]
+fn windows_output_alias_diagnostic(
+    source: &Path,
+    output: &Path,
+) -> Result<Option<Diagnostic>, Box<Diagnostic>> {
+    windows_output_alias_diagnostic_with(source, output, |path| same_file::Handle::from_path(path))
+}
+
+/// Windows identity check with an injectable handle lookup, so tests can
+/// inject a source (or output) identity error directly instead of
+/// depending on lock timing. Handle identity is the NTFS file identity,
+/// so case variants, dot components, hard links, and symlinks to the
+/// source all compare equal; canonical path spelling alone is never
+/// trusted. Only a confirmed distinct handle, or confirmed absence
+/// after prospective resolution of a missing parent, permits a build.
+#[cfg(windows)]
+fn windows_output_alias_diagnostic_with<F>(
+    source: &Path,
+    output: &Path,
+    handle_for: F,
+) -> Result<Option<Diagnostic>, Box<Diagnostic>>
+where
+    F: Fn(&Path) -> std::io::Result<same_file::Handle>,
+{
+    let source_handle =
+        handle_for(source).map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    match handle_for(output) {
+        Ok(output_handle) => Ok(
+            (output_handle == source_handle).then(|| confirmed_alias_diagnostic(source, output))
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            windows_prospective_alias_diagnostic(source, output, &source_handle, &handle_for)
+        }
+        Err(error) => Err(identity_error_diagnostic(source, output, &error)),
+    }
+}
+
+#[cfg(windows)]
+fn windows_prospective_alias_diagnostic<F>(
+    source: &Path,
+    output: &Path,
+    source_handle: &same_file::Handle,
+    handle_for: &F,
+) -> Result<Option<Diagnostic>, Box<Diagnostic>>
+where
+    F: Fn(&Path) -> std::io::Result<same_file::Handle>,
+{
+    if let Some(resolved_output) = simulate_output_resolution(output) {
+        return match handle_for(&resolved_output) {
+            Ok(resolved_handle) => Ok((resolved_handle == *source_handle)
+                .then(|| confirmed_alias_diagnostic(source, output))),
+            // Prospective resolution named a path whose missing
+            // ancestors will be created fresh: confirmed absence.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(identity_error_diagnostic(source, &resolved_output, &error)),
+        };
+    }
+    // Prospective resolution was indeterminate for a path whose parent
+    // already exists (the common confirmed-absence case): fall back to
+    // the canonical parent directory plus the final component.
+    let Some(file_name) = output.file_name() else {
+        return Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "output path has no file name and its prospective resolution is indeterminate",
+            ),
+        ));
+    };
+    let parent = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    let parent_metadata = fs::metadata(&canonical_parent)
+        .map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    if !parent_metadata.is_dir() {
+        return Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "output parent is not a directory",
+            ),
+        ));
+    }
+    let candidate = canonical_parent.join(file_name);
+    match fs::symlink_metadata(&candidate) {
+        // The canonical parent exists and has no such entry: confirmed
+        // absence of the output itself.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(identity_error_diagnostic(source, &candidate, &error)),
+        // A dangling or looping symlink: a directory entry exists but
+        // handle identity could not be established for it, so absence
+        // is not confirmed and overwriting is refused.
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(identity_error_diagnostic(
+            source,
+            &candidate,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "existing output is a link whose target identity could not be verified",
+            ),
+        )),
+        Ok(_) => match handle_for(&candidate) {
+            Ok(candidate_handle) => Ok((candidate_handle == *source_handle)
+                .then(|| confirmed_alias_diagnostic(source, output))),
+            Err(error) => Err(identity_error_diagnostic(source, &candidate, &error)),
         },
     }
+}
+
+const MAX_SYMLINK_EXPANSIONS: usize = 40;
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirectoryId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn directory_id(_path: &Path, metadata: &fs::Metadata) -> DirectoryId {
+    use std::os::unix::fs::MetadataExt;
+
+    DirectoryId {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    }
+}
+
+#[cfg(not(unix))]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DirectoryId {
+    path: PathBuf,
+}
+
+#[cfg(not(unix))]
+fn directory_id(path: &Path, _metadata: &fs::Metadata) -> DirectoryId {
+    DirectoryId {
+        path: fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    }
+}
+
+enum ResolvePart {
+    Prefix(OsString),
+    Root,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+    RequireDir,
+}
+
+#[cfg(unix)]
+fn path_requires_directory(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    bytes.ends_with(b"/") || bytes.ends_with(b"/.") || (bytes.len() == 1 && bytes[0] == b'.')
+}
+
+#[cfg(not(unix))]
+fn path_requires_directory(path: &Path) -> bool {
+    let text = path.as_os_str().to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    text.ends_with(['/', '\\'])
+        || trimmed.ends_with("/.")
+        || trimmed.ends_with("\\.")
+        || trimmed == "."
+}
+
+fn path_parts(path: &Path) -> Vec<ResolvePart> {
+    path.components()
+        .map(|component| match component {
+            Component::Prefix(prefix) => ResolvePart::Prefix(prefix.as_os_str().to_os_string()),
+            Component::RootDir => ResolvePart::Root,
+            Component::CurDir => ResolvePart::CurDir,
+            Component::ParentDir => ResolvePart::ParentDir,
+            Component::Normal(part) => ResolvePart::Normal(part.to_os_string()),
+        })
+        .collect()
+}
+
+fn simulate_output_resolution(output: &Path) -> Option<PathBuf> {
+    let parts = path_parts(output);
+    let last_index = parts.len().saturating_sub(1);
+    let mut pending: VecDeque<(ResolvePart, bool)> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| (part, index < last_index))
+        .collect();
+    if path_requires_directory(output) {
+        pending.push_back((ResolvePart::RequireDir, false));
+    }
+    let cwd_metadata = fs::metadata(".").ok()?;
+    let mut anchor_path = PathBuf::new();
+    let mut anchor_id = directory_id(Path::new("."), &cwd_metadata);
+    let mut prospective_stack: Vec<OsString> = Vec::new();
+    let mut prospective_keys: HashSet<(DirectoryId, Vec<OsString>)> = HashSet::new();
+    let mut resolved = PathBuf::new();
+    let mut current_is_dir = true;
+    let mut followed = 0usize;
+    while let Some((part, can_create_dir)) = pending.pop_front() {
+        match part {
+            ResolvePart::Prefix(prefix) => {
+                resolved = PathBuf::from(prefix);
+                anchor_path = resolved.clone();
+                prospective_stack.clear();
+                current_is_dir = true;
+                if let Ok(metadata) = fs::metadata(&anchor_path) {
+                    anchor_id = directory_id(&anchor_path, &metadata);
+                }
+            }
+            ResolvePart::Root => {
+                let mut root = anchor_path.clone();
+                root.push(std::path::MAIN_SEPARATOR_STR);
+                resolved = root;
+                anchor_path = resolved.clone();
+                prospective_stack.clear();
+                current_is_dir = true;
+                let metadata = fs::metadata(&anchor_path).ok()?;
+                anchor_id = directory_id(&anchor_path, &metadata);
+            }
+            ResolvePart::CurDir => {}
+            ResolvePart::RequireDir => {
+                if !current_is_dir {
+                    return None;
+                }
+            }
+            ResolvePart::ParentDir => {
+                if !current_is_dir {
+                    return None;
+                }
+                if prospective_stack.pop().is_some() {
+                    resolved.pop();
+                    current_is_dir = true;
+                } else {
+                    let parent = anchor_path.join("..");
+                    let metadata = fs::metadata(&parent).ok()?;
+                    if !metadata.is_dir() {
+                        return None;
+                    }
+                    resolved = parent;
+                    anchor_path = resolved.clone();
+                    anchor_id = directory_id(&anchor_path, &metadata);
+                    current_is_dir = true;
+                }
+            }
+            ResolvePart::Normal(part) => {
+                if !current_is_dir {
+                    return None;
+                }
+                if !prospective_stack.is_empty() {
+                    // On Windows a new file beneath a confirmed missing
+                    // directory cannot already alias the source. Only accept
+                    // the original final component, never a dangling link's
+                    // expansion. The caller rechecks identity after mkdir.
+                    #[cfg(windows)]
+                    if pending.is_empty() && followed == 0 && !can_create_dir {
+                        return Some(resolved.join(part));
+                    }
+                    let mut key_stack = prospective_stack.clone();
+                    key_stack.push(part.clone());
+                    if can_create_dir {
+                        prospective_keys.insert((anchor_id.clone(), key_stack.clone()));
+                    } else if !prospective_keys.contains(&(anchor_id.clone(), key_stack.clone())) {
+                        return None;
+                    }
+                    resolved.push(&part);
+                    prospective_stack = key_stack;
+                    current_is_dir = true;
+                    continue;
+                }
+
+                let candidate = resolved.join(&part);
+                match fs::metadata(&candidate) {
+                    Ok(metadata) => {
+                        resolved = candidate;
+                        current_is_dir = metadata.is_dir();
+                        if metadata.is_dir() {
+                            anchor_path = resolved.clone();
+                            anchor_id = directory_id(&anchor_path, &metadata);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        match fs::symlink_metadata(&candidate) {
+                            Ok(metadata) if metadata.file_type().is_symlink() => {
+                                if followed >= MAX_SYMLINK_EXPANSIONS {
+                                    return None;
+                                }
+                                let Ok(target) = fs::read_link(&candidate) else {
+                                    return None;
+                                };
+                                followed += 1;
+                                resolved = anchor_path.clone();
+                                prospective_stack.clear();
+                                current_is_dir = true;
+                                if target.is_absolute() {
+                                    resolved.clear();
+                                    anchor_path.clear();
+                                }
+                                if path_requires_directory(&target) {
+                                    pending.push_front((ResolvePart::RequireDir, false));
+                                }
+                                for target_part in path_parts(&target).into_iter().rev() {
+                                    pending.push_front((target_part, false));
+                                }
+                            }
+                            Ok(_) => return None,
+                            Err(link_error)
+                                if link_error.kind() == std::io::ErrorKind::NotFound =>
+                            {
+                                let key_stack = vec![part];
+                                if can_create_dir {
+                                    prospective_keys.insert((anchor_id.clone(), key_stack.clone()));
+                                } else if !prospective_keys
+                                    .contains(&(anchor_id.clone(), key_stack.clone()))
+                                {
+                                    return None;
+                                }
+                                resolved = candidate;
+                                prospective_stack = key_stack;
+                                current_is_dir = true;
+                            }
+                            Err(_) => return None,
+                        }
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
+    if prospective_keys.is_empty() {
+        return None;
+    }
+    Some(resolved)
 }
 
 /// Runs the built-in test runner for `path`, applying an optional substring
@@ -275,7 +1073,7 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
 /// subprocess and executed in source order.
 pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
     let analysis = analyze_path(path);
-    if !analysis.diagnostics.is_empty() {
+    if has_error_diagnostics(&analysis.diagnostics) {
         return TestRunOutcome {
             diagnostics: analysis.diagnostics,
             sources: analysis.sources,
@@ -284,8 +1082,10 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
         };
     }
     let Some(verified) = analysis.verified.as_ref() else {
+        let mut diagnostics = analysis.diagnostics.clone();
+        diagnostics.push(internal_diagnostic("pipeline produced no verified MIR"));
         return TestRunOutcome {
-            diagnostics: vec![internal_diagnostic("pipeline produced no verified MIR")],
+            diagnostics,
             sources: analysis.sources,
             internal: true,
             report: None,
@@ -293,18 +1093,103 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
     };
     match crate::test_runner::run_tests(&analysis.sources, verified, filter) {
         Ok(report) => TestRunOutcome {
-            diagnostics: Vec::new(),
+            diagnostics: analysis.diagnostics.clone(),
             sources: analysis.sources,
             internal: false,
             report: Some(report),
         },
-        Err(diagnostic) => TestRunOutcome {
-            diagnostics: vec![*diagnostic],
-            sources: analysis.sources,
-            internal: true,
-            report: None,
-        },
+        Err(diagnostic) => {
+            let mut diagnostics = analysis.diagnostics.clone();
+            diagnostics.push(*diagnostic);
+            TestRunOutcome {
+                diagnostics,
+                sources: analysis.sources,
+                internal: true,
+                report: None,
+            }
+        }
     }
+}
+
+/// Returns the canonical enum keys of one checked module: each
+/// compiler-known enum symbol mapped to its semantic identity
+/// (ADR-020). Source declarations have no canonical key.
+fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
+    info.enums()
+        .iter()
+        .filter_map(|enumeration| {
+            info.canonical_type_of(Type::Enum(enumeration.symbol))
+                .map(|canonical| (enumeration.symbol, canonical))
+        })
+        .collect()
+}
+
+/// Extracts one exported signature in canonical form (ADR-020,
+/// widened by P3.40/ADR-027): primitive parameters, `Option[int]` /
+/// `Option[string]` parameters, and `Result[int, InputError]`
+/// parameters; returns are primitive, `Option[int]` /
+/// `Option[string]`, or a reviewed `Result[success, InputError]`
+/// (success primitive). Any other shape returns `None`; bundled
+/// shape validation (catalog-identity keyed, in `modules.rs`)
+/// rejects such signatures with `E2024` before checking, so this is
+/// fail-closed defense for the trusted catalog only. Which module
+/// may use which shape is the validation layer's decision; this
+/// layer only guarantees the importer can materialize the shape
+/// with its own interners, keyed by semantic identity.
+fn canonical_external_signature(
+    info: &FunctionInfo,
+    exporter: &TypeInfo,
+    span: SourceSpan,
+) -> Option<ExternalFunctionInfo> {
+    fn is_option_int_or_string(canonical: &CanonicalType) -> bool {
+        matches!(
+            canonical,
+            CanonicalType::Option(payload)
+                if matches!(
+                    **payload,
+                    CanonicalType::Primitive(Primitive::Int | Primitive::String)
+                )
+        )
+    }
+    fn is_allowed_param(canonical: &CanonicalType) -> bool {
+        match canonical {
+            CanonicalType::Primitive(_) => true,
+            CanonicalType::Option(_) => is_option_int_or_string(canonical),
+            CanonicalType::Result(success, error) => {
+                matches!(**success, CanonicalType::Primitive(Primitive::Int))
+                    && matches!(**error, CanonicalType::InputError)
+            }
+            _ => false,
+        }
+    }
+    let mut params = Vec::with_capacity(info.params.len());
+    for param in &info.params {
+        let canonical = exporter.canonical_type_of(*param)?;
+        if !is_allowed_param(&canonical) {
+            return None;
+        }
+        params.push(canonical);
+    }
+    let return_type = exporter.canonical_type_of(info.return_type)?;
+    let return_ok = match &return_type {
+        CanonicalType::Primitive(_) => true,
+        CanonicalType::Option(_) => is_option_int_or_string(&return_type),
+        CanonicalType::Result(success, error) => {
+            matches!(**success, CanonicalType::Primitive(_))
+                && matches!(**error, CanonicalType::InputError)
+        }
+        _ => false,
+    };
+    if !return_ok {
+        return None;
+    }
+    Some(ExternalFunctionInfo {
+        params,
+        param_modes: info.param_modes.clone(),
+        param_names: info.param_names.clone(),
+        return_type,
+        span,
+    })
 }
 
 pub(crate) fn internal_diagnostic(message: impl Into<String>) -> Diagnostic {
@@ -312,4 +1197,128 @@ pub(crate) fn internal_diagnostic(message: impl Into<String>) -> Diagnostic {
         DiagnosticCode::CODEGEN_ERROR,
         format!("internal compiler error: {}", message.into()),
     )
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows_output_alias_diagnostic_with;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_file(label: &str) -> PathBuf {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "yom-pipeline-identity-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        fs::write(&path, "identity fixture").expect("fixture writes");
+        path
+    }
+
+    #[test]
+    fn injected_source_identity_error_is_e9002_before_any_output_lookup() {
+        let source = temp_file("source-error");
+        let output = temp_file("source-error-target");
+        let output_queried = Cell::new(false);
+        let result = windows_output_alias_diagnostic_with(&source, &output, |path| {
+            if path == output {
+                output_queried.set(true);
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected source lock",
+            ))
+        });
+        let diagnostic = result.expect_err("a source identity error must be fail-closed");
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::CODEGEN_ERROR
+        );
+        assert!(
+            diagnostic.message.contains(&source.display().to_string()),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("injected source lock"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("retry"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            !output_queried.get(),
+            "the output handle must not be consulted after a source error"
+        );
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&output);
+    }
+
+    #[test]
+    fn injected_output_identity_error_is_e9002_not_permission_to_overwrite() {
+        let source = temp_file("output-error");
+        let output = temp_file("output-error-target");
+        let result = windows_output_alias_diagnostic_with(&source, &output, |path| {
+            if path == Path::new(&output) {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected output lock",
+                ))
+            } else {
+                same_file::Handle::from_path(path)
+            }
+        });
+        let diagnostic = result.expect_err("an output identity error must be fail-closed");
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::CODEGEN_ERROR
+        );
+        assert!(
+            diagnostic.message.contains(&output.display().to_string()),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("injected output lock"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("retry"),
+            "{}",
+            diagnostic.message
+        );
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&output);
+    }
+
+    #[test]
+    fn real_handles_distinguish_aliases_from_distinct_files() {
+        let source = temp_file("real");
+        let alias = windows_output_alias_diagnostic_with(&source, &source, |path| {
+            same_file::Handle::from_path(path)
+        })
+        .expect("same path resolves")
+        .expect("same path is a confirmed alias");
+        assert_eq!(
+            alias.code,
+            yom_diagnostics::DiagnosticCode::OUTPUT_ALIASES_SOURCE
+        );
+
+        let distinct = temp_file("distinct");
+        let result = windows_output_alias_diagnostic_with(&source, &distinct, |path| {
+            same_file::Handle::from_path(path)
+        })
+        .expect("distinct files resolve");
+        assert!(result.is_none(), "distinct files are confirmed distinct");
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&distinct);
+    }
 }

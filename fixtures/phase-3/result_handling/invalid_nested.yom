@@ -1,0 +1,15 @@
+fn nested_source(n: int) -> Result[Result[int, string], string]:
+    if n == -1:
+        return Result.Ok(Result.Err("inner"))
+    return Result.Ok(Result.Ok(n))
+
+fn f(n: int) -> Result[int, string]:
+    let inner = nested_source(n)?
+    return Result.Ok(1)
+
+fn main():
+    match f(-1):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(reason):
+            print(reason)

@@ -1,0 +1,53 @@
+# Interactive student grade: read and parse one score, then grade it.
+#
+# The score must lie in 0..100 before the contract-checked grading
+# function is called; anything outside that range prints
+# `out of range`. Ordinary read/parse failures print their literal
+# message (see the `InputError` arms) and the program exits 0.
+
+import std.convert
+import std.io
+
+fn read_number() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return convert.parse_int(text)
+
+fn print_input_error(error: InputError):
+    match error:
+        case InputError.EndOfInput:
+            print("end of input")
+        case InputError.Io:
+            print("input error")
+        case InputError.InvalidText:
+            print("invalid text")
+        case InputError.LineTooLong:
+            print("line too long")
+        case InputError.InvalidInteger:
+            print("invalid integer")
+        case InputError.Overflow:
+            print("integer overflow")
+
+fn grade_for(score: int) -> string:
+    requires score >= 0
+    requires score <= 100
+    if score >= 90:
+        return "A"
+    else if score >= 80:
+        return "B"
+    else if score >= 70:
+        return "C"
+    else if score >= 60:
+        return "D"
+    else:
+        return "F"
+
+fn main():
+    print("Score:")
+    match read_number():
+        case Result.Ok(score):
+            if score >= 0 and score <= 100:
+                print(grade_for(score))
+            else:
+                print("out of range")
+        case Result.Err(error):
+            print_input_error(error)

@@ -2,16 +2,33 @@
   "id": "P3.18",
   "phase": 3,
   "title": "Contracts during error propagation",
-  "status": "pending",
+  "status": "completed",
+  "implementation_review": "P3.18 ACCEPT and combined ACCEPT at 28f3d7a. Independent review confirmed shared normal exits, cleanup, guarded Err and ? precedence, trap spans and Linux evidence. All four ADR-024 verdicts ACCEPT.",
+  "lead_validation": "Linux 28f3d7a passed: error_contracts 20261228T124907Z-07245cb06bb7 including guarded receiver precedence, contracts/propagation/resource_contracts 20261228T124915Z-79ba0734f1ab, workspace check 20261228T124716Z-24ad6103db7f and release 20261228T125006Z-21cb74e0b3c2.",
+  "preliminary_validation": "At df6fd1c error_contracts passed 20261228T124502Z-4827af061ebe including guarded receiver precedence. Contracts, propagation and resource_contracts passed 20261228T124515Z-75e0517a09d5. See P3.17 for workspace lint correction.",
+  "corrections": "20261228T123854Z-b09bc483216d: E2010 in returns.yom; bind Ticket and explicitly move it into run. All 11 driver and one MIR error-exit tests passed 20261228T124114Z-2e292ec3424a. Removed needless test borrow flagged by 20261228T124240Z-55ba6e5b6045 in df6fd1c.",
+  "integration": "Combined d6a9e9b integrated as 1c7f357. Added explicit Err failure control before integration and a joined multiline propagated Err regression at integration.",
+  "design_review": "ADR-024 and combined dispatch amendment accepted at 19aec76 and 819efb6. P3.16 accepted at c2b79a2, P2 approved.",
+  "batch": "ADR-024 B+C: one builder, worktree, integrated validation and independent review with P3.17 and P3.19. Require individual and combined acceptance before completing any of the three.",
   "dependencies": [
-    "P3.17"
+    "P3.16"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-018.md",
     "docs/CONTRACTS.md",
     "docs/ADR-002.md",
     "docs/MEMORY_MODEL.md",
     "docs/PHASES.md"
+  ],
+  "allowed_files": ["crates/yom-mir/src/lower.rs", "crates/yom-{mir,driver}/tests/error_contracts.rs", "fixtures/phase-3/error-contracts/**", "docs/{CONTRACTS,IR}.md"],
+  "inputs": ["Accepted P3.16, P3.17 invariant boundaries in the same revision, shared return path and ADR-018 propagation"],
+  "outputs": ["Differential propagation traces and MIR evidence of single exit checks"],
+  "fixtures": [
+    "returns.yom: take ticket 1, scoped 2, body local 3. Exercise Ok, explicit Err and propagated Err. Passing ensures reads still-owned 1. Lines 3,2,1,9 with caller printing 9 after match. Failing ensures: only 3,2 then postcondition failure.",
+    "Inline: propagated Err skips remaining argument effects; receiver invariant false on Err after passing ensures traps at invariant. A false ensures wins over false exit invariant. Moved take read in ensures E2001.",
+    "Inspect shared exit MIR for one result snapshot, no repeated checks on ? and no hook on transferred owners. Preserve predicate-evaluation trap category and span."
   ],
   "scope": [
     "Contracts during error propagation",
@@ -32,10 +49,10 @@
     "Independent review accepted"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver -p yom-mir --test error_contracts",
+    "rbuild cargo test --locked -p yom-driver --test contracts --test propagation --test resource_contracts",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
   ],
   "review_required": true
 }

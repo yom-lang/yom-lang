@@ -49,6 +49,22 @@ impl ScopeStack {
         Ok(())
     }
 
+    /// Replaces the innermost scope's binding for `name` with `symbol`,
+    /// returning the previous binding in that scope if there was one.
+    ///
+    /// This exists for one narrow purpose: a module-level user
+    /// declaration that shadows a predeclared built-in (ADR-014) takes
+    /// over the built-in's module-scope entry, instead of failing as a
+    /// same-scope duplicate. Ordinary user duplicates must keep using
+    /// [`declare`](Self::declare) so they still report `E2003`.
+    pub fn replace(&mut self, name: impl Into<String>, symbol: SymbolId) -> Option<SymbolId> {
+        let scope = self
+            .scopes
+            .last_mut()
+            .expect("replace requires a pushed scope");
+        scope.insert(name.into(), symbol)
+    }
+
     /// Looks up `name` from innermost to outermost scope.
     pub fn lookup(&self, name: &str) -> Option<SymbolId> {
         self.scopes
@@ -102,6 +118,28 @@ mod tests {
         assert_eq!(scopes.declare("x", first), Ok(()));
         assert_eq!(scopes.declare("x", second), Err(first));
         assert_eq!(scopes.lookup_current("x"), Some(first));
+    }
+
+    #[test]
+    fn replace_overwrites_only_the_innermost_binding() {
+        let mut scopes = ScopeStack::new();
+        scopes.push_scope();
+        let builtin = SymbolId::from_index(0);
+        let user = SymbolId::from_index(1);
+        scopes
+            .declare("print", builtin)
+            .expect("builtin declaration");
+        assert_eq!(scopes.replace("print", user), Some(builtin));
+        assert_eq!(scopes.lookup_current("print"), Some(user));
+
+        scopes.push_scope();
+        let inner = SymbolId::from_index(2);
+        assert_eq!(scopes.replace("print", inner), None);
+        assert_eq!(scopes.lookup("print"), Some(inner));
+        scopes.pop_scope();
+        assert_eq!(scopes.lookup("print"), Some(user));
+        assert_eq!(scopes.replace("other", inner), None);
+        assert_eq!(scopes.lookup_current("other"), Some(inner));
     }
 
     #[test]

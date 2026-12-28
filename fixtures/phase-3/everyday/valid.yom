@@ -1,0 +1,16 @@
+# Everyday simplicity (P3.22): fixed-array len, decimal to_string of an
+# int including both signed bounds, and a middle else-if branch.
+fn main():
+    let values: [int; 3] = [10, 20, 30]
+    print(len(values))
+    print(to_string(0))
+    print(to_string(-42))
+    print(to_string(-9223372036854775807 - 1))
+    print(to_string(9223372036854775807))
+    let grade = 75
+    if grade >= 90:
+        print("high")
+    else if grade >= 70:
+        print("middle")
+    else:
+        print("low")

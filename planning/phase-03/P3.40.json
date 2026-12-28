@@ -1,0 +1,23 @@
+{
+  "id": "P3.40",
+  "phase": 3,
+  "title": "Pre-release bundled library expansion and diagnostics",
+  "status": "completed",
+  "production_review": "Independent ACCEPT at ea2b833 (round 2) after round-1 CHANGES_REQUESTED; all blocking findings resolved: std.random.new_state residue mapping, exact per-function reviewed shape tables, docs drift, defensive null/arity guards, widened UTF-8/option/private-op/boundary coverage, and full review of std.testing caller-location diagnostics. Optional future hardening noted: last-line assertion detail extraction, bytes.slice caller-location attribution, and pinning full primitive arity/parameter lists for every reviewed row.",
+  "integrated_linux": "ea2b833344a7688d3deb2f6c34831f0980a51126 passed rbuild check 20261228T172501Z-104c283b2340, release workspace 20261228T172620Z-9e0f9b810ddd and extended C runtime sanitizer 20261228T172627Z-3dcea43ae63d.",
+  "native_validation": "ea2b833344a7688d3deb2f6c34831f0980a51126 passed https://github.com/yom-lang/yom-lang/actions/runs/52347213260 Linux job 161905291200 and Windows job 161905291697 (format/lint and debug/release workspace tests on each native host). Comparison job 161912088327 confirmed all 174 observations matched.",
+  "inventory": "18 importable modules and 155 public functions: added std.bytes, std.sort, std.collections, std.option, std.result, std.fmt, std.decimal, std.random, std.time, std.path, std.csv, std.json and std.log; enriched std.math, std.string, std.io and std.testing. std.env, std.fs and std.process remain blocked on cross-platform OS interfaces.",
+  "dependencies": ["P3.39", "P3.23", "P3.29", "P3.28", "P3.30"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/STDLIB.md", "docs/CONTRACTS.md", "docs/ADR-019.md", "docs/ADR-020.md", "docs/ADR-027.md"],
+  "scope": ["Owner requests all feasible Core library capabilities. Use bundled Yom and narrow checked primitives. Improve assertion locations and documentation."],
+  "out_of_scope": ["General generics, general module graphs, Phase 4+ features, placeholder modules, publishing"],
+  "allowed_files": ["stdlib/std/*", "crates/yom-*/src/**", "crates/yom-*/tests/**", "docs/**", "planning/**", "fixtures/phase-3/library/**", "examples/interactive/**", ".github/workflows/windows-native.yml", "scripts/conformance/**"],
+  "inputs": ["Catalog, checked primitive and concrete enum signatures, UTF-8 text, input streams"],
+  "outputs": ["Bundled APIs, caller diagnostics, capability matrix and documented prerequisites"],
+  "fixtures": ["fixtures/phase-3/library/score.yom: CRLF 120 -> score:100, EOF and invalid input -> error", "fixtures/phase-3/library/{buffers,paths,text,data,outcomes,numeric,numeric_edges,clock}.yom transcripts", "fixtures/phase-3/library/streams.yom stdout/stderr channel and Linux /dev/full failure behavior", "library tests: multibyte text, invalid UTF-8, empty inputs, signed extrema, seed periodicity, invalid calls, bounds/clock traps, assertion mismatch/caller locations and cleanup"],
+  "deliverables": ["Yom implementations, regression coverage, public documentation and remaining prerequisites"],
+  "acceptance_criteria": ["Preserve private resolution, Result obligations, contracts, ownership and backend agreement", "Review each module against useful Core examples; test representative invalid calls and boundaries", "Independent review and both-host validation before acceptance"],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh", "GitHub Actions windows-native.yml"],
+  "review_required": true
+}

@@ -1,0 +1,91 @@
+name: Native benchmark tests
+
+on:
+  pull_request:
+    paths:
+      - benchmarks/runner/**
+      - benchmarks/workloads/**
+      - .github/workflows/benchmarks.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    name: ${{ matrix.os }} / ${{ matrix.scope }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            scope: five-languages
+          - os: windows-2025
+            scope: five-languages
+    env:
+      BENCH_SCOPE: ${{ matrix.scope }}
+      BENCH_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BENCH_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Test benchmark runner
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:BENCH_SHA) { throw 'Wrong source revision' }
+          python -B -m unittest discover -s benchmarks/runner
+          python -B benchmarks/runner/run.py --self-test
+      - name: Build, verify both input sizes and measure native workloads
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $hostTriple = 'x86_64-unknown-linux-gnu'
+          if ($IsWindows) {
+            $hostTriple = 'x86_64-pc-windows-msvc'
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (!$vs) { throw 'Missing MSVC' }
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+            if (!$env:VCToolsInstallDir -or !$env:WindowsSDKVersion -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+              throw 'Missing x64 MSVC tools or SDK'
+            }
+            foreach ($name in 'cl.exe', 'link.exe', 'lib.exe') {
+              $path = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+              if (!$path.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "Unexpected tool: $path"
+              }
+            }
+          }
+          rustup toolchain install "stable-$hostTriple" --profile minimal
+          $env:RUSTUP_TOOLCHAIN = "stable-$hostTriple"
+          cargo build --release --locked -p yom-cli
+          python -B benchmarks/workloads/prepare.py
+          python -B benchmarks/runner/run.py --verify --manifest benchmarks/workloads/small.json
+          python -B benchmarks/runner/run.py --verify
+          python -B benchmarks/workloads/verify_inputs.py
+          python -B benchmarks/runner/run.py --baseline --revision $env:BENCH_SHA --output results/raw.json
+          python -B benchmarks/runner/run.py --summarize results/raw.json > results/summary.json
+          python -B benchmarks/workloads/actions_summary.py
+      - name: Save per-host measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmarks-${{ matrix.os }}-${{ matrix.scope }}-${{ github.run_attempt }}
+          if-no-files-found: warn
+          path: |
+            results/*.json
+            benchmarks/workloads/manifest.json
+            benchmarks/workloads/small.json

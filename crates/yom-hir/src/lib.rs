@@ -7,10 +7,10 @@
 
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-pub use yom_types::ConstValue;
 use yom_types::Type;
+pub use yom_types::{ConstValue, EnumInfo, StructInfo};
 
-pub use yom_ast::{AssignOp, BinaryOp, ContractKind, UnaryOp};
+pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, UnaryOp};
 
 mod lower;
 
@@ -30,11 +30,141 @@ pub struct HirImport {
 pub struct HirModule {
     /// Imports in source order.
     pub imports: Vec<HirImport>,
-    /// Functions in source order.
+    /// Struct definitions in source order.
+    pub structs: Vec<HirStruct>,
+    /// Enum definitions in source order.
+    pub enums: Vec<HirEnum>,
+    /// Functions and flattened struct methods in source order.
     pub functions: Vec<HirFunction>,
     /// Tests in source order.
     pub tests: Vec<HirTest>,
     /// The module span.
+    pub span: SourceSpan,
+}
+
+/// A typed struct definition.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirStruct {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Whether the struct is `pub`.
+    pub is_pub: bool,
+    /// Fields in declaration order.
+    pub fields: Vec<HirField>,
+    /// Structure invariants in source order.
+    pub invariants: Vec<HirInvariant>,
+    /// Method symbols in declaration order.
+    pub methods: Vec<SymbolId>,
+    /// Whether this is a `resource` declaration (ADR-021).
+    pub is_resource: bool,
+    /// The resolved destruction-hook (`close(mut self)`) symbol for a
+    /// resource; `None` for an ordinary struct.
+    pub destruction_hook: Option<SymbolId>,
+    /// Whether all fields are Copy.
+    pub copyable: bool,
+    /// Target layout.
+    pub layout: yom_types::Layout,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed enum definition (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnum {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Whether the enum is `pub`.
+    pub is_pub: bool,
+    /// Variants in declaration order.
+    pub variants: Vec<HirEnumVariant>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical layout (tag plus payload union).
+    pub layout: yom_types::Layout,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed enum variant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnumVariant {
+    /// Variant name.
+    pub name: String,
+    /// Resolved `u32` discriminant.
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order.
+    pub payload: Vec<HirEnumField>,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed positional enum payload field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirEnumField {
+    /// Payload type.
+    pub ty: Type,
+    /// Absolute byte offset within the enum layout.
+    pub offset: usize,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed struct field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirField {
+    /// Field name.
+    pub name: String,
+    /// Field type.
+    pub ty: Type,
+    /// Byte offset.
+    pub offset: usize,
+    /// Default expression, if any.
+    pub default: Option<HirExpr>,
+    /// Source span.
+    pub span: SourceSpan,
+}
+
+/// A typed structure invariant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirInvariant {
+    /// Resolved synthetic `self` symbol for structure invariants.
+    pub self_symbol: Option<SymbolId>,
+    /// Typed predicate expression.
+    pub expr: HirExpr,
+    /// Invariant span from keyword through expression.
+    pub span: SourceSpan,
+}
+
+/// The outcome tag selected by a guarded `ensures` clause (P3.32,
+/// ADR-025): the predicate runs only when the actual `Result` return
+/// carries this tag. Unknown tags never reach HIR (the checker rejects
+/// them with `E2027`); lowering fails closed on any other spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HirResultTag {
+    /// `Result.Ok:`.
+    Ok,
+    /// `Result.Err:`.
+    Err,
+}
+
+/// Selector metadata on a guarded `ensures` clause (P3.32, ADR-025),
+/// carried from the AST selector through HIR lowering and the bundled
+/// module merge (which relocates `enum_symbol` like every other symbol).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HirContractSelector {
+    /// The selected outcome tag.
+    pub tag: HirResultTag,
+    /// The enclosing function's checked `Result[T, E]` specialization
+    /// symbol (the same symbol as the function's return type).
+    pub enum_symbol: SymbolId,
+    /// The selector span from `Result` through the tag, excluding the
+    /// colon.
     pub span: SourceSpan,
 }
 
@@ -48,6 +178,10 @@ pub struct HirContractClause {
     pub ordinal: usize,
     /// Precondition or postcondition.
     pub kind: ContractKind,
+    /// The optional `Result.<tag>:` outcome selector guarding this
+    /// clause (P3.32, ADR-025); `None` runs the predicate on every
+    /// normal return, as before.
+    pub selector: Option<HirContractSelector>,
     /// The typed predicate expression (type `bool`).
     pub expr: HirExpr,
     /// The clause span from keyword through expression end, excluding newline.
@@ -59,11 +193,18 @@ pub struct HirContractClause {
 pub struct HirFunction {
     /// The function's resolved symbol.
     pub symbol: SymbolId,
-    /// The function name.
+    /// The function name (mangled `Type.method` for methods).
     pub name: String,
     /// Whether the function is marked `pub`.
     pub is_pub: bool,
-    /// Parameters in source order.
+    /// Method receiver mode (`None` for module-level functions).
+    pub receiver: Option<ReceiverMode>,
+    /// Owning struct symbol for methods.
+    pub owner_struct: Option<SymbolId>,
+    /// When this function is the destruction hook of a resource, the
+    /// owner resource symbol (ADR-021); `None` for ordinary functions.
+    pub destruction_hook_for: Option<SymbolId>,
+    /// Parameters in source order (receiver first for methods).
     pub params: Vec<HirParam>,
     /// Checked return type (`void` when omitted).
     pub return_type: Type,
@@ -84,6 +225,9 @@ pub struct HirParam {
     pub symbol: SymbolId,
     /// The parameter name.
     pub name: String,
+    /// Ownership mode (`x`, `mut x` or `take x`; receivers map
+    /// `self`/`mut self` to read/`mut`).
+    pub mode: ParamMode,
     /// The checked parameter type.
     pub ty: Type,
     /// The parameter's source span.
@@ -132,13 +276,13 @@ pub enum HirStmtKind {
         mutable: bool,
         /// The checked binding type.
         ty: Type,
-        /// The typed initializer.
-        value: HirExpr,
+        /// The typed initializer (`None` for uninitialized `var`).
+        value: Option<HirExpr>,
     },
-    /// An assignment to an existing local.
+    /// An assignment to a local, field, or array element.
     Assign {
-        /// The resolved target symbol.
-        target: SymbolId,
+        /// Assignment target lvalue.
+        target: HirLValue,
         /// The target's checked type.
         target_ty: Type,
         /// The assignment operator.
@@ -167,17 +311,103 @@ pub enum HirStmtKind {
         /// The optional else block.
         else_block: Option<HirBlock>,
     },
+    /// A scoped resource block (P3.12, ADR-023): the typed
+    /// initializer evaluated in the enclosing scope into the mutable
+    /// scoped binding, then the suite block that binding lives in.
+    /// The binding symbol and checked type travel with the node so
+    /// module relocation remaps both like a `let` binding.
+    With {
+        /// The scoped binding's resolved symbol.
+        symbol: SymbolId,
+        /// The binding name.
+        name: String,
+        /// The checked binding (resource) type.
+        ty: Type,
+        /// The typed initializer expression.
+        value: HirExpr,
+        /// The suite block.
+        body: HirBlock,
+    },
     /// A while loop.
     While {
         /// The typed boolean condition.
         condition: HirExpr,
+        /// Loop invariants checked before entry, at back edges and on exit.
+        invariants: Vec<HirInvariant>,
         /// The loop body.
         body: HirBlock,
+    },
+    /// An exhaustive enum match (P3.07, ADR-013): the typed scrutinee
+    /// (evaluated once into a fresh value) and one arm per variant.
+    Match {
+        /// The typed scrutinee expression.
+        scrutinee: HirExpr,
+        /// Arms in source order.
+        arms: Vec<HirMatchArm>,
     },
     /// A break statement.
     Break,
     /// A continue statement.
     Continue,
+}
+
+/// One typed `case Enum.Variant(bindings):` arm of a `match` (P3.07).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirMatchArm {
+    /// Resolved enum symbol (the arm qualifier).
+    pub enum_symbol: SymbolId,
+    /// Active variant index in declaration order.
+    pub variant_index: usize,
+    /// The variant name as written.
+    pub variant_name: String,
+    /// Immutable positional bindings in payload order.
+    pub bindings: Vec<HirBinding>,
+    /// The typed arm body.
+    pub body: HirBlock,
+    /// The pattern span (qualifier through bindings).
+    pub pattern_span: SourceSpan,
+    /// The full arm span.
+    pub span: SourceSpan,
+}
+
+/// One typed match-arm binding.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirBinding {
+    /// The binding's resolved symbol.
+    pub symbol: SymbolId,
+    /// The binding name.
+    pub name: String,
+    /// The checked payload type.
+    pub ty: Type,
+    /// The binding identifier span.
+    pub span: SourceSpan,
+}
+
+/// A typed assignment target lvalue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HirLValue {
+    /// Direct local binding.
+    Local(SymbolId),
+    /// Field of a struct value.
+    Field {
+        /// Struct expression.
+        object: Box<HirExpr>,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index in declaration order.
+        field_index: usize,
+        /// Full lvalue expression span.
+        span: SourceSpan,
+    },
+    /// Fixed-size array element.
+    Index {
+        /// Array expression.
+        object: Box<HirExpr>,
+        /// Index expression.
+        index: Box<HirExpr>,
+        /// Full lvalue expression span.
+        span: SourceSpan,
+    },
 }
 
 /// A typed expression.
@@ -194,10 +424,81 @@ pub struct HirExpr {
 /// The direct call target of a HIR call expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallTarget {
-    /// A module function by resolved symbol.
+    /// A module function or flattened method by resolved symbol.
     Function(SymbolId),
     /// The `print` builtin.
     Print,
+    /// Deep-copy builtin `clone(x)`.
+    Clone,
+    /// `buffer_new()`.
+    BufferNew,
+    /// `buffer_push(buffer, byte)`.
+    BufferPush,
+    /// `buffer_get(buffer, index)`.
+    BufferGet,
+    /// `buffer_len(buffer)`.
+    BufferLen,
+    /// Checked, flushed stream output, returning byte count or -1.
+    WriteStdout,
+    /// Checked diagnostic stream output.
+    WriteStderr,
+    /// Private std.bytes buffer to validated text conversion.
+    DecodeUtf8,
+    /// Private std.bytes text to owned buffer conversion.
+    EncodeUtf8,
+    /// `string_len(string)`.
+    StringLen,
+    /// `len(array)` fixed-array element count (fallback builtin).
+    ArrayLen,
+    /// `to_string(int)` owned decimal string (fallback builtin).
+    IntToString,
+    /// `alloc_count()` instrumentation builtin.
+    AllocCount,
+    /// `free_count()` instrumentation builtin.
+    FreeCount,
+    /// `live_allocations()` instrumentation builtin.
+    LiveAllocations,
+    /// Explicit Result discard `discard_result(expr)` (fallback
+    /// builtin, ADR-019): evaluates its argument once as a read and
+    /// has no runtime effect; the ownership pass acknowledges the
+    /// outcome group there.
+    DiscardResult,
+    /// Trusted private `__monotonic_ns()` (P3.40): bound by resolved
+    /// identity only inside the bundled `std.time` source; returns
+    /// nanoseconds from a portable monotonic origin.
+    MonotonicNs,
+    /// Trusted private `__unix_ns()` (P3.40): bound by resolved
+    /// identity only inside the bundled `std.time` source; returns
+    /// nanoseconds since the Unix epoch from the wall clock.
+    UnixNs,
+    /// Bundled `std.testing.assert_eq_int(actual, expected)` direct
+    /// call (ADR-027, P3.40): HIR lowering dispatches a qualified
+    /// call by the resolved external identity (module path
+    /// `std.testing`, export `assert_eq_int`) before the merge, so
+    /// the trap carries the caller's span and both integer values
+    /// instead of the bundled helper body's `assert` line. The
+    /// bundled function keeps its reviewed signature (arity/type
+    /// checking is unchanged) and its body remains the reference
+    /// check; user functions of the same name stay ordinary calls.
+    AssertEqInt,
+    /// Bundled `std.testing.assert_ne_int(actual, expected)` direct
+    /// call (ADR-027, P3.40): the not-equal counterpart of
+    /// [`CallTarget::AssertEqInt`], dispatched by the same resolved
+    /// identity.
+    AssertNeInt,
+    /// Trusted private `__read_line()` (ADR-020): bound by resolved
+    /// identity only inside the bundled `std.io` source; reads one
+    /// stdin line as `Result[string, InputError]`.
+    ReadLine,
+    /// Trusted private `__byte_at(text, index)` (ADR-020): bound by
+    /// resolved identity only inside the bundled `std.convert`
+    /// source; checked UTF-8 byte access returning `int` 0-255.
+    StringByteAt,
+    /// Trusted private `__slice(text, start, end)` (ADR-027): bound
+    /// by resolved identity only inside the bundled `std.string`
+    /// source; checked UTF-8 byte-range slice returning freshly
+    /// owned `string` on scalar boundaries.
+    StringSlice,
 }
 
 /// Typed expression forms.
@@ -233,20 +534,80 @@ pub enum HirExprKind {
         /// Typed arguments in source order.
         args: Vec<HirExpr>,
     },
-    /// Member access (rejected by Phase 1 type checking; retained for
-    /// representation completeness).
+    /// Member access on a struct (field index resolved).
     Member {
         /// The object expression.
         object: Box<HirExpr>,
         /// The member name.
         field: String,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index in declaration order.
+        field_index: usize,
     },
-    /// Indexing (rejected by Phase 1 type checking; retained for
-    /// representation completeness).
+    /// Fixed-size array indexing with bounds checking.
     Index {
         /// The object expression.
         object: Box<HirExpr>,
         /// The index expression.
         index: Box<HirExpr>,
+    },
+    /// Struct literal with field initializers in evaluation order (ADR-008).
+    StructLit {
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field initializers in evaluation order: explicit initializers in
+        /// source order first, then the omitted fields' defaults in
+        /// declaration order. Each pair carries the field's declaration
+        /// index, which keeps storage layout and drop rules unchanged.
+        fields: Vec<(usize, HirExpr)>,
+    },
+    /// Fixed-size array literal.
+    ArrayLit(Vec<HirExpr>),
+    /// Repeat array literal `[value; count]`.
+    ArrayRepeat {
+        /// Repeated value.
+        value: Box<HirExpr>,
+        /// Count.
+        count: usize,
+    },
+    /// Enum construction `Enum.Variant(args...)` (P3.06): the enum
+    /// symbol, the active variant index, and positional payload
+    /// expressions in declaration order (empty for a unit variant).
+    EnumLit {
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Positional payload expressions in evaluation order.
+        args: Vec<HirExpr>,
+    },
+    /// Old-value capture `old(expr)` (valid only in `ensures`).
+    Old(Box<HirExpr>),
+    /// Explicit mutable call argument `mut x` (P3.01); only valid
+    /// directly against a `mut` parameter.
+    MutArg(Box<HirExpr>),
+    /// Explicit owning call argument `move x` (P3.01); only valid
+    /// directly against a `take` parameter.
+    MoveArg(Box<HirExpr>),
+    /// Postfix Result propagation `operand?` (P3.10, ADR-018): the
+    /// typed operand, its compiler-known `Result[T, E]` specialization
+    /// with the `Ok`/`Err` variant indices, and the enclosing
+    /// function's `Result[U, E]` specialization (same canonical `E`)
+    /// with its `Err` variant index. The HIR expression type is the
+    /// success payload `T` (possibly `void` for a statement use).
+    Propagate {
+        /// The independently typed propagation operand.
+        operand: Box<HirExpr>,
+        /// Operand specialization symbol (`Result[T, E]`).
+        operand_enum: SymbolId,
+        /// Index of the operand's `Ok` variant.
+        ok_variant: usize,
+        /// Index of the operand's `Err` variant.
+        err_variant: usize,
+        /// Enclosing return specialization symbol (`Result[U, E]`).
+        return_enum: SymbolId,
+        /// Index of the return specialization's `Err` variant.
+        return_err_variant: usize,
     },
 }

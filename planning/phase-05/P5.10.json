@@ -13,7 +13,7 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Standard library loading",
+    "Extend the P3.26 bundled loader to the P5.09 module graph; preserve bundled-source identity and deterministic selection.",
     "Load standard modules deterministically"
   ],
   "out_of_scope": [

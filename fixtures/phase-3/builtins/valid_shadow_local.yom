@@ -1,0 +1,9 @@
+# P3.25: a local named len warns once at its declaration and is read
+# twice; the unshadowed fallback still works outside that scope.
+fn main():
+    let values: [int; 3] = [1, 2, 3]
+    assert len(values) == 3
+    if true:
+        let len = 100
+        assert len + len == 200
+    assert len(values) == 3

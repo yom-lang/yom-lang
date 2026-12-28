@@ -1,0 +1,56 @@
+# Fixed-input calculator.
+# Division and remainder use integer arithmetic and truncate toward zero.
+# A zero divisor or an unknown operation code is a handled error: the
+# program prints an error message and keeps running with exit status 0.
+
+fn add(a: int, b: int) -> int:
+    ensures result == a + b
+    return a + b
+
+fn subtract(a: int, b: int) -> int:
+    ensures result == a - b
+    return a - b
+
+fn multiply(a: int, b: int) -> int:
+    ensures result == a * b
+    return a * b
+
+fn divide(a: int, b: int) -> int:
+    requires b != 0
+    return a / b
+
+fn remainder(a: int, b: int) -> int:
+    requires b != 0
+    return a % b
+
+fn main():
+    let a = 20
+    let b = 6
+    print("20 + 6")
+    print(add(a, b))
+    print("20 - 6")
+    print(subtract(a, b))
+    print("20 * 6")
+    print(multiply(a, b))
+    print("20 / 6")
+    print(divide(a, b))
+    print("20 % 6")
+    print(remainder(a, b))
+    let zero = 0
+    print("20 / 0")
+    if zero == 0:
+        print("Error: division by zero")
+    else:
+        print(divide(a, zero))
+    let operation = 9
+    print("Operation code: " + to_string(operation))
+    if operation == 1:
+        print(add(a, b))
+    else if operation == 2:
+        print(subtract(a, b))
+    else if operation == 3:
+        print(multiply(a, b))
+    else if operation == 4:
+        print(divide(a, b))
+    else:
+        print("Error: unknown operation")

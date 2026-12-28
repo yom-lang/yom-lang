@@ -1,0 +1,26 @@
+{
+  "id": "P2.24", "phase": 2, "title": "Bounded frontend recursion", "status": "completed",
+  "final_review": "ACCEPT after consolidated corrections; no blockers. Lead CLI 20261226T101742Z-9f36d6fd48dc accepted a 63-link chain, rejected 64 links and a 5000-field cycle with concise E2017. Optional simplification audit: consolidate repeated expression/block walks and omitted-field selection, reconcile old handling, assess dense acyclic scan costs. Additional coverage candidates: predicate/test budget boundaries and array/index cases.",
+  "recheck": "Iterative traversal and ADR-007 budgets: 224 targeted passed 20261226T101555Z-62d6a8884295; workspace check 451 passed 20261226T101628Z-e4f684b6ebfa. Fresh review requested including duplication and stack safety.",
+  "resolution": "Owner directed proceeding with compiler limits. Lead added ADR-007. Builder retains six existing files; no HIR redesign. Address consolidated review and validate both original commands.",
+  "budget_fixtures": ["5000-field chain and cycle, dense 256-field self-selection, long chain with self-edges; bounded E2017 and span. Driver: 30-level doubling diamond rejected, small diamond accepted, deep chain in predicate rejected before purity recursion. Check depth 128/129 and module budget 100000/100001 with focused arithmetic or integration fixtures."],
+  "review_findings": [
+    "CHANGES_REQUESTED: replace recursive default DFS with iterative traversal, constant-time active lookup, no cloned adjacency lists or dense omitted-field edge materialization. Bound diagnostic count/path length and retain selecting span and remedy.",
+    "Deep acyclic chains can overflow purity and HIR recursion; repeated shared defaults can grow exponentially in HIR. Decide expansion limits vs representation change before corrections. Test deep chains, self-selections, long and dense cycles, shared diamonds and normal controls through types/driver.",
+    "Optional: isolate type cascade suppression, share block recovery, document EOF recovery and test-body counting, cover else nesting, array boundaries in driver and layout diagnostic counts."
+  ],
+  "evidence": ["Builder corrected formatting and single-element loop lint. Lead targeted 213 passed 20261226T094626Z-da2e176ce06d; workspace check 440 passed 20261226T094641Z-2c69aec4266c. CLI E2017 for 2, 5000 and 10000 field cycles: 20261226T094717Z-a03088e48e2a and 20261226T094735Z-c21126f1da73. Unbounded recursive graph traversal flagged for review."],
+  "boundary_cases": ["Share the existing block counter across if/else/while. Parse 128 nested while true: blocks ending in break; reject 129 with E1108. Accept 128 array wrappers around int and reject 129. Preserve loop invariant parsing. Exercise driver check_file at depth 100 and 150.", "Check every declared field default; follow omitted fields only, including literals inside explicit expressions and call arguments, not callee bodies. Repeated acyclic selections are not cycles. Test S.x: int = S { x: 1 }.x and shared acyclic defaults as positive controls. Preserve P2.21 purity and layout checks."],
+  "dependencies": ["P2.23"], "required_phase_gate": "P1",
+  "specifications": ["docs/ADR-004.md", "docs/GRAMMAR.md", "docs/ADR-007.md"],
+  "scope": ["Guard nested loops and array types; diagnose cyclic or over-budget default expansion before recursive consumers."],
+  "out_of_scope": ["New recursive types"],
+  "deliverables": ["Recursion guards, diagnostics, fixtures and docs"],
+  "acceptance_criteria": ["Reject excessive depth and direct or indirect recursive defaults without compiler failure; preserve valid nesting."],
+  "allowed_files": ["crates/yom-parser/src/parser.rs", "crates/yom-parser/tests/recovery.rs", "crates/yom-types/src/check.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/driver.rs", "docs/GRAMMAR.md"],
+  "inputs": ["Nested block/type tokens and struct field initializer graph"],
+  "outputs": ["E1108 on excessive parser nesting and user-facing E2017 for default cycles or expansion limits before HIR"],
+  "fixtures": ["100 and 150 nested while blocks with break; mixed if/while depth 150; 150 nested [T; 1] type levels; S.x: int = S{}.x; A.x = B{}.x and B.x = A{}.x; explicit terminating S{x:1}.x"],
+  "unresolved_semantics": ["Use existing 128-depth guard; distinguish expression expansion from recursive field types and ordinary runtime calls."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-parser -p yom-types -p yom-driver", "rbuild --profile check"], "review_required": true
+}

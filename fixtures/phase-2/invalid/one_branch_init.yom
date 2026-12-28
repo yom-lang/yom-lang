@@ -1,0 +1,6 @@
+fn main():
+    var flag = true
+    var x: int
+    if flag:
+        x = 1
+    print(x)

@@ -1,0 +1,16 @@
+import std.path
+
+fn main():
+    print(path.join_windows("C:\\work", "é.txt"))
+    print(path.join_windows("C:", "foo"))
+    print(path.join_windows("D:\\x", "\\y"))
+    print(path.join_posix("/a", "/b"))
+    print(path.join_posix("/a/", "b"))
+    print(path.filename_windows("C:\\work/😀.txt"))
+    print(path.filename_posix("a/b\\c"))
+    assert path.is_absolute_posix("/")
+    assert not path.is_absolute_posix("")
+    assert path.is_absolute_windows("C:/x")
+    assert path.is_absolute_windows("\\\\host\\share")
+    assert not path.is_absolute_windows("\\\\host")
+    assert not path.is_absolute_windows("D:relative")

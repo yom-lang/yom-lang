@@ -1,0 +1,9 @@
+fn helper(x: int) -> int:
+    return x
+
+fn check(x: int) -> bool:
+    ensures old(helper(x)) == x
+    return true
+
+fn main():
+    print(check(1))

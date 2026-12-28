@@ -2,12 +2,20 @@
   "id": "P3.02",
   "phase": 3,
   "title": "Borrow representation",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT. No blockers. Reviewer independently reran focused tests (245) and --profile check, verified all five Lead jobs and inspected release, rustdoc and sanitizer logs. Confirmed user-call-only marker sequences, unchanged evaluation and cleanup, linear structural checks including unreachable blocks and preserved specific diagnostics.",
+  "optional_notes": "Future hardening: update stale InstructionKind phase label and add explicit adjacent-call and unknown-callee diagnostic tests. Inspection confirmed intended behavior. General lifetime, conflict and escape analyses remain P3.03-P3.05.",
+  "lead_validation": "All five rbuild validation_commands passed in order: focused 245 20261227T024918Z-a36bbbfa38eb; check 589 20261227T024959Z-7a02a5cc61d2; release 589 20261227T025140Z-9759bb5efaef; rustdoc 20261227T025257Z-c9bd3256e067; C runtime sanitizer 20261227T025317Z-8331bc47edf3 (Cranelift instructions not instrumented).",
+  "builder_evidence": "Focused rbuild 20261227T024658Z-264a0f351b1e, fmt 20261227T024746Z-af7072ca535f and clippy 20261227T024801Z-08cd96ceb897 passed. User calls only, as specified. Verify malformed call diagnostics, including unknown callees, retain E9000 rejection.",
   "dependencies": [
     "P3.01"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-005.md",
+    "docs/ADR-009.md",
+    "docs/CONTRACTS.md",
+    "docs/CORE.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -15,12 +23,27 @@
     "docs/RUNTIME.md"
   ],
   "scope": [
-    "Borrow representation",
-    "Represent borrow start and end in MIR"
+    "Explicit, structurally verified caller-side MIR Borrow, BorrowMut and EndBorrow markers for the existing P3.01 user function and method parameter modes. No new source or runtime semantics."
+  ],
+  "allowed_files": [
+    "crates/yom-mir/src/{ir,lib,lower,verify,interpret,borrow}.rs",
+    "crates/yom-mir/tests/{lowering,phase2,verify,borrows}.rs",
+    "crates/yom-ownership/src/lib.rs",
+    "crates/yom-codegen/src/emit.rs",
+    "crates/yom-driver/tests/borrows.rs",
+    "fixtures/phase-3/borrows/valid.yom",
+    "docs/IR.md"
+  ],
+  "inputs": ["Typed HIR and parameter modes at 838edff, existing call operands with spans, callee signatures, unverified MIR including malformed modules."],
+  "outputs": ["Explicit call-duration boundaries in lowered MIR, structural E9000 rejection for malformed boundaries before VerifiedMir, unchanged source diagnostics, ownership, ABI, interpreter/native output and cleanup."],
+  "unresolved_semantics": [
+    "Representation only, per ADR-005 INV-BORROW-1 and ADR-009. Evaluate arguments and scalar snapshots first. Start markers immediately before a user Call in argument order, EndBorrow immediately after on normal continuation in reverse order before flag updates or cleanup. Identify each by argument index and local, including repeated reads of the same local. No new IDs, allocation, runtime instructions or CFG edges needed.",
+    "Read string, buffer, array and struct local operands use Borrow (including physically handle-backed Copy aggregates); Mut and MutReceiver use BorrowMut including scalar slots and projected receivers. Take, ordinary scalar reads and calls to compiler intrinsics have no parameter markers. Preserve all earlier held-root, projection, builtin and contract rules independently: these markers describe the callee access window, not earlier source evaluation holds. Stop on representation conflicts; no new language decision."
   ],
   "out_of_scope": [
     "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Unapproved semantic changes",
+    "New syntax, general lifetime, conflict or escape analysis (P3.03-P3.05), builtin redesign, ABI changes, optimizations or unrelated verifier fixes"
   ],
   "deliverables": [
     "Implementation or reviewed design artifact",
@@ -30,14 +53,22 @@
   ],
   "acceptance_criteria": [
     "Represent borrow start and end in MIR",
+    "Check exact same-block marker sequences against resolved signature and operands, including unreachable blocks. Reject orphaned, missing, duplicated, reordered, mismatched or interleaved markers without panics or bypassing existing invalid-call checks. Keep verification linear in sequence size.",
+    "No change to source safety or observable behavior. Document before/after MIR and unchanged beginner rules. Preserve positive and negative hand-written MIR test intent.",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],
+  "fixtures": [
+    "fixtures/phase-3/borrows/valid.yom: fn display(label: string, mut n: int, take tail: string) prints label, increments n by 1, prints tail. main binds label = 'count', var n = 41, tail = 'done', calls display(label, mut n, move tail), prints n then label (use Yom double quotes). Expected stdout count\\ndone\\n42\\ncount\\n, exit 0 on both backends. Exact marker sequence Borrow(0,label), BorrowMut(1,n), Call, EndBorrow(1,n), EndBorrow(0,label); no marker for take temp.",
+    "Assert repeated shared reads f(s,s), scalar-only and take-only calls, buffer/array/struct reads, read and mut receivers including projected receiver, forwarded mut, nested calls and loop/branch boundaries. Use existing Core bank account and sorting tests for parity. Preserve E2021 f(mut i,a[i]), moved-use E2001 and existing scalar snapshot controls.",
+    "Mutate valid lowered MIR to omit/add/reorder starts or ends, change kind/index/local including invalid local, split across blocks, insert unrelated instruction, attach to builtin, scalar read or take, leave orphan at exit/unreachable block. Assert E9000, no verified token or panic. Preserve existing specific diagnostics for malformed calls."
+  ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

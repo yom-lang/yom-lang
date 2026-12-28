@@ -1,0 +1,8 @@
+struct Pair:
+    x: int
+    y: int
+
+fn main():
+    var p: Pair
+    p.x = 1
+    print(p.y)

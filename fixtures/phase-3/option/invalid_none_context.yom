@@ -1,0 +1,3 @@
+fn main():
+    let missing = Option.None
+    print(1)

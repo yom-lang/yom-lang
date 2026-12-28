@@ -4,7 +4,8 @@
   "title": "Generic type parameters",
   "status": "pending",
   "dependencies": [
-    "P3.19"
+    "P3.19",
+    "P3.21"
   ],
   "required_phase_gate": "P3",
   "specifications": [

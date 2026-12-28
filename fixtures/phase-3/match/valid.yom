@@ -1,0 +1,23 @@
+enum Message:
+    Empty = 4294967295
+    Text(string) = 7
+    Pair(int, int) = 0
+
+fn show(take m: Message):
+    match m:
+        case Message.Pair(a, b):
+            print(a + b)
+        case Message.Text(text):
+            print(text)
+        case Message.Empty:
+            print(0)
+
+fn main():
+    let base = live_allocations()
+    var pair = Message.Pair(3, 4)
+    show(move pair)
+    var text = Message.Text("hello")
+    show(move text)
+    var empty = Message.Empty
+    show(move empty)
+    print(live_allocations() - base)

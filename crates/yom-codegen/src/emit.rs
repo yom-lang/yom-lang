@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use cranelift_codegen::ir::MemFlagsData;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     Block, InstBuilder, StackSlot, TrapCode, Value as CraneliftValue, types,
@@ -15,22 +16,33 @@ use yom_mir::{
     MirModule, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{Primitive, Type};
+use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
-use crate::abi::{RuntimeSymbols, machine_type};
+use crate::abi::{RuntimeSymbols, declare_runtime_init, machine_type_for_target};
 use crate::{
-    CodegenError, EntryPoint, contract_clause_code, declare_main, is_entry_int_type,
+    CodegenError, EntryPoint, Target, contract_clause_code, declare_main, is_entry_int_type,
     main_signature, signature_for_function, trap_code, trap_location, trap_user_code,
 };
+
+/// Per-function emission state threaded through terminator emission.
+struct EmitTerminatorCtx<'a> {
+    slots: &'a [StackSlot],
+    mut_ptr_slots: &'a [Option<StackSlot>],
+    block_map: &'a [Block],
+    function_name_data: Option<DataId>,
+}
 
 /// An emission context holding the Cranelift object module and shared symbols.
 pub(crate) struct CodegenContext<'a> {
     module: ObjectModule,
+    target: Target,
     mir: &'a MirModule,
     sources: &'a SourceMap,
     runtime: RuntimeSymbols,
     strings: HashMap<String, DataId>,
+    contract_detail_labels: HashMap<String, DataId>,
     function_names: Vec<DataId>,
+    descriptors: HashMap<Type, DataId>,
     function_ids: Vec<FuncId>,
     test_ids: Vec<FuncId>,
     target_config: TargetFrontendConfig,
@@ -41,13 +53,14 @@ impl<'a> CodegenContext<'a> {
         mut module: ObjectModule,
         mir: &'a MirModule,
         sources: &'a SourceMap,
+        target: Target,
     ) -> Result<Self, CodegenError> {
-        let runtime = RuntimeSymbols::declare(&mut module)?;
+        let runtime = RuntimeSymbols::declare(&mut module, target)?;
         let target_config = module.target_config();
 
         let mut function_ids = Vec::with_capacity(mir.functions.len());
         for function in &mir.functions {
-            let signature = signature_for_function(&module, function)?;
+            let signature = signature_for_function(target, &module, function)?;
             let name = format!("yom_fn_{}", function.name);
             let id = module
                 .declare_function(&name, Linkage::Local, &signature)
@@ -56,7 +69,7 @@ impl<'a> CodegenContext<'a> {
         }
         let mut test_ids = Vec::with_capacity(mir.tests.len());
         for (index, test) in mir.tests.iter().enumerate() {
-            let signature = signature_for_function(&module, &test.function)?;
+            let signature = signature_for_function(target, &module, &test.function)?;
             let name = format!("yom_test_{index}");
             let id = module
                 .declare_function(&name, Linkage::Local, &signature)
@@ -110,13 +123,63 @@ impl<'a> CodegenContext<'a> {
             function_names.push(data_id);
         }
 
+        // ADR-025 (P3.33): one static comma-separated label list per
+        // distinct `ContractTrap` input-label set (the empty string
+        // for a detail with no inputs), passed to
+        // `yom_contract_trap_details` as a NUL-terminated string.
+        let mut contract_detail_labels = HashMap::new();
+        for (index, labels) in collect_contract_detail_label_sets(mir)
+            .into_iter()
+            .enumerate()
+        {
+            let data_id = module
+                .declare_data(
+                    &format!("yom_detail_labels_{index}"),
+                    Linkage::Local,
+                    false,
+                    false,
+                )
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            let mut description = DataDescription::new();
+            let mut bytes = labels.as_bytes().to_vec();
+            bytes.push(0);
+            description.define(bytes.into_boxed_slice());
+            description.set_align(1);
+            module
+                .define_data(data_id, &description)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            contract_detail_labels.insert(labels, data_id);
+        }
+
+        let mut descriptors = HashMap::new();
+        let mut descriptor_types = Vec::new();
+        collect_heap_types(mir, &mut descriptor_types);
+        for (index, ty) in descriptor_types.into_iter().enumerate() {
+            let Some(bytes) = descriptor_bytes(mir, ty)? else {
+                continue;
+            };
+            let data_id = module
+                .declare_data(&format!("yom_desc_{index}"), Linkage::Local, false, false)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            let mut description = DataDescription::new();
+            description.define(bytes.into_boxed_slice());
+            description.set_align(8);
+            module
+                .define_data(data_id, &description)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            descriptors.insert(ty, data_id);
+        }
+
         Ok(Self {
             module,
+            target,
             mir,
             sources,
             runtime,
             strings,
+            contract_detail_labels,
             function_names,
+            descriptors,
             function_ids,
             test_ids,
             target_config,
@@ -185,8 +248,8 @@ impl<'a> CodegenContext<'a> {
         callee_id: FuncId,
         callee_return: Option<Type>,
     ) -> Result<(), CodegenError> {
-        let main_id = declare_main(&mut self.module)?;
-        let signature = main_signature(&self.module);
+        let main_id = declare_main(&mut self.module, self.target)?;
+        let signature = main_signature(&self.module, self.target);
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -195,6 +258,19 @@ impl<'a> CodegenContext<'a> {
             let entry = builder.create_block();
             builder.switch_to_block(entry);
             builder.append_block_params_for_function_params(entry);
+            // ADR-026 (Windows only): `yom_runtime_init()` is the FIRST
+            // call in every generated main/test wrapper, before the callee
+            // (whose direct `puts` calls count as I/O) or any other
+            // runtime helper runs, so the CRT streams are in binary mode
+            // before any translated I/O. Declared lazily here so Linux
+            // objects and Windows library objects (`EntryPoint::None`)
+            // carry no such import. Linux wrappers call the callee directly.
+            if self.target == Target::WindowsX86_64 {
+                let target = self.target;
+                let init_id = declare_runtime_init(&mut self.module, target)?;
+                let init_ref = self.module.declare_func_in_func(init_id, builder.func);
+                builder.ins().call(init_ref, &[]);
+            }
             let callee_ref = self.module.declare_func_in_func(callee_id, builder.func);
             let call = builder.ins().call(callee_ref, &[]);
             let exit_code = match callee_return {
@@ -210,6 +286,10 @@ impl<'a> CodegenContext<'a> {
                     builder.ins().ireduce(types::I32, value)
                 }
             };
+            let check_leaks = self
+                .module
+                .declare_func_in_func(self.runtime.check_leaks, builder.func);
+            builder.ins().call(check_leaks, &[]);
             builder.ins().return_(&[exit_code]);
             builder.seal_all_blocks();
             builder.finalize(self.target_config);
@@ -225,7 +305,7 @@ impl<'a> CodegenContext<'a> {
         func_id: FuncId,
         function_name_data: Option<DataId>,
     ) -> Result<(), CodegenError> {
-        let signature = signature_for_function(&self.module, function)?;
+        let signature = signature_for_function(self.target, &self.module, function)?;
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -260,14 +340,50 @@ impl<'a> CodegenContext<'a> {
                 })
                 .collect();
 
-            for (param, value) in function.params.iter().zip(parameter_values) {
+            // Defensively zero-initialize every local slot before parameter
+            // binding so even unreachable/malformed verified MIR never feeds
+            // uninitialized garbage to runtime helpers.
+            let zero = builder.ins().iconst(types::I64, 0);
+            for slot in &slots {
+                builder.ins().stack_store(types::I64, zero, *slot, 0);
+            }
+
+            // `mut` parameters arrive as pointers to the caller's
+            // local slot: copy the pointed-to value in now, remember
+            // the pointer, and store back on every normal return (in
+            // `emit_terminator`). All MIR locals occupy uniform
+            // 8-byte slots, so the copy is a raw 8-byte load/store.
+            let mut mut_ptr_slots: Vec<Option<StackSlot>> = vec![None; function.params.len()];
+            for (param_index, (param, value)) in
+                function.params.iter().zip(parameter_values).enumerate()
+            {
                 let Some(slot) = slots.get(param.index()) else {
                     return Err(CodegenError::Unsupported(format!(
                         "function `{}` parameter {param} is out of range",
                         function.name
                     )));
                 };
-                builder.ins().stack_store(types::I64, value, *slot, 0);
+                let is_mut = function
+                    .locals
+                    .get(param.index())
+                    .is_some_and(|local| local.param_mode.is_exclusive());
+                if is_mut {
+                    let ptr_slot = builder.func.create_sized_stack_slot(
+                        cranelift_codegen::ir::StackSlotData::new(
+                            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                            8,
+                            3,
+                        ),
+                    );
+                    builder.ins().stack_store(types::I64, value, ptr_slot, 0);
+                    mut_ptr_slots[param_index] = Some(ptr_slot);
+                    let loaded = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), value, 0);
+                    builder.ins().stack_store(types::I64, loaded, *slot, 0);
+                } else {
+                    builder.ins().stack_store(types::I64, value, *slot, 0);
+                }
             }
 
             for (block_index, block) in function.blocks.iter().enumerate() {
@@ -281,9 +397,12 @@ impl<'a> CodegenContext<'a> {
                     &mut builder,
                     function,
                     &block.terminator,
-                    &slots,
-                    &block_map,
-                    function_name_data,
+                    EmitTerminatorCtx {
+                        slots: &slots,
+                        mut_ptr_slots: &mut_ptr_slots,
+                        block_map: &block_map,
+                        function_name_data,
+                    },
                 )?;
             }
             builder.seal_all_blocks();
@@ -311,7 +430,407 @@ impl<'a> CodegenContext<'a> {
             InstructionKind::Copy { dest, source } => {
                 let ty = local_type(function, *dest)?;
                 let value = self.emit_operand(builder, source, ty, function, slots)?;
+                if is_heap_type(ty) {
+                    let cloned = self.emit_clone(builder, value, ty, span)?;
+                    store_local(builder, *dest, slots, cloned)
+                } else {
+                    store_local(builder, *dest, slots, value)
+                }
+            }
+            InstructionKind::Move { dest, source } => {
+                let value = load_local_raw(builder, *source, slots)?;
+                store_local(builder, *dest, slots, value)?;
+                // Defensive: verified MIR never reads a moved-from local
+                // again, but clearing its slot keeps any stale handle out
+                // of the stack slot (P2.26/R2). No semantic change.
+                if dest != source {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    store_local(builder, *source, slots, zero)?;
+                }
+                Ok(())
+            }
+            InstructionKind::MakeString { dest, value } => {
+                let data_id = self.strings.get(value).copied().ok_or_else(|| {
+                    CodegenError::Unsupported("string literal data was not interned".to_owned())
+                })?;
+                let global = self.module.declare_data_in_func(data_id, builder.func);
+                let data_ptr = builder.ins().symbol_value(types::I64, global);
+                let len = builder.ins().iconst(types::I64, value.len() as i64);
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let string_new = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_new, builder.func);
+                let call = builder
+                    .ins()
+                    .call(string_new, &[data_ptr, len, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_new returned no value".to_owned())
+                })?;
+                store_local(builder, *dest, slots, result)
+            }
+            InstructionKind::Drop { local } => {
+                let ty = local_type(function, *local)?;
+                let value = load_local_raw(builder, *local, slots)?;
+                // ADR-021: run the verified destruction hook first,
+                // borrowing the live owner through the same slot-pointer
+                // mutable-receiver ABI as an ordinary `mut self` call
+                // (the descriptor drop below then releases the fields in
+                // reverse order). Identity comes from the verified
+                // metadata, never from the `close` spelling.
+                if let Type::Struct(struct_symbol) = ty
+                    && let Some(hook_symbol) = self
+                        .mir
+                        .structs
+                        .iter()
+                        .find(|structure| structure.symbol == struct_symbol)
+                        .and_then(|structure| structure.destruction_hook)
+                {
+                    let hook_index = self
+                        .mir
+                        .functions
+                        .iter()
+                        .position(|candidate| candidate.symbol == Some(hook_symbol))
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "destruction hook symbol {hook_symbol} is absent"
+                            ))
+                        })?;
+                    let slot = slots.get(local.index()).ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "drop local {local} is out of range in `{}`",
+                            function.name
+                        ))
+                    })?;
+                    let receiver_addr = builder.ins().stack_addr(types::I64, *slot, 0);
+                    let hook_id = self.function_ids[hook_index];
+                    let func_ref = self.module.declare_func_in_func(hook_id, builder.func);
+                    builder.ins().call(func_ref, &[receiver_addr]);
+                }
+                self.emit_drop_value(builder, value, ty, span)
+            }
+            InstructionKind::StructAlloc {
+                dest,
+                struct_symbol,
+            } => {
+                let layout = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .map(|structure| structure.layout)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing layout for struct symbol {struct_symbol}"
+                        ))
+                    })?;
+                let ptr = self.emit_alloc(builder, layout, span)?;
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::FieldLoad {
+                dest,
+                object,
+                struct_symbol,
+                field_index,
+            } => {
+                let field = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .and_then(|structure| structure.fields.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported("field load has unknown struct/field".to_owned())
+                    })?;
+                let object_ty = Type::Struct(*struct_symbol);
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                let machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!("unsupported field load type `{}`", field.ty))
+                })?;
+                let offset = field_offset(field.offset)?;
+                let value = builder
+                    .ins()
+                    .load(machine, MemFlagsData::new(), object_ptr, offset);
                 store_local(builder, *dest, slots, value)
+            }
+            InstructionKind::FieldStore {
+                object,
+                struct_symbol,
+                field_index,
+                value,
+            } => {
+                let field = self
+                    .mir
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == *struct_symbol)
+                    .and_then(|structure| structure.fields.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported("field store has unknown struct/field".to_owned())
+                    })?;
+                let object_ty = Type::Struct(*struct_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                let offset = field_offset(field.offset)?;
+                if is_heap_type(field.ty) {
+                    let old =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), object_ptr, offset);
+                    self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
+                let _machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "unsupported field store type `{}`",
+                        field.ty
+                    ))
+                })?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, object_ptr, offset);
+                Ok(())
+            }
+            InstructionKind::EnumAlloc {
+                dest,
+                enum_symbol,
+                variant_index,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing layout for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let discriminant = enumeration
+                    .variants
+                    .get(*variant_index)
+                    .map(|variant| variant.discriminant)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "enum allocation has unknown variant index {variant_index}"
+                        ))
+                    })?;
+                let ptr = self.emit_alloc(builder, enumeration.layout, span)?;
+                // Write the active variant's u32 discriminant tag at
+                // offset 0 (little-endian on the supported target).
+                let tag = builder.ins().iconst(types::I32, i64::from(discriminant));
+                builder.ins().store(MemFlagsData::new(), tag, ptr, 0);
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::EnumFieldStore {
+                object,
+                enum_symbol,
+                variant_index,
+                field_index,
+                value,
+            } => {
+                let field = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .and_then(|enumeration| enumeration.variants.get(*variant_index))
+                    .and_then(|variant| variant.payload.get(*field_index))
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(
+                            "enum field store has unknown enum/variant/field".to_owned(),
+                        )
+                    })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                let offset = field_offset(field.offset)?;
+                if is_heap_type(field.ty) {
+                    let old =
+                        builder
+                            .ins()
+                            .load(types::I64, MemFlagsData::new(), object_ptr, offset);
+                    self.emit_drop_if_nonnull(builder, old, field.ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, field.ty, function, slots)?;
+                let _machine = machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "unsupported enum field store type `{}`",
+                        field.ty
+                    ))
+                })?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, object_ptr, offset);
+                Ok(())
+            }
+            InstructionKind::EnumUnpack {
+                object,
+                enum_symbol,
+                variant_index,
+                dests,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let variant = enumeration.variants.get(*variant_index).ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "enum unpack has unknown variant index {variant_index}"
+                    ))
+                })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                // Transfer every payload field at its checked offset
+                // (the shell's storage is freed without dropping the
+                // transferred values, so handles move, never clone).
+                for (dest, field) in dests.iter().zip(variant.payload.iter()) {
+                    let machine =
+                        machine_type_for_target(self.target, field.ty).ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "unsupported enum payload type `{}`",
+                                field.ty
+                            ))
+                        })?;
+                    let offset = field_offset(field.offset)?;
+                    let value =
+                        builder
+                            .ins()
+                            .load(machine, MemFlagsData::new(), object_ptr, offset);
+                    store_local(builder, *dest, slots, value)?;
+                }
+                let free_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.free, builder.func);
+                builder.ins().call(free_fn, &[object_ptr]);
+                Ok(())
+            }
+            InstructionKind::ArrayAlloc {
+                dest,
+                element,
+                length,
+            } => {
+                let layout = array_slot_layout(*element, *length).map_err(|error| {
+                    CodegenError::Unsupported(format!("invalid array storage layout: {error}"))
+                })?;
+                let ptr = self.emit_alloc(builder, layout, span)?;
+                store_local(builder, *dest, slots, ptr)
+            }
+            InstructionKind::IndexLoad {
+                dest,
+                object,
+                index,
+                length,
+            } => {
+                let dest_ty = local_type(function, *dest)?;
+                let (element_size, object_ty) = array_object_info(dest_ty, *length)?;
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                let index_value =
+                    self.emit_operand(builder, index, Type::int(), function, slots)?;
+                let index_i64 = to_i64(builder, index_value, true);
+                let out_of_bounds = builder.ins().icmp_imm_u(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    index_i64,
+                    *length as i64,
+                );
+                self.guard_trap(builder, out_of_bounds, span, TrapKind::BoundsCheck)?;
+                let elem_size = builder.ins().iconst(types::I64, element_size as i64);
+                let offset = builder.ins().imul(index_i64, elem_size);
+                let address = builder.ins().iadd(object_ptr, offset);
+                let machine = machine_type_for_target(self.target, dest_ty).ok_or_else(|| {
+                    CodegenError::Unsupported(format!("unsupported element type `{dest_ty}`"))
+                })?;
+                let value = builder.ins().load(machine, MemFlagsData::new(), address, 0);
+                store_local(builder, *dest, slots, value)
+            }
+            InstructionKind::IndexStore {
+                object,
+                index,
+                length,
+                value,
+            } => {
+                let object_ty = local_type(function, *object)?;
+                let element_ty = match object_ty {
+                    Type::Array { element, .. } => element.to_type(),
+                    _ => {
+                        return Err(CodegenError::Unsupported(
+                            "index store object is not an array".to_owned(),
+                        ));
+                    }
+                };
+                let element_size = slot_layout(element_ty)
+                    .map_err(|error| {
+                        CodegenError::Unsupported(format!(
+                            "invalid array element storage layout for `{element_ty}`: {error}"
+                        ))
+                    })?
+                    .size;
+                let object_ptr = self.emit_operand(
+                    builder,
+                    &Operand::Local(*object),
+                    object_ty,
+                    function,
+                    slots,
+                )?;
+                let index_value =
+                    self.emit_operand(builder, index, Type::int(), function, slots)?;
+                let index_i64 = to_i64(builder, index_value, true);
+                let out_of_bounds = builder.ins().icmp_imm_u(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    index_i64,
+                    *length as i64,
+                );
+                self.guard_trap(builder, out_of_bounds, span, TrapKind::BoundsCheck)?;
+                let elem_size = builder.ins().iconst(types::I64, element_size as i64);
+                let offset = builder.ins().imul(index_i64, elem_size);
+                let address = builder.ins().iadd(object_ptr, offset);
+                if is_heap_type(element_ty) {
+                    let old = builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), address, 0);
+                    self.emit_drop_if_nonnull(builder, old, element_ty, span)?;
+                }
+                let new_value = self.emit_operand(builder, value, element_ty, function, slots)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), new_value, address, 0);
+                Ok(())
+            }
+            InstructionKind::Clone { dest, source } => {
+                let ty = local_type(function, *dest)?;
+                let value = self.emit_operand(builder, source, ty, function, slots)?;
+                let cloned = if is_heap_type(ty) {
+                    self.emit_clone(builder, value, ty, span)?
+                } else {
+                    value
+                };
+                store_local(builder, *dest, slots, cloned)
             }
             InstructionKind::Unary { dest, op, operand } => {
                 let ty = local_type(function, *dest)?;
@@ -335,8 +854,12 @@ impl<'a> CodegenContext<'a> {
                 };
                 store_local(builder, *dest, slots, result)
             }
-            InstructionKind::Call { dest, target, args } => {
-                self.emit_call(builder, function, *dest, *target, args, slots)
+            // P3.02 borrow markers are representation only: emit no code.
+            InstructionKind::Borrow { .. }
+            | InstructionKind::BorrowMut { .. }
+            | InstructionKind::EndBorrow { .. } => Ok(()),
+            InstructionKind::Call { .. } => {
+                self.emit_call(builder, function, instruction, slots, span)
             }
         }
     }
@@ -346,10 +869,14 @@ impl<'a> CodegenContext<'a> {
         builder: &mut FunctionBuilder,
         function: &MirFunction,
         terminator: &Terminator,
-        slots: &[StackSlot],
-        block_map: &[Block],
-        function_name_data: Option<DataId>,
+        ctx: EmitTerminatorCtx<'_>,
     ) -> Result<(), CodegenError> {
+        let EmitTerminatorCtx {
+            slots,
+            mut_ptr_slots,
+            block_map,
+            function_name_data,
+        } = ctx;
         match &terminator.kind {
             TerminatorKind::Goto { target } => {
                 let block = block_at(block_map, *target)?;
@@ -371,17 +898,119 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             TerminatorKind::Return { value } => {
-                if let Some(value) = value {
-                    let value =
-                        self.emit_operand(builder, value, function.return_type, function, slots)?;
-                    builder.ins().return_(&[value]);
-                } else {
-                    builder.ins().return_(&[]);
+                let return_value = match value {
+                    Some(value) => Some(self.emit_operand(
+                        builder,
+                        value,
+                        function.return_type,
+                        function,
+                        slots,
+                    )?),
+                    None => None,
+                };
+                // Store `mut` parameters back through the caller's
+                // slot pointer on every normal return (traps abort
+                // without store-back, matching the interpreter).
+                for (index, param) in function.params.iter().enumerate() {
+                    let Some(ptr_slot) = mut_ptr_slots.get(index).copied().flatten() else {
+                        continue;
+                    };
+                    let ptr = builder
+                        .ins()
+                        .stack_load(types::I64, types::I64, ptr_slot, 0);
+                    let final_value = load_local_raw(builder, *param, slots)?;
+                    builder
+                        .ins()
+                        .store(MemFlagsData::new(), final_value, ptr, 0);
+                }
+                match return_value {
+                    Some(value) => {
+                        builder.ins().return_(&[value]);
+                    }
+                    None => {
+                        builder.ins().return_(&[]);
+                    }
                 }
                 Ok(())
             }
+            TerminatorKind::EnumDispatch {
+                object,
+                enum_symbol,
+                edges,
+            } => {
+                let enumeration = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|enumeration| enumeration.symbol == *enum_symbol)
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for enum symbol {enum_symbol}"
+                        ))
+                    })?;
+                let object_ty = Type::Enum(*enum_symbol);
+                let object_ptr = self.emit_operand(builder, object, object_ty, function, slots)?;
+                // The tag is the actual u32 discriminant at offset 0,
+                // never a declaration index.
+                let tag = builder
+                    .ins()
+                    .load(types::I32, MemFlagsData::new(), object_ptr, 0);
+                if edges.is_empty() {
+                    self.emit_runtime_trap(builder, terminator.span, TrapKind::Unreachable)?;
+                    return Ok(());
+                }
+                let last = edges.len() - 1;
+                for (index, edge) in edges.iter().enumerate() {
+                    let discriminant = enumeration
+                        .variants
+                        .get(edge.variant_index)
+                        .map(|variant| variant.discriminant)
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "enum dispatch has unknown variant index {}",
+                                edge.variant_index
+                            ))
+                        })?;
+                    let target = block_at(block_map, edge.target)?;
+                    let equal =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::Equal, tag, i64::from(discriminant));
+                    if index == last {
+                        let trap_block = builder.create_block();
+                        builder.ins().brif(equal, target, &[], trap_block, &[]);
+                        builder.switch_to_block(trap_block);
+                        self.emit_runtime_trap(builder, terminator.span, TrapKind::Unreachable)?;
+                    } else {
+                        let next = builder.create_block();
+                        builder.ins().brif(equal, target, &[], next, &[]);
+                        builder.switch_to_block(next);
+                    }
+                }
+                Ok(())
+            }
+            TerminatorKind::ContractTrap {
+                kind,
+                left,
+                right,
+                operand_ty,
+                inputs,
+            } => self.emit_contract_trap_details(
+                builder,
+                terminator.span,
+                *kind,
+                function_name_data,
+                function,
+                slots,
+                left,
+                right,
+                *operand_ty,
+                inputs,
+            ),
             TerminatorKind::Trap { kind } => {
-                if contract_clause_code(*kind).is_some() {
+                if contract_clause_code(*kind).is_some()
+                    && !(matches!(kind, TrapKind::InvariantFailed) && function_name_data.is_none())
+                {
                     self.emit_contract_trap(builder, terminator.span, *kind, function_name_data)
                 } else {
                     self.emit_runtime_trap(builder, terminator.span, *kind)
@@ -406,7 +1035,7 @@ impl<'a> CodegenContext<'a> {
                         function.name
                     ))
                 })?;
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().stack_load(types::I64, machine, *slot, 0))
@@ -431,13 +1060,13 @@ impl<'a> CodegenContext<'a> {
                 Ok(builder.ins().iconst(types::I8, i64::from(*value)))
             }
             (ConstValue::Int(value), p) if p.is_signed_integer() => {
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().iconst(machine, *value))
             }
             (ConstValue::Uint(value), p) if p.is_unsigned_integer() => {
-                let machine = machine_type(expected).ok_or_else(|| {
+                let machine = machine_type_for_target(self.target, expected).ok_or_else(|| {
                     CodegenError::Unsupported(format!("no machine type for `{expected}`"))
                 })?;
                 Ok(builder.ins().iconst(machine, *value as i64))
@@ -446,13 +1075,11 @@ impl<'a> CodegenContext<'a> {
             (ConstValue::Float64(value), Primitive::F64 | Primitive::Float) => {
                 Ok(builder.ins().f64const(*value))
             }
-            (ConstValue::String(value), Primitive::String) => {
-                let data_id = self.strings.get(value).copied().ok_or_else(|| {
-                    CodegenError::Unsupported("string literal data was not interned".to_owned())
-                })?;
-                let global = self.module.declare_data_in_func(data_id, builder.func);
-                Ok(builder.ins().symbol_value(types::I64, global))
-            }
+            (ConstValue::String(_), Primitive::String) => Err(CodegenError::Unsupported(
+                "raw string constant in verified MIR; string literals must be lowered to \
+                 owned MakeString handles"
+                    .to_owned(),
+            )),
             _ => Err(CodegenError::Unsupported(format!(
                 "{} constant cannot be materialized as `{expected}`",
                 value.kind_name()
@@ -504,6 +1131,20 @@ impl<'a> CodegenContext<'a> {
                 "arithmetic operand type is invalid".to_owned(),
             ));
         };
+        if primitive == Primitive::String && op == BinaryOp::Add {
+            let (line, column) = trap_location(self.sources, span);
+            let line_value = builder.ins().iconst(types::I64, line);
+            let column_value = builder.ins().iconst(types::I64, column);
+            let concat = self
+                .module
+                .declare_func_in_func(self.runtime.string_concat, builder.func);
+            let call = builder
+                .ins()
+                .call(concat, &[left, right, line_value, column_value]);
+            return builder.inst_results(call).first().copied().ok_or_else(|| {
+                CodegenError::Unsupported("yom_string_concat returned no value".to_owned())
+            });
+        }
         if primitive.is_integer() {
             let signed = primitive.is_signed_integer();
             match op {
@@ -664,11 +1305,17 @@ impl<'a> CodegenContext<'a> {
         &mut self,
         builder: &mut FunctionBuilder,
         function: &MirFunction,
-        dest: Option<LocalId>,
-        target: CallTarget,
-        args: &[Operand],
+        instruction: &Instruction,
         slots: &[StackSlot],
+        span: SourceSpan,
     ) -> Result<(), CodegenError> {
+        let InstructionKind::Call { dest, target, args } = &instruction.kind else {
+            return Err(CodegenError::Unsupported(
+                "emit_call encountered a non-call instruction".to_owned(),
+            ));
+        };
+        let dest = *dest;
+        let target = *target;
         match target {
             CallTarget::Print => {
                 if args.len() != 1 {
@@ -701,10 +1348,10 @@ impl<'a> CodegenContext<'a> {
                     Primitive::F32 => (self.runtime.print_f32, value),
                     Primitive::F64 | Primitive::Float => (self.runtime.print_f64, value),
                     Primitive::String => (self.runtime.puts, value),
-                    Primitive::Void => {
-                        return Err(CodegenError::Unsupported(
-                            "`print` argument has type `void`".to_owned(),
-                        ));
+                    Primitive::Void | Primitive::Buffer => {
+                        return Err(CodegenError::Unsupported(format!(
+                            "`print` argument has unsupported type `{arg_ty}`"
+                        )));
                     }
                 };
                 let func_ref = self.module.declare_func_in_func(func_id, builder.func);
@@ -726,18 +1373,41 @@ impl<'a> CodegenContext<'a> {
                 let callee = &mir.functions[callee_index];
                 let mut values = Vec::with_capacity(args.len());
                 for (index, arg) in args.iter().enumerate() {
-                    let expected = callee
+                    let param_local = callee
                         .params
                         .get(index)
                         .and_then(|param| callee.locals.get(param.index()))
-                        .map(|local| local.ty)
                         .ok_or_else(|| {
                             CodegenError::Unsupported(format!(
                                 "call to `{}` has an out-of-range argument index",
                                 callee.name
                             ))
                         })?;
-                    values.push(self.emit_operand(builder, arg, expected, function, slots)?);
+                    if param_local.param_mode.is_exclusive() {
+                        // Pass the address of the caller's argument
+                        // slot; the callee copies in/out through it.
+                        let Operand::Local(local) = arg else {
+                            return Err(CodegenError::Unsupported(format!(
+                                "mut argument to `{}` is not a local slot",
+                                callee.name
+                            )));
+                        };
+                        let Some(slot) = slots.get(local.index()) else {
+                            return Err(CodegenError::Unsupported(format!(
+                                "mut argument local {local} is out of range in `{}`",
+                                function.name
+                            )));
+                        };
+                        values.push(builder.ins().stack_addr(types::I64, *slot, 0));
+                    } else {
+                        values.push(self.emit_operand(
+                            builder,
+                            arg,
+                            param_local.ty,
+                            function,
+                            slots,
+                        )?);
+                    }
                 }
                 let callee_id = self.function_ids[callee_index];
                 let func_ref = self.module.declare_func_in_func(callee_id, builder.func);
@@ -754,7 +1424,689 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::DiscardResult => {
+                // Acknowledgement only (ADR-019): the argument was
+                // evaluated exactly once by preceding MIR instructions
+                // as an ordinary read; emit nothing and leave the
+                // named owner live for its normal drop.
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`discard_result` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                if dest.is_some() {
+                    return Err(CodegenError::Unsupported(
+                        "`discard_result` returns void but call has a destination".to_owned(),
+                    ));
+                }
+                Ok(())
+            }
+            CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
+                // Bundled `std.testing` assertions (ADR-027, P3.40):
+                // both arguments were evaluated exactly once by
+                // preceding MIR instructions as ordinary reads. The
+                // runtime helper compares them, prints the
+                // actual/expected detail to stdout and traps at the
+                // caller's line/column on mismatch, and returns
+                // normally when the check passes.
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "testing assertion call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                if dest.is_some() {
+                    return Err(CodegenError::Unsupported(
+                        "testing assertion returns void but call has a destination".to_owned(),
+                    ));
+                }
+                let actual = self.emit_operand(builder, &args[0], Type::int(), function, slots)?;
+                let expected =
+                    self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let invert = builder.ins().iconst(
+                    types::I64,
+                    i64::from(matches!(target, CallTarget::AssertNeInt)),
+                );
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let assert_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.assert_int, builder.func);
+                builder.ins().call(
+                    assert_fn,
+                    &[actual, expected, invert, line_value, column_value],
+                );
+                Ok(())
+            }
+            CallTarget::Clone => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "clone without argument".to_owned(),
+                    ));
+                };
+                let arg_ty = operand_type(function, arg)?;
+                let value = self.emit_operand(builder, arg, arg_ty, function, slots)?;
+                let cloned = self.emit_clone(builder, value, arg_ty, span)?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, cloned)?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferNew => {
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let new_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_new, builder.func);
+                let call = builder.ins().call(new_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_new returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferPush => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_push expects 2 arguments".to_owned(),
+                    ));
+                }
+                let buffer = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let value = self.emit_operand(
+                    builder,
+                    &args[1],
+                    Type::primitive(Primitive::U8),
+                    function,
+                    slots,
+                )?;
+                let value_i64 = to_i64(builder, value, false);
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let push_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_push, builder.func);
+                builder
+                    .ins()
+                    .call(push_fn, &[buffer, value_i64, line_value, column_value]);
+                Ok(())
+            }
+            CallTarget::BufferGet => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_get expects 2 arguments".to_owned(),
+                    ));
+                }
+                let buffer = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let get_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_get, builder.func);
+                let call = builder
+                    .ins()
+                    .call(get_fn, &[buffer, index, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_get returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::DecodeUtf8 | CallTarget::EncodeUtf8 => {
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "UTF-8 conversion in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (input, operation) = if matches!(target, CallTarget::DecodeUtf8) {
+                    (Primitive::Buffer, self.runtime.decode_utf8)
+                } else {
+                    (Primitive::String, self.runtime.encode_utf8)
+                };
+                let value =
+                    self.emit_operand(builder, &args[0], Type::primitive(input), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line = builder.ins().iconst(types::I64, line);
+                let column = builder.ins().iconst(types::I64, column);
+                let convert = self.module.declare_func_in_func(operation, builder.func);
+                let call = builder.ins().call(convert, &[value, line, column]);
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, builder.inst_results(call)[0])?;
+                }
+                Ok(())
+            }
+            CallTarget::BufferLen => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "buffer_len requires an argument".to_owned(),
+                    ));
+                };
+                let buffer = self.emit_operand(
+                    builder,
+                    arg,
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let len_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.buffer_len, builder.func);
+                let call = builder.ins().call(len_fn, &[buffer]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_buffer_len returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::WriteStdout | CallTarget::WriteStderr => {
+                if args.len() != 1 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "stream write in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let text = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let diagnostic = i64::from(matches!(target, CallTarget::WriteStderr));
+                let stream = builder.ins().iconst(types::I64, diagnostic);
+                let write = self
+                    .module
+                    .declare_func_in_func(self.runtime.write_stream, builder.func);
+                let call = builder.ins().call(write, &[text, stream]);
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, builder.inst_results(call)[0])?;
+                }
+                Ok(())
+            }
+            CallTarget::StringLen => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "string_len requires an argument".to_owned(),
+                    ));
+                };
+                let string = self.emit_operand(
+                    builder,
+                    arg,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let len_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_len, builder.func);
+                let call = builder.ins().call(len_fn, &[string]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_len returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::ArrayLen => {
+                // The array argument was already evaluated exactly
+                // once by the preceding MIR instructions (including
+                // any bounds-checked projections); only its static
+                // element count is needed here.
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "len requires an argument".to_owned(),
+                    ));
+                };
+                let arg_ty = operand_type(function, arg)?;
+                let Type::Array { length, .. } = arg_ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`len` argument has invalid type `{arg_ty}`"
+                    )));
+                };
+                if let Some(dest) = dest {
+                    let value = builder.ins().iconst(types::I64, length as i64);
+                    store_local(builder, dest, slots, value)?;
+                }
+                Ok(())
+            }
+            CallTarget::IntToString => {
+                let Some(arg) = args.first() else {
+                    return Err(CodegenError::Unsupported(
+                        "to_string requires an argument".to_owned(),
+                    ));
+                };
+                let value = self.emit_operand(builder, arg, Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let to_string_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.int_to_string, builder.func);
+                let call = builder
+                    .ins()
+                    .call(to_string_fn, &[value, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_int_to_string returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::MonotonicNs => {
+                // Trusted private clock read (P3.40):
+                // `yom_monotonic_ns(line, column)` returns int64
+                // nanoseconds from the portable monotonic origin
+                // and traps on range overflow or clock failure.
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__monotonic_ns` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let clock_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.monotonic_ns, builder.func);
+                let call = builder.ins().call(clock_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_monotonic_ns returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::UnixNs => {
+                // Trusted private clock read (P3.40):
+                // `yom_unix_ns(line, column)` returns int64
+                // nanoseconds since the Unix epoch and traps on
+                // range overflow or clock failure.
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__unix_ns` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let clock_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.unix_ns, builder.func);
+                let call = builder.ins().call(clock_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_unix_ns returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::ReadLine => {
+                // Trusted private operation (ADR-020): `yom_read_line`
+                // flushes stdout, then returns -1 with an owned string
+                // through the out slot, or an `InputError` tag with a
+                // null out slot. Build the ordinary `Result` enum from
+                // that status: Ok stores the string payload, Err
+                // stores a fresh `InputError` enum carrying the tag as
+                // its discriminant.
+                let Some(dest_local) = dest else {
+                    return Err(CodegenError::Unsupported(
+                        "`__read_line` call has no destination".to_owned(),
+                    ));
+                };
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let out_slot = builder.func.create_sized_stack_slot(
+                    cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    ),
+                );
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.ins().stack_store(types::I64, zero, out_slot, 0);
+                let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+                let read_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.read_line, builder.func);
+                let call = builder
+                    .ins()
+                    .call(read_fn, &[out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_read_line returned no value".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                let Type::Enum(result_symbol) = dest_ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` destination type `{dest_ty}` is not a Result"
+                    )));
+                };
+                let result_info = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|info| info.symbol == result_symbol)
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for result enum {result_symbol}"
+                        ))
+                    })?;
+                let variant_named = |name: &str| {
+                    result_info
+                        .variants
+                        .iter()
+                        .find(|variant| variant.name == name)
+                        .cloned()
+                        .ok_or_else(|| {
+                            CodegenError::Unsupported(format!(
+                                "result enum `{}` has no `{name}` variant",
+                                result_info.name
+                            ))
+                        })
+                };
+                let ok_variant = variant_named("Ok")?;
+                let err_variant = variant_named("Err")?;
+                let ok_field = ok_variant.payload.first().cloned().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__read_line` result `Ok` variant has no payload".to_owned(),
+                    )
+                })?;
+                let err_field = err_variant.payload.first().cloned().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__read_line` result `Err` variant has no payload".to_owned(),
+                    )
+                })?;
+                let Type::Enum(input_symbol) = err_field.ty else {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__read_line` error payload type `{}` is not an enum",
+                        err_field.ty
+                    )));
+                };
+                let input_info = self
+                    .mir
+                    .enums
+                    .iter()
+                    .find(|info| info.symbol == input_symbol)
+                    .cloned()
+                    .ok_or_else(|| {
+                        CodegenError::Unsupported(format!(
+                            "missing metadata for input error enum {input_symbol}"
+                        ))
+                    })?;
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_ok = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_ok, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let ok_ptr = self.emit_alloc(builder, result_info.layout, span)?;
+                let ok_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(ok_variant.discriminant));
+                builder.ins().store(MemFlagsData::new(), ok_tag, ok_ptr, 0);
+                let string_ptr = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let ok_offset = field_offset(ok_field.offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), string_ptr, ok_ptr, ok_offset);
+                store_local(builder, dest_local, slots, ok_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let input_ptr = self.emit_alloc(builder, input_info.layout, span)?;
+                // The runtime returns the `InputError` tag, which is
+                // the variant discriminant itself (tags 0-5).
+                let input_tag = builder.ins().ireduce(types::I32, status);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), input_tag, input_ptr, 0);
+                let err_ptr = self.emit_alloc(builder, result_info.layout, span)?;
+                let err_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(err_variant.discriminant));
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), err_tag, err_ptr, 0);
+                let err_offset = field_offset(err_field.offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), input_ptr, err_ptr, err_offset);
+                store_local(builder, dest_local, slots, err_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            CallTarget::StringByteAt => {
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__byte_at` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let string_ptr = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let index = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let byte_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_byte_at, builder.func);
+                let call = builder
+                    .ins()
+                    .call(byte_fn, &[string_ptr, index, line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_byte_at returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::StringSlice => {
+                if args.len() != 3 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__slice` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let string_ptr = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let start = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let end = self.emit_operand(builder, &args[2], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let slice_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_slice, builder.func);
+                let call = builder.ins().call(
+                    slice_fn,
+                    &[string_ptr, start, end, line_value, column_value],
+                );
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_slice returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
+                let func_id = match target {
+                    CallTarget::AllocCount => self.runtime.alloc_count,
+                    CallTarget::FreeCount => self.runtime.free_count,
+                    CallTarget::LiveAllocations => self.runtime.live_allocations,
+                    _ => unreachable!(),
+                };
+                let func_ref = self.module.declare_func_in_func(func_id, builder.func);
+                let call = builder.ins().call(func_ref, &[]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("memory counter returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
         }
+    }
+
+    fn emit_alloc(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: Layout,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let (line, column) = trap_location(self.sources, span);
+        let size = builder.ins().iconst(types::I64, layout.size as i64);
+        let align = builder.ins().iconst(types::I64, layout.align as i64);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let alloc = self
+            .module
+            .declare_func_in_func(self.runtime.alloc, builder.func);
+        let call = builder
+            .ins()
+            .call(alloc, &[size, align, line_value, column_value]);
+        builder
+            .inst_results(call)
+            .first()
+            .copied()
+            .ok_or_else(|| CodegenError::Unsupported("yom_alloc returned no value".to_owned()))
+    }
+
+    fn emit_clone(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(value);
+        };
+        let (line, column) = trap_location(self.sources, span);
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let clone = self
+            .module
+            .declare_func_in_func(self.runtime.clone_value, builder.func);
+        let call = builder
+            .ins()
+            .call(clone, &[value, desc, line_value, column_value]);
+        builder.inst_results(call).first().copied().ok_or_else(|| {
+            CodegenError::Unsupported("yom_clone_value returned no value".to_owned())
+        })
+    }
+
+    fn emit_drop_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        _span: SourceSpan,
+    ) -> Result<(), CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(());
+        };
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let drop_fn = self
+            .module
+            .declare_func_in_func(self.runtime.drop_value, builder.func);
+        builder.ins().call(drop_fn, &[value, desc]);
+        Ok(())
+    }
+
+    fn emit_drop_if_nonnull(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: CraneliftValue,
+        ty: Type,
+        span: SourceSpan,
+    ) -> Result<(), CodegenError> {
+        let Some(&data_id) = self.descriptors.get(&ty) else {
+            return Ok(());
+        };
+        let drop_block = builder.create_block();
+        let continuation = builder.create_block();
+        let nonnull = builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+        builder
+            .ins()
+            .brif(nonnull, drop_block, &[], continuation, &[]);
+        builder.switch_to_block(drop_block);
+        let desc_global = self.module.declare_data_in_func(data_id, builder.func);
+        let desc = builder.ins().symbol_value(types::I64, desc_global);
+        let drop_fn = self
+            .module
+            .declare_func_in_func(self.runtime.drop_value, builder.func);
+        builder.ins().call(drop_fn, &[value, desc]);
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        let _ = span;
+        Ok(())
     }
 
     fn guard_trap(
@@ -811,6 +2163,140 @@ impl<'a> CodegenContext<'a> {
         Ok(())
     }
 
+    /// Emits one `ContractTrap` (ADR-025, P3.33): the unchanged
+    /// fatal contract line is printed by
+    /// `yom_contract_trap_details`, followed by the bounded opt-in
+    /// detail line when the runtime environment selects it, and the
+    /// process aborts in the runtime. Every scalar operand is
+    /// sign/zero-extended to 64 bits at its declared width, so its
+    /// signed bit pattern reaches the runtime losslessly for every
+    /// integer type (including signed minimum and unsigned maximum);
+    /// `unsigned_mask` bits 0-5 record which of the six value slots
+    /// (left, right, the up-to-four inputs) are unsigned. Unused
+    /// input slots are zero and the labels list is empty.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_contract_trap_details(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        span: SourceSpan,
+        kind: TrapKind,
+        function_name_data: Option<DataId>,
+        function: &MirFunction,
+        slots: &[StackSlot],
+        left: &Operand,
+        right: &Operand,
+        operand_ty: Type,
+        inputs: &[yom_mir::ContractTrapInput],
+    ) -> Result<(), CodegenError> {
+        if !matches!(
+            kind,
+            TrapKind::PreconditionFailed | TrapKind::PostconditionFailed
+        ) {
+            return Err(CodegenError::Unsupported(format!(
+                "contract trap kind {kind:?} may not carry detail"
+            )));
+        }
+        let clause_code = contract_clause_code(kind).ok_or_else(|| {
+            CodegenError::Unsupported(format!("trap kind {kind:?} is not a contract trap"))
+        })?;
+        let Some(name_data) = function_name_data else {
+            return Err(CodegenError::Unsupported(
+                "contract trap emitted outside a named module function".to_owned(),
+            ));
+        };
+        let labels = inputs
+            .iter()
+            .map(|input| input.label.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let Some(&labels_data) = self.contract_detail_labels.get(&labels) else {
+            return Err(CodegenError::Unsupported(
+                "contract detail labels were not interned".to_owned(),
+            ));
+        };
+        let (line, column) = trap_location(self.sources, span);
+        let name_global = self.module.declare_data_in_func(name_data, builder.func);
+        let name_pointer = builder.ins().symbol_value(types::I64, name_global);
+        let labels_global = self.module.declare_data_in_func(labels_data, builder.func);
+        let labels_pointer = builder.ins().symbol_value(types::I64, labels_global);
+        let left_value =
+            self.emit_contract_detail_value(builder, left, operand_ty, function, slots)?;
+        let right_value =
+            self.emit_contract_detail_value(builder, right, operand_ty, function, slots)?;
+        let mut unsigned_mask: u64 = 0;
+        if operand_ty
+            .as_primitive()
+            .is_some_and(|primitive| primitive.is_unsigned_integer())
+        {
+            unsigned_mask |= 0b11;
+        }
+        let mut input_values = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            if input
+                .ty
+                .as_primitive()
+                .is_some_and(|primitive| primitive.is_unsigned_integer())
+            {
+                unsigned_mask |= 1u64 << (index + 2);
+            }
+            input_values.push(self.emit_contract_detail_value(
+                builder,
+                &input.operand,
+                input.ty,
+                function,
+                slots,
+            )?);
+        }
+        while input_values.len() < 4 {
+            input_values.push(builder.ins().iconst(types::I64, 0));
+        }
+        let trap_ref = self
+            .module
+            .declare_func_in_func(self.runtime.contract_trap_details, builder.func);
+        let kind_value = builder.ins().iconst(types::I64, clause_code);
+        let line_value = builder.ins().iconst(types::I64, line);
+        let column_value = builder.ins().iconst(types::I64, column);
+        let mask_value = builder.ins().iconst(types::I64, unsigned_mask as i64);
+        builder.ins().call(
+            trap_ref,
+            &[
+                kind_value,
+                name_pointer,
+                line_value,
+                column_value,
+                labels_pointer,
+                mask_value,
+                left_value,
+                right_value,
+                input_values[0],
+                input_values[1],
+                input_values[2],
+                input_values[3],
+            ],
+        );
+        builder
+            .ins()
+            .trap(TrapCode::unwrap_user(trap_user_code(kind)));
+        Ok(())
+    }
+
+    fn emit_contract_detail_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        operand: &Operand,
+        ty: Type,
+        function: &MirFunction,
+        slots: &[StackSlot],
+    ) -> Result<CraneliftValue, CodegenError> {
+        let primitive = ty.as_primitive().ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "contract detail operand type `{ty}` is not an integer primitive"
+            ))
+        })?;
+        let raw = self.emit_operand(builder, operand, ty, function, slots)?;
+        Ok(to_i64(builder, raw, primitive.is_signed_integer()))
+    }
+
     fn emit_runtime_trap(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -831,6 +2317,260 @@ impl<'a> CodegenContext<'a> {
             .ins()
             .trap(TrapCode::unwrap_user(trap_user_code(kind)));
         Ok(())
+    }
+}
+
+fn is_heap_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
+}
+
+fn array_object_info(element_ty: Type, length: usize) -> Result<(usize, Type), CodegenError> {
+    let element = match element_ty {
+        Type::Primitive(primitive) if primitive != Primitive::Void => {
+            ArrayElement::Primitive(primitive)
+        }
+        Type::Struct(symbol) => ArrayElement::Struct(symbol),
+        _ => {
+            return Err(CodegenError::Unsupported(format!(
+                "unsupported array element type `{element_ty}`"
+            )));
+        }
+    };
+    let size = slot_layout(element_ty)
+        .map_err(|error| {
+            CodegenError::Unsupported(format!(
+                "invalid array element storage layout for `{element_ty}`: {error}"
+            ))
+        })?
+        .size;
+    Ok((size, Type::Array { element, length }))
+}
+
+fn field_offset(offset: usize) -> Result<i32, CodegenError> {
+    i32::try_from(offset).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "physical field offset {offset} does not fit in an addressing immediate"
+        ))
+    })
+}
+
+fn load_local_raw(
+    builder: &mut FunctionBuilder,
+    local: LocalId,
+    slots: &[StackSlot],
+) -> Result<CraneliftValue, CodegenError> {
+    let Some(slot) = slots.get(local.index()) else {
+        return Err(CodegenError::Unsupported(format!(
+            "undefined local {local}"
+        )));
+    };
+    Ok(builder.ins().stack_load(types::I64, types::I64, *slot, 0))
+}
+
+fn write_u16(bytes: &mut Vec<u8>, value: u16) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn write_u32(bytes: &mut Vec<u8>, value: u32) {
+    bytes.extend_from_slice(&value.to_le_bytes());
+}
+
+fn descriptor_header(size: u32, align: u16, kind: u8, a: u32, b: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    write_u32(&mut bytes, size);
+    write_u16(&mut bytes, align);
+    bytes.push(kind);
+    bytes.push(0);
+    write_u32(&mut bytes, a);
+    write_u32(&mut bytes, b);
+    bytes
+}
+
+fn descriptor_u32(value: usize, field: &str) -> Result<u32, CodegenError> {
+    u32::try_from(value).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "descriptor {field} value {value} does not fit in 32 bits"
+        ))
+    })
+}
+
+fn descriptor_u16(value: usize, field: &str) -> Result<u16, CodegenError> {
+    u16::try_from(value).map_err(|_| {
+        CodegenError::Unsupported(format!(
+            "descriptor {field} value {value} does not fit in 16 bits"
+        ))
+    })
+}
+
+fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, CodegenError> {
+    match ty {
+        Type::Primitive(Primitive::String) => Ok(Some(descriptor_header(0, 0, 1, 0, 0))),
+        Type::Primitive(Primitive::Buffer) => Ok(Some(descriptor_header(0, 0, 2, 0, 0))),
+        Type::Struct(symbol) => {
+            let structure = mir
+                .structs
+                .iter()
+                .find(|structure| structure.symbol == symbol)
+                .ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "missing descriptor metadata for struct symbol {symbol}"
+                    ))
+                })?;
+            let mut children = Vec::new();
+            for field in structure.fields.iter().rev() {
+                if let Some(child) = descriptor_bytes(mir, field.ty)? {
+                    children.push((descriptor_u32(field.offset, "field offset")?, child));
+                }
+            }
+            let mut bytes = descriptor_header(
+                descriptor_u32(structure.layout.size, "struct size")?,
+                descriptor_u16(structure.layout.align, "struct alignment")?,
+                3,
+                descriptor_u32(children.len(), "struct child count")?,
+                0,
+            );
+            for (offset, child) in children {
+                write_u32(&mut bytes, offset);
+                write_u32(
+                    &mut bytes,
+                    descriptor_u32(child.len(), "child descriptor length")?,
+                );
+                bytes.extend_from_slice(&child);
+            }
+            Ok(Some(bytes))
+        }
+        Type::Enum(symbol) => {
+            let enumeration = mir
+                .enums
+                .iter()
+                .find(|enumeration| enumeration.symbol == symbol)
+                .ok_or_else(|| {
+                    CodegenError::Unsupported(format!(
+                        "missing descriptor metadata for enum symbol {symbol}"
+                    ))
+                })?;
+            // Kind 5 (ADR-012): header a=variant_count, b=0; variants in
+            // declaration order as u32 discriminant, u32 child_count, then
+            // (u32 offset, u32 desc_len, desc bytes) child records in
+            // reverse payload order. Only heap-handle fields need child
+            // descriptors, exactly like struct kind 3.
+            let mut bytes = descriptor_header(
+                descriptor_u32(enumeration.layout.size, "enum size")?,
+                descriptor_u16(enumeration.layout.align, "enum alignment")?,
+                5,
+                descriptor_u32(enumeration.variants.len(), "enum variant count")?,
+                0,
+            );
+            for variant in &enumeration.variants {
+                let mut children = Vec::new();
+                for field in variant.payload.iter().rev() {
+                    if let Some(child) = descriptor_bytes(mir, field.ty)? {
+                        children.push((descriptor_u32(field.offset, "field offset")?, child));
+                    }
+                }
+                write_u32(&mut bytes, variant.discriminant);
+                write_u32(
+                    &mut bytes,
+                    descriptor_u32(children.len(), "enum variant child count")?,
+                );
+                for (offset, child) in children {
+                    write_u32(&mut bytes, offset);
+                    write_u32(
+                        &mut bytes,
+                        descriptor_u32(child.len(), "child descriptor length")?,
+                    );
+                    bytes.extend_from_slice(&child);
+                }
+            }
+            Ok(Some(bytes))
+        }
+        Type::Array { element, length } => {
+            let element_ty = element.to_type();
+            let element_layout = slot_layout(element_ty).map_err(|error| {
+                CodegenError::Unsupported(format!(
+                    "invalid array element storage layout for `{element_ty}`: {error}"
+                ))
+            })?;
+            let layout = array_slot_layout(element, length).map_err(|error| {
+                CodegenError::Unsupported(format!("invalid array storage layout: {error}"))
+            })?;
+            let child = descriptor_bytes(mir, element_ty)?.unwrap_or_default();
+            let mut bytes = descriptor_header(
+                descriptor_u32(layout.size, "array size")?,
+                descriptor_u16(layout.align, "array alignment")?,
+                4,
+                descriptor_u32(element_layout.size, "array element stride")?,
+                descriptor_u32(length, "array length")?,
+            );
+            write_u32(
+                &mut bytes,
+                descriptor_u32(child.len(), "child descriptor length")?,
+            );
+            bytes.extend_from_slice(&child);
+            Ok(Some(bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn collect_heap_types(mir: &MirModule, output: &mut Vec<Type>) {
+    let mut seen = HashSet::new();
+    fn add_type(mir: &MirModule, ty: Type, seen: &mut HashSet<Type>, output: &mut Vec<Type>) {
+        if !is_heap_type(ty) || !seen.insert(ty) {
+            return;
+        }
+        output.push(ty);
+        match ty {
+            Type::Struct(symbol) => {
+                if let Some(structure) = mir.structs.iter().find(|s| s.symbol == symbol) {
+                    for field in &structure.fields {
+                        add_type(mir, field.ty, seen, output);
+                    }
+                }
+            }
+            Type::Enum(symbol) => {
+                if let Some(enumeration) = mir.enums.iter().find(|e| e.symbol == symbol) {
+                    for variant in &enumeration.variants {
+                        for field in &variant.payload {
+                            add_type(mir, field.ty, seen, output);
+                        }
+                    }
+                }
+            }
+            Type::Array { element, .. } => {
+                add_type(mir, element.to_type(), seen, output);
+            }
+            _ => {}
+        }
+    }
+    let functions = mir
+        .functions
+        .iter()
+        .chain(mir.tests.iter().map(|test| &test.function));
+    for function in functions {
+        add_type(mir, function.return_type, &mut seen, output);
+        for local in &function.locals {
+            add_type(mir, local.ty, &mut seen, output);
+        }
+    }
+    for structure in &mir.structs {
+        for field in &structure.fields {
+            add_type(mir, field.ty, &mut seen, output);
+        }
+    }
+    for enumeration in &mir.enums {
+        add_type(mir, Type::Enum(enumeration.symbol), &mut seen, output);
+        for variant in &enumeration.variants {
+            for field in &variant.payload {
+                add_type(mir, field.ty, &mut seen, output);
+            }
+        }
     }
 }
 
@@ -902,6 +2642,33 @@ fn min_value(primitive: Primitive) -> i64 {
     }
 }
 
+/// Every distinct comma-separated `ContractTrap` label list in the
+/// module, in first-encounter order (including the empty list used
+/// by a detail with no inputs).
+fn collect_contract_detail_label_sets(mir: &MirModule) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut sets = Vec::new();
+    let functions = mir
+        .functions
+        .iter()
+        .chain(mir.tests.iter().map(|test| &test.function));
+    for function in functions {
+        for block in &function.blocks {
+            if let TerminatorKind::ContractTrap { inputs, .. } = &block.terminator.kind {
+                let labels = inputs
+                    .iter()
+                    .map(|input| input.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if seen.insert(labels.clone()) {
+                    sets.push(labels);
+                }
+            }
+        }
+    }
+    sets
+}
+
 fn collect_string_literals(mir: &MirModule) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut strings = Vec::new();
@@ -916,7 +2683,13 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                     InstructionKind::Const { value, .. } => {
                         push_string(value, &mut seen, &mut strings);
                     }
-                    InstructionKind::Copy { source, .. } => {
+                    InstructionKind::MakeString { value, .. } => {
+                        if seen.insert(value.clone()) {
+                            strings.push(value.clone());
+                        }
+                    }
+                    InstructionKind::Copy { source, .. }
+                    | InstructionKind::Clone { source, .. } => {
                         push_operand_string(source, &mut seen, &mut strings);
                     }
                     InstructionKind::Unary { operand, .. } => {
@@ -931,6 +2704,30 @@ fn collect_string_literals(mir: &MirModule) -> Vec<String> {
                             push_operand_string(arg, &mut seen, &mut strings);
                         }
                     }
+                    InstructionKind::FieldLoad { object, .. } => {
+                        push_operand_string(object, &mut seen, &mut strings);
+                    }
+                    InstructionKind::FieldStore { value, .. }
+                    | InstructionKind::EnumFieldStore { value, .. } => {
+                        push_operand_string(value, &mut seen, &mut strings);
+                    }
+                    InstructionKind::IndexLoad { object, index, .. } => {
+                        push_operand_string(object, &mut seen, &mut strings);
+                        push_operand_string(index, &mut seen, &mut strings);
+                    }
+                    InstructionKind::IndexStore { index, value, .. } => {
+                        push_operand_string(index, &mut seen, &mut strings);
+                        push_operand_string(value, &mut seen, &mut strings);
+                    }
+                    InstructionKind::Move { .. }
+                    | InstructionKind::Drop { .. }
+                    | InstructionKind::Borrow { .. }
+                    | InstructionKind::BorrowMut { .. }
+                    | InstructionKind::EndBorrow { .. }
+                    | InstructionKind::StructAlloc { .. }
+                    | InstructionKind::EnumAlloc { .. }
+                    | InstructionKind::EnumUnpack { .. }
+                    | InstructionKind::ArrayAlloc { .. } => {}
                 }
             }
             match &block.terminator.kind {
@@ -958,5 +2755,223 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
         && seen.insert(value.clone())
     {
         strings.push(value.clone());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::descriptor_bytes;
+    use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
+    use yom_resolve::SymbolId;
+    use yom_types::{ArrayElement, Layout, Primitive, Type};
+
+    fn read_u32(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("u32 bytes"))
+    }
+
+    fn read_u16(bytes: &[u8], offset: usize) -> u16 {
+        u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("u16 bytes"))
+    }
+
+    fn descriptor_module() -> MirModule {
+        let tiny = SymbolId::from_index(0);
+        let mixed = SymbolId::from_index(1);
+        let wide = SymbolId::from_index(2);
+        MirModule {
+            enums: Vec::new(),
+            structs: vec![
+                MirStruct {
+                    symbol: tiny,
+                    name: "Tiny".to_owned(),
+                    fields: vec![MirField {
+                        name: "x".to_owned(),
+                        ty: Type::primitive(Primitive::U8),
+                        offset: 0,
+                    }],
+                    copyable: true,
+                    layout: Layout { size: 1, align: 1 },
+                    destruction_hook: None,
+                },
+                MirStruct {
+                    symbol: mixed,
+                    name: "Mixed".to_owned(),
+                    fields: vec![
+                        MirField {
+                            name: "a".to_owned(),
+                            ty: Type::primitive(Primitive::U8),
+                            offset: 0,
+                        },
+                        MirField {
+                            name: "child".to_owned(),
+                            ty: Type::Struct(tiny),
+                            offset: 8,
+                        },
+                        MirField {
+                            name: "tail".to_owned(),
+                            ty: Type::primitive(Primitive::U8),
+                            offset: 16,
+                        },
+                    ],
+                    copyable: true,
+                    layout: Layout { size: 24, align: 8 },
+                    destruction_hook: None,
+                },
+                MirStruct {
+                    symbol: wide,
+                    name: "Wide".to_owned(),
+                    fields: vec![
+                        MirField {
+                            name: "a".to_owned(),
+                            ty: Type::int(),
+                            offset: 0,
+                        },
+                        MirField {
+                            name: "b".to_owned(),
+                            ty: Type::int(),
+                            offset: 8,
+                        },
+                        MirField {
+                            name: "c".to_owned(),
+                            ty: Type::int(),
+                            offset: 16,
+                        },
+                    ],
+                    copyable: true,
+                    layout: Layout { size: 24, align: 8 },
+                    destruction_hook: None,
+                },
+            ],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn descriptors_encode_physical_field_offsets_and_array_strides() {
+        let module = descriptor_module();
+        let mixed = descriptor_bytes(&module, Type::Struct(SymbolId::from_index(1)))
+            .expect("mixed descriptor")
+            .expect("heap struct descriptor");
+        assert_eq!(read_u32(&mixed, 0), 24);
+        assert_eq!(read_u16(&mixed, 4), 8);
+        assert_eq!(mixed[6], 3);
+        assert_eq!(read_u32(&mixed, 8), 1);
+        assert_eq!(read_u32(&mixed, 16), 8);
+
+        let tiny_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Struct(SymbolId::from_index(0)),
+                length: 3,
+            },
+        )
+        .expect("tiny array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&tiny_array, 0), 24);
+        assert_eq!(read_u16(&tiny_array, 4), 8);
+        assert_eq!(tiny_array[6], 4);
+        assert_eq!(read_u32(&tiny_array, 8), 8);
+        assert_eq!(read_u32(&tiny_array, 12), 3);
+        assert_ne!(read_u32(&tiny_array, 16), 0);
+
+        let byte_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Primitive(Primitive::U8),
+                length: 3,
+            },
+        )
+        .expect("byte array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&byte_array, 0), 3);
+        assert_eq!(read_u16(&byte_array, 4), 1);
+        assert_eq!(read_u32(&byte_array, 8), 1);
+        assert_eq!(read_u32(&byte_array, 12), 3);
+        assert_eq!(read_u32(&byte_array, 16), 0);
+
+        let wide_array = descriptor_bytes(
+            &module,
+            Type::Array {
+                element: ArrayElement::Struct(SymbolId::from_index(2)),
+                length: 2,
+            },
+        )
+        .expect("wide array descriptor")
+        .expect("array descriptor");
+        assert_eq!(read_u32(&wide_array, 0), 16);
+        assert_eq!(read_u16(&wide_array, 4), 8);
+        assert_eq!(read_u32(&wide_array, 8), 8);
+        assert_eq!(read_u32(&wide_array, 12), 2);
+        assert_ne!(read_u32(&wide_array, 16), 0);
+    }
+
+    #[test]
+    fn enum_descriptors_encode_kind5_variants_in_reverse_child_order() {
+        let mixed = SymbolId::from_index(7);
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: mixed,
+                name: "Mixed".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "Num".to_owned(),
+                        discriminant: 10,
+                        payload: vec![],
+                    },
+                    MirVariant {
+                        name: "Pair".to_owned(),
+                        discriminant: 7,
+                        payload: vec![
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::String),
+                                offset: 8,
+                            },
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::Buffer),
+                                offset: 16,
+                            },
+                            MirEnumField {
+                                ty: Type::primitive(Primitive::U8),
+                                offset: 24,
+                            },
+                        ],
+                    },
+                ],
+                copyable: false,
+                payload_offset: 8,
+                layout: Layout { size: 32, align: 8 },
+            }],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        let bytes = descriptor_bytes(&module, Type::Enum(mixed))
+            .expect("mixed descriptor")
+            .expect("heap enum descriptor");
+        // Header: size 32, align 8, kind 5, a = 2 variants, b = 0.
+        assert_eq!(read_u32(&bytes, 0), 32);
+        assert_eq!(read_u16(&bytes, 4), 8);
+        assert_eq!(bytes[6], 5);
+        assert_eq!(read_u32(&bytes, 8), 2);
+        assert_eq!(read_u32(&bytes, 12), 0);
+        // Variant 0 (unit, discriminant 10): no children.
+        assert_eq!(read_u32(&bytes, 16), 10);
+        assert_eq!(read_u32(&bytes, 20), 0);
+        // Variant 1 (discriminant 7): two heap children in reverse
+        // payload order (buffer @16 first, then string @8); the scalar
+        // u8 field has no child record.
+        assert_eq!(read_u32(&bytes, 24), 7);
+        assert_eq!(read_u32(&bytes, 28), 2);
+        assert_eq!(read_u32(&bytes, 32), 16);
+        assert_eq!(read_u32(&bytes, 36), 16);
+        assert_eq!(bytes[32 + 8 + 6], 2, "first child is the buffer descriptor");
+        assert_eq!(read_u32(&bytes, 56), 8);
+        assert_eq!(read_u32(&bytes, 60), 16);
+        assert_eq!(
+            bytes[56 + 8 + 6],
+            1,
+            "second child is the string descriptor"
+        );
+        assert_eq!(bytes.len(), 80);
     }
 }

@@ -2,15 +2,18 @@
 
 Yom is a statically typed, native-compiled programming language: Python-like
 readability, Rust-inspired safety, Go-like build and deployment. The design
-baseline lives in [`docs/`](docs/README.md); `docs/ADR-001.md` defines the ODARC
+baseline lives in [`docs/`](docs/); `docs/ADR-001.md` defines the ODARC
 memory architecture, `docs/LANGUAGE.md` / `docs/GRAMMAR.md` govern source
 syntax, and `docs/CONTRACTS.md` / `docs/ADR-002.md` govern native Design by
 Contract.
 
-**Status: Phase 0 approved (all 12 tasks including P0.12 contract semantics);
-Phase 1 approved (all 30 tasks completed; independent review and re-review
-passed).** `planning/progress.json` reports `completed: 42` of 219 with
-`phase_gates.P0: "approved"` and `phase_gates.P1: "approved"`. P1.01-P1.30 are
+## Start here
+
+- [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
+- [Working plan](docs/WORKING_PLAN.md) — our six milestones and release priorities.
+- [Current work](planning/CURRENT.md) — active tasks, blockers and gates.
+
+For historical context, P1.01-P1.30 are
 `completed` in `planning/phase-01/`; see `docs/phase-1/REVIEW.md` for the
 implementation, validation and approval report and
 `docs/phase-1/REVIEW-INDEPENDENT.md` / `docs/phase-1/REVIEW-RECHECK.md` for the
@@ -26,8 +29,10 @@ emission, minimal embedded C-shim runtime, driver/linker, CLI `check` / `build`
 / `run` / `test` and isolated subprocess test runner. Native Design by Contract
 `requires` / `ensures` clauses (with contextual `result`, purity/type checks,
 runtime pre/postcondition checks and exact clause-kind/function/span fatal
-lines) are implemented; `old` and `invariant` are reserved and rejected in
-Phase 1 (`E1107`).
+lines) were implemented in Phase 1 (where `old` and `invariant` were reserved
+and rejected with `E1107`); Phase 2 implements structure/loop invariants,
+`invariant failed` traps, and `old(...)` scalar entry capture per
+`docs/phase-2/REVIEW.md`.
 
 ## Workspace
 
@@ -41,9 +46,10 @@ Phase 1 (`E1107`).
 | `crates/yom-resolve` | Symbol tables, scopes, shadowing, name resolution, contract `result` scope |
 | `crates/yom-types` | Primitive layouts/ranges/checked arithmetic, inference/type checking, contract purity/bool rules |
 | `crates/yom-hir` | Typed HIR with resolved symbols, types, call targets, contract owner/ordinal/span metadata |
-| `crates/yom-mir` | CFG MIR, verifier -> opaque `VerifiedMir`, reference interpreter, contract pre/postcondition lowering |
+| `crates/yom-mir` | CFG MIR, ownership validation consumer, verifier -> opaque `VerifiedMir`, reference interpreter, contract/invariant/old lowering |
+| `crates/yom-ownership` | Path-sensitive move, initialization, aggregate-part and borrowed-escape validation over MIR CFGs (`E2001`/`E2015`/`E2016`) |
 | `crates/yom-codegen` | Cranelift x86-64 Linux object emission from `VerifiedMir` only |
-| `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, numeric trap, contract trap) |
+| `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, traps, allocator/counters/leak check, strings, buffers, descriptor clone/drop) |
 | `crates/yom-driver` | Pipeline orchestration, linking with system `cc`, test subprocess runner |
 | `crates/yom-cli` | `yom` binary and testable `yom_cli::run` library entry point |
 | `crates/yom-test-support` | Internal (`publish = false`) snapshot assertion helper for tests |
@@ -61,10 +67,16 @@ runtime C shim's C ABI invariants are documented in `src/runtime.c`.
   with exact expected diagnostic codes and README); consumed by P1.25-P1.27.
 - `fixtures/phase-1/` - semantic/native/runtime fixtures for arithmetic,
   factorial, hello, printing, tests, traps and runtime contracts.
+- `fixtures/phase-2/` - owned-memory fixtures for structs/methods, owned
+  strings, arrays/bounds, buffers, move/init/drop/instrumentation, invariants
+  and `old(...)` plus negative diagnostics/traps.
 - `docs/phase-0/` - specification audit, review reports, independent review and
   P0.12 contract review.
 - `docs/phase-1/PLAN.md` - refined P1.01-P1.30 work orders.
 - `docs/phase-1/REVIEW.md` - Phase 1 implementation and validation report.
+- `docs/phase-2/PLAN.md` - refined P2.01-P2.18 work orders and notes.
+- `docs/phase-2/REVIEW.md` - Phase 2 implementation and validation report
+  (pending independent review).
 - `docs/ADR-002.md` - Native Design by Contract decision (P0.12 approval).
 - `docs/ADR-003.md` - Phase 0 baseline JSON/diagnostic/newline decisions.
 - `docs/ADR-004.md` - Phase 1 compiler decisions (crate edges, diagnostic

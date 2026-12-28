@@ -2,17 +2,31 @@
   "id": "P3.16",
   "phase": 3,
   "title": "Resource test fixtures",
-  "status": "pending",
+  "status": "completed",
+  "implementation_review": "ACCEPT at c2b79a2. Independent review verified exact lifecycle traces, success control, coverage index and fixture-only scope using recorded Linux validation.",
+  "lead_validation": "Linux focused 20261228T115051Z-5163392b03f4 passed. After format correction from 20261228T115106Z-e4aae7070509, workspace check 20261228T115137Z-e1e0397e2f21, release 20261228T115310Z-020bb910fc07 and aggregate sanitizer smoke 20261228T115451Z-9c1cd5500f10 passed (C runtime only, generated code uninstrumented).",
+  "implementation": "Isolated 33241c4 integrated as 9d2d655.",
+  "design_review": "ADR-024 accepted round 2. P2 approved; P3.15 independently accepted at 4c3026f.",
   "dependencies": [
     "P3.15"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/ADR-021.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": ["fixtures/phase-3/resource-lifecycle/**", "crates/yom-driver/tests/resource_lifecycle.rs", "docs/TESTING.md"],
+  "inputs": ["Accepted P3.15, A traces and existing resource fixtures"],
+  "outputs": ["Reusable mock ticket corpus and coverage index; fixture-only, escalate compiler failures"],
+  "fixtures": [
+    "replace.yom: var ticket 1 replaced by factory printing 7 and yielding 2; move into scoped owner, acquire 3 inside and exit. Exact lines 7,1,3,2.",
+    "partial.yom: outer ticket 1, completed temporary 2 held as first read argument, second argument propagates Err before call. Lines 2,1,9 with caller printing 9; no callee body. Include success control.",
+    "Cross-reference A edge and abort cases plus P3.11 zero-field, recursive and invalid move fixtures. Verify mismatch detection by asserting complete output including multiplicity."
   ],
   "scope": [
     "Resource test fixtures",
@@ -34,10 +48,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test resource_lifecycle --test cleanup_edges --test resource_abort --test destructor_validation",
+    "rbuild --profile check",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

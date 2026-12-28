@@ -1,0 +1,19 @@
+{
+  "id":"P3.27", "phase":3, "title":"std.math integer clamp", "status":"completed",
+  "integration_review":"ACCEPT c1a8174. Combined remote gates and cross-module parity recorded in docs/ADR-017.md.",
+  "isolated_review":"ACCEPT by full inspection and recorded gates; confirmed real merged fixtures, integer extremes, contract failure and source identity. Combined review pending.",
+  "validation_2":"Real imported fixtures via analyze_path, separate extremes and bundled precondition source identity: focused 20261227T183811Z-af7e4b30551e, check 20261227T183846Z-3b81c1cddf0b and release 20261227T184049Z-0a5489679ae3 passed.",
+  "validation_1":"Focused 20261227T182535Z-ff8b87788bc4, check 20261227T182602Z-060c57d9e5a1 and release 20261227T182925Z-b5fe6f664aa3 passed. Lead requires real-import interpreter tests, not rewritten sources, before review.",
+  "dependencies":["P3.26"], "required_phase_gate":"P2",
+  "specifications":["docs/ADR-017.md","docs/ADR-015.md","docs/CONTRACTS.md","docs/STDLIB.md"],
+  "scope":["Inclusive integer clamp in bundled Yom."],
+  "allowed_files":["stdlib/std/math.yom","crates/yom-driver/src/modules.rs (math export assertion and test submodule declaration)","crates/yom-driver/src/modules/std_math.rs","crates/yom-driver/tests/std_math.rs","fixtures/phase-3/std_math/**","docs/stdlib/math.md"],
+  "inputs":["Three int values and ordered bounds."], "outputs":["Bounded int or precondition failure."],
+  "unresolved_semantics":["ADR-017; invalid bounds fail in release too."],
+  "fixtures":["valid.yom: clamp -1,5,12 to [0,10] and 4 to [3,3]; stdout 0\\n5\\n10\\n3\\n. Include int extremes. reversed.yom: clamp(1,3,2) -> precondition failure. Wrong type E2005."],
+  "out_of_scope":["Other modules, compiler changes, new intrinsics."],
+  "deliverables":["Yom implementation, conformance tests and example reference."],
+  "acceptance_criteria":["Interpreter/native parity, enforced contracts, existing min/max behavior and independent acceptance."],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --lib std_math","rbuild --profile check","rbuild cargo test --release --locked -p yom-driver --lib std_math"],
+  "review_required":true
+}

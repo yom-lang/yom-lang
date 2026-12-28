@@ -1,0 +1,121 @@
+# Bundled standard module `std.time` (P3.40).
+#
+# Durations, monotonic elapsed time and Unix timestamps. A duration
+# is a plain `int` count of nanoseconds and is always non-negative;
+# an instant is a plain `int` count of nanoseconds on one of the two
+# clocks below. There are no nominal time types in this slice, so
+# the unit and the clock are part of the documented meaning of each
+# value: never subtract readings from different clocks.
+#
+# Only two narrow trusted private operations read a clock:
+# `__monotonic_ns`, nanoseconds from a portable monotonic origin
+# that never decreases within a process and is unaffected by
+# wall-clock adjustments, and `__unix_ns`, nanoseconds since the
+# Unix epoch from the wall clock (negative before 1970). Both are
+# bound by resolution only inside this bundled module, never as
+# user-callable functions, and neither may be used in a contract
+# predicate. Everything else here is ordinary checked Yom
+# arithmetic over those readings: constructors reject negative or
+# out-of-range counts by precondition before any multiplication,
+# and additions or subtractions that leave the `int` range trap as
+# integer overflow instead of wrapping. No reading is fabricated
+# on failure.
+
+pub fn monotonic_ns() -> int:
+    ensures result >= 0
+    return __monotonic_ns()
+
+pub fn unix_ns() -> int:
+    return __unix_ns()
+
+pub fn unix_seconds() -> int:
+    return __unix_ns() / 1000000000
+
+pub fn unix_milliseconds() -> int:
+    return __unix_ns() / 1000000
+
+pub fn nanoseconds(value: int) -> int:
+    requires value >= 0
+    ensures result == value
+    return value
+
+pub fn microseconds(value: int) -> int:
+    requires value >= 0
+    requires value <= 9223372036854775
+    ensures result == value * 1000
+    return value * 1000
+
+pub fn milliseconds(value: int) -> int:
+    requires value >= 0
+    requires value <= 9223372036854
+    ensures result == value * 1000000
+    return value * 1000000
+
+pub fn seconds(value: int) -> int:
+    requires value >= 0
+    requires value <= 9223372036
+    ensures result == value * 1000000000
+    return value * 1000000000
+
+pub fn minutes(value: int) -> int:
+    requires value >= 0
+    requires value <= 153722867
+    ensures result == value * 60000000000
+    return value * 60000000000
+
+pub fn hours(value: int) -> int:
+    requires value >= 0
+    requires value <= 2562047
+    ensures result == value * 3600000000000
+    return value * 3600000000000
+
+pub fn valid_duration(value: int) -> bool:
+    return value >= 0
+
+pub fn total_nanoseconds(duration: int) -> int:
+    requires duration >= 0
+    ensures result == duration
+    return duration
+
+pub fn total_microseconds(duration: int) -> int:
+    requires duration >= 0
+    ensures result >= 0
+    return duration / 1000
+
+pub fn total_milliseconds(duration: int) -> int:
+    requires duration >= 0
+    ensures result >= 0
+    return duration / 1000000
+
+pub fn total_seconds(duration: int) -> int:
+    requires duration >= 0
+    ensures result >= 0
+    return duration / 1000000000
+
+pub fn add(left: int, right: int) -> int:
+    requires left >= 0
+    requires right >= 0
+    ensures result >= 0
+    ensures result >= left
+    ensures result >= right
+    return left + right
+
+pub fn elapsed_ns(start: int, end: int) -> int:
+    requires end >= start
+    ensures result >= 0
+    ensures result == end - start
+    return end - start
+
+pub fn difference_ns(later: int, earlier: int) -> int:
+    ensures result == later - earlier
+    return later - earlier
+
+pub fn add_ns(instant: int, duration: int) -> int:
+    requires duration >= 0
+    ensures result >= instant
+    return instant + duration
+
+pub fn subtract_ns(instant: int, duration: int) -> int:
+    requires duration >= 0
+    ensures result <= instant
+    return instant - duration

@@ -1,0 +1,36 @@
+struct Measure:
+    x: int
+    invariant positive(self.x)
+
+fn check(x: int) -> int:
+    requires positive(x)
+    ensures positive(result)
+    return x
+
+fn via_default() -> bool:
+    requires Flag { n: 1 }.ok
+    return true
+
+struct Flag:
+    ok: bool = positive(7)
+    n: int
+
+resource Ticket:
+    id: int
+    invariant positive(self.id)
+
+    fn close(mut self):
+        self.id = 0
+
+fn main():
+    let m = Measure { x: 7 }
+    let ticket = Ticket { id: m.x }
+    via_default()
+    var i = 0
+    while i < 1:
+        invariant positive(ticket.id)
+        i += 1
+    print(check(7))
+
+fn positive(x: int) -> bool:
+    return x > 0

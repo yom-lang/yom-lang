@@ -1,0 +1,2181 @@
+//! Bundled standard-module loading and multi-module merging (ADR-015,
+//! P3.26).
+//!
+//! The catalog below is the *only* source of importable modules for the
+//! direct `import std.NAME` slice: resolution never consults the current
+//! directory, the environment, the network or a package fallback, and a
+//! conflicting `std/math.yom` in the working directory is ignored.
+//! Requested modules are loaded once, in first-appearance order, each
+//! into its own [`SourceMap`] entry so spans keep separate file
+//! identities. Bundled sources are ordinary Yom parsed and checked
+//! through the usual pipeline; the merge step only renames symbols to a
+//! shared identity space and prefixes imported function names, never
+//! special-cases a module's operations.
+
+use std::collections::{HashMap, HashSet};
+
+use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_hir::{
+    CallTarget, HirBlock, HirEnum, HirExpr, HirExprKind, HirLValue, HirModule, HirStmt, HirStmtKind,
+};
+use yom_lexer::lex;
+use yom_parser::{ParseResult, parse};
+use yom_resolve::{SymbolId, TrustedPrivateOp};
+use yom_source::{SourceId, SourceMap};
+use yom_types::{
+    ArrayElement, CanonicalType, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS, Primitive, Type, align_up,
+    slot_layout,
+};
+
+/// One bundled module available to `import` declarations.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BundledModuleSource {
+    /// Dotted path segments, for example `["std", "math"]`.
+    pub path: &'static [&'static str],
+    /// Display name recorded in the source map for diagnostics.
+    pub display_name: &'static str,
+    /// UTF-8 Yom source bundled with the compiler.
+    pub source: &'static str,
+    /// Trusted private operations resolution may bind in this module
+    /// (ADR-020, ADR-027). Keyed by catalog identity here,
+    /// never by a filesystem path.
+    pub trusted_ops: &'static [TrustedPrivateOp],
+}
+
+/// The explicit, versioned catalog of bundled modules.
+///
+/// This is the complete list for the current slice; later work orders add
+/// entries (and may widen the shape validation below) only through
+/// their own review.
+macro_rules! bundled {
+    ($name:literal $(, $operation:ident)*) => {
+        BundledModuleSource {
+            path: &["std", $name],
+            display_name: concat!("std/", $name, ".yom"),
+            source: include_str!(concat!("../../../stdlib/std/", $name, ".yom")),
+            trusted_ops: &[$(TrustedPrivateOp::$operation),*],
+        }
+    };
+}
+
+pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
+    bundled!("math"),
+    bundled!("testing"),
+    bundled!("string", ByteAt, Slice),
+    bundled!("io", ReadLine, WriteStdout),
+    bundled!("convert", ByteAt),
+    bundled!("bytes", DecodeUtf8, EncodeUtf8),
+    bundled!("sort"),
+    bundled!("collections"),
+    bundled!("option"),
+    bundled!("result"),
+    bundled!("fmt"),
+    bundled!("decimal"),
+    bundled!("random"),
+    bundled!("time", MonotonicNs, UnixNs),
+    bundled!("path", ByteAt, Slice),
+    bundled!("csv", ByteAt, Slice),
+    bundled!("json", ByteAt, Slice),
+    bundled!("log", WriteStderr),
+];
+
+/// A bundled module loaded from the catalog into the shared source map.
+#[derive(Debug)]
+pub(crate) struct LoadedModule {
+    /// Dotted path segments.
+    pub path: Vec<String>,
+    /// Its parse result (the driver depends on the parser, not directly
+    /// on the AST crate, so the parsed module travels inside it).
+    pub parsed: ParseResult,
+    /// Its distinct source-map identity.
+    pub source_id: SourceId,
+    /// Catalog trusted-operation capability for this module (ADR-020).
+    pub trusted_ops: &'static [TrustedPrivateOp],
+}
+
+impl LoadedModule {
+    /// Returns the dotted path spelling.
+    pub fn dotted_path(&self) -> String {
+        self.path.join(".")
+    }
+}
+
+/// Returns the catalog's module paths as a deterministic list.
+pub(crate) fn catalog_dotted_paths(catalog: &[BundledModuleSource]) -> String {
+    catalog
+        .iter()
+        .map(|entry| entry.path.join("."))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Loads every distinct bundled module `entry` imports, in
+/// first-appearance order, or reports why an import cannot be resolved.
+///
+/// Unknown or unsupported paths are `E2024` at the import span, one per
+/// occurrence in source order, with no fallback of any kind. Lexer,
+/// parser and shape-validation failures in a bundled source are
+/// reported with that source's own spans.
+pub(crate) fn load_bundled_modules(
+    sources: &mut SourceMap,
+    entry: &ParseResult,
+    catalog: &[BundledModuleSource],
+) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
+    let mut unknown = Vec::new();
+    let mut requested: Vec<&BundledModuleSource> = Vec::new();
+    for import in &entry.module.imports {
+        let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
+        match catalog
+            .iter()
+            .find(|candidate| candidate.path == path.as_slice())
+        {
+            Some(source_module) => {
+                if !requested.iter().any(|seen| seen.path == source_module.path) {
+                    requested.push(source_module);
+                }
+            }
+            None => {
+                unknown.push(
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "unknown module `{}`; bundled modules are: {}; \
+                             there is no current-directory, environment or network fallback",
+                            path.join("."),
+                            catalog_dotted_paths(catalog)
+                        ),
+                    )
+                    .with_span(import.span),
+                );
+            }
+        }
+    }
+    if !unknown.is_empty() {
+        return Err(unknown);
+    }
+
+    let mut loaded = Vec::with_capacity(requested.len());
+    for source_module in requested {
+        let source_id = sources.add_file(source_module.display_name, source_module.source);
+        let file = sources
+            .file(source_id)
+            .expect("freshly added bundled source")
+            .clone();
+        let lexed = lex(&file);
+        if lexed.has_errors() {
+            return Err(lexed.diagnostics);
+        }
+        let parsed = parse(&lexed.tokens);
+        if parsed.has_errors() {
+            return Err(parsed.diagnostics);
+        }
+        let dotted = source_module.path.join(".");
+        let shape_errors = validate_bundled_module(&dotted, &parsed);
+        if !shape_errors.is_empty() {
+            return Err(shape_errors);
+        }
+        loaded.push(LoadedModule {
+            path: source_module
+                .path
+                .iter()
+                .map(|part| (*part).to_owned())
+                .collect(),
+            parsed,
+            source_id,
+            trusted_ops: source_module.trusted_ops,
+        });
+    }
+    Ok(loaded)
+}
+
+/// The one reviewed `std.io` signature (ADR-020).
+const READ_LINE_SIGNATURE: &str = "pub fn read_line() -> Result[string, InputError]";
+/// The one reviewed `std.convert` signature (ADR-020).
+const PARSE_INT_SIGNATURE: &str = "pub fn parse_int(text: string) -> Result[int, InputError]";
+
+/// Reviewed non-primitive parameter shapes (P3.40, ADR-027): exact
+/// `(catalog module, function, shape)` rows. A bundled function may
+/// take an `Option[int]` (read), `Option[string]` (take) or
+/// `Result[int, InputError]` (read) parameter only when its own row
+/// appears here; the mode rule is enforced separately below.
+const REVIEWED_PARAM_SHAPES: &[(&str, &str, &str)] = &[
+    ("std.option", "is_some_int", "Option[int]"),
+    ("std.option", "is_none_int", "Option[int]"),
+    ("std.option", "unwrap_or_int", "Option[int]"),
+    ("std.option", "unwrap_or_zero_int", "Option[int]"),
+    ("std.option", "is_some_string", "Option[string]"),
+    ("std.option", "is_none_string", "Option[string]"),
+    ("std.option", "unwrap_or_string", "Option[string]"),
+    ("std.option", "unwrap_or_empty_string", "Option[string]"),
+    ("std.result", "is_ok", "Result[int, InputError]"),
+    ("std.result", "is_err", "Result[int, InputError]"),
+    ("std.result", "unwrap_or_int", "Result[int, InputError]"),
+    (
+        "std.result",
+        "unwrap_or_zero_int",
+        "Result[int, InputError]",
+    ),
+    ("std.result", "to_option_int", "Result[int, InputError]"),
+    ("std.result", "error_code_int", "Result[int, InputError]"),
+];
+
+/// Reviewed non-primitive return shapes (P3.40, ADR-027): exact
+/// `(catalog module, function, shape)` rows. The two older exact
+/// `Result` signatures (`std.io.read_line`, `std.convert.parse_int`)
+/// are checked separately by the exact-signature branch above before
+/// this table is consulted. Checked writes in `std.io` and `std.log`
+/// are the only `Result[int, InputError]` returns listed here.
+const REVIEWED_RETURN_SHAPES: &[(&str, &str, &str)] = &[
+    ("std.math", "abs_checked", "Option[int]"),
+    ("std.math", "neg_checked", "Option[int]"),
+    ("std.math", "add_checked", "Option[int]"),
+    ("std.math", "sub_checked", "Option[int]"),
+    ("std.math", "mul_checked", "Option[int]"),
+    ("std.math", "div_checked", "Option[int]"),
+    ("std.math", "rem_checked", "Option[int]"),
+    ("std.math", "gcd_checked", "Option[int]"),
+    ("std.math", "lcm_checked", "Option[int]"),
+    ("std.math", "pow_checked", "Option[int]"),
+    ("std.math", "factorial_checked", "Option[int]"),
+    ("std.math", "div_floor", "Option[int]"),
+    ("std.math", "div_ceil", "Option[int]"),
+    ("std.math", "rem_euclid", "Option[int]"),
+    ("std.math", "sqrt_floor", "Option[int]"),
+    ("std.math", "divide_mode", "Option[int]"),
+    ("std.decimal", "from_int", "Option[int]"),
+    ("std.decimal", "whole_part", "Option[int]"),
+    ("std.decimal", "rescale_trunc", "Option[int]"),
+    ("std.decimal", "rescale_half_up", "Option[int]"),
+    ("std.decimal", "rescale_half_even", "Option[int]"),
+    ("std.decimal", "add_same_scale", "Option[int]"),
+    ("std.decimal", "sub_same_scale", "Option[int]"),
+    ("std.decimal", "add", "Option[int]"),
+    ("std.decimal", "sub", "Option[int]"),
+    ("std.decimal", "mul_trunc", "Option[int]"),
+    ("std.decimal", "mul_half_up", "Option[int]"),
+    ("std.decimal", "mul_half_even", "Option[int]"),
+    ("std.decimal", "div_trunc", "Option[int]"),
+    ("std.decimal", "div_half_up", "Option[int]"),
+    ("std.decimal", "div_half_even", "Option[int]"),
+    ("std.decimal", "compare", "Option[int]"),
+    ("std.decimal", "scale_up", "Option[int]"),
+    ("std.decimal", "rescale_mode", "Option[int]"),
+    ("std.decimal", "add_or_subtract", "Option[int]"),
+    ("std.decimal", "mul_mode", "Option[int]"),
+    ("std.decimal", "div_mode", "Option[int]"),
+    ("std.bytes", "decode_utf8", "Option[string]"),
+    ("std.bytes", "find", "Option[int]"),
+    ("std.sort", "binary_search", "Option[int]"),
+    ("std.random", "next_bounded", "Option[int]"),
+    ("std.option", "some_int", "Option[int]"),
+    ("std.option", "none_int", "Option[int]"),
+    ("std.option", "some_string", "Option[string]"),
+    ("std.option", "none_string", "Option[string]"),
+    ("std.result", "to_option_int", "Option[int]"),
+    ("std.string", "find", "Option[int]"),
+    ("std.string", "split_at", "Option[string]"),
+    ("std.csv", "field_at", "Option[string]"),
+    ("std.csv", "field_count", "Option[int]"),
+    ("std.io", "write", "Result[int, InputError]"),
+    ("std.io", "write_line", "Result[int, InputError]"),
+    ("std.log", "info", "Result[int, InputError]"),
+    ("std.log", "warn", "Result[int, InputError]"),
+    ("std.log", "error", "Result[int, InputError]"),
+];
+
+fn reviewed_shape_allows(
+    table: &[(&str, &str, &str)],
+    dotted: &str,
+    function: &str,
+    shape: &str,
+) -> bool {
+    table.iter().any(|(module, name, expected)| {
+        *module == dotted && *name == function && *expected == shape
+    })
+}
+
+/// One reviewed interactive signature keyed by catalog identity
+/// (ADR-020): function name, expected spelling, exact parameters
+/// (name, bare type spelling) and exact `Result` success spelling.
+struct ReviewedSignature {
+    name: &'static str,
+    expected: &'static str,
+    params: &'static [(&'static str, &'static str)],
+    success: &'static str,
+}
+
+/// Validates the P3.26 bundled-source shape (ADR-015): only top-level
+/// functions over primitive types. Transitive imports, nominal types,
+/// tests, methods and non-primitive signatures are rejected (`E2024`)
+/// rather than silently dropped, so a future catalog entry cannot ship
+/// constructs the loader does not yet honor.
+///
+/// ADR-020 extends exactly two signatures beyond primitives: the
+/// catalog identity `std.io` must expose precisely
+/// `pub fn read_line() -> Result[string, InputError]` and `std.convert`
+/// precisely `pub fn parse_int(text: string) -> Result[int, InputError]`
+/// (public, no receiver, default read parameters), and deviations are
+/// rejected with `E2024` naming the expected reviewed signature.
+/// Everywhere else — including private helpers in those modules —
+/// parameters stay primitive-only (no `Result`/`Option`/array
+/// parameters) and returns stay primitive or the module's one reviewed
+/// `ResultOfInput` shape; for other modules returns stay primitive.
+///
+/// P3.40 (ADR-027) widens the shared shapes, still fail-closed and
+/// keyed by exact catalog identity plus exact function name, never by
+/// source spelling or a module-wide allowlist:
+///
+/// - `Option[int]` returns and `Option[string]` returns are allowed
+///   only for the reviewed `(module, function, shape)` rows in
+///   `REVIEWED_RETURN_SHAPES`.
+/// - `Option[int]` parameters (read mode: the value is Copy, so the
+///   caller keeps it) and `Option[string]` parameters (`take` mode:
+///   a non-Copy option is consumed by matching) are allowed only for
+///   the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.option`.
+/// - `Result[int, InputError]` parameters (read mode: the value is
+///   Copy, so a completed call discharges the caller's ADR-019
+///   obligation and the callee starts a fresh one it must handle
+///   explicitly — there is no implicit handling) are allowed only
+///   for the reviewed rows in `REVIEWED_PARAM_SHAPES` in `std.result`.
+/// - `Result[int, InputError]` returns are allowed only for the
+///   reviewed checked-write rows in `REVIEWED_RETURN_SHAPES`; the two
+///   exact ADR-020 signatures (`std.io.read_line`,
+///   `std.convert.parse_int`) go through the exact branch above.
+///
+/// Everything else — other payloads (`Option[bool]`, nested
+/// `Option[Option[int]]`, `Result[string, InputError]` parameters or
+/// unreviewed returns, arrays) — keeps the original `E2024`
+/// rejection, including in private helpers.
+pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec<Diagnostic> {
+    let module = &parsed.module;
+    let mut diagnostics = Vec::new();
+    let reject = |diagnostics: &mut Vec<Diagnostic>, span: yom_source::SourceSpan, what: &str| {
+        diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!("bundled module `{dotted}` has an unsupported shape: {what}"),
+            )
+            .with_span(span),
+        );
+    };
+    for import in &module.imports {
+        reject(
+            &mut diagnostics,
+            import.span,
+            "bundled modules must not import other modules",
+        );
+    }
+    for structure in &module.structs {
+        reject(
+            &mut diagnostics,
+            structure.name.span,
+            "bundled modules contain only top-level functions over primitive types",
+        );
+    }
+    for enumeration in &module.enums {
+        reject(
+            &mut diagnostics,
+            enumeration.name.span,
+            "bundled modules contain only top-level functions over primitive types",
+        );
+    }
+    for test in &module.tests {
+        reject(
+            &mut diagnostics,
+            test.name_span,
+            "bundled modules must not declare tests",
+        );
+    }
+    // The reviewed interactive signatures (ADR-020), keyed by catalog
+    // identity: dotted path -> (function name, expected signature,
+    // exact parameter names/types, exact `Result` success spelling).
+    let reviewed: Option<ReviewedSignature> = match dotted {
+        "std.io" => Some(ReviewedSignature {
+            name: "read_line",
+            expected: READ_LINE_SIGNATURE,
+            params: &[],
+            success: "string",
+        }),
+        "std.convert" => Some(ReviewedSignature {
+            name: "parse_int",
+            expected: PARSE_INT_SIGNATURE,
+            params: &[("text", "string")],
+            success: "int",
+        }),
+        _ => None,
+    };
+    let mut reviewed_present = false;
+    for function in &module.functions {
+        let is_reviewed_name = reviewed
+            .as_ref()
+            .is_some_and(|reviewed| function.name.name == reviewed.name);
+        if is_reviewed_name {
+            reviewed_present = true;
+        }
+        if is_reviewed_name && let Some(reviewed) = &reviewed {
+            let expected = reviewed.expected;
+            let params = reviewed.params;
+            let success = reviewed.success;
+            // Exact reviewed signature: public, no receiver, exact
+            // default-read parameters, exact `ResultOfInput` return.
+            // The driver does not name the AST crate, so the spelling
+            // checks read the type expressions structurally here.
+            let params_exact = function.params.len() == params.len()
+                && function
+                    .params
+                    .iter()
+                    .zip(params.iter())
+                    .all(|(param, (name, ty))| {
+                        param.mode == yom_hir::ParamMode::Read
+                            && param.name.name == *name
+                            && param.ty.array.is_none()
+                            && param.ty.type_args.is_none()
+                            && param.ty.name.name == *ty
+                    });
+            let return_exact = function.return_type.as_ref().is_some_and(|return_type| {
+                return_type.array.is_none()
+                    && return_type.name.name == "Result"
+                    && return_type.type_args.as_ref().is_some_and(|args| {
+                        args.len() == 2
+                            && args[0].array.is_none()
+                            && args[0].type_args.is_none()
+                            && args[0].name.name == success
+                            && args[1].array.is_none()
+                            && args[1].type_args.is_none()
+                            && args[1].name.name == "InputError"
+                    })
+            });
+            if function.receiver.is_some() || !function.is_pub || !params_exact || !return_exact {
+                reject(
+                    &mut diagnostics,
+                    function.name.span,
+                    &format!(
+                        "function `{}` does not match the reviewed signature: \
+                         expected `{expected}`",
+                        function.name.name
+                    ),
+                );
+            }
+            continue;
+        }
+        if function.receiver.is_some() {
+            reject(
+                &mut diagnostics,
+                function.name.span,
+                "bundled modules contain only top-level functions, not methods",
+            );
+        }
+        for param in &function.params {
+            // Inline spelling checks (the driver does not name the AST
+            // crate): plain primitive name, no array wrapper; or one
+            // of the reviewed P3.40 applications below. This rejects
+            // arrays and every other `Result`/`Option` shape,
+            // including in private helpers (ADR-020, ADR-027).
+            let is_primitive = param.ty.array.is_none()
+                && param.ty.type_args.is_none()
+                && Primitive::from_name(&param.ty.name.name).is_some();
+            // `Option[int]` / `Option[string]`: one plain primitive
+            // payload argument, exactly `int` or `string`.
+            let is_option_int = param.ty.array.is_none()
+                && param.ty.name.name == "Option"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 1
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "int"
+                });
+            let is_option_string = param.ty.array.is_none()
+                && param.ty.name.name == "Option"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 1
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "string"
+                });
+            let is_result_int_input = param.ty.array.is_none()
+                && param.ty.name.name == "Result"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 2
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "int"
+                        && args[1].array.is_none()
+                        && args[1].type_args.is_none()
+                        && args[1].name.name == "InputError"
+                });
+            // Reviewed parameter shapes (P3.40): exact catalog
+            // function rows. `Option` values are inspected only by
+            // their listed `std.option` functions — read for the Copy
+            // `Option[int]`, `take` for the consuming
+            // `Option[string]` — and `Result[int, InputError]` values
+            // only by their listed `std.result` functions, as an
+            // ordinary Copy read. The checker and ownership analyses
+            // keep enforcing the underlying call rules (including
+            // E2025 inside the callee).
+            let param_shape = if is_option_int {
+                Some("Option[int]")
+            } else if is_option_string {
+                Some("Option[string]")
+            } else if is_result_int_input {
+                Some("Result[int, InputError]")
+            } else {
+                None
+            };
+            let is_reviewed_param = match param_shape {
+                Some("Option[int]") => {
+                    param.mode == yom_hir::ParamMode::Read
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Option[int]",
+                        )
+                }
+                Some("Option[string]") => {
+                    param.mode == yom_hir::ParamMode::Take
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Option[string]",
+                        )
+                }
+                Some("Result[int, InputError]") => {
+                    param.mode == yom_hir::ParamMode::Read
+                        && reviewed_shape_allows(
+                            REVIEWED_PARAM_SHAPES,
+                            dotted,
+                            &function.name.name,
+                            "Result[int, InputError]",
+                        )
+                }
+                _ => false,
+            };
+            if !is_primitive && !is_reviewed_param {
+                reject(
+                    &mut diagnostics,
+                    param.ty.span,
+                    "bundled module functions take only primitive parameter types \
+                     or the reviewed Option/Result shape for that exact catalog function",
+                );
+            }
+        }
+        if let Some(return_type) = &function.return_type {
+            let return_shape = if return_type.array.is_none() && return_type.name.name == "Option" {
+                return_type.type_args.as_ref().and_then(|args| {
+                    if args.len() == 1 && args[0].array.is_none() && args[0].type_args.is_none() {
+                        match args[0].name.name.as_str() {
+                            "int" => Some("Option[int]"),
+                            "string" => Some("Option[string]"),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            } else if return_type.array.is_none() && return_type.name.name == "Result" {
+                return_type.type_args.as_ref().and_then(|args| {
+                    if args.len() == 2
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "int"
+                        && args[1].array.is_none()
+                        && args[1].type_args.is_none()
+                        && args[1].name.name == "InputError"
+                    {
+                        Some("Result[int, InputError]")
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            let is_reviewed_return = return_shape.is_some_and(|shape| {
+                reviewed_shape_allows(REVIEWED_RETURN_SHAPES, dotted, &function.name.name, shape)
+            });
+            if !is_reviewed_return
+                && (return_type.array.is_some()
+                    || return_type.type_args.is_some()
+                    || Primitive::from_name(&return_type.name.name).is_none())
+            {
+                reject(
+                    &mut diagnostics,
+                    return_type.span,
+                    "bundled module functions return only primitive types \
+                     or the reviewed Option/Result shape for that exact catalog function",
+                );
+            }
+        }
+    }
+    if let Some(reviewed) = &reviewed
+        && !reviewed_present
+    {
+        let expected = reviewed.expected;
+        reject(
+            &mut diagnostics,
+            module.span,
+            &format!("missing the reviewed public signature: expected `{expected}`"),
+        );
+    }
+    diagnostics
+}
+
+/// One bundled module's lowered HIR plus the size of its local symbol
+/// table, ready to merge into the entry module's identity space.
+pub(crate) struct BundledHir {
+    /// Dotted path segments (the function-name prefix).
+    pub path: Vec<String>,
+    /// Lowered HIR still using exporter-local symbol IDs.
+    pub hir: HirModule,
+    /// Number of symbols in the exporter's resolution table.
+    pub symbol_count: usize,
+    /// Canonical (semantic) identity of each compiler-known enum in
+    /// the exporter, keyed by exporter-local symbol (ADR-020). The
+    /// merge remaps these structurally instead of by offset; source
+    /// declarations are absent from this map and keep offset mapping.
+    pub enum_keys: HashMap<SymbolId, CanonicalType>,
+}
+
+/// Merges imported HIR modules into the entry module (ADR-015,
+/// ADR-020).
+///
+/// Entry symbols keep their IDs. Each imported module's ordinary
+/// symbols are offset past every preceding table, so identities stay
+/// unique across modules; the entry's placeholder symbols for
+/// qualified calls are rewritten to the corresponding offset exporter
+/// symbols; and imported function names gain their module-path prefix
+/// (`std.math.min`), which keeps MIR function names and native symbols
+/// unique without touching the entry's own `main`.
+///
+/// Compiler-known enums (`InputError`, `Option[T]`, `Result[T, E]`)
+/// are the exception (ADR-020): they are keyed structurally by kind
+/// and recursively canonical payloads, never by exporter-local symbol
+/// number. The map is seeded with the entry's own specializations;
+/// a missing key allocates a fresh non-colliding ID beyond every
+/// ordinary symbol range and emits exactly one definition for the key
+/// (cloned from the first exporter template, payload types remapped
+/// recursively). Source declarations keep ordinary offset relocation
+/// and stay module-qualified by their offset identity.
+///
+/// `external_targets` maps an entry placeholder symbol to the global
+/// symbol of the exported function; `entry_symbol_count` is the size of
+/// the entry resolution table plus its synthetic range (the first
+/// offset base); `entry_enum_keys` is the entry's canonical enum map.
+pub(crate) fn merge_hir_modules(
+    mut entry: HirModule,
+    entry_symbol_count: usize,
+    external_targets: &HashMap<SymbolId, SymbolId>,
+    bundled: Vec<BundledHir>,
+    entry_enum_keys: &HashMap<SymbolId, CanonicalType>,
+) -> HirModule {
+    if !external_targets.is_empty() {
+        remap_hir_module(&mut entry, &|symbol| {
+            external_targets.get(&symbol).copied().unwrap_or(symbol)
+        });
+    }
+    let span = entry.span;
+    let mut structs = entry.structs;
+    let mut enums = entry.enums;
+    let mut functions = entry.functions;
+    let tests = entry.tests;
+    // Fresh synthetic IDs start beyond every ordinary range: the
+    // entry range plus each bundled module's full local range.
+    let ordinary_end = entry_symbol_count
+        + bundled
+            .iter()
+            .map(|imported| imported.symbol_count)
+            .sum::<usize>();
+    let mut fresh = ordinary_end;
+    let mut merged_keys: HashMap<CanonicalType, SymbolId> = entry_enum_keys
+        .iter()
+        .map(|(symbol, canonical)| (canonical.clone(), *symbol))
+        .collect();
+    let mut base = entry_symbol_count;
+    for mut imported in bundled {
+        let offset = base;
+        let fallback_span = imported.hir.span;
+        let templates: HashMap<CanonicalType, HirEnum> = imported
+            .hir
+            .enums
+            .iter()
+            .filter_map(|definition| {
+                imported
+                    .enum_keys
+                    .get(&definition.symbol)
+                    .map(|canonical| (canonical.clone(), definition.clone()))
+            })
+            .collect();
+        let synthetic_locals: HashSet<SymbolId> = imported.enum_keys.keys().copied().collect();
+        let merge_templates = MergeTemplates {
+            enum_keys: &imported.enum_keys,
+            templates: &templates,
+        };
+        let mut local_map: HashMap<SymbolId, SymbolId> = HashMap::new();
+        for definition in &imported.hir.enums {
+            if let Some(canonical) = imported.enum_keys.get(&definition.symbol) {
+                let merged = ensure_merged_enum(
+                    canonical,
+                    &merge_templates,
+                    &mut merged_keys,
+                    &mut enums,
+                    &mut fresh,
+                    fallback_span,
+                );
+                local_map.insert(definition.symbol, merged);
+            }
+        }
+        // Detach enum definitions so synthetic ones (already seeded
+        // or freshly emitted exactly once) are not appended again;
+        // source declarations are remapped and appended below.
+        let detached_enums = std::mem::take(&mut imported.hir.enums);
+        remap_hir_module(&mut imported.hir, &|symbol| {
+            local_map
+                .get(&symbol)
+                .copied()
+                .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
+        });
+        let prefix = imported.path.join(".");
+        for function in &mut imported.hir.functions {
+            function.name = format!("{prefix}.{}", function.name);
+        }
+        structs.append(&mut imported.hir.structs);
+        functions.append(&mut imported.hir.functions);
+        for mut definition in detached_enums {
+            if synthetic_locals.contains(&definition.symbol) {
+                continue;
+            }
+            definition.symbol = SymbolId::from_index(offset + definition.symbol.index());
+            for variant in &mut definition.variants {
+                for field in &mut variant.payload {
+                    remap_type(&mut field.ty, &|symbol| {
+                        local_map
+                            .get(&symbol)
+                            .copied()
+                            .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
+                    });
+                }
+            }
+            enums.push(definition);
+        }
+        // Bundled sources declare no tests (shape validation), so there
+        // is nothing to append; keep the entry's test list untouched.
+        debug_assert!(imported.hir.tests.is_empty());
+        base += imported.symbol_count;
+    }
+    HirModule {
+        imports: entry.imports,
+        structs,
+        enums,
+        functions,
+        tests,
+        span,
+    }
+}
+
+/// Returns the canonical form of an exporter-local type under that
+/// exporter's enum keys, for merge remapping (ADR-020).
+fn canonical_of_local_type(
+    ty: Type,
+    enum_keys: &HashMap<SymbolId, CanonicalType>,
+) -> Option<CanonicalType> {
+    match ty {
+        Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
+        Type::Enum(symbol) => enum_keys.get(&symbol).cloned(),
+        Type::Array { element, length } => match element {
+            ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
+                Box::new(CanonicalType::Primitive(primitive)),
+                length,
+            )),
+            ArrayElement::Struct(_) => None,
+        },
+        Type::Struct(_) | Type::Error => None,
+    }
+}
+
+/// Copyability of a canonical payload (ADR-012 rules over canonical
+/// kinds): primitives except string/buffer/void, `InputError`, and
+/// aggregates composed of Copy parts.
+fn canonical_copyable(canonical: &CanonicalType) -> bool {
+    match canonical {
+        CanonicalType::Primitive(primitive) => !matches!(
+            primitive,
+            Primitive::String | Primitive::Buffer | Primitive::Void
+        ),
+        CanonicalType::InputError => true,
+        CanonicalType::Option(payload) => canonical_copyable(payload),
+        CanonicalType::Result(success, error) => {
+            (matches!(**success, CanonicalType::Primitive(Primitive::Void))
+                || canonical_copyable(success))
+                && canonical_copyable(error)
+        }
+        CanonicalType::Array(element, _) => canonical_copyable(element),
+    }
+}
+
+/// One exporter's canonical-enum templates for the merge helpers.
+struct MergeTemplates<'a> {
+    /// Exporter-local symbol -> canonical key.
+    enum_keys: &'a HashMap<SymbolId, CanonicalType>,
+    /// Canonical key -> first exporter definition carrying it.
+    templates: &'a HashMap<CanonicalType, HirEnum>,
+}
+
+/// Returns the merged type for a canonical payload/value type,
+/// allocating fresh definitions for nested compiler enums as needed.
+fn merged_type_for_canonical(
+    canonical: &CanonicalType,
+    templates: &MergeTemplates<'_>,
+    merged_keys: &mut HashMap<CanonicalType, SymbolId>,
+    enums: &mut Vec<HirEnum>,
+    fresh: &mut usize,
+    span: yom_source::SourceSpan,
+) -> Type {
+    match canonical {
+        CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
+        CanonicalType::InputError | CanonicalType::Option(_) | CanonicalType::Result(..) => {
+            Type::Enum(ensure_merged_enum(
+                canonical,
+                templates,
+                merged_keys,
+                enums,
+                fresh,
+                span,
+            ))
+        }
+        CanonicalType::Array(element, length) => match &**element {
+            CanonicalType::Primitive(primitive) => Type::Array {
+                element: ArrayElement::Primitive(*primitive),
+                length: *length,
+            },
+            _ => Type::Error,
+        },
+    }
+}
+
+/// Returns the one merged symbol for a compiler-enum canonical key,
+/// emitting its definition exactly once: the seeded entry definition
+/// when present, otherwise a fresh ID beyond the ordinary ranges with
+/// the first exporter template cloned (payloads remapped), or a
+/// definition constructed from the canonical key if no template in
+/// this module carries it.
+fn ensure_merged_enum(
+    canonical: &CanonicalType,
+    templates: &MergeTemplates<'_>,
+    merged_keys: &mut HashMap<CanonicalType, SymbolId>,
+    enums: &mut Vec<HirEnum>,
+    fresh: &mut usize,
+    span: yom_source::SourceSpan,
+) -> SymbolId {
+    if let Some(symbol) = merged_keys.get(canonical) {
+        return *symbol;
+    }
+    let symbol = SymbolId::from_index(*fresh);
+    *fresh += 1;
+    merged_keys.insert(canonical.clone(), symbol);
+    let definition = if let Some(template) = templates.templates.get(canonical) {
+        let mut definition = template.clone();
+        definition.symbol = symbol;
+        for variant in &mut definition.variants {
+            for field in &mut variant.payload {
+                if let Some(payload) = canonical_of_local_type(field.ty, templates.enum_keys) {
+                    field.ty = merged_type_for_canonical(
+                        &payload,
+                        templates,
+                        merged_keys,
+                        enums,
+                        fresh,
+                        span,
+                    );
+                }
+            }
+        }
+        definition
+    } else {
+        build_canonical_enum(
+            canonical,
+            symbol,
+            templates,
+            merged_keys,
+            enums,
+            fresh,
+            span,
+        )
+    };
+    enums.push(definition);
+    symbol
+}
+
+/// Constructs one compiler-enum definition purely from its canonical
+/// key (the fallback when no exporter template carries the key), with
+/// ADR-012 slot layout recomputed from the merged payload types.
+fn build_canonical_enum(
+    canonical: &CanonicalType,
+    symbol: SymbolId,
+    templates: &MergeTemplates<'_>,
+    merged_keys: &mut HashMap<CanonicalType, SymbolId>,
+    enums: &mut Vec<HirEnum>,
+    fresh: &mut usize,
+    span: yom_source::SourceSpan,
+) -> HirEnum {
+    use yom_hir::{HirEnumField, HirEnumVariant};
+    let variants: Vec<(&'static str, u32, Vec<CanonicalType>)> = match canonical {
+        CanonicalType::InputError => INPUT_ERROR_VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| (*name, tag as u32, Vec::new()))
+            .collect(),
+        CanonicalType::Option(payload) => {
+            vec![
+                ("None", 0, Vec::new()),
+                ("Some", 1, vec![(**payload).clone()]),
+            ]
+        }
+        CanonicalType::Result(success, error) => {
+            let ok_payload = if matches!(**success, CanonicalType::Primitive(Primitive::Void)) {
+                Vec::new()
+            } else {
+                vec![(**success).clone()]
+            };
+            vec![("Ok", 0, ok_payload), ("Err", 1, vec![(**error).clone()])]
+        }
+        _ => Vec::new(),
+    };
+    let mut payload_types: Vec<Vec<Type>> = Vec::with_capacity(variants.len());
+    for (_, _, payloads) in &variants {
+        payload_types.push(
+            payloads
+                .iter()
+                .map(|payload| {
+                    merged_type_for_canonical(payload, templates, merged_keys, enums, fresh, span)
+                })
+                .collect(),
+        );
+    }
+    // ADR-012 slot layout: 4-byte tag, aligned payload union.
+    let slot = |ty: Type| slot_layout(ty).unwrap_or(HANDLE_LAYOUT);
+    let mut max_align = 1usize;
+    for variant in &payload_types {
+        for field in variant {
+            max_align = max_align.max(slot(*field).align);
+        }
+    }
+    let payload_offset = align_up(4, max_align).unwrap_or(4);
+    let mut payload_size = 0usize;
+    let mut offsets: Vec<Vec<usize>> = Vec::with_capacity(payload_types.len());
+    for variant in &payload_types {
+        let mut cursor = payload_offset;
+        let mut fields = Vec::with_capacity(variant.len());
+        for field in variant {
+            let layout = slot(*field);
+            let aligned = align_up(cursor, layout.align.max(1)).unwrap_or(cursor);
+            fields.push(aligned);
+            cursor = aligned.saturating_add(layout.size);
+        }
+        payload_size = payload_size.max(cursor.saturating_sub(payload_offset));
+        offsets.push(fields);
+    }
+    let align = max_align.max(4);
+    let size = align_up(payload_offset.saturating_add(payload_size), align)
+        .unwrap_or(payload_offset.saturating_add(payload_size));
+    let copyable = variants
+        .iter()
+        .all(|(_, _, payloads)| payloads.iter().all(canonical_copyable));
+    let hir_variants = variants
+        .iter()
+        .zip(payload_types.iter())
+        .zip(offsets.iter())
+        .map(
+            |(((name, discriminant, _), payloads), field_offsets)| HirEnumVariant {
+                name: (*name).to_owned(),
+                discriminant: *discriminant,
+                payload: payloads
+                    .iter()
+                    .zip(field_offsets.iter())
+                    .map(|(ty, offset)| HirEnumField {
+                        ty: *ty,
+                        offset: *offset,
+                        span,
+                    })
+                    .collect(),
+                span,
+            },
+        )
+        .collect();
+    HirEnum {
+        symbol,
+        name: canonical.display_name(),
+        is_pub: false,
+        variants: hir_variants,
+        copyable,
+        payload_offset,
+        layout: yom_types::Layout { size, align },
+        span,
+    }
+}
+
+fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
+    for structure in &mut module.structs {
+        structure.symbol = map(structure.symbol);
+        structure.methods = structure
+            .methods
+            .iter()
+            .map(|symbol| map(*symbol))
+            .collect();
+        // ADR-021: the resource hook identity relocates with its owner.
+        if let Some(hook) = &mut structure.destruction_hook {
+            *hook = map(*hook);
+        }
+        for field in &mut structure.fields {
+            remap_type(&mut field.ty, map);
+            if let Some(default) = &mut field.default {
+                remap_expr(default, map);
+            }
+        }
+        for invariant in &mut structure.invariants {
+            if let Some(symbol) = &mut invariant.self_symbol {
+                *symbol = map(*symbol);
+            }
+            remap_expr(&mut invariant.expr, map);
+        }
+    }
+    for enumeration in &mut module.enums {
+        enumeration.symbol = map(enumeration.symbol);
+        for variant in &mut enumeration.variants {
+            for field in &mut variant.payload {
+                remap_type(&mut field.ty, map);
+            }
+        }
+    }
+    for function in &mut module.functions {
+        function.symbol = map(function.symbol);
+        if let Some(owner) = &mut function.owner_struct {
+            *owner = map(*owner);
+        }
+        if let Some(owner) = &mut function.destruction_hook_for {
+            *owner = map(*owner);
+        }
+        for param in &mut function.params {
+            param.symbol = map(param.symbol);
+            remap_type(&mut param.ty, map);
+        }
+        remap_type(&mut function.return_type, map);
+        for clause in &mut function.contracts {
+            clause.owner = map(clause.owner);
+            // P3.32 (ADR-025): a guarded clause's selector names the
+            // function's `Result[T, E]` specialization, so it relocates
+            // with the return type through the same map (offset for
+            // source enums, structural key for compiler enums).
+            if let Some(selector) = &mut clause.selector {
+                selector.enum_symbol = map(selector.enum_symbol);
+            }
+            remap_expr(&mut clause.expr, map);
+        }
+        if let Some(symbol) = &mut function.result_symbol {
+            *symbol = map(*symbol);
+        }
+        remap_block(&mut function.body, map);
+    }
+    for test in &mut module.tests {
+        remap_block(&mut test.body, map);
+    }
+}
+
+fn remap_type(ty: &mut Type, map: &dyn Fn(SymbolId) -> SymbolId) {
+    match ty {
+        Type::Struct(symbol) | Type::Enum(symbol) => *symbol = map(*symbol),
+        Type::Array { element, .. } => {
+            if let ArrayElement::Struct(symbol) = element {
+                *symbol = map(*symbol);
+            }
+        }
+        Type::Primitive(_) | Type::Error => {}
+    }
+}
+
+fn remap_block(block: &mut HirBlock, map: &dyn Fn(SymbolId) -> SymbolId) {
+    for statement in &mut block.statements {
+        remap_stmt(statement, map);
+    }
+}
+
+fn remap_stmt(stmt: &mut HirStmt, map: &dyn Fn(SymbolId) -> SymbolId) {
+    match &mut stmt.kind {
+        HirStmtKind::Let {
+            symbol, ty, value, ..
+        } => {
+            *symbol = map(*symbol);
+            remap_type(ty, map);
+            if let Some(value) = value {
+                remap_expr(value, map);
+            }
+        }
+        HirStmtKind::Assign {
+            target,
+            target_ty,
+            value,
+            ..
+        } => {
+            remap_lvalue(target, map);
+            remap_type(target_ty, map);
+            remap_expr(value, map);
+        }
+        HirStmtKind::Expr(expr) | HirStmtKind::Assert { condition: expr } => {
+            remap_expr(expr, map);
+        }
+        HirStmtKind::Return { value } => {
+            if let Some(value) = value {
+                remap_expr(value, map);
+            }
+        }
+        HirStmtKind::If {
+            condition,
+            then_block,
+            else_block,
+        } => {
+            remap_expr(condition, map);
+            remap_block(then_block, map);
+            if let Some(else_block) = else_block {
+                remap_block(else_block, map);
+            }
+        }
+        HirStmtKind::While {
+            condition,
+            invariants,
+            body,
+        } => {
+            remap_expr(condition, map);
+            for invariant in invariants {
+                if let Some(symbol) = &mut invariant.self_symbol {
+                    *symbol = map(*symbol);
+                }
+                remap_expr(&mut invariant.expr, map);
+            }
+            remap_block(body, map);
+        }
+        HirStmtKind::With {
+            symbol,
+            ty,
+            value,
+            body,
+            ..
+        } => {
+            // Both the initializer and the suite relocate (P3.12,
+            // ADR-023), including the scoped binding symbol and its
+            // checked type, exactly like a `let` binding.
+            *symbol = map(*symbol);
+            remap_type(ty, map);
+            remap_expr(value, map);
+            remap_block(body, map);
+        }
+        HirStmtKind::Match { scrutinee, arms } => {
+            remap_expr(scrutinee, map);
+            for arm in arms {
+                arm.enum_symbol = map(arm.enum_symbol);
+                for binding in &mut arm.bindings {
+                    binding.symbol = map(binding.symbol);
+                    remap_type(&mut binding.ty, map);
+                }
+                remap_block(&mut arm.body, map);
+            }
+        }
+        HirStmtKind::Break | HirStmtKind::Continue => {}
+    }
+}
+
+fn remap_lvalue(target: &mut HirLValue, map: &dyn Fn(SymbolId) -> SymbolId) {
+    match target {
+        HirLValue::Local(symbol) => *symbol = map(*symbol),
+        HirLValue::Field {
+            object,
+            struct_symbol,
+            ..
+        } => {
+            remap_expr(object, map);
+            *struct_symbol = map(*struct_symbol);
+        }
+        HirLValue::Index { object, index, .. } => {
+            remap_expr(object, map);
+            remap_expr(index, map);
+        }
+    }
+}
+
+fn remap_expr(expr: &mut HirExpr, map: &dyn Fn(SymbolId) -> SymbolId) {
+    remap_type(&mut expr.ty, map);
+    match &mut expr.kind {
+        HirExprKind::Literal(_) => {}
+        HirExprKind::Local(symbol) | HirExprKind::FunctionRef(symbol) => *symbol = map(*symbol),
+        HirExprKind::Unary { operand, .. } => remap_expr(operand, map),
+        HirExprKind::Binary { left, right, .. } => {
+            remap_expr(left, map);
+            remap_expr(right, map);
+        }
+        HirExprKind::Call { target, args } => {
+            if let CallTarget::Function(symbol) = target {
+                *symbol = map(*symbol);
+            }
+            for arg in args {
+                remap_expr(arg, map);
+            }
+        }
+        HirExprKind::Member {
+            object,
+            struct_symbol,
+            ..
+        } => {
+            remap_expr(object, map);
+            *struct_symbol = map(*struct_symbol);
+        }
+        HirExprKind::Index { object, index } => {
+            remap_expr(object, map);
+            remap_expr(index, map);
+        }
+        HirExprKind::StructLit {
+            struct_symbol,
+            fields,
+            ..
+        } => {
+            *struct_symbol = map(*struct_symbol);
+            for (_, value) in fields {
+                remap_expr(value, map);
+            }
+        }
+        HirExprKind::ArrayLit(elements) => {
+            for element in elements {
+                remap_expr(element, map);
+            }
+        }
+        HirExprKind::ArrayRepeat { value, .. } => remap_expr(value, map),
+        HirExprKind::EnumLit {
+            enum_symbol, args, ..
+        } => {
+            *enum_symbol = map(*enum_symbol);
+            for arg in args {
+                remap_expr(arg, map);
+            }
+        }
+        HirExprKind::Old(inner) | HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+            remap_expr(inner, map);
+        }
+        HirExprKind::Propagate {
+            operand,
+            operand_enum,
+            return_enum,
+            ..
+        } => {
+            // Both specializations are synthetic enum symbols of the
+            // bundled module and shift by the same merge offset as an
+            // `EnumLit` symbol (ADR-015/016, P3.10).
+            *operand_enum = map(*operand_enum);
+            *return_enum = map(*return_enum);
+            remap_expr(operand, map);
+        }
+    }
+}
+
+#[cfg(test)]
+mod std_math;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BUNDLED_MODULES, BundledModuleSource, LoadedModule, catalog_dotted_paths,
+        load_bundled_modules, validate_bundled_module,
+    };
+    use yom_parser::{ParseResult, parse};
+    use yom_source::SourceMap;
+
+    fn parse_source(source: &str) -> ParseResult {
+        let mut sources = SourceMap::new();
+        let id = sources.add_file("test.yom", source);
+        let file = sources.file(id).expect("file").clone();
+        let lexed = yom_lexer::lex(&file);
+        assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+        let parsed = parse(&lexed.tokens);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        parsed
+    }
+
+    #[test]
+    fn every_bundled_catalog_module_validates() {
+        for module in BUNDLED_MODULES {
+            let parsed = parse_source(module.source);
+            let dotted = module.path.join(".");
+            let diagnostics = validate_bundled_module(&dotted, &parsed);
+            assert!(diagnostics.is_empty(), "{dotted}: {diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn bundled_catalog_and_function_visibility() {
+        assert_eq!(
+            catalog_dotted_paths(BUNDLED_MODULES),
+            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, std.collections, std.option, std.result, std.fmt, std.decimal, std.random, std.time, std.path, std.csv, std.json, std.log"
+        );
+        let parsed = parse_source(BUNDLED_MODULES[0].source);
+        assert!(validate_bundled_module("std.math", &parsed).is_empty());
+        let public: Vec<&str> = parsed
+            .module
+            .functions
+            .iter()
+            .filter(|function| function.is_pub)
+            .map(|function| function.name.name.as_str())
+            .collect();
+        assert_eq!(&public[..3], ["min", "max", "clamp"]);
+        let private: Vec<&str> = parsed
+            .module
+            .functions
+            .iter()
+            .filter(|function| !function.is_pub)
+            .map(|function| function.name.name.as_str())
+            .collect();
+        assert_eq!(private, ["less", "floor_half", "divide_mode"]);
+
+        for (module, expected) in [
+            (&BUNDLED_MODULES[1], &["assert_eq_int", "assert_ne_int"][..]),
+            (
+                &BUNDLED_MODULES[2],
+                &[
+                    "byte_len",
+                    "is_empty",
+                    "concat",
+                    "scalar_len",
+                    "slice",
+                    "trim",
+                    "trim_start",
+                    "trim_end",
+                    "starts_with",
+                    "ends_with",
+                    "contains",
+                    "find",
+                    "count",
+                    "replace",
+                    "split_at",
+                ][..],
+            ),
+        ] {
+            let parsed = parse_source(module.source);
+            let path = module.path.join(".");
+            assert!(validate_bundled_module(&path, &parsed).is_empty());
+            let functions = &parsed.module.functions;
+            let names: Vec<_> = functions
+                .iter()
+                .filter(|f| f.is_pub)
+                .map(|f| f.name.name.as_str())
+                .collect();
+            assert_eq!(names, expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn unsupported_bundled_shapes_are_rejected() {
+        let cases = [
+            (
+                "import std.math\n\nfn f(a: int) -> int:\n    return a\n",
+                "must not import",
+            ),
+            (
+                "struct S:\n    v: int\n\nfn f(a: int) -> int:\n    return a\n",
+                "only top-level functions",
+            ),
+            (
+                "enum E:\n    A\n\nfn f(a: int) -> int:\n    return a\n",
+                "only top-level functions",
+            ),
+            (
+                "test \"x\":\n    assert true\n\nfn f(a: int) -> int:\n    return a\n",
+                "must not declare tests",
+            ),
+            (
+                "fn f(a: [int; 2]) -> int:\n    return a[0]\n",
+                "only primitive parameter types",
+            ),
+            (
+                "struct S:\n    v: int\n\nfn f(a: int) -> S:\n    return S { v: a }\n",
+                "only top-level functions",
+            ),
+        ];
+        for (source, fragment) in cases {
+            let parsed = parse_source(source);
+            let diagnostics = validate_bundled_module("std.fake", &parsed);
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.code.as_str() == "E2024" && d.message.contains(fragment)),
+                "{source:?} -> {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn loading_deduplicates_and_reports_unknown_paths() {
+        let entry = parse_source(
+            "import std.math\n\nimport std.math\n\nfn main():\n    print(math.min(1, 2))\n",
+        );
+        let mut sources = SourceMap::new();
+        let loaded =
+            load_bundled_modules(&mut sources, &entry, BUNDLED_MODULES).expect("loads once");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].dotted_path(), "std.math");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources.files()[0].name(), "std/math.yom");
+
+        let entry = parse_source("import std.nope\n\nfn main():\n    print(1)\n");
+        let mut sources = SourceMap::new();
+        let errors = load_bundled_modules(&mut sources, &entry, BUNDLED_MODULES)
+            .expect_err("unknown module");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code.as_str(), "E2024");
+        assert!(errors[0].message.contains("std.nope"));
+        assert!(sources.is_empty(), "nothing is loaded for unknown modules");
+    }
+
+    #[test]
+    fn bundled_module_runs_in_the_interpreter_with_unique_identities() {
+        use std::collections::HashSet;
+
+        use crate::pipeline::analyze_path;
+        use yom_mir::{CallTarget, ExecutionOutcome, InstructionKind, Interpreter};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-modules-interp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("main.yom");
+        std::fs::write(
+            &source_path,
+            "import std.math\n\nfn main():\n    print(math.min(7, 3))\n    print(math.max(-4, -2))\n",
+        )
+        .expect("source writes");
+
+        let analysis = analyze_path(&source_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(analysis.sources.len(), 2);
+        let verified = analysis.verified.expect("verified MIR");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.stdout, "3\n-2\n");
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+
+        // Node identity: function symbols and names are unique across
+        // the merged module, and spans keep their own file identity.
+        let module = verified.module();
+        let symbols: HashSet<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        assert_eq!(symbols.len(), module.functions.len());
+        let names: HashSet<_> = module
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        assert_eq!(names.len(), module.functions.len());
+        let entry_file = analysis.sources.files()[0].id();
+        let bundled_file = analysis.sources.files()[1].id();
+        assert_ne!(entry_file, bundled_file);
+        let main = module
+            .functions
+            .iter()
+            .find(|function| function.name == "main")
+            .expect("main");
+        assert_eq!(main.span.file(), entry_file);
+        let min = module
+            .functions
+            .iter()
+            .find(|function| function.name == "std.math.min")
+            .expect("prefixed bundled min");
+        assert_eq!(min.span.file(), bundled_file);
+        assert_ne!(min.symbol, main.symbol);
+        // The qualified calls in `main` target the bundled symbols
+        // directly with exactly the two written arguments.
+        let mut direct_calls = 0;
+        for block in &main.blocks {
+            for instruction in &block.instructions {
+                if let InstructionKind::Call { target, args, .. } = &instruction.kind
+                    && matches!(target, CallTarget::Function(symbol) if *symbol == min.symbol.unwrap())
+                {
+                    assert_eq!(args.len(), 2);
+                    direct_calls += 1;
+                }
+            }
+        }
+        assert_eq!(direct_calls, 1);
+    }
+
+    #[test]
+    fn bundled_module_combines_with_option_specializations() {
+        // P3.08 (ADR-016): entry-module `Option[T]` symbols are interned
+        // past the entry resolution table, so merging must offset the
+        // bundled module past them rather than colliding. The merged
+        // module runs in the interpreter with both shapes agreeing.
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-modules-option-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("main.yom");
+        std::fs::write(
+            &source_path,
+            concat!(
+                "import std.math\n\n",
+                "fn show(value: Option[int]) -> int:\n",
+                "    match value:\n",
+                "        case Option.Some(n):\n",
+                "            return n\n",
+                "        case Option.None:\n",
+                "            return 0\n\n",
+                "fn main():\n",
+                "    let base = live_allocations()\n",
+                "    let found = Option.Some(math.min(7, 3))\n",
+                "    print(show(found))\n",
+                "    print(math.max(2, 9))\n",
+                "    print(show(Option.None))\n",
+            ),
+        )
+        .expect("source writes");
+
+        let analysis = analyze_path(&source_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        // Every merged enum/function symbol is distinct across modules.
+        let module = verified.module();
+        let mut symbols: Vec<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        symbols.extend(module.enums.iter().map(|enumeration| enumeration.symbol));
+        let unique: std::collections::HashSet<_> = symbols.iter().copied().collect();
+        assert_eq!(unique.len(), symbols.len(), "merged symbols collide");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.stdout, "3\n9\n0\n");
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+    }
+
+    #[test]
+    fn bundled_module_combines_with_result_specializations() {
+        // P3.09 (ADR-016): entry-module `Result[T, E]` symbols are
+        // interned past the entry resolution table exactly like
+        // `Option[T]` ones, so merging offsets the bundled module
+        // past them rather than colliding. The merged module runs in
+        // the interpreter with both shapes agreeing.
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-modules-result-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("main.yom");
+        std::fs::write(
+            &source_path,
+            concat!(
+                "import std.math\n\n",
+                "fn show(value: Result[int, int]) -> int:\n",
+                "    match value:\n",
+                "        case Result.Ok(n):\n",
+                "            return n\n",
+                "        case Result.Err(n):\n",
+                "            return -n\n\n",
+                "fn exercise():\n",
+                "    let found: Result[int, int] = Result.Ok(math.min(7, 3))\n",
+                "    print(show(found))\n",
+                "    print(math.max(2, 9))\n",
+                "    print(show(Result.Err(4)))\n\n",
+                "fn main():\n",
+                "    let base = live_allocations()\n",
+                "    exercise()\n",
+                "    print(live_allocations() - base)\n",
+            ),
+        )
+        .expect("source writes");
+
+        let analysis = analyze_path(&source_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let module = verified.module();
+        let mut symbols: Vec<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        symbols.extend(module.enums.iter().map(|enumeration| enumeration.symbol));
+        let unique: std::collections::HashSet<_> = symbols.iter().copied().collect();
+        assert_eq!(unique.len(), symbols.len(), "merged symbols collide");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.stdout, "3\n9\n-4\n0\n");
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+    }
+
+    #[test]
+    fn testing_helpers_run_in_the_interpreter_with_unique_identities() {
+        use std::collections::HashSet;
+
+        use crate::pipeline::analyze_path;
+        use yom_mir::{ExecutionOutcome, Interpreter, TrapKind};
+
+        let dir =
+            std::env::temp_dir().join(format!("yom-driver-testing-interp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let source_path = dir.join("multi.yom");
+        std::fs::write(
+            &source_path,
+            "import std.math\n\nimport std.testing\n\nfn main():\n    \
+             testing.assert_eq_int(math.min(3, 4), 3)\n    print(math.max(3, 4))\n\n\
+             test \"math and testing compose\":\n    \
+             testing.assert_eq_int(math.min(3, 4), 3)\n    \
+             testing.assert_ne_int(math.min(3, 4), 4)\n",
+        )
+        .expect("source writes");
+        let analysis = analyze_path(&source_path);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        assert_eq!(analysis.sources.len(), 3, "entry plus math plus testing");
+        assert_eq!(analysis.sources.files()[1].name(), "std/math.yom");
+        assert_eq!(analysis.sources.files()[2].name(), "std/testing.yom");
+        let math_file = analysis.sources.files()[1].id();
+        let testing_file = analysis.sources.files()[2].id();
+        assert_ne!(math_file, testing_file);
+        let verified = analysis.verified.as_ref().expect("verified MIR");
+        let interpreter = Interpreter::new();
+        let main = interpreter.run_main(verified);
+        assert_eq!(main.stdout, "4\n");
+        assert_eq!(main.outcome, ExecutionOutcome::Exited { code: 0 });
+        let test = interpreter.run_test(verified, 0);
+        assert_eq!(test.outcome, ExecutionOutcome::Exited { code: 0 });
+
+        // Prefixed names and symbols stay unique across both modules.
+        let module = verified.module();
+        let symbols: HashSet<_> = module
+            .functions
+            .iter()
+            .filter_map(|function| function.symbol)
+            .collect();
+        assert_eq!(symbols.len(), module.functions.len());
+        for expected in [
+            "std.math.min",
+            "std.testing.assert_eq_int",
+            "std.testing.assert_ne_int",
+        ] {
+            let function = module
+                .functions
+                .iter()
+                .find(|function| function.name == expected)
+                .unwrap_or_else(|| panic!("{expected} is bundled"));
+            let expected_file = if expected.starts_with("std.math") {
+                math_file
+            } else {
+                testing_file
+            };
+            assert_eq!(function.span.file(), expected_file, "{expected}");
+        }
+        // A failing helper traps at the caller's site with the
+        // actual/expected detail on stdout (ADR-027, P3.40), not at
+        // the bundled `assert` line: the trap span is the qualified
+        // call in the entry file.
+        let failing_path = dir.join("failing.yom");
+        std::fs::write(
+            &failing_path,
+            "import std.testing\n\ntest \"equal assertion fails\":\n    \
+             testing.assert_eq_int(3, 4)\n",
+        )
+        .expect("failing source writes");
+        let analysis = analyze_path(&failing_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let entry_file = analysis.sources.files()[0].clone();
+        let verified = analysis.verified.expect("verified MIR");
+        let failed = Interpreter::new().run_test(&verified, 0);
+        assert_eq!(
+            failed.stdout,
+            "testing assertion failed: actual 3, expected 4\n"
+        );
+        match failed.outcome {
+            ExecutionOutcome::Trapped {
+                kind: TrapKind::AssertionFailed,
+                span: Some(span),
+            } => {
+                assert_eq!(span.file(), entry_file.id());
+                let text = &entry_file.text()[span.start()..span.end()];
+                assert_eq!(text, "testing.assert_eq_int(3, 4)");
+            }
+            other => panic!("expected assertion trap, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn custom_catalog_loads_in_first_appearance_order() {
+        let catalog: &[BundledModuleSource] = &[
+            BundledModuleSource {
+                path: &["std", "b"],
+                display_name: "std/b.yom",
+                source: "pub fn fb(a: int) -> int:\n    return a\n",
+                trusted_ops: &[],
+            },
+            BundledModuleSource {
+                path: &["std", "a"],
+                display_name: "std/a.yom",
+                source: "pub fn fa(a: int) -> int:\n    return a\n",
+                trusted_ops: &[],
+            },
+        ];
+        let entry = parse_source("import std.a\n\nimport std.b\n\nfn main():\n    print(1)\n");
+        let mut sources = SourceMap::new();
+        let loaded = load_bundled_modules(&mut sources, &entry, catalog).expect("loads");
+        let dotted: Vec<String> = loaded.iter().map(LoadedModule::dotted_path).collect();
+        assert_eq!(dotted, ["std.a", "std.b"]);
+        assert_ne!(loaded[0].source_id, loaded[1].source_id);
+    }
+
+    #[test]
+    fn synthetic_non_entry_resource_hook_identity_remaps_on_merge() {
+        // ADR-021: a resource owner and its destruction hook keep
+        // their mutual identity when a non-entry module's HIR is
+        // offset into the merged symbol space. The bundled source
+        // catalog itself stays function-only (shape validation above
+        // rejects struct/resource declarations); this synthetic HIR
+        // exercises the merge remap only.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            HirBlock, HirField, HirFunction, HirModule, HirParam, HirStruct, ParamMode,
+            ReceiverMode,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::{Layout, Type};
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: vec![HirStruct {
+                symbol: sym(5),
+                name: "Ticket".to_owned(),
+                is_pub: false,
+                fields: vec![HirField {
+                    name: "id".to_owned(),
+                    ty: Type::int(),
+                    offset: 0,
+                    default: None,
+                    span: span(),
+                }],
+                invariants: Vec::new(),
+                methods: vec![sym(6)],
+                is_resource: true,
+                destruction_hook: Some(sym(6)),
+                copyable: false,
+                layout: Layout { size: 8, align: 8 },
+                span: span(),
+            }],
+            enums: Vec::new(),
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "Ticket.close".to_owned(),
+                is_pub: false,
+                receiver: Some(ReceiverMode::Mut),
+                owner_struct: Some(sym(5)),
+                destruction_hook_for: Some(sym(5)),
+                params: vec![HirParam {
+                    symbol: sym(7),
+                    name: "self".to_owned(),
+                    mode: ParamMode::MutReceiver,
+                    ty: Type::Struct(sym(5)),
+                    span: span(),
+                }],
+                return_type: Type::void(),
+                contracts: Vec::new(),
+                result_symbol: None,
+                body: HirBlock {
+                    statements: Vec::new(),
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys: HashMap::new(),
+            }],
+            &HashMap::new(),
+        );
+
+        assert_eq!(merged.structs.len(), 1);
+        let structure = &merged.structs[0];
+        assert!(structure.is_resource);
+        assert_eq!(structure.symbol, sym(15));
+        assert_eq!(structure.destruction_hook, Some(sym(16)));
+        assert_eq!(structure.methods, vec![sym(16)]);
+
+        assert_eq!(merged.functions.len(), 1);
+        let hook = &merged.functions[0];
+        assert_eq!(hook.symbol, sym(16));
+        assert_eq!(hook.owner_struct, Some(sym(15)));
+        assert_eq!(hook.destruction_hook_for, Some(sym(15)));
+        assert_eq!(hook.name, "fake.mod.Ticket.close");
+        assert_eq!(hook.params[0].symbol, sym(17));
+        assert_eq!(hook.params[0].ty, Type::Struct(sym(15)));
+    }
+
+    #[test]
+    fn synthetic_non_entry_with_block_relocates_on_merge() {
+        // ADR-023: a `with` block in a non-entry module keeps its
+        // scoped binding identity when the module is offset into
+        // the merged symbol space — the binding symbol, its checked
+        // type, the initializer (call target and argument) and
+        // every suite reference all remap.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            CallTarget, HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirStmt,
+            HirStmtKind,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::Type;
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+        fn expr(ty: Type, kind: HirExprKind) -> HirExpr {
+            HirExpr {
+                kind,
+                ty,
+                span: span(),
+            }
+        }
+
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "run".to_owned(),
+                is_pub: false,
+                receiver: None,
+                owner_struct: None,
+                destruction_hook_for: None,
+                params: Vec::new(),
+                return_type: Type::void(),
+                contracts: Vec::new(),
+                result_symbol: None,
+                body: HirBlock {
+                    statements: vec![HirStmt {
+                        kind: HirStmtKind::With {
+                            symbol: sym(8),
+                            name: "ticket".to_owned(),
+                            ty: Type::Struct(sym(5)),
+                            value: expr(
+                                Type::Struct(sym(5)),
+                                HirExprKind::Call {
+                                    target: CallTarget::Function(sym(9)),
+                                    args: vec![expr(Type::int(), HirExprKind::Local(sym(10)))],
+                                },
+                            ),
+                            body: HirBlock {
+                                statements: vec![
+                                    HirStmt {
+                                        kind: HirStmtKind::Expr(expr(
+                                            Type::int(),
+                                            HirExprKind::Local(sym(8)),
+                                        )),
+                                        span: span(),
+                                    },
+                                    HirStmt {
+                                        kind: HirStmtKind::Expr(expr(
+                                            Type::Struct(sym(5)),
+                                            HirExprKind::Member {
+                                                object: Box::new(expr(
+                                                    Type::Struct(sym(5)),
+                                                    HirExprKind::Local(sym(8)),
+                                                )),
+                                                field: "id".to_owned(),
+                                                struct_symbol: sym(5),
+                                                field_index: 0,
+                                            },
+                                        )),
+                                        span: span(),
+                                    },
+                                ],
+                                span: span(),
+                            },
+                        },
+                        span: span(),
+                    }],
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys: HashMap::new(),
+            }],
+            &HashMap::new(),
+        );
+
+        assert_eq!(merged.functions.len(), 1);
+        let function = &merged.functions[0];
+        assert_eq!(function.symbol, sym(16));
+        let HirStmtKind::With {
+            symbol,
+            ty,
+            value,
+            body,
+            ..
+        } = &function.body.statements[0].kind
+        else {
+            panic!("expected the merged statement to stay a `with` block");
+        };
+        assert_eq!(*symbol, sym(18));
+        assert_eq!(*ty, Type::Struct(sym(15)));
+        assert_eq!(value.ty, Type::Struct(sym(15)));
+        let HirExprKind::Call { target, args } = &value.kind else {
+            panic!("initializer must stay a call");
+        };
+        assert_eq!(*target, CallTarget::Function(sym(19)));
+        let HirExprKind::Local(argument) = &args[0].kind else {
+            panic!("call argument must stay a local");
+        };
+        assert_eq!(*argument, sym(20));
+        let HirStmtKind::Expr(first) = &body.statements[0].kind else {
+            panic!("first suite statement must stay an expression");
+        };
+        assert_eq!(first.kind, HirExprKind::Local(sym(18)));
+        let HirStmtKind::Expr(second) = &body.statements[1].kind else {
+            panic!("second suite statement must stay an expression");
+        };
+        let HirExprKind::Member {
+            object,
+            struct_symbol,
+            ..
+        } = &second.kind
+        else {
+            panic!("second suite statement must stay a member access");
+        };
+        assert_eq!(*struct_symbol, sym(15));
+        assert_eq!(object.kind, HirExprKind::Local(sym(18)));
+        assert_eq!(object.ty, Type::Struct(sym(15)));
+    }
+
+    #[test]
+    fn synthetic_non_entry_guarded_clause_relocates_on_merge() {
+        // P3.32 (ADR-025): a guarded `ensures` clause in a non-entry
+        // module keeps its selector through the HIR merge, and the
+        // selector's `Result[T, E]` symbol relocates exactly like the
+        // function's return type — structurally by canonical key for
+        // the compiler-known specialization, never by the exporter's
+        // local symbol number.
+        use std::collections::HashMap;
+
+        use yom_hir::{
+            ConstValue, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
+            HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirFunction, HirModule,
+            HirResultTag,
+        };
+        use yom_resolve::SymbolId;
+        use yom_source::{SourceId, SourceSpan};
+        use yom_types::{CanonicalType, Layout, Primitive, Type};
+
+        use super::{BundledHir, merge_hir_modules};
+
+        fn span() -> SourceSpan {
+            SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span")
+        }
+        fn sym(index: usize) -> SymbolId {
+            SymbolId::from_index(index)
+        }
+
+        let result_symbol = sym(20);
+        let entry = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+            span: span(),
+        };
+        let imported = HirModule {
+            imports: Vec::new(),
+            structs: Vec::new(),
+            enums: vec![HirEnum {
+                symbol: result_symbol,
+                name: "Result[int, string]".to_owned(),
+                is_pub: false,
+                variants: vec![
+                    HirEnumVariant {
+                        name: "Ok".to_owned(),
+                        discriminant: 0,
+                        payload: vec![HirEnumField {
+                            ty: Type::int(),
+                            offset: 8,
+                            span: span(),
+                        }],
+                        span: span(),
+                    },
+                    HirEnumVariant {
+                        name: "Err".to_owned(),
+                        discriminant: 1,
+                        payload: vec![HirEnumField {
+                            ty: Type::Primitive(Primitive::String),
+                            offset: 8,
+                            span: span(),
+                        }],
+                        span: span(),
+                    },
+                ],
+                copyable: false,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+                span: span(),
+            }],
+            functions: vec![HirFunction {
+                symbol: sym(6),
+                name: "attempt".to_owned(),
+                is_pub: true,
+                receiver: None,
+                owner_struct: None,
+                destruction_hook_for: None,
+                params: Vec::new(),
+                return_type: Type::Enum(result_symbol),
+                contracts: vec![HirContractClause {
+                    owner: sym(6),
+                    ordinal: 0,
+                    kind: ContractKind::Ensures,
+                    selector: Some(HirContractSelector {
+                        tag: HirResultTag::Err,
+                        enum_symbol: result_symbol,
+                        span: span(),
+                    }),
+                    expr: HirExpr {
+                        kind: HirExprKind::Literal(ConstValue::Bool(true)),
+                        ty: Type::bool(),
+                        span: span(),
+                    },
+                    span: span(),
+                }],
+                result_symbol: None,
+                body: HirBlock {
+                    statements: Vec::new(),
+                    span: span(),
+                },
+                span: span(),
+            }],
+            tests: Vec::new(),
+            span: span(),
+        };
+        let mut enum_keys = HashMap::new();
+        enum_keys.insert(
+            result_symbol,
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Int)),
+                Box::new(CanonicalType::Primitive(Primitive::String)),
+            ),
+        );
+        let merged = merge_hir_modules(
+            entry,
+            10,
+            &HashMap::new(),
+            vec![BundledHir {
+                path: vec!["fake".to_owned(), "mod".to_owned()],
+                hir: imported,
+                symbol_count: 20,
+                enum_keys,
+            }],
+            &HashMap::new(),
+        );
+
+        // The compiler-known enum is allocated fresh past every
+        // ordinary range (entry 10 + exporter 20), and both the
+        // return type and the selector follow it.
+        assert_eq!(merged.enums.len(), 1);
+        assert_eq!(merged.enums[0].symbol, sym(30));
+        assert_eq!(merged.functions.len(), 1);
+        let function = &merged.functions[0];
+        assert_eq!(function.symbol, sym(16));
+        assert_eq!(function.return_type, Type::Enum(sym(30)));
+        let clause = &function.contracts[0];
+        assert_eq!(clause.owner, sym(16));
+        let selector = clause.selector.expect("guarded clause keeps its selector");
+        assert_eq!(selector.tag, HirResultTag::Err);
+        assert_eq!(selector.enum_symbol, sym(30));
+        assert_eq!(selector.span, span());
+    }
+}
+
+#[cfg(test)]
+mod std_string;
+
+#[cfg(test)]
+mod interactive;
+
+#[cfg(test)]
+mod option_result;

@@ -1,0 +1,137 @@
+struct Holder:
+    first: string
+    value: int
+    later: string
+
+fn quantity_plain(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+fn trace_ok(label: string) -> Result[int, string]:
+    print(label)
+    return Result.Ok(3)
+
+fn trace_fail(label: string) -> Result[int, string]:
+    print(label)
+    return Result.Err("later-failure")
+
+fn combine(a: int, b: int) -> int:
+    print("combine")
+    return a + b
+
+fn skipped_args() -> Result[int, string]:
+    let total = combine(trace_fail("arg1")?, trace_ok("arg2")?)
+    print("after-args")
+    return Result.Ok(total)
+
+fn taken_args() -> Result[int, string]:
+    let total = combine(trace_ok("arg1")?, trace_ok("arg2")?)
+    print("after-args")
+    return Result.Ok(total)
+
+fn quantity_bool(n: int) -> Result[bool, string]:
+    print("rhs-eval")
+    if n < 0:
+        return Result.Err("rhs-failure")
+    return Result.Ok(true)
+
+fn skipped_short() -> Result[int, string]:
+    let chosen = false and quantity_bool(-1)?
+    if chosen:
+        return Result.Ok(1)
+    return Result.Ok(0)
+
+fn taken_short() -> Result[int, string]:
+    let chosen = true and quantity_bool(-1)?
+    if chosen:
+        return Result.Ok(1)
+    return Result.Ok(0)
+
+fn traced_increment(n: int) -> Result[int, string]:
+    print("operand")
+    let value = quantity_plain(n)?
+    print("success")
+    return Result.Ok(value + 1)
+
+fn check_index(n: int) -> Result[int, string]:
+    if n == 2:
+        return Result.Err("loop-failure")
+    return Result.Ok(n)
+
+fn loop_case() -> Result[int, string]:
+    var i = 0
+    var total = 0
+    while i < 3:
+        let marker = "owned-marker"
+        let value = check_index(i)?
+        total += value
+        i += 1
+    return Result.Ok(total)
+
+fn trace_first() -> string:
+    print("first")
+    return "first-text"
+
+fn trace_later() -> string:
+    print("later")
+    return "later-text"
+
+fn build_holder(n: int) -> Result[Holder, string]:
+    return Result.Ok(Holder { first: trace_first(), value: quantity_plain(n)?, later: trace_later() })
+
+fn exercise():
+    match skipped_args():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match taken_args():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match skipped_short():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match taken_short():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match traced_increment(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match traced_increment(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match loop_case():
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match build_holder(-1):
+        case Result.Ok(holder):
+            print(holder.first)
+            print(holder.value)
+            print(holder.later)
+        case Result.Err(reason):
+            print(reason)
+    match build_holder(4):
+        case Result.Ok(holder):
+            print(holder.first)
+            print(holder.value)
+            print(holder.later)
+        case Result.Err(reason):
+            print(reason)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

@@ -1,0 +1,5 @@
+import std.math
+
+fn main():
+    print(math.min(7, 3))
+    print(math.max(-4, -2))

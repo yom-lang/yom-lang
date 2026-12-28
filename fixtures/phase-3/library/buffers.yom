@@ -1,0 +1,73 @@
+import std.sort
+import std.collections
+import std.bytes
+
+fn show(data: buffer):
+    match bytes.decode_utf8(data):
+        case Option.Some(text):
+            print("text:" + text)
+        case Option.None:
+            print("invalid")
+
+fn exercise():
+    let data = bytes.encode_utf8("caba")
+    let ordered = sort.sorted(data)
+    show(ordered)
+    show(data)
+    show(sort.sorted(buffer_new()))
+    assert sort.is_sorted(ordered)
+    assert sort.lower_bound(ordered, 255) == 4
+    match sort.binary_search(ordered, 97):
+        case Option.Some(index):
+            print(index)
+        case Option.None:
+            print("absent")
+    match sort.binary_search(buffer_new(), 0):
+        case Option.Some(index):
+            print(index)
+        case Option.None:
+            print("absent")
+    let other = bytes.encode_utf8("dad")
+    show(collections.unique(data))
+    show(collections.union(data, other))
+    show(collections.difference(data, other))
+    show(collections.intersection(data, other))
+    assert bytes.count(data, 97) == 2
+    assert bytes.get_or(data, -1, 255) == 255
+    assert bytes.get_or(data, 4, 0) == 0
+    match bytes.find(data, 99):
+        case Option.Some(index):
+            print(index)
+        case Option.None:
+            print("absent")
+    let utf = bytes.encode_utf8("é😀")
+    show(bytes.slice(utf, 0, 1))
+    show(bytes.concat(utf, utf))
+    buffer_push(utf, 0)
+    show(utf)
+    let bad = buffer_new()
+    buffer_push(bad, 255)
+    show(bad)
+    let overlong = buffer_new()
+    buffer_push(overlong, 192)
+    buffer_push(overlong, 128)
+    show(overlong)
+    let surrogate = buffer_new()
+    buffer_push(surrogate, 237)
+    buffer_push(surrogate, 160)
+    buffer_push(surrogate, 128)
+    show(surrogate)
+    let truncated = buffer_new()
+    buffer_push(truncated, 226)
+    buffer_push(truncated, 130)
+    show(truncated)
+    let nul = buffer_new()
+    buffer_push(nul, 97)
+    buffer_push(nul, 0)
+    buffer_push(nul, 98)
+    show(nul)
+
+fn main():
+    let before = live_allocations()
+    exercise()
+    print(live_allocations() - before)

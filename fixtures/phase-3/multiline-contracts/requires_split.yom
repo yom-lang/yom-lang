@@ -1,0 +1,9 @@
+fn adjusted(score: int, bonus: int) -> int:
+    requires score >= 0 and
+            score <= 100 and
+            bonus >= 0
+    ensures result == score + bonus
+    return score + bonus
+
+fn main():
+    print(adjusted(40, 2))

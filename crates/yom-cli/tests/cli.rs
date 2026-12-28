@@ -431,7 +431,7 @@ fn build_and_run_report_missing_main_as_e0103_user_error() {
 #[test]
 fn build_creates_and_runs_an_executable_with_custom_output() {
     let temp = TempDir::new("build-o");
-    let output = temp.join("hello-bin");
+    let output = temp.join(&format!("hello-bin{}", std::env::consts::EXE_SUFFIX));
     let source = fixture("valid/hello.yom");
     let build = yom(&["build", "-o", output.to_str().expect("utf8 path"), &source]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
@@ -445,9 +445,72 @@ fn build_creates_and_runs_an_executable_with_custom_output() {
 }
 
 #[test]
+fn build_rejects_output_aliasing_source_in_human_and_json_modes() {
+    let temp = TempDir::new("alias-output");
+    let expected = "fn main():\n    print(1)\n";
+    let source = temp.write("sample.yom", expected);
+    let source_path = source.to_string_lossy().into_owned();
+
+    let human = yom(&["build", "-o", &source_path, &source_path]);
+    assert_eq!(human.status.code(), Some(1));
+    assert_eq!(stdout(&human), "");
+    let rendered = stderr(&human);
+    assert!(rendered.contains("error[E0104]"), "{rendered}");
+    assert!(rendered.contains("sample.yom"), "{rendered}");
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+
+    let missing_alias = temp.join("missing").join("..").join("sample.yom");
+    let missing_alias_path = missing_alias.to_string_lossy().into_owned();
+    let json = yom(&["build", "--json", "-o", &missing_alias_path, &source_path]);
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0104");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert_eq!(parsed["diagnostics"][0]["span"], Value::Null);
+    assert!(!temp.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+
+    let hard_link = temp.join("hardlink.yom");
+    fs::hard_link(&source, &hard_link).expect("hard link creates");
+    let missing_hard_link = temp.join("missing").join("..").join("hardlink.yom");
+    let missing_hard_link_path = missing_hard_link.to_string_lossy().into_owned();
+    let hard_link_build = yom(&["build", "-o", &missing_hard_link_path, &source_path]);
+    assert_eq!(hard_link_build.status.code(), Some(1));
+    assert!(stderr(&hard_link_build).contains("error[E0104]"));
+    assert!(!temp.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&hard_link).expect("hard link remains"),
+        expected
+    );
+
+    let distinct_dir = temp.join("distinct");
+    fs::create_dir_all(&distinct_dir).expect("distinct dir creates");
+    let distinct_output = distinct_dir.join("sample.yom");
+    let distinct_path = distinct_output.to_string_lossy().into_owned();
+    let build = yom(&["build", "-o", &distinct_path, &source_path]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    assert_eq!(stderr(&build), "");
+    let run = Command::new(&distinct_output).output().expect("run binary");
+    assert!(run.status.success());
+    assert_eq!(stdout(&run), "1\n");
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+}
+
+#[test]
 fn build_json_output_is_diagnostics_envelope_and_artifact_is_runnable() {
     let temp = TempDir::new("build-json");
-    let output = temp.join("factorial-bin");
+    let output = temp.join(&format!("factorial-bin{}", std::env::consts::EXE_SUFFIX));
     let source = fixture("valid/factorial.yom");
     let build = yom(&[
         "build",
@@ -472,17 +535,14 @@ fn build_uses_default_target_path_relative_to_working_directory() {
     let source = fixture("valid/hello.yom");
     let build = yom_in(temp.path(), &["build", &source]);
     assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
-    let default_output = temp
-        .path()
-        .join("target")
-        .join("x86_64-unknown-linux-gnu")
-        .join("debug")
-        .join("hello");
+    let relative = if cfg!(windows) {
+        r"target\x86_64-pc-windows-msvc\debug\hello.exe"
+    } else {
+        "target/x86_64-unknown-linux-gnu/debug/hello"
+    };
+    let default_output = temp.join(relative);
     assert!(default_output.is_file(), "{}", default_output.display());
-    assert_eq!(
-        stdout(&build),
-        "built target/x86_64-unknown-linux-gnu/debug/hello\n"
-    );
+    assert_eq!(stdout(&build), format!("built {relative}\n"));
     let run = Command::new(&default_output).output().expect("run binary");
     assert!(run.status.success());
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
@@ -514,11 +574,14 @@ fn run_executes_program_and_preserves_its_exit_status() {
     assert_eq!(stdout(&run), "Yom\nYom\nYom\n");
     assert_eq!(stderr(&run), "");
 
-    let source = temp.write("exit.yom", "fn main() -> int:\n    return 7\n");
-    let run = yom(&["run", source.to_str().expect("utf8 path")]);
-    assert_eq!(run.status.code(), Some(7));
-    assert_eq!(stdout(&run), "");
-    assert_eq!(stderr(&run), "");
+    for status in [1, 3, 7] {
+        let program = format!("fn main() -> int:\n    return {status}\n");
+        let source = temp.write("exit.yom", &program);
+        let run = yom(&["run", source.to_str().expect("utf8 path")]);
+        assert_eq!(run.status.code(), Some(status));
+        assert_eq!(stdout(&run), "");
+        assert_eq!(stderr(&run), "");
+    }
 }
 
 #[test]
@@ -730,7 +793,7 @@ fn check_accepts_valid_contract_fixtures_and_reports_contract_codes() {
     }
 
     for (relative, code) in [
-        ("invalid/old_capture_p1.yom", "E1107"),
+        ("invalid/old_capture_p1.yom", "E2019"),
         ("invalid/result_in_requires.yom", "E2014"),
         ("invalid/non_bool_requires.yom", "E2012"),
         ("invalid/print_in_ensures.yom", "E2013"),
@@ -890,4 +953,125 @@ fn misplaced_help_arguments_are_usage_errors() {
         stderr(&version_extra),
         "error[E0002]: unexpected argument `extra` after `--version`; run `yom --help` for usage\n"
     );
+}
+
+#[test]
+fn shadow_warning_succeeds_in_text_and_json_with_artifact() {
+    // P3.25: `W2001` exits 0, carries rename guidance in both
+    // renderings, and never blocks the build or the program output.
+    let temp = TempDir::new("shadow-warning");
+    let source = temp.write(
+        "shadow.yom",
+        concat!(
+            "fn main():\n",
+            "    let values: [int; 2] = [1, 2]\n",
+            "    print(len(values))\n",
+            "    let len = 100\n",
+            "    print(len + len)\n",
+        ),
+    );
+    let source_path = source.to_string_lossy().into_owned();
+
+    let check = yom(&["check", &source_path]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+    assert_eq!(stdout(&check), "");
+    let rendered = stderr(&check);
+    assert!(rendered.contains("warning[W2001]"), "{rendered}");
+    assert!(rendered.contains("hides the built-in `len`"), "{rendered}");
+    assert!(
+        rendered.contains("consider renaming this declaration"),
+        "{rendered}"
+    );
+
+    let check_json = yom(&["check", "--json", &source_path]);
+    assert_eq!(check_json.status.code(), Some(0), "{}", stderr(&check_json));
+    assert_eq!(stderr(&check_json), "");
+    let parsed = parse_json(&check_json);
+    let diagnostics = parsed["diagnostics"].as_array().expect("diagnostics");
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["code"], "W2001");
+    assert_eq!(diagnostics[0]["severity"], "warning");
+    assert!(
+        diagnostics[0]["message"]
+            .as_str()
+            .expect("message")
+            .contains("renaming"),
+        "{parsed}"
+    );
+
+    let output = temp.join("shadow-bin");
+    let output_path = output.to_string_lossy().into_owned();
+    let build = yom(&["build", "-o", &output_path, &source_path]);
+    assert_eq!(build.status.code(), Some(0), "{}", stderr(&build));
+    assert!(stdout(&build).contains("built"), "{}", stdout(&build));
+    assert!(
+        stderr(&build).contains("warning[W2001]"),
+        "{}",
+        stderr(&build)
+    );
+    assert!(output.is_file());
+
+    let json_output = temp.join("shadow-json-bin");
+    let json_output_path = json_output.to_string_lossy().into_owned();
+    let build_json = yom(&["build", "--json", "-o", &json_output_path, &source_path]);
+    assert_eq!(build_json.status.code(), Some(0), "{}", stderr(&build_json));
+    assert_eq!(stderr(&build_json), "");
+    let parsed = parse_json(&build_json);
+    assert_eq!(parsed["diagnostics"][0]["code"], "W2001");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "warning");
+    assert!(json_output.is_file());
+
+    let run = yom(&["run", &source_path]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "2\n200\n");
+    assert!(stderr(&run).contains("warning[W2001]"), "{}", stderr(&run));
+
+    // `yom test` keeps its report and exit code; the warning rides
+    // along on stderr.
+    let test_source = temp.write(
+        "shadow_test.yom",
+        "test \"shadow\":\n    let len = 100\n    assert len + len == 200\n",
+    );
+    let test_path = test_source.to_string_lossy().into_owned();
+    let test = yom(&["test", &test_path]);
+    assert_eq!(test.status.code(), Some(0), "{}", stderr(&test));
+    assert!(
+        stdout(&test).contains("test result: ok. 1 passed; 0 failed"),
+        "{}",
+        stdout(&test)
+    );
+    assert!(
+        stderr(&test).contains("warning[W2001]"),
+        "{}",
+        stderr(&test)
+    );
+}
+
+#[test]
+fn builtin_type_name_is_an_error_with_no_artifact() {
+    let temp = TempDir::new("builtin-type");
+    let source = temp.write(
+        "bad.yom",
+        "struct int:\n    value: int\nfn main():\n    let x = 1\n",
+    );
+    let source_path = source.to_string_lossy().into_owned();
+
+    let check = yom(&["check", &source_path]);
+    assert_eq!(check.status.code(), Some(1));
+    assert_eq!(stdout(&check), "");
+    assert!(
+        stderr(&check).contains("error[E2023]"),
+        "{}",
+        stderr(&check)
+    );
+
+    let output = temp.join("bad-bin");
+    let output_path = output.to_string_lossy().into_owned();
+    let build_json = yom(&["build", "--json", "-o", &output_path, &source_path]);
+    assert_eq!(build_json.status.code(), Some(1));
+    assert_eq!(stderr(&build_json), "");
+    let parsed = parse_json(&build_json);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E2023");
+    assert_eq!(parsed["diagnostics"][0]["severity"], "error");
+    assert!(!output.exists());
 }

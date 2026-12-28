@@ -1,0 +1,13 @@
+# Negative fixture (P3.40): passing one result to a `std.result`
+# helper handles that outcome, but the second result is lost at
+# scope exit and must be rejected with `E2025` (ADR-019). Importing
+# `std.result` adds no implicit handling.
+
+import std.convert
+import std.result
+
+fn main():
+    let handled = convert.parse_int("42")
+    print(result.unwrap_or_zero_int(handled))
+    let lost = convert.parse_int("42")
+    print(0)

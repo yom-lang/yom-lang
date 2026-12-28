@@ -1,0 +1,104 @@
+import std.csv
+import std.json
+
+fn show_field(label: string, take value: Option[string]):
+    match value:
+        case Option.Some(text):
+            print(label + "=" + text)
+        case Option.None:
+            print(label + "=None")
+
+fn show_count(label: string, value: Option[int]):
+    match value:
+        case Option.Some(count):
+            print(label + "=" + to_string(count))
+        case Option.None:
+            print(label + "=None")
+
+fn exercise():
+    print("qplain=" + csv.quote_field("plain"))
+    print("qempty=" + csv.quote_field(""))
+    print("qcomma=" + csv.quote_field("a,b"))
+    print("qquote=" + csv.quote_field("a\"b"))
+    print("qnewline=" + csv.quote_field("a\nb"))
+    print("qunicode=" + csv.quote_field("héllo"))
+
+    let plain_record = "alpha,beta,gamma"
+    let f0 = csv.field_at(plain_record, 0)
+    show_field("f0", move f0)
+    let f2 = csv.field_at(plain_record, 2)
+    show_field("f2", move f2)
+    let f3 = csv.field_at(plain_record, 3)
+    show_field("f3", move f3)
+    let fneg = csv.field_at(plain_record, -1)
+    show_field("fneg", move fneg)
+    show_count("cplain", csv.field_count(plain_record))
+
+    let quoted_record = "\"a,b\",c,"
+    let g0 = csv.field_at(quoted_record, 0)
+    show_field("g0", move g0)
+    let g1 = csv.field_at(quoted_record, 1)
+    show_field("g1", move g1)
+    let g2 = csv.field_at(quoted_record, 2)
+    show_field("g2", move g2)
+    show_count("cquoted", csv.field_count(quoted_record))
+
+    let quote_record = "\"a\"\"b\""
+    let h0 = csv.field_at(quote_record, 0)
+    show_field("h0", move h0)
+
+    let newline_record = "\"line1\nline2\",done"
+    let n0 = csv.field_at(newline_record, 0)
+    show_field("n0", move n0)
+    let n1 = csv.field_at(newline_record, 1)
+    show_field("n1", move n1)
+    show_count("cnewline", csv.field_count(newline_record))
+
+    let space_record = " x,y"
+    let s0 = csv.field_at(space_record, 0)
+    show_field("s0", move s0)
+
+    let empty_record = ""
+    let e0 = csv.field_at(empty_record, 0)
+    show_field("e0", move e0)
+    show_count("cempty", csv.field_count(empty_record))
+
+    let terminated_record = "\"a,b\"\n"
+    let t0 = csv.field_at(terminated_record, 0)
+    show_field("t0", move t0)
+    show_count("cterm", csv.field_count(terminated_record))
+
+    let bad1 = csv.field_at("\"abc", 0)
+    show_field("bad1", move bad1)
+    let bad2 = csv.field_at("a\"b,c", 0)
+    show_field("bad2", move bad2)
+    let bad3 = csv.field_at("\"a\"x,c", 0)
+    show_field("bad3", move bad3)
+    let bad4 = csv.field_at("a\nb,c", 0)
+    show_field("bad4", move bad4)
+    let bad5 = csv.field_at("\"ok\",\"unterminated", 0)
+    show_field("bad5", move bad5)
+    show_count("cbad", csv.field_count("\"abc"))
+
+    let original = "a\"b"
+    let encoded = csv.quote_field(original)
+    let decoded = csv.field_at(encoded, 0)
+    show_field("round", move decoded)
+    print("orig=" + original)
+
+    print("jplain=" + json.quote_string("plain"))
+    print("jempty=" + json.quote_string(""))
+    print("jesc=" + json.quote_string("a\"b\\c"))
+    print("jctrl=" + json.quote_string("a\nb\tc"))
+    print("junicode=" + json.quote_string("héllo😀"))
+    print("jint0=" + json.serialize_int(0))
+    print("jint=" + json.serialize_int(-42))
+    print("jintmin=" + json.serialize_int(-9223372036854775808))
+    print("jtrue=" + json.serialize_bool(true))
+    print("jfalse=" + json.serialize_bool(false))
+    print("jnull=" + json.serialize_null())
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

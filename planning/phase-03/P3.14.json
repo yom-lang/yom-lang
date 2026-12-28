@@ -2,17 +2,31 @@
   "id": "P3.14",
   "phase": 3,
   "title": "Panic behavior",
-  "status": "pending",
+  "status": "completed",
+  "implementation_review": "ACCEPT individually and combined with P3.13 against 894411d. Independent inspection verified interpreter and native abort semantics and controls. Combined Linux check 20261228T110508Z-646578a56cb8, focused 20261228T110604Z-a7d6231f259b and release 20261228T110627Z-ace21105ac80 passed.",
+  "lead_validation": "Linux rbuild 20261228T110116Z-e0aa54949f7f passed 3 abort and 15 contract cases. Fixed rustfmt differences from 20261228T110138Z-3c99458a711c. Check 20261228T110241Z-25aee07c4b7c and release abort suite 20261228T110401Z-244367916cee passed.",
+  "implementation": "Isolated 6f210ca on 6bcc68c, integrated f76f355.",
+  "design_review": "ADR-024 accepted round 2 at 19aec76. P3.12 accepted d3a3e6c. P2 approved.",
   "dependencies": [
-    "P3.13"
+    "P3.12"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-024.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
     "docs/RUNTIME.md"
+  ],
+  "allowed_files": ["crates/yom-driver/tests/resource_abort.rs", "fixtures/phase-3/resource-abort/**", "docs/RUNTIME.md"],
+  "inputs": ["Accepted P3.12, existing abort-only trap ABI and ADR-024 A; isolated from normal-edge changes"],
+  "outputs": ["Documented abort boundary and differential subprocess conformance; escalate any compiler fix for serialized review"],
+  "fixtures": [
+    "body.yom: live owner 1, print 7 then fail assert; only 7 before assertion trap. Passing control prints 7,1.",
+    "hook.yom: outer 1, inner 2 whose close prints 2 then fails assert. Only 2 before trap at hook clause; no retry, outer close or caller continuation.",
+    "bounds.yom: dynamic out-of-range index with live ticket after print 8. Only 8, bounds failure at index access. Compare trap category and source, not host signal numbers."
   ],
   "scope": [
     "Panic behavior",
@@ -34,10 +48,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test resource_abort --test contracts",
+    "rbuild --profile check",
+    "rbuild cargo test --release --locked -p yom-driver --test resource_abort"
   ],
   "review_required": true
 }

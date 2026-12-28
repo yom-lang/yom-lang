@@ -1,0 +1,4 @@
+import std.string
+
+fn main():
+    print(string.concat("a"))

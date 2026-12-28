@@ -1,0 +1,24 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn second() -> Result[int, string]:
+    return Result.Err("no second")
+
+fn combine(ticket: Ticket, value: int) -> int:
+    print(ticket.id)
+    return ticket.id + value
+
+fn run() -> Result[int, string]:
+    let outer = Ticket { id: 1 }
+    let value = combine(Ticket { id: 2 }, second()?)
+    return Result.Ok(value)
+
+fn main():
+    match run():
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(9)

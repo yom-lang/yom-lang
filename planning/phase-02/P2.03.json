@@ -2,16 +2,18 @@
   "id": "P2.03",
   "phase": 2,
   "title": "Owned heap values",
-  "status": "pending",
+  "status": "completed",
+  "final_review": "Independent ACCEPT after P2.26 corrections; Lead accepted in dependency order. Original R1/R2/R3 findings resolved. See docs/phase-2/REVIEW-CONSOLIDATED.md and planning/phase-02/P2.26.json. rbuild focused 248 passed 20261226T142241Z-2f5eaadd8316; check 469 passed 20261226T142318Z-18b5b2f0a2de; release 469 passed 20261226T142401Z-a9674203c229; fresh reviewer re-ran focused 248 20261226T143802Z-02d347419ab5, check 469 20261226T144041Z-cb2791aba62e, release 469 20261226T144425Z-ceea18c2fc09.",
   "dependencies": [
     "P2.02"
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/MEMORY_MODEL.md",
-    "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Owned heap values",
@@ -33,10 +35,43 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --workspace --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/src/**",
+    "crates/yom-resolve/src/**",
+    "crates/yom-ast/src/**",
+    "crates/yom-hir/src/**",
+    "crates/yom-mir/src/**",
+    "crates/yom-codegen/src/**",
+    "crates/yom-runtime/src/**",
+    "crates/yom-driver/src/**",
+    "crates/yom-driver/tests/**",
+    "fixtures/phase-2/**"
+  ],
+  "inputs": [
+    "docs/phase-2/PLAN.md P2.03",
+    "Phase 1 compiler pipeline and ADR-005 invariants"
+  ],
+  "outputs": [
+    "owned handle value instructions",
+    "allocation/deallocation instrumentation"
+  ],
+  "fixtures": [
+    "fixtures/phase-2/ and crate tests added by this task"
+  ],
+  "unresolved_semantics": [
+    "No shared ownership/borrow handles until P3/P4"
+  ],
+  "evidence": [
+    "Owned handle MIR instructions (Move, MakeString, Drop, StructAlloc/FieldLoad/FieldStore, ArrayAlloc/IndexLoad/IndexStore, Clone), heap-backed interpreter and descriptor-driven runtime clone/drop implemented",
+    "fixtures/phase-2/valid/owned_heap.yom and memory_instrumentation.yom run with exact stdout, leak-free counters and interpreter/native parity; crates/yom-mir/tests/phase2.rs and crates/yom-driver/tests/phase2.rs cover verifier and parity",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)",
+    "Independent review docs/phase-2/REVIEW-INDEPENDENT.md findings B1-B9 addressed with regression tests; post-review gates passed: rbuild --profile check job 20261226T043832Z-48cbeeeadd04 (395 tests), release job 20261226T043832Z-6e75004d1923 (395 tests), docs job 20261226T043942Z-c0091d186b61; awaiting independent re-review",
+    "Independent re-review docs/phase-2/REVIEW-RECHECK.md returned PASS on 896bd0c (B1-B9 resolved); minor B6 guard-provenance, B8 ownership message and B9 grammar nits fixed in follow-up commit; post-fix gates passed: rbuild --profile check job 20261226T045701Z-33ff70be7f7b (396 tests), release job 20261226T045701Z-227b8b1ef2f5 (396 tests), docs job 20261226T045701Z-60f8c15d9719; tasks remain review pending Lead/owner gate approval"
+  ]
 }

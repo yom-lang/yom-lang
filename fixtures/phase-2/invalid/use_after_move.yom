@@ -1,0 +1,4 @@
+fn main():
+    let text = "x"
+    let moved = text
+    print(text)

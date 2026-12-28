@@ -1,0 +1,9 @@
+import std.math
+
+fn min(a: int, b: int) -> int:
+    return 999
+
+fn main():
+    print(min(1, 2))
+    print(math.min(7, 3))
+    print(math.max(7, 3))

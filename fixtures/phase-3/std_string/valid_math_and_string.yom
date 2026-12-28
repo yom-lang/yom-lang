@@ -1,0 +1,12 @@
+import std.math
+
+import std.string
+
+fn main():
+    print(math.min(7, 3))
+    print(math.max(7, 3))
+    print(string.byte_len("é"))
+    print(string.concat("é", "!"))
+    print(math.min(string.byte_len("héllo😀"), 4))
+    print(string.is_empty(string.concat("", "")))
+    print(math.max(string.byte_len(""), 9))

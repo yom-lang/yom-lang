@@ -7,14 +7,36 @@
 //! produces [`TypeInfo`] side tables plus `E2xxx` diagnostics for HIR lowering.
 
 mod check;
+mod layout;
 mod literal;
 mod ops;
 mod primitive;
 
-pub use check::{TypeCheckResult, TypeInfo, check_module};
+pub use check::{
+    CanonicalType, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, ExternalFunctionInfo,
+    FunctionInfo, INPUT_ERROR_VARIANTS, MethodInfo, StructFieldInfo, StructInfo, TypeCheckResult,
+    TypeInfo, check_module, check_module_with_external, check_module_with_external_canonical,
+};
+pub use layout::{
+    FieldLayout, HANDLE_LAYOUT, LayoutError, align_up, array_layout, array_slot_layout,
+    describe_struct, slot_layout, struct_layout, struct_slot_layout,
+};
 pub use literal::ConstValue;
 pub use ops::{
     ArithmeticError, ArithmeticOp, checked_binary, checked_neg, literal_as_i128,
     negative_literal_fits, unsigned_literal_fits,
 };
-pub use primitive::{Layout, OwnershipCategory, Primitive, Type};
+pub use primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
+
+/// Maximum number of elements permitted in a fixed-size array type.
+///
+/// This keeps compiler dataflow and interpreter aggregate tracking bounded;
+/// it is a Phase 2 implementation limit rather than a language guarantee.
+pub const MAX_ARRAY_LENGTH: usize = 1 << 20;
+
+/// Maximum byte size permitted for a struct or fixed-size array aggregate.
+///
+/// Layout computation itself remains checked and overflow-free; this limit
+/// rejects impractically large aggregates with a user diagnostic before later
+/// passes attempt to allocate per-element metadata.
+pub const MAX_AGGREGATE_BYTES: usize = 64 * 1024 * 1024;

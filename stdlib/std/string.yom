@@ -1,0 +1,213 @@
+# Bundled standard module `std.string` (ADR-017, P3.29; text search,
+# trimming and slicing per ADR-027, P3.40).
+#
+# UTF-8 text helpers implemented in Yom itself over the existing
+# compiler-provided `string_len` builtin, string concatenation (`+`),
+# and the two trusted private operations `__byte_at` and `__slice`,
+# which resolution binds only inside this bundled module (never as
+# user-callable functions). Parameters are ordinary reads: the caller
+# keeps every input and may reuse it, including passing the same
+# value twice. Every result is freshly owned text; dropping it
+# releases its storage, so a helper that only reads leaves no net
+# live allocations.
+#
+# All offsets and lengths count UTF-8 bytes, not characters:
+# `byte_len("é")` is 2 and an astral emoji is 4. `scalar_len` counts
+# Unicode scalar values (code points) instead. Search returns the
+# first byte offset at which the needle matches, or `None`; the
+# empty needle matches at offset 0. Trimming removes ASCII
+# whitespace only (bytes 9-13 and 32: tab, line feed, vertical tab,
+# form feed, carriage return and space), never Unicode whitespace
+# and never a locale-dependent set. `__slice` only cuts on scalar
+# boundaries, so a checked slice can never split a multi-byte
+# character.
+
+pub fn byte_len(text: string) -> int:
+    return string_len(text)
+
+pub fn is_empty(text: string) -> bool:
+    return string_len(text) == 0
+
+pub fn concat(left: string, right: string) -> string:
+    return left + right
+
+pub fn scalar_len(text: string) -> int:
+    # One scalar per byte that does not continue a multi-byte
+    # sequence: UTF-8 continuation bytes are exactly 128..191, and
+    # every string payload is validated UTF-8, so this counts code
+    # points exactly (not grapheme clusters).
+    let length = string_len(text)
+    var total = 0
+    var i = 0
+    while i < length:
+        let byte = __byte_at(text, i)
+        if byte < 128 or byte > 191:
+            total += 1
+        i += 1
+    return total
+
+pub fn slice(text: string, start: int, end: int) -> string:
+    # The byte range `text[start..end]` as freshly owned text.
+    # `start` and `end` are byte offsets and both must lie on
+    # scalar boundaries with `0 <= start <= end <= byte_len(text)`;
+    # like an out-of-bounds index, any other range traps.
+    return __slice(text, start, end)
+
+pub fn trim(text: string) -> string:
+    let start = first_non_whitespace(text)
+    let end = trimmed_end(text)
+    if start >= end:
+        return __slice(text, 0, 0)
+    return __slice(text, start, end)
+
+pub fn trim_start(text: string) -> string:
+    return __slice(text, first_non_whitespace(text), string_len(text))
+
+pub fn trim_end(text: string) -> string:
+    return __slice(text, 0, trimmed_end(text))
+
+pub fn starts_with(text: string, prefix: string) -> bool:
+    if string_len(prefix) > string_len(text):
+        return false
+    return matches_at(text, prefix, 0)
+
+pub fn ends_with(text: string, suffix: string) -> bool:
+    let text_len = string_len(text)
+    let suffix_len = string_len(suffix)
+    if suffix_len > text_len:
+        return false
+    return matches_at(text, suffix, text_len - suffix_len)
+
+pub fn contains(text: string, needle: string) -> bool:
+    return find_from(text, needle, 0) >= 0
+
+pub fn find(text: string, needle: string) -> Option[int]:
+    # The byte offset of the first match, or `None` when the needle
+    # does not occur. The empty needle matches at offset 0, even in
+    # empty text.
+    let offset = find_from(text, needle, 0)
+    if offset < 0:
+        return Option.None
+    return Option.Some(offset)
+
+pub fn count(text: string, needle: string) -> int:
+    # Non-overlapping occurrences, scanned left to right: after a
+    # match the scan resumes just past the matched needle, so
+    # `count("aaa", "aa")` is 1. The empty needle counts 0.
+    let needle_len = string_len(needle)
+    if needle_len == 0:
+        return 0
+    var total = 0
+    var cursor = 0
+    var finished = false
+    while not finished:
+        let found = find_from(text, needle, cursor)
+        if found < 0:
+            finished = true
+        else:
+            total += 1
+            cursor = found + needle_len
+    return total
+
+pub fn replace(text: string, needle: string, replacement: string) -> string:
+    # Every non-overlapping occurrence replaced left to right, so
+    # `replace("aaa", "aa", "b")` is `"ba"`. Text before, between
+    # and after matches is copied unchanged, and any text is
+    # inserted verbatim even when it contains the needle. The empty
+    # needle replaces nothing: the result is a fresh copy of `text`.
+    let needle_len = string_len(needle)
+    if needle_len == 0:
+        return __slice(text, 0, string_len(text))
+    var result = ""
+    var cursor = 0
+    var finished = false
+    while not finished:
+        let found = find_from(text, needle, cursor)
+        if found < 0:
+            finished = true
+        else:
+            result = result + __slice(text, cursor, found) + replacement
+            cursor = found + needle_len
+    result = result + __slice(text, cursor, string_len(text))
+    return result
+
+# Select a field without allocating a list of all fields.
+pub fn split_at(text: string, separator: string, index: int) -> Option[string]:
+    let width = string_len(separator)
+    if width == 0 or index < 0:
+        return Option.None
+    var start = 0
+    var field = 0
+    while field < index:
+        let next = find_from(text, separator, start)
+        if next < 0:
+            return Option.None
+        start = next + width
+        field += 1
+    let end = find_from(text, separator, start)
+    if end < 0:
+        return Option.Some(__slice(text, start, string_len(text)))
+    return Option.Some(__slice(text, start, end))
+
+fn is_ascii_whitespace(byte: int) -> bool:
+    if byte == 32:
+        return true
+    # Tab, line feed, vertical tab, form feed and carriage return
+    # are the contiguous byte range 9..13.
+    if byte >= 9 and byte <= 13:
+        return true
+    return false
+
+fn first_non_whitespace(text: string) -> int:
+    let length = string_len(text)
+    var i = 0
+    while i < length:
+        if not is_ascii_whitespace(__byte_at(text, i)):
+            return i
+        i += 1
+    return length
+
+fn trimmed_end(text: string) -> int:
+    # The exclusive end of the text with trailing ASCII whitespace
+    # removed: the offset just past the last non-whitespace byte,
+    # or 0 when every byte is whitespace (or the text is empty).
+    var end = string_len(text)
+    while end > 0:
+        if not is_ascii_whitespace(__byte_at(text, end - 1)):
+            return end
+        end -= 1
+    return 0
+
+fn matches_at(text: string, needle: string, offset: int) -> bool:
+    # Byte-wise needle comparison at `offset`. Callers guarantee
+    # `offset + byte_len(needle) <= byte_len(text)`, so every
+    # `__byte_at` here is in bounds; the cached lengths only bound
+    # the loops and are never trusted as the bounds check itself.
+    let needle_len = string_len(needle)
+    var i = 0
+    while i < needle_len:
+        if __byte_at(text, offset + i) != __byte_at(needle, i):
+            return false
+        i += 1
+    return true
+
+fn find_from(text: string, needle: string, start: int) -> int:
+    # The first byte offset at or after `start` where the needle
+    # matches, or -1 when there is none. Callers pass
+    # `0 <= start <= byte_len(text)`; the empty needle matches at
+    # `start` itself. A match can only begin at a scalar boundary
+    # of `text` (the needle's first byte is never a UTF-8
+    # continuation byte), which is what makes the `__slice` cuts in
+    # `replace` safe.
+    let text_len = string_len(text)
+    let needle_len = string_len(needle)
+    if needle_len == 0:
+        return start
+    if needle_len > text_len:
+        return -1
+    var offset = start
+    while offset + needle_len <= text_len:
+        if matches_at(text, needle, offset):
+            return offset
+        offset += 1
+    return -1

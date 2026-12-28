@@ -2,12 +2,33 @@
   "id": "P3.03",
   "phase": 3,
   "title": "Borrow lifetime analysis",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT (round 4). No blocking findings. Reviewer independently verified all prior blockers: exclusive-call flag clearing in verifier/ownership, genuine flag pruning, no forged flag bypass, derived handle rejection for Take/Mut and handle stores with MutReceiver preserved. Independent focused rbuild 277 passed 20261227T061342Z-cd6d55c08a76. Non-blocking notes: internal E9000 wording calls rejected live derived handles 'expired'; flag-local helper duplicated; borrow_successors entry block alignment optional.",
+  "lead_validation_3": "All five rbuild validation_commands passed in order after round-3 correction: focused 277 20261227T060209Z-61fe3a77716c; check 621 20261227T060302Z-00aae6e3919e; release 621 20261227T060350Z-916b89da4455; rustdoc 20261227T060454Z-b404d5705ed7; C runtime sanitizer 20261227T060516Z-946d3d7d827c (generated instructions not instrumented).",
+  "correction_3": "Verifier now rejects Take/ordinary Mut call arguments with non-empty view roots or expiry, exempting MutReceiver; rejects handle FieldStore/IndexStore with derived stored values; removed unreachable store taint. 29 lifetime tests passed 20261227T060047Z-20bd52ded446, focused 20261227T055737Z-6bf3913f9713, fmt 20261227T055945Z-ea65d5f9a295, clippy 20261227T060013Z-cdb2f22725f1.",
+  "review_3": "CHANGES_REQUESTED. B1 forged plain view passed to take or ordinary mut: expire/reject view provenance so original owner cannot be freshly projected after callee consumes/replaces payload. Do not broadly expire MutReceiver roots. B2 storing a forged handle view in a container then overwriting that field/element frees the stored alias while original owner remains fresh; simplest allowed fix is reject handle stores whose value local has non-empty roots, remove store propagation, preserve valid projected assignment. Add exact regressions. Optional: share flag-local helper, align borrow_successors block 0, update IR docs.",
+  "correction_2": "Store taint propagation plus fresh-load expiry inheritance in borrow_lifetimes.rs; 27 lifetime tests passed 20261227T053503Z-451fc829e1dc, focused 20261227T053220Z-2812ee35b0d9, fmt 20261227T053401Z-4d0a6f4fceee, clippy 20261227T053431Z-ba360473dfe9. Ownership unchanged: no projection-roots state there. Flag-local helper remains mirrored.",
+  "lead_validation_2": "After review-2 correction, all five rbuild validation_commands passed in order: focused 275 20261227T053646Z-5826e751dffc; check 619 20261227T053727Z-19608853433b; release 619 20261227T053819Z-5c27c877165c; rustdoc 20261227T053913Z-f1a25d0b12ca; C runtime sanitizer 20261227T053928Z-36e7ee4071ac (generated instructions not instrumented). Fresh review required.",
+  "review_2": "CHANGES_REQUESTED for one blocking verifier soundness finding. Handle-valued FieldStore/IndexStore discards a stored view's owner roots instead of propagating them to the container (or rejecting the store), so fresh projections through the container survive the original owner's Drop and E9000 is missed. Forged plain local repro in reviewer report. Prior boolean/flag blocker is fixed. Optional: direct verifier test for genuine $flag_N and forged $flag_99; share flag-local helper if practical.",
+  "correction_1": "Verifier clears bool_value/flag implication for all Mut/MutReceiver call arguments and prunes only real flag targets. Regression 24/24 20261227T050534Z-968896e971c7, focused 20261227T050623Z-c7ba7b05a722, fmt 20261227T050721Z-072c1b6fdd8d, clippy 20261227T050749Z-3c1e7aec02b1. Lead expanded scope: ownership clears bool_value for same exclusive arguments and uses matching real-flag pruning. Ownership regression 3/3 20261227T051128Z-29cd2e9b067c, focused 20261227T051202Z-e40ac3b0e06e, fmt 20261227T051253Z-dece777e18fe, clippy 20261227T051322Z-29614a75aeeb.",
+  "lead_validation_1": "After review corrections, all five rbuild validation_commands passed in order: focused 272 20261227T051451Z-63968f7fb971; check 616 20261227T051527Z-11071f9f7b9c; release 616 20261227T051613Z-e516f3d7e6e3; rustdoc 20261227T051703Z-140b9a911333; C runtime sanitizer 20261227T051736Z-e0bb08ffdc45 (generated instructions not instrumented). Fresh review required.",
+  "review_1": "CHANGES_REQUESTED for one blocking verifier soundness defect. apply_flow_transition retains bool_value for Mut/MutReceiver call arguments although the callee can replace them. A forged compiler-generated flag local named $flag_0 can thus prune the owner-drop path in borrow_successors and hide a stale projection at a join. No other blockers found; 23 tests pass and the checker independently ran focused tests. Fix the root transition and preserve flag invariants; add the concrete repro and positive controls. Ownership mirror may be recorded as separate out-of-scope follow-up unless Lead expands files.",
+  "lead_validation": "All five rbuild validation_commands passed in order on 61c9c57 plus P3.03: focused 268 20261227T032630Z-e0c29a45df29; check 612 20261227T032709Z-c6a67975b677; release 612 20261227T032800Z-526a9f33e2ef; rustdoc 20261227T032900Z-c84764fc5519; C runtime sanitizer 20261227T032917Z-dfadb839d031 (generated instructions not instrumented).",
+  "builder_evidence": "Borrow lifetime tests 23/23 20261227T031949Z-a50b293cdcd7, focused 20261227T032333Z-e75a1edd5e7f, fmt 20261227T032219Z-cb8863179bcf, clippy 20261227T032247Z-ba485fa020af and workspace 20261227T032425Z-fe18f2e3c025 passed via rbuild. Verifier-only, reachable paths; no malformed MIR executed.",
+  "parallel_scope": "Primary phase-2 worktree at 61c9c57, default rbuild Yom only. P3.20 uses a separate worktree and YomP320Target. No changes to the public VerifiedMir boundary, target, codegen, runtime or driver. Lead reconciles ledgers and tests integration.",
+  "allowed_files": ["crates/yom-mir/src/verify.rs", "crates/yom-mir/src/verify/borrow_lifetimes.rs", "crates/yom-mir/tests/borrow_lifetimes.rs", "crates/yom-ownership/src/lib.rs", "crates/yom-ownership/tests/borrow_flags.rs", "docs/IR.md"],
+  "ownership_mirror": "Lead expanded scope after verifier fix: ownership flow must clear known bool and provenance for Mut/MutReceiver call arguments too, and restrict flag pruning to real $flag_N targets. Keep same rule as verifier. No other ownership changes.",
+  "inputs": ["Unverified MIR with existing P3.02 markers, resolved signatures, field/index loads and reachable control flow, including malformed modules. Existing source checks and diagnostics remain intact."],
+  "outputs": ["verify_module rejects reachable uses of expired handle projections with E9000 at the offending use before VerifiedMir. Existing valid programs, ABI and source diagnostics unchanged."],
   "dependencies": [
     "P3.02"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-005.md",
+    "docs/ADR-009.md",
+    "docs/CONTRACTS.md",
+    "docs/CORE.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -20,7 +41,8 @@
   ],
   "out_of_scope": [
     "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Unapproved semantic changes",
+    "P3.04 simultaneous alias conflicts, P3.05 escape rules, new surface syntax, runtime tracking, rewriting the ownership pass or unrelated verifier fixes"
   ],
   "deliverables": [
     "Implementation or reviewed design artifact",
@@ -30,14 +52,26 @@
   ],
   "acceptance_criteria": [
     "Reject access beyond borrow scope",
+    "Track transitive handle projection provenance across reachable CFG paths, invalidating dependent views on owner loss or replacement. Reinitialization does not resurrect old views. Correct finite convergence at joins/loops; no panic or unbounded path enumeration on malformed MIR.",
+    "Keep P3.02 structural checks independent. Respect snapshots, owned clones, valid projected receiver calls and cleanup. No changed output or added user-facing rules. Document before/after IR and analysis boundaries.",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],
+  "unresolved_semantics": [
+    "Verifier-only enforcement for malformed MIR under existing ADR-005/009. No demonstrated source bypass; stop and report if valid lowering violates these rules or new semantics are needed. EndBorrow ends callee access, not caller ownership or all projection lifetimes.",
+    "Use FieldLoad/IndexLoad semantics for handle results, including Copy aggregates, not just a trusted is_borrowed flag. Account for drop, move, consumed store/take, overwrite, replacement of containing handle slots and calls that may replace an owner or its contents. Respect MutReceiver non-replaceability. Distinguish dependent views from independent scalar snapshots and deep copies. Keep conservative whole-root rules where applicable; do not reject valid lowered MIR."
+  ],
+  "fixtures": [
+    "Mutate valid lowered MIR, never execute malformed modules. FieldLoad(view, box.text: string); Drop(box); Borrow(0,view); Call(show,[view]); EndBorrow(0,view) => E9000 at stale use despite intact marker sequence. IndexLoad(view, strings[0]); Drop(strings); print(view) => E9000. Nested outer.inner.text after outer drop => E9000.",
+    "Reject stale reads after owner move, take, consumed store, replacement, drop then reinitialization, nested field/element replacement and replacing mut call. Include one invalid predecessor at join and a stale loop backedge; cover malformed local IDs and forged metadata safely. Assert lifetime-specific rejection rather than unrelated structural errors.",
+    "Accept reads before cleanup, owner reuse after call, scalar field snapshot and owned cloned string after owner drop, fresh projection after reinitialization, valid branch/loop reload and projected method calls. Preserve all P3.02 windows, E2001/E2021, contracts, old, ensures and seven Core parity tests."
+  ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

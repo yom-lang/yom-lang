@@ -1,0 +1,29 @@
+struct Account:
+    balance: int
+
+fn deposit(mut account: Account, amount: int):
+    account.balance += amount
+
+fn increment(mut n: int):
+    n += 1
+
+fn read_twice(s: string):
+    print(s)
+    print(s)
+
+fn consume(take message: string):
+    print(message)
+
+fn main():
+    var account = Account { balance: 100 }
+    deposit(mut account, 50)
+    print(account.balance)
+    var n = 2
+    increment(mut n)
+    print(n)
+    let baseline = live_allocations()
+    print(baseline)
+    let message = "Yom"
+    read_twice(message)
+    consume(move message)
+    print(live_allocations())

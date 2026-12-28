@@ -1,5 +1,5 @@
 fn helper(x: int) -> bool:
-    return x > 0
+    return x + 0 > 0
 
 fn bad(x: int) -> int:
     requires helper(x)

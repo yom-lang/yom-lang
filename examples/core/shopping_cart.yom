@@ -1,0 +1,54 @@
+# Shopping cart with all money amounts in integer cents.
+# The tax rate is 800 basis points (8%). Integer division truncates
+# toward zero, so tax is rounded down to the nearest cent. A discount
+# larger than the subtotal is rejected by a guard in main and the
+# discount stays unchanged until a valid discount is applied.
+
+struct CartLine:
+    name: string
+    quantity: int
+    price_cents: int
+
+fn line_total_cents(quantity: int, price_cents: int) -> int:
+    requires quantity >= 0
+    requires price_cents >= 0
+    ensures result == quantity * price_cents
+    return quantity * price_cents
+
+fn tax_cents(amount_cents: int, rate_bps: int) -> int:
+    requires amount_cents >= 0
+    requires rate_bps >= 0
+    return amount_cents * rate_bps / 10000
+
+fn main():
+    let cart: [CartLine; 3] = [CartLine { name: "Bread", quantity: 2, price_cents: 250 }, CartLine { name: "Milk", quantity: 1, price_cents: 199 }, CartLine { name: "Eggs", quantity: 1, price_cents: 549 }]
+    print("Shopping cart:")
+    var index = 0
+    var subtotal_cents = 0
+    while index < len(cart):
+        print(cart[index].name)
+        print(cart[index].quantity)
+        print(cart[index].price_cents)
+        let line_total = line_total_cents(cart[index].quantity, cart[index].price_cents)
+        print(line_total)
+        subtotal_cents += line_total
+        index += 1
+    print("Subtotal (cents): " + to_string(subtotal_cents))
+    var discount_cents = 0
+    let requested_discount_cents = 5000
+    print("Requested discount (cents): " + to_string(requested_discount_cents))
+    if requested_discount_cents <= subtotal_cents:
+        discount_cents = requested_discount_cents
+    else:
+        print("Error: discount exceeds subtotal")
+    let promo_discount_cents = 200
+    if promo_discount_cents <= subtotal_cents:
+        discount_cents = promo_discount_cents
+    else:
+        print("Error: discount exceeds subtotal")
+    print("Discount (cents): " + to_string(discount_cents))
+    let taxable_cents = subtotal_cents - discount_cents
+    let tax = tax_cents(taxable_cents, 800)
+    print("Tax (cents): " + to_string(tax))
+    let total_cents = taxable_cents + tax
+    print("Total (cents): " + to_string(total_cents))

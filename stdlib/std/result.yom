@@ -1,0 +1,72 @@
+# Bundled standard module `std.result` (P3.40, ADR-027).
+#
+# Concrete `Result[int, InputError]` inspection helpers implemented
+# in Yom itself, for the outcomes produced by `std.convert` and
+# `std.io`. Yom has no generics, so only this one success/error
+# pairing exists here.
+#
+# Every helper takes the result by an ordinary read and matches it
+# explicitly inside the helper: `Result[int, InputError]` is Copy,
+# so the caller keeps its value and may reuse it afterwards, and
+# the completed call is the caller's explicit disposition of that
+# outcome (ADR-019). Nothing is handled implicitly for the caller:
+# losing a result before passing it to a helper (or anywhere else)
+# is still `E2025`, a helper never invents a success, and
+# `unwrap_or_zero_int` defaults to `0` only because its name says
+# so. Prefer a direct `match` (or `?`) when the error detail
+# matters; `to_option_int` deliberately drops the typed error, so
+# use it only when a plain present/absent answer is enough.
+
+pub fn is_ok(value: Result[int, InputError]) -> bool:
+    match value:
+        case Result.Ok(n):
+            return true
+        case Result.Err(e):
+            return false
+
+pub fn is_err(value: Result[int, InputError]) -> bool:
+    match value:
+        case Result.Ok(n):
+            return false
+        case Result.Err(e):
+            return true
+
+pub fn unwrap_or_int(value: Result[int, InputError], fallback: int) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(e):
+            return fallback
+
+pub fn unwrap_or_zero_int(value: Result[int, InputError]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(e):
+            return 0
+
+pub fn to_option_int(value: Result[int, InputError]) -> Option[int]:
+    match value:
+        case Result.Ok(n):
+            return Option.Some(n)
+        case Result.Err(e):
+            return Option.None
+
+pub fn error_code_int(value: Result[int, InputError]) -> int:
+    match value:
+        case Result.Ok(n):
+            return -1
+        case Result.Err(e):
+            match e:
+                case InputError.EndOfInput:
+                    return 0
+                case InputError.Io:
+                    return 1
+                case InputError.InvalidText:
+                    return 2
+                case InputError.LineTooLong:
+                    return 3
+                case InputError.InvalidInteger:
+                    return 4
+                case InputError.Overflow:
+                    return 5

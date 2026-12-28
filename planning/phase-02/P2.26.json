@@ -1,0 +1,93 @@
+{
+  "id": "P2.26",
+  "phase": 2,
+  "title": "Close borrow overlap and verifier gaps",
+  "status": "completed",
+  "final_review": "Fresh independent re-review after corrections returned ACCEPT with no blocking findings; Lead accepted. R1, R2/B6 and R3 resolved; B1-B9 and P2.19-P2.25 interactions remain intact. Fresh review independently ran rbuild focused 248 (20261226T143802Z-02d347419ab5), check 469 (20261226T144041Z-cb2791aba62e) and release 469 (20261226T144425Z-ceea18c2fc09). Optional residuals recorded below; none is a Phase 2 gate approval.",
+  "review_round_2": "ACCEPT. No source-reachable regression or acceptance failure. Optional follow-ups: harden verifier for non-Copy returned parameter/borrowed locals and aggregate uninitialized field/index loads; add pinned dedupe and unknown-writer/flag-order store/guarded-drop tests; update ADR-004 prose and share needs_drop_type. Developer-instruction sanitizer coverage remains limited to the C runtime smoke.",
+  "lead_validation": "rbuild after corrections: focused 248 passed 20261226T142241Z-2f5eaadd8316; check 469 passed 20261226T142318Z-18b5b2f0a2de; release 469 passed 20261226T142401Z-a9674203c229; rustdoc -D warnings 20261226T142446Z-dbc21c2d3d7f; aggregate sanitizer smoke (C runtime only) 20261226T142503Z-9cc7fb9b2edb.",
+  "correction_round_1": "Builder corrected all blockers: direct projection arguments against mutating call boundaries, exact guarded-drop pattern plus provenance, consuming handle store transfers and same-span dedupe. Focused tests and clippy passed; Lead full validation pending.",
+  "review_round_1": "CHANGES_REQUESTED. R3 accepted; R1 receiver mutation against same-root projection arguments missed (remote checks 20261226T140107Z-10d30bb5f587, native invalid reads 20261226T140155Z-37c03fdd7c43). R2/B6 guarded-drop exemptions and unconsumed handle stores violate single ownership. Focused review run 245 passed 20261226T135904Z-9e29718e4b8c; prior green runs did not cover these cases.",
+  "correction_scope": "Include FieldStore and IndexStore transfers as implicit moves under existing R2. Reject borrowed handle ownership transfers, protect legitimate cleanup. Same allowed files and validation. No new language semantics.",
+  "correction_fixtures": [
+    "Reject o.replace_with(o.inner) and o.inner.set_s_len(o.inner.s), array and buffer aliases, no artifact; accept scalar, clone and disjoint controls.",
+    "Reject forged flag true on uninitialized local, alternate predecessor, repeated guarded drops within and across blocks; retain valid conditional cleanup and reinitialization.",
+    "Reject reads or drops after storing a string handle into a field or element, and borrowed handle transfers; retain valid stores, moves and scalar copies."
+  ],
+  "lead_validation": "rbuild: focused 245 passed 20261226T134249Z-f335e9360a2d; check 466 passed 20261226T134325Z-8d04fc2f196e; release 466 passed 20261226T134407Z-5e1794e58e57; rustdoc -D warnings 20261226T134433Z-4b4a2d24dfa9 and aggregate sanitizer smoke (C runtime only) 20261226T134447Z-1d28c4e592e1 passed.",
+  "dependencies": [
+    "P2.25"
+  ],
+  "required_phase_gate": "P1",
+  "specifications": [
+    "docs/ADR-005.md",
+    "docs/CONTRACTS.md",
+    "docs/MEMORY_MODEL.md",
+    "docs/IR.md",
+    "docs/RUNTIME.md",
+    "docs/phase-2/PLAN.md",
+    "docs/phase-2/REVIEW-CONSOLIDATED.md"
+  ],
+  "scope": [
+    "Enforce INV-BORROW-2 at whole-root granularity for projections that remain live across later evaluation: assignment targets and RHS, call receivers and arguments, index objects and index expressions, and string, struct, array and buffer fields.",
+    "Make verified MIR enforce single-owner Move/Drop: a Move or Drop consumes its source; reject reads and drops of consumed locals; reject Move/Drop of borrowed locals and parameters; preserve valid flag-guarded cleanup and reinitialization.",
+    "Reject raw string constants in executable MIR uniformly; valid string literals continue to lower to owned MakeString handles. Interpreter must not silently map an admitted raw string constant to an uninitialized value."
+  ],
+  "out_of_scope": [
+    "New syntax, lifetime parameters or advanced P3 borrow and resource features",
+    "Changing storage layout, destructor order, default expansion, contract semantics or evaluation order",
+    "Instrumenting Cranelift-generated instructions beyond the existing C runtime sanitizer smoke"
+  ],
+  "deliverables": [
+    "One shared root/path borrow-overlap check with a stable user diagnostic and source span",
+    "MIR verifier Move/Drop ownership validation and consistent raw-string handling",
+    "Positive and negative regression tests across type checking, MIR verification, interpreter and native backends",
+    "Updated diagnostic catalog and ownership documentation if a new code is added"
+  ],
+  "acceptance_criteria": [
+    "Overlapping mutation of a live borrowed projection is rejected before execution in target/RHS, receiver/argument, argument/later-argument and index positions, with an actionable user diagnostic.",
+    "Safe controls still run and agree in interpreter and native code: sequential read then mutation, read-read same root, same-root scalar read during target mutation, self-mutating receiver, clone, disjoint roots, and buffer push with scalar read.",
+    "Malformed MIR with use after Move, repeated Drop, or Move/Drop of borrowed or parameter locals fails verification; valid move and flag-guarded drop sequences still verify.",
+    "Raw string constants in Const, print, return, call, field and index positions are rejected by the verifier; valid MakeString execution remains identical on both backends.",
+    "Formatting, clippy, focused packages, workspace debug and release tests, rustdoc and runtime sanitizer smoke pass through rbuild."
+  ],
+  "validation_commands": [
+    "rbuild cargo test --locked -p yom-types -p yom-ownership -p yom-mir -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked"
+  ],
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-types/**",
+    "crates/yom-ownership/**",
+    "crates/yom-mir/**",
+    "crates/yom-codegen/**",
+    "crates/yom-diagnostics/**",
+    "crates/yom-driver/tests/**",
+    "fixtures/phase-2/**",
+    "docs/ADR-004.md",
+    "docs/CONTRACTS.md",
+    "docs/LANGUAGE.md"
+  ],
+  "inputs": [
+    "Type-checked AST expressions with resolved bindings, field/index paths, method receiver modes and builtins",
+    "MIR functions containing Move, Drop and Const operands",
+    "ConstValue::String operands and valid MakeString literals"
+  ],
+  "outputs": [
+    "User-facing conflicting-borrow diagnostic at the offending access",
+    "Verifier rejection diagnostics for malformed ownership and raw string constants",
+    "Interpreter/native parity and updated ownership documentation"
+  ],
+  "fixtures": [
+    "Nested struct with mutating methods: replace nested field via assignment RHS, method/function argument, index, receiver and binary string comparison; include array, buffer and string field variants and assert rejection before execution.",
+    "Safe controls accepted and executed in both backends: o.inner.n = o.inner.n + 1, compound assignment, o.inner.n += o.inner.m, sequential read then mutation, read-read arguments, o.inner.checked(), disjoint roots, clone result and buffer_push with scalar read.",
+    "MIR negative tests covering moved-from read and drop, double drop, move/drop of borrowed and parameter locals, and joins with one moved branch; valid guarded-drop and reinitialization controls.",
+    "MIR raw string constant tests for Const, print, return, call, field store, index store and clone; valid MakeString parity test."
+  ],
+  "unresolved_semantics": [
+    "Use ADR-005 INV-BORROW-2 whole-root granularity and conservative rejection; do not add new lifetime or alias syntax. Reuse existing root/path classification where practical and report one diagnostic per distinct conflict, not cascades.",
+    "If a new E2xxx code is required, document it in the diagnostics catalog and ADR-004 table; do not change existing code meanings.",
+    "Interpretation and codegen must agree on all accepted controls; native generated-code memory checking remains a documented limitation of the existing C runtime sanitizer smoke."
+  ]
+}

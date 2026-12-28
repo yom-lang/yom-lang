@@ -1,0 +1,9 @@
+fn show(Option: int, value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn main():
+    print(show(0, Option.Some(1)))

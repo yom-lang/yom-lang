@@ -1,0 +1,6 @@
+fn check(value: u64):
+    requires value == 0
+    print("unreachable")
+
+fn main():
+    check(18446744073709551615)

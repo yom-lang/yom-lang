@@ -1,0 +1,6 @@
+# P3.25: a struct may not redefine the built-in type name int (E2023).
+struct int:
+    value: int
+
+fn main():
+    let x = 1

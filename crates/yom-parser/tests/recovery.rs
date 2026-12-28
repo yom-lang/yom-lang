@@ -250,6 +250,308 @@ fn nesting_beyond_the_limit_reports_e1108_without_hanging() {
 }
 
 #[test]
+fn assignment_target_and_rhs_each_start_a_fresh_expression_budget() {
+    // `-1` plus 63 additions is exactly 128 expression nodes (the limit):
+    // the unary and literal count 2, each `+ 1` adds a literal and a binary
+    // node. The assignment that follows parsed its target through the
+    // leftover count before, so both the target and the right-hand side
+    // must start with a budget of their own.
+    let at_limit = format!("-1{}", " + 1".repeat(63));
+    let source = format!("fn main():\n    var x = {at_limit}\n    x = 2\n    print(x)\n");
+    let (lexed, parsed) = parse_source(&source);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "at-limit: {:?}",
+        lexed.diagnostics
+    );
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "128-node initializer followed by an assignment must parse cleanly: {:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(parsed.module.functions[0].body.statements.len(), 3);
+
+    // The same shape with one more addition exceeds the node budget on
+    // either side of an assignment, with a single node-count E1108.
+    let over_limit = format!("-1{}", " + 1".repeat(64));
+    for (label, source) in [
+        (
+            "rhs",
+            format!("fn main():\n    var x = 0\n    x = {over_limit}\n"),
+        ),
+        (
+            "target",
+            format!("fn main():\n    var xs: [int; 1] = [0]\n    xs[{over_limit}] = 2\n"),
+        ),
+    ] {
+        let (lexed, parsed) = parse_source(&source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{label}: {:?}",
+            lexed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{label} over the node budget: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "{label}"
+        );
+        assert!(
+            parsed.diagnostics[0]
+                .message
+                .contains("expression node count"),
+            "{label}: {}",
+            parsed.diagnostics[0].message
+        );
+    }
+
+    // The fresh target budget does not bypass the nesting safeguard: a
+    // deeply grouped index expression in a target is still rejected.
+    let deep_target = format!(
+        "fn main():\n    var xs: [int; 1] = [0]\n    xs[{}1{}] = 2\n",
+        "(".repeat(300),
+        ")".repeat(300)
+    );
+    let (_, parsed) = parse_source(&deep_target);
+    assert!(
+        parsed.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::NESTING_TOO_DEEP
+                && diagnostic.message.contains("expression nesting")
+        }),
+        "deep target nesting should report E1108: {:?}",
+        parsed.diagnostics
+    );
+}
+
+fn nested_block_source(depth: usize, mixed: bool) -> String {
+    let mut source = String::from("fn main():\n");
+    for level in 0..depth {
+        let keyword = if mixed && level % 2 == 1 {
+            "if true"
+        } else {
+            "while true"
+        };
+        source.push_str(&" ".repeat((level + 1) * 4));
+        source.push_str(keyword);
+        source.push_str(":\n");
+    }
+    source.push_str(&" ".repeat((depth + 1) * 4));
+    source.push_str("break\n");
+    source
+}
+
+fn nested_else_source(depth: usize) -> String {
+    let mut source = String::from("fn main():\n");
+    for level in 0..depth {
+        let indent = " ".repeat((level + 1) * 4);
+        source.push_str(&indent);
+        source.push_str("if true:\n");
+        source.push_str(&indent);
+        source.push_str("    let x = 1\n");
+        source.push_str(&indent);
+        source.push_str("else:\n");
+    }
+    source.push_str(&" ".repeat((depth + 1) * 4));
+    source.push_str("break\n");
+    source
+}
+
+fn nested_array_type(depth: usize) -> String {
+    let mut ty = String::from("int");
+    for _ in 0..depth {
+        ty = format!("[{ty}; 1]");
+    }
+    ty
+}
+
+#[test]
+fn nested_while_blocks_share_the_block_depth_limit() {
+    for depth in [100usize, 128] {
+        let (lexed, parsed) = parse_source(&nested_block_source(depth, false));
+        assert!(lexed.diagnostics.is_empty(), "depth {depth}");
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "depth {depth}: {:?}",
+            parsed.diagnostics
+        );
+    }
+    for depth in [129usize, 150] {
+        let (lexed, parsed) = parse_source(&nested_block_source(depth, false));
+        assert!(lexed.diagnostics.is_empty(), "depth {depth}");
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "depth {depth} should report one E1108 without cascade: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "depth {depth}"
+        );
+        assert!(
+            parsed.diagnostics[0].message.contains("block nesting"),
+            "depth {depth}: {}",
+            parsed.diagnostics[0].message
+        );
+    }
+}
+
+#[test]
+fn mixed_if_and_while_blocks_share_the_block_depth_limit() {
+    let (_, parsed) = parse_source(&nested_block_source(128, true));
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "128 mixed blocks: {:?}",
+        parsed.diagnostics
+    );
+
+    let (_, parsed) = parse_source(&nested_block_source(150, true));
+    assert_eq!(
+        parsed.diagnostics.len(),
+        1,
+        "150 mixed blocks should report one shared-limit E1108: {:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(parsed.diagnostics[0].code, DiagnosticCode::NESTING_TOO_DEEP);
+    assert!(
+        parsed.diagnostics[0].message.contains("block nesting"),
+        "{}",
+        parsed.diagnostics[0].message
+    );
+}
+
+#[test]
+fn nested_else_blocks_share_the_block_depth_limit() {
+    let (_, parsed) = parse_source(&nested_else_source(128));
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "128 nested else blocks: {:?}",
+        parsed.diagnostics
+    );
+
+    let (_, parsed) = parse_source(&nested_else_source(129));
+    assert_eq!(
+        parsed.diagnostics.len(),
+        1,
+        "129 nested else blocks should report one E1108: {:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(parsed.diagnostics[0].code, DiagnosticCode::NESTING_TOO_DEEP);
+    assert!(
+        parsed.diagnostics[0].message.contains("block nesting"),
+        "{}",
+        parsed.diagnostics[0].message
+    );
+}
+
+#[test]
+fn nested_loop_invariants_still_parse() {
+    let source = concat!(
+        "fn main():\n",
+        "    var i = 0\n",
+        "    while i < 1:\n",
+        "        invariant i >= 0\n",
+        "        while true:\n",
+        "            invariant true\n",
+        "            break\n",
+        "        i += 1\n",
+    );
+    let (_, parsed) = parse_source(source);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "loop invariants: {:?}",
+        parsed.diagnostics
+    );
+    let outer = &parsed.module.functions[0].body.statements[1];
+    let yom_ast::StmtKind::While {
+        invariants: outer_invariants,
+        body: outer_body,
+        ..
+    } = &outer.kind
+    else {
+        panic!("outer statement should be a while loop");
+    };
+    assert_eq!(outer_invariants.len(), 1);
+    let inner = &outer_body.statements[0];
+    let yom_ast::StmtKind::While {
+        invariants: inner_invariants,
+        ..
+    } = &inner.kind
+    else {
+        panic!("inner statement should be a while loop");
+    };
+    assert_eq!(inner_invariants.len(), 1);
+}
+
+#[test]
+fn nested_array_types_are_bounded_at_128_levels() {
+    let depth = 128usize;
+    let source = format!("fn main():\n    var xs: {}\n", nested_array_type(depth));
+    let (lexed, parsed) = parse_source(&source);
+    assert!(lexed.diagnostics.is_empty(), "depth {depth}");
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "depth {depth}: {:?}",
+        parsed.diagnostics
+    );
+    assert_eq!(parsed.module.functions[0].body.statements.len(), 1);
+    for depth in [129usize, 150, 1000] {
+        let source = format!(
+            "fn main():\n    var xs: {}\n    let y = 1\n",
+            nested_array_type(depth)
+        );
+        let (lexed, parsed) = parse_source(&source);
+        assert!(lexed.diagnostics.is_empty(), "depth {depth}");
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "depth {depth} should report one E1108 without cascade: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(
+            parsed.diagnostics[0].code,
+            DiagnosticCode::NESTING_TOO_DEEP,
+            "depth {depth}"
+        );
+        assert!(
+            parsed.diagnostics[0].message.contains("array type nesting"),
+            "depth {depth}: {}",
+            parsed.diagnostics[0].message
+        );
+        // Recovery is bounded to the rejected type: the following
+        // statement on the next line is still parsed.
+        assert_eq!(
+            parsed.module.functions[0].body.statements.len(),
+            2,
+            "depth {depth}: statement after the rejected type"
+        );
+    }
+}
+
+#[test]
+fn array_type_limit_suppression_does_not_hide_later_field_errors() {
+    // Cascade suppression is scoped to the over-deep type: the following
+    // field's missing `:` is still reported.
+    let source = format!(
+        "struct S:\n    x: {}\n    y int\nfn main():\n    return\n",
+        nested_array_type(150)
+    );
+    assert_eq!(
+        codes(&source),
+        vec![
+            DiagnosticCode::NESTING_TOO_DEEP.as_str().to_owned(),
+            DiagnosticCode::SYNTAX_ERROR.as_str().to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn repeated_junk_tokens_advance_and_terminate() {
     let source = "@ ".repeat(500);
     // Lexer rejects @, parser gets a mostly empty token stream; both must

@@ -1,0 +1,7 @@
+enum Option:
+    Some(string)
+    Empty
+
+fn main():
+    var x: Option[int]
+    print(1)

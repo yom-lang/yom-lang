@@ -47,10 +47,22 @@ pub enum Keyword {
     Requires,
     /// `ensures` (contract postcondition keyword)
     Ensures,
-    /// `invariant` (reserved contract keyword for Phase 2)
+    /// `invariant` (structure/loop invariant keyword)
     Invariant,
-    /// `old` (reserved contract keyword for Phase 2)
+    /// `old` (reserved old-value capture keyword; P2.18)
     Old,
+    /// `struct` (nominal struct declaration)
+    Struct,
+    /// `enum` (nominal enum declaration; P3.06)
+    Enum,
+    /// `mut` (mutable receiver modifier)
+    Mut,
+    /// `self` (method receiver and receiver expression)
+    SelfParam,
+    /// `match` (exhaustive enum statement; P3.07)
+    Match,
+    /// `case` (one match arm; P3.07)
+    Case,
 }
 
 impl Keyword {
@@ -79,6 +91,12 @@ impl Keyword {
             "ensures" => Some(Self::Ensures),
             "invariant" => Some(Self::Invariant),
             "old" => Some(Self::Old),
+            "struct" => Some(Self::Struct),
+            "enum" => Some(Self::Enum),
+            "mut" => Some(Self::Mut),
+            "self" => Some(Self::SelfParam),
+            "match" => Some(Self::Match),
+            "case" => Some(Self::Case),
             _ => None,
         }
     }
@@ -108,6 +126,12 @@ impl Keyword {
             Self::Ensures => "ensures",
             Self::Invariant => "invariant",
             Self::Old => "old",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Mut => "mut",
+            Self::SelfParam => "self",
+            Self::Match => "match",
+            Self::Case => "case",
         }
     }
 }
@@ -170,12 +194,20 @@ pub enum TokenKind {
     LBracket,
     /// `]`
     RBracket,
+    /// `{`
+    LBrace,
+    /// `}`
+    RBrace,
+    /// `;`
+    Semicolon,
     /// `:`
     Colon,
     /// `,`
     Comma,
     /// `.`
     Dot,
+    /// `?` (postfix Result propagation; P3.10, ADR-018)
+    Question,
     /// End of a logical line.
     Newline,
     /// Start of an indented block.
@@ -219,9 +251,13 @@ impl TokenKind {
             Self::RParen => ")".to_owned(),
             Self::LBracket => "[".to_owned(),
             Self::RBracket => "]".to_owned(),
+            Self::LBrace => "{".to_owned(),
+            Self::RBrace => "}".to_owned(),
+            Self::Semicolon => ";".to_owned(),
             Self::Colon => ":".to_owned(),
             Self::Comma => ",".to_owned(),
             Self::Dot => ".".to_owned(),
+            Self::Question => "?".to_owned(),
             Self::Newline => "NEWLINE".to_owned(),
             Self::Indent => "INDENT".to_owned(),
             Self::Dedent => "DEDENT".to_owned(),

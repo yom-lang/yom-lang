@@ -1,11 +1,14 @@
 # Agents
 
-## Builds and tests: rbuild only, never local
+## Builds and tests: remote only, never local
 
-All compilation and testing for this project runs on the remote builder via
-rbuild (`.rbuild.json` in this repo, Rust image `rbuild-rust:1`). **Never build
-or test locally.** This applies to every agent working in this checkout, with
-no exceptions:
+Use rbuild for everyday Linux development (`.rbuild.json`, `rbuild-rust:1`).
+The owner also authorizes standard GitHub-hosted Actions runners for native
+Windows x64, Linux CI and dual-platform release validation and packaging.
+Record Actions run URLs, job IDs and commit SHAs alongside rbuild evidence.
+Use GitHub Releases for distribution after explicit release approval.
+See [Windows readiness](planning/releases/windows-builder.md).
+**Never build or test locally.** This applies to every agent:
 
 - Do not run `cargo build`, `cargo check`, `cargo test`, `cargo clippy`, or
   `rustc` on this machine. Do not run `cargo fmt` locally either; use the
@@ -81,6 +84,12 @@ Notes:
 
 ## Planning and task workflow
 
+Start each assignment with [current work](planning/CURRENT.md). Use the
+[Core guide](docs/CORE.md) for product scope and the
+[working plan](docs/WORKING_PLAN.md) for priorities. The Lead keeps the
+current-work summary aligned with the ledger. These entry points do not
+override specifications, task dependencies, review or approval requirements.
+
 `docs/AGENTS.md` defines role and governance rules; `docs/PHASES.md` is the
 phase roadmap and `planning/` is the task ledger (`roadmap.json`,
 `progress.json`, `task.schema.json`, `phase-NN/Px.yy.json`).
@@ -95,15 +104,15 @@ phase roadmap and `planning/` is the task ledger (`roadmap.json`,
 - The JSON task files are starter work orders. Before implementing a task,
   refine its allowed files, exact fixtures, inputs/outputs, task-specific
   validation commands and unresolved semantics.
-- Validation commands in task files still run through rbuild only (see above),
-  never locally.
+- Run task validation through rbuild unless the task specifies an approved
+  GitHub Actions job above. Never run validation locally.
 - Never start Phase 1 or later work until the preceding phase gate is approved.
 
-`docs/AGENTS.md` governs roles and semantics; the rbuild section above governs
+`docs/AGENTS.md` governs roles and semantics; the remote build section above governs
 how commands run.
 
 ## Contracts
 
 Native Design by Contract is specified in `docs/CONTRACTS.md` and
 `docs/ADR-002.md`. Agents MUST preserve contracts and never remove unproven
-checks or claim proof from tests. Roadmap: 219 work packages.
+checks or claim proof from tests. See `planning/roadmap.json` for the current work package count.

@@ -1,0 +1,116 @@
+# Yom: start here
+
+**Completed:** [P3.40](phase-03/P3.40.json) pre-release bundled library expansion and diagnostics accepted at `ea2b833` after independent review, Linux rbuild gates and [174 matching Linux and Windows observations](https://github.com/yom-lang/yom-lang/actions/runs/52347213260). The catalog now exposes 18 modules and 155 public functions; `std.env`, `std.fs` and `std.process` await cross-platform OS interfaces.
+
+**Core v0.1 requirement:** [21 standard modules](../docs/STDLIB.md#required-for-core-v01)
+as early as prerequisites permit.
+
+**First developer preview:** [Yom v0.1.0-alpha.1](releases/v0.1.0-alpha.1.md)
+requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
+passed [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52326988524) at `8dcb02e`: 174 Linux and Windows observations matched. Integrated Linux checks passed at `5064338`; independent implementation review accepted at `60ba3ee`.
+
+**Alpha 1:** [P3.38](phase-03/P3.38.json) Cranelift `speed` accepted at `5064338`. [P3.39](phase-03/P3.39.json) fresh Result transfers accepted at `85513f8` after [174 matching Linux and Windows observations](https://github.com/yom-lang/yom-lang/actions/runs/52333881944).
+
+**Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
+The [cross-language baseline](benchmarks.md) needs no `std.time`;
+the benchmark report does not gate Alpha 1.
+
+**Completed:** [P3.35 equivalent workloads](phase-03/P3.35.json) independently accepted at f9d1ce2. [Actions run 52326988510](https://github.com/yom-lang/yom-lang/actions/runs/52326988510) passed for all five languages on both hosts with `speed` at `8dcb02e`.
+
+**Completed:** [P3.26 bundled imports and loading](phase-03/P3.26.json)
+under [ADR-015](../docs/ADR-015.md). `std.math` provides integer `min` and `max`.
+
+**Completed:** [P3.08 Option](phase-03/P3.08.json) under [ADR-016](../docs/ADR-016.md) after round 2.
+
+**Completed:** Bundled modules under [ADR-017](../docs/ADR-017.md):
+[P3.27 math](phase-03/P3.27.json), [P3.28 testing](phase-03/P3.28.json),
+[P3.29 string](phase-03/P3.29.json). Individual and combined independent reviews passed.
+
+**Completed:** [P3.09 Result](phase-03/P3.09.json) under [ADR-016](../docs/ADR-016.md). All five validation gates and independent review passed.
+
+**Completed:** [P3.10 error propagation](phase-03/P3.10.json) — all five validation gates and independent review passed under [ADR-018](../docs/ADR-018.md).
+
+**Completed:** [P3.30 mandatory Result handling](phase-03/P3.30.json) — all five gates and independent re-review passed under [ADR-019](../docs/ADR-019.md).
+
+**Completed:** [P3.01](phase-03/P3.01.json) — read, mutable and consuming parameters accepted after independent review.
+
+**Completed:** [P3.22](phase-03/P3.22.json) — fixed-array `len`, integer `to_string`
+and `else if` accepted after all six validation gates and independent review.
+**Completed:** [P3.24](phase-03/P3.24.json) — basic VS Code extension accepted in round 2 on Linux VS Code 1.151.1.
+
+**Completed:** [P3.23 interactive applications](phase-03/P3.23.json) — `std.io.read_line` and `std.convert.parse_int` passed all six Linux gates and independent re-review under [ADR-020](../docs/ADR-020.md).
+
+**Completed:** [P3.13 cleanup control flow](phase-03/P3.13.json) and [P3.14 abort behavior](phase-03/P3.14.json) passed combined Linux validation and individual and integrated independent review under [ADR-024](../docs/ADR-024.md).
+
+**Completed:** [P3.15 destructor validation](phase-03/P3.15.json) accepted at 4c3026f after all three Linux checks.
+
+**Completed:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) independently accepted at c2b79a2.
+
+**Completed:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) passed all 11 Linux checks at 28f3d7a. Independent [ADR-024](../docs/ADR-024.md) review accepted each task and the combined implementation.
+
+**Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
+
+**Completed:** [P3.32 outcome guards](phase-03/P3.32.json) independently accepted at 7970559. All 41 focused tests and Linux debug and release workspace gates passed.
+
+**Completed:** [P3.33 failure details](phase-03/P3.33.json) and combined [ADR-025](../docs/ADR-025.md) transfer regressions independently accepted at ab42225. The stronger non-Copy fixture at ca04466 passed in debug and release.
+
+**Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
+
+**Completed:** [P3.11 resource declarations](phase-03/P3.11.json) — all six Linux gates passed and independent review accepted round 3 under [ADR-021](../docs/ADR-021.md).
+
+**Completed:** [P3.02 Borrow representation](phase-03/P3.02.json) — explicit MIR boundaries for existing parameter borrows, without new source syntax. All five validation commands and independent review passed.
+
+**Completed:** [P3.03 Borrow lifetime analysis](phase-03/P3.03.json) — verifier and ownership safety checks for borrowed projections accepted after round 4.
+
+**Completed:** [P3.20 Target abstraction](phase-03/P3.20.json) accepted after round 2 on the P3.02 baseline. Linux x86-64 GNU remains the only enabled target; Windows is metadata only. Integrated with P3.03; combined validation passed.
+
+**Completed:** [P3.04 Exclusive mutation](phase-03/P3.04.json) — same-call exclusive/read alias rejection accepted after independent review.
+
+**Completed:** [P3.05 Borrow escape analysis](phase-03/P3.05.json) — return, out-parameter and drop escapes rejected in MIR verification; independent review returned ACCEPT.
+
+**Completed:** [P3.06 Enum foundation](phase-03/P3.06.json) — enum declarations, discriminants, payload layout and runtime descriptors accepted after round 2 under [ADR-012](../docs/ADR-012.md).
+
+**Completed:** [P3.07 Pattern matching](phase-03/P3.07.json) — the fix for incomplete payload state at control-flow joins passed all five validation gates and fresh independent review.
+
+**Completed:** [P3.25 Built-in name protection](phase-03/P3.25.json) passed isolated and integrated reviews, including match bindings.
+
+The owner moved
+[shared target support](phase-03/P3.20.json) and [native Windows x86-64](phase-03/P3.21.json)
+into Phase 3, before advanced memory work. These are not part of P3.01.
+
+1. [Core guide](../docs/CORE.md) — what people and coding agents should learn.
+2. [Working plan](../docs/WORKING_PLAN.md) — six milestones and what waits.
+3. [Progress and gates](progress.json) — authoritative counts and approvals.
+4. [Detailed roadmap](../docs/PHASES.md) and [task index](roadmap.json) — dependencies and work orders.
+
+## Stabilization queue
+
+| Work order | Outcome | Position |
+|---|---|---|
+| [P2.19](phase-02/P2.19.json) | Prevent builds from overwriting source files | Completed |
+| [P2.20](phase-02/P2.20.json) | Use consistent storage for nested aggregates | Completed |
+| [P2.21](phase-02/P2.21.json) | Reject hidden effects in contracts and invariants | Completed |
+| [P2.22](phase-02/P2.22.json) | Protect nested fields from unchecked mutation | Completed |
+| [P2.23](phase-02/P2.23.json) | Prevent mutation through read-only buffer parameters | Completed |
+| [P2.24](phase-02/P2.24.json) | Bound parser recursion and default expansion | Completed ([ADR-007](../docs/ADR-007.md)) |
+| [P2.25](phase-02/P2.25.json) | Correct evaluation order, spans and parser limits | Completed ([ADR-008](../docs/ADR-008.md)) |
+| [P2.26](phase-02/P2.26.json) | Close borrow overlap and verifier gaps | Completed |
+
+**Phase 2 gate: approved by the owner.** The
+[consolidated review](../docs/phase-2/REVIEW-CONSOLIDATED.md) initially
+requested changes R1-R3; [P2.26](phase-02/P2.26.json) resolved them and a
+fresh independent re-review returned **ACCEPT**. P2.01-P2.18 were then accepted
+in dependency order. Phase 3 begins only after the application-first
+Milestone 2 sequence.
+[ADR-006](../docs/ADR-006.md) remains a proposal, not an approved decision.
+
+## Before starting work
+
+Read the task JSON, confirm its dependencies and gate, and check the working
+tree. If this summary differs from the ledger, follow the ledger and correct
+this page. Follow [root instructions](../AGENTS.md) and
+[review rules](../docs/AGENTS.md). Use `rbuild` only for builds and tests.
+
+The Lead updates this page when the active task, blocker or milestone changes.
+Keep detailed commands, evidence and verdicts in the task JSON rather than
+copying logs or totals here.

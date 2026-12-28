@@ -1,0 +1,6 @@
+fn f() -> Result[int, string]:
+    let value = ?
+    return Result.Ok(1)
+
+fn main():
+    print(1)

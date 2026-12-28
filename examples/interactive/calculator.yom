@@ -1,0 +1,47 @@
+# Interactive calculator: safe integer division over typed input.
+#
+# Prompts, reads and parses one dividend and one divisor. Ordinary
+# input failures are values, never contract failures: each is printed
+# as its literal message and the program exits 0. Division runs only
+# after the divisor is known non-zero and the dividend is not the
+# signed minimum paired with -1 (whose quotient overflows `int`).
+
+import std.io
+import std.convert
+
+fn read_number() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return convert.parse_int(text)
+
+fn print_input_error(error: InputError):
+    match error:
+        case InputError.EndOfInput:
+            print("end of input")
+        case InputError.Io:
+            print("input error")
+        case InputError.InvalidText:
+            print("invalid text")
+        case InputError.LineTooLong:
+            print("line too long")
+        case InputError.InvalidInteger:
+            print("invalid integer")
+        case InputError.Overflow:
+            print("integer overflow")
+
+fn main():
+    print("Dividend:")
+    match read_number():
+        case Result.Ok(dividend):
+            print("Divisor:")
+            match read_number():
+                case Result.Ok(divisor):
+                    if divisor == 0:
+                        print("division by zero")
+                    else if dividend == -9223372036854775808 and divisor == -1:
+                        print("integer overflow")
+                    else:
+                        print(dividend / divisor)
+                case Result.Err(error):
+                    print_input_error(error)
+        case Result.Err(error):
+            print_input_error(error)

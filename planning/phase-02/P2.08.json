@@ -2,16 +2,18 @@
   "id": "P2.08",
   "phase": 2,
   "title": "Partial initialization",
-  "status": "pending",
+  "status": "completed",
+  "final_review": "Independent PASS; now unblocked by completed P2.07 and accepted by Lead in dependency order. See docs/phase-2/REVIEW-CONSOLIDATED.md. rbuild focused 248 passed 20261226T142241Z-2f5eaadd8316; check 469 passed 20261226T142318Z-18b5b2f0a2de; release 469 passed 20261226T142401Z-a9674203c229; fresh reviewer re-ran focused 248 20261226T143802Z-02d347419ab5, check 469 20261226T144041Z-cb2791aba62e, release 469 20261226T144425Z-ceea18c2fc09.",
   "dependencies": [
     "P2.07"
   ],
   "required_phase_gate": "P1",
   "specifications": [
-    "docs/MEMORY_MODEL.md",
-    "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/MEMORY_MODEL.md",
+    "docs/RUNTIME.md",
+    "docs/TYPE_SYSTEM.md",
+    "docs/phase-2/PLAN.md"
   ],
   "scope": [
     "Partial initialization",
@@ -33,10 +35,38 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --workspace --locked",
+    "rbuild --profile check"
   ],
-  "review_required": true
+  "review_required": true,
+  "allowed_files": [
+    "crates/yom-ownership/**",
+    "crates/yom-mir/src/**",
+    "crates/yom-codegen/src/**",
+    "crates/yom-runtime/src/**",
+    "fixtures/phase-2/**"
+  ],
+  "inputs": [
+    "docs/phase-2/PLAN.md P2.08",
+    "Phase 1 compiler pipeline and ADR-005 invariants"
+  ],
+  "outputs": [
+    "partial aggregate initialization metadata",
+    "drop only initialized owned fields/elements"
+  ],
+  "fixtures": [
+    "fixtures/phase-2/ and crate tests added by this task"
+  ],
+  "unresolved_semantics": [
+    "Partial moves rejected; syntax via P2.09"
+  ],
+  "evidence": [
+    "Partial struct/array initialization and zeroed-slot descriptor drop metadata drop only initialized owned fields/elements; initialized field overwrite drops old once",
+    "fixtures/phase-2/valid/drop_elaboration.yom and driver partial_struct_and_array_drop_only_initialized_owned_parts test",
+    "Final debug gate rbuild --profile check passed (job 20261226T020912Z-d690d5e0c1f9; 388 tests passed, 0 failed; fmt, clippy -D warnings and build included)",
+    "Final release gate rbuild cargo test --workspace --locked --release passed (job 20261226T021000Z-49ce85fd407e; 388 tests passed, 0 failed)",
+    "Final rustdoc gate rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked passed (job 20261226T021137Z-8bbaa9d9b55c)",
+    "Independent review docs/phase-2/REVIEW-INDEPENDENT.md findings B1-B9 addressed with regression tests; post-review gates passed: rbuild --profile check job 20261226T043832Z-48cbeeeadd04 (395 tests), release job 20261226T043832Z-6e75004d1923 (395 tests), docs job 20261226T043942Z-c0091d186b61; awaiting independent re-review",
+    "Independent re-review docs/phase-2/REVIEW-RECHECK.md returned PASS on 896bd0c (B1-B9 resolved); minor B6 guard-provenance, B8 ownership message and B9 grammar nits fixed in follow-up commit; post-fix gates passed: rbuild --profile check job 20261226T045701Z-33ff70be7f7b (396 tests), release job 20261226T045701Z-227b8b1ef2f5 (396 tests), docs job 20261226T045701Z-60f8c15d9719; tasks remain review pending Lead/owner gate approval"
+  ]
 }

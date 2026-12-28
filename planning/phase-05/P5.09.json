@@ -13,7 +13,7 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
-    "Module system",
+    "Extend the P3.26 bundled resolver to general project modules; reuse qualification and visibility rules.",
     "Resolve imports visibility and cycles"
   ],
   "out_of_scope": [

@@ -2,12 +2,37 @@
   "id": "P3.10",
   "phase": 3,
   "title": "Error propagation",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT. Full revision and fixtures inspected against ADR-018 and recorded remote gates. Confirmed typing, ownership, skipped effects, partial aggregate cleanup, shared postcondition exit and interpreter/native parity. Reviewer did not rerun gates.",
+  "lead_validation": "Passed workspace check 20261227T202848Z-0b55e691d8d0 and release workspace 20261227T202944Z-7b704a74e868 including propagated Err postcondition failure on both backends; rustdoc 20261227T203128Z-e4d768344e0a and aggregate sanitizer smoke 20261227T203148Z-311ab21b7c84 passed (C runtime only; generated Cranelift code uninstrumented).",
+  "builder_validation": "Focused suite 20261227T202655Z-78414a44992c (11 driver propagation tests), fmt 20261227T202555Z-9a8bc13e91b8 and clippy 20261227T202624Z-09596817dd4f passed.",
+  "baseline": "0641ff9; P3.09 accepted; P2 approved.",
+  "allowed_files": [
+    "crates/yom-{lexer,ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen,driver}/src/**/*.rs",
+    "crates/yom-*/tests/** (propagation and directly affected controls only)",
+    "fixtures/phase-3/propagation/**",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,DIAGNOSTICS,CONTRACTS,MEMORY_MODEL}.md"
+  ],
+  "inputs": ["ADR-018 postfix expressions on concrete ADR-016 Results."],
+  "outputs": ["Verified success continuation or normal early Err return with cleanup; user errors without artifacts for invalid propagation."],
+  "unresolved_semantics": ["ADR-018 controls. Escalate conflicts, especially partial initialization, borrow cleanup or contract rules. No Option propagation."],
+  "fixtures": [
+    "fixtures/phase-3/propagation/valid.yom: increment(6) via quantity returns 7; increment(-1) propagates owned negative quantity; helper exits, live allocation delta 0. Interpreter and native exact stdout 7\\nnegative quantity\\n0\\n, exit 0.",
+    "Both backends: different success types with same error, void Ok statement, nested ??, Copy reuse and owned success/error transfers. Trace exactly-once, skipped short-circuit operand, skipped later arguments, early exit inside loop and partial aggregate construction with earlier owned values. Assert zero live-allocation delta after helper exits.",
+    "Direct failing ensures on propagated Err: PostconditionFailed at clause, native failure with matching location, no subsequent effects. Passing postconditions on both branches.",
+    "Negative fixtures: E2005 for non-Result/Option/lookalike operand, incompatible error or return type, E2001 borrowed consumption and moved reuse, E2013 contract propagation, E2006 missing constructor context. Cover invalid void use, test/default context, malformed syntax and depth limits. Assert stable diagnostics, no internal failure or artifact."
+  ],
   "dependencies": [
     "P3.09"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-018.md",
+    "docs/ADR-016.md",
+    "docs/ADR-013.md",
+    "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
+    "docs/GRAMMAR.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -34,10 +59,11 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-lexer -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

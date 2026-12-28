@@ -9,7 +9,8 @@
     "E2014": "result used outside ensures of a non-void function",
     "E2002": "Undefined name (for example a body local referenced from the contract prefix)",
     "E1104": "Expected an expression after a contract keyword",
-    "E2007": "Invalid/unsupported operation for the type, including member access or indexing in a contract predicate"
+    "E2007": "Invalid/unsupported operation for the type, including member access or indexing in a contract predicate",
+    "E2019": "Invalid old-value capture placement or expression (Phase 2 P2.18; supersedes the Phase 1 reserved-keyword rejection)"
   },
   "fixtures": [
     {
@@ -207,8 +208,8 @@
       "expected_codes": [
         "E2013"
       ],
-      "rule": "CONTRACTS.md Phase 1 purity whitelist rejects all calls in contract expressions",
-      "reason": "A requires clause calls a user-defined function."
+      "rule": "CONTRACTS.md purity: only checked predicate helpers may be called in contract expressions (P3.19)",
+      "reason": "A requires clause calls a helper whose body uses arithmetic (x + 0 > 0), so it is not a checked predicate helper."
     },
     {
       "id": "invalid_print_in_ensures",
@@ -229,10 +230,10 @@
       "category": "reserved",
       "phase": "P1",
       "expected_codes": [
-        "E1107"
+        "E2019"
       ],
-      "rule": "CONTRACTS.md old is reserved for P2.18 and rejected in Phase 1",
-      "reason": "An ensures clause uses old(x)."
+      "rule": "CONTRACTS.md Phase 2 P2.18 permits old(expr) only in ensures; old outside ensures is rejected with E2019",
+      "reason": "A requires clause uses old(x); Phase 2 supersedes the Phase 1 reserved-keyword rejection with E2019."
     },
     {
       "id": "invalid_invariant_p1",

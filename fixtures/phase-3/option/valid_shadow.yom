@@ -1,0 +1,21 @@
+enum Option:
+    Some(string)
+    Empty
+
+fn show(take value: Option) -> string:
+    match value:
+        case Option.Some(text):
+            return text
+        case Option.Empty:
+            return ""
+
+fn exercise():
+    var text = Option.Some("user")
+    print(show(move text))
+    var empty = Option.Empty
+    print(show(move empty))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

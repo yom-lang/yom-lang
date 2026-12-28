@@ -1,0 +1,4 @@
+import std.math
+
+fn main():
+    print(math.clamp(1, 3, 2))

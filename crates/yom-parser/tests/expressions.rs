@@ -20,7 +20,7 @@ fn initializer(expr: &str) -> yom_ast::Expr {
     let module = parse_ok(&wrapped(expr));
     let statement = &module.functions[0].body.statements[0];
     match &statement.kind {
-        yom_ast::StmtKind::Let { value, .. } => value.clone(),
+        yom_ast::StmtKind::Let { value, .. } => value.clone().expect("initializer"),
         other => panic!("expected let statement, got {other:?}"),
     }
 }

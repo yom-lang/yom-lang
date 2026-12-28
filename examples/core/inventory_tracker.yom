@@ -1,0 +1,57 @@
+# Inventory tracker with fixed stock records.
+# Prices are integer cents. Selling more than the quantity in stock
+# is handled by try_sell returning false; stock of 5 or fewer units
+# is reported as low stock after the updates below.
+
+struct Item:
+    name: string
+    quantity: int
+    price_cents: int
+    invariant self.quantity >= 0
+    invariant self.price_cents >= 0
+    fn restock(mut self, amount: int):
+        requires amount > 0
+        ensures self.quantity == old(self.quantity) + amount
+        self.quantity += amount
+    fn try_sell(mut self, amount: int) -> bool:
+        requires amount > 0
+        if amount > self.quantity:
+            return false
+        self.quantity -= amount
+        return true
+    fn value_cents(self) -> int:
+        return self.quantity * self.price_cents
+
+fn main():
+    var items: [Item; 4] = [Item { name: "Notebook", quantity: 12, price_cents: 350 }, Item { name: "Pen", quantity: 50, price_cents: 125 }, Item { name: "Backpack", quantity: 3, price_cents: 4999 }, Item { name: "Mug", quantity: 0, price_cents: 899 }]
+    items[2].restock(7)
+    let sold_notebooks = items[0].try_sell(2)
+    print("Sold 2 notebooks:")
+    print(sold_notebooks)
+    let sold_mugs = items[3].try_sell(5)
+    print("Sold 5 mugs:")
+    print(sold_mugs)
+    if sold_mugs:
+        print(items[3].quantity)
+    else:
+        print("Error: insufficient stock")
+    print("Inventory:")
+    var index = 0
+    var total_units = 0
+    var total_value_cents = 0
+    while index < len(items):
+        print(items[index].name)
+        print(items[index].quantity)
+        print(items[index].price_cents)
+        total_units += items[index].quantity
+        total_value_cents += items[index].value_cents()
+        index += 1
+    print("Total units: " + to_string(total_units))
+    print("Total value (cents): " + to_string(total_value_cents))
+    print("Low stock (5 or fewer):")
+    var check = 0
+    while check < len(items):
+        if items[check].quantity <= 5:
+            print(items[check].name)
+            print(items[check].quantity)
+        check += 1

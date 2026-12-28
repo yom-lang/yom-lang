@@ -1,0 +1,16 @@
+fn make() -> Result[int, string]:
+    return Result.Ok(7)
+
+fn maybe(flag: bool):
+    let outcome = make()
+    if flag:
+        match outcome:
+            case Result.Ok(n):
+                print(n)
+            case Result.Err(reason):
+                print(reason)
+    print(1)
+
+fn main():
+    maybe(true)
+    maybe(false)

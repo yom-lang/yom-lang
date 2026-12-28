@@ -1,0 +1,37 @@
+# Deterministic `std.time` fixture (P3.40).
+#
+# Every printed value is derived from fixed literal readings, or
+# reduced to a boolean flag, so the output is identical on the
+# interpreter and on native Linux and Windows regardless of when
+# the program runs. Live clock readings themselves are never
+# printed: only that a monotonic interval is non-negative and
+# that a Unix timestamp is after the epoch.
+
+import std.time
+
+fn flag(condition: bool) -> int:
+    if condition:
+        return 1
+    return 0
+
+fn main():
+    print(time.total_seconds(time.elapsed_ns(1000000000, 2500000000)))
+    print(time.elapsed_ns(1000000000, 1000000000))
+    print(time.difference_ns(100, 250))
+    print(time.milliseconds(1500))
+    print(time.total_milliseconds(time.seconds(2)))
+    print(time.minutes(2))
+    print(time.hours(1))
+    print(time.add(time.milliseconds(900), time.microseconds(100)))
+    print(time.subtract_ns(time.seconds(3), time.milliseconds(500)))
+    print(time.add_ns(1000, time.nanoseconds(23)))
+    print(flag(time.valid_duration(time.nanoseconds(0))))
+    print(flag(time.valid_duration(-1)))
+    print(time.total_milliseconds(time.microseconds(1234567)))
+    let mono_start = time.monotonic_ns()
+    let mono_end = time.monotonic_ns()
+    print(flag(time.elapsed_ns(mono_start, mono_end) >= 0))
+    let unix_now = time.unix_ns()
+    print(flag(unix_now > 0))
+    print(flag(time.unix_seconds() > 0))
+    print(flag(time.unix_milliseconds() > 0))

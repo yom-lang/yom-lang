@@ -1,10 +1,11 @@
 {
   "id": "P7.15",
   "phase": 7,
-  "title": "VS Code extension",
+  "title": "VS Code language server integration",
   "status": "pending",
   "dependencies": [
-    "P7.14"
+    "P7.14",
+    "P3.24"
   ],
   "required_phase_gate": "P6",
   "specifications": [
@@ -15,7 +16,7 @@
     "docs/TESTING.md"
   ],
   "scope": [
-    "VS Code extension",
+    "Extend the P3.24 extension with the shared language server; avoid duplicate CLI and LSP diagnostics.",
     "Run editor smoke tests"
   ],
   "out_of_scope": [

@@ -1,0 +1,21 @@
+# Bundled standard module `std.io` (ADR-020, P3.23).
+#
+# Interactive line input implemented in Yom itself on top of the one
+# trusted private operation `__read_line`, which resolution binds only
+# inside this bundled module (never as a user-callable function). The
+# operation reads one line from stdin, removes its LF terminator and at
+# most one immediately preceding CR, and reports EOF, stream failure,
+# malformed text and over-long lines as ordinary `InputError` values.
+# There is no implicit prompt, retry or default line.
+
+pub fn read_line() -> Result[string, InputError]:
+    return __read_line()
+
+pub fn write(text: string) -> Result[int, InputError]:
+    let written = __write_stdout(text)
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)
+
+pub fn write_line(text: string) -> Result[int, InputError]:
+    return write(text + "\n")

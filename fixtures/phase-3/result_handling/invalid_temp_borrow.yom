@@ -1,0 +1,13 @@
+fn make() -> Result[string, int]:
+    return Result.Err(9)
+
+fn peek(value: Result[string, int]):
+    match clone(value):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(code):
+            print(code)
+
+fn main():
+    peek(make())
+    print(1)

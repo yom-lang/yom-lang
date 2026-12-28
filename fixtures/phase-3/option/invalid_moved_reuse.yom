@@ -1,0 +1,11 @@
+fn unwrap_or_empty(take value: Option[string]) -> string:
+    match value:
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""
+
+fn main():
+    var opt = Option.Some("x")
+    print(unwrap_or_empty(move opt))
+    print(unwrap_or_empty(move opt))

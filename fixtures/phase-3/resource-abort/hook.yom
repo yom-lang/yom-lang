@@ -1,0 +1,14 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+        assert self.id != 2
+
+fn run():
+    let outer = Ticket { id: 1 }
+    let inner = Ticket { id: 2 }
+
+fn main():
+    run()
+    print(9)

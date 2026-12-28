@@ -3,20 +3,37 @@
 //! `build.rs` compiles the small C ABI shim in `src/runtime.c` into a static
 //! archive and this crate embeds those bytes in [`RUNTIME_ARCHIVE`]; the
 //! driver materializes the archive and links it into native executables.
-//! The shim exports printing helpers (`yom_print_bool`, `yom_print_int`,
-//! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`) and fatal helpers
-//! (`yom_trap`, `yom_contract_trap`) with a versioned internal C ABI.
+//! The shim exports startup stream setup (`yom_runtime_init`, ADR-026:
+//! generated Windows main/test wrappers and Windows C probes call
+//! `void yom_runtime_init(void)` first, before any I/O, so the CRT
+//! streams are binary on MSVC), printing helpers (`yom_print_bool`,
+//! `yom_print_int`, `yom_print_uint`, `yom_print_f32`, `yom_print_f64`),
+//! fatal helpers (`yom_trap`, `yom_contract_trap`,
+//! `yom_contract_trap_details` (ADR-025, P3.33), `yom_assert_int`
+//! (ADR-027, P3.40)), the Phase 2 allocator
+//! and leak-check interface (`yom_alloc`, `yom_free`, `yom_alloc_count`,
+//! `yom_free_count`, `yom_live_allocations`, `yom_check_leaks`), owned
+//! string helpers, dynamic buffer helpers and descriptor-driven
+//! aggregate clone/drop helpers with a versioned internal C ABI. The
+//! MSVC build archives to `yom_runtime.lib` and links `/MT`
+//! consistently; the Linux build keeps `libyom_runtime.a`.
+//!
+//! The [`target`] module reports the triple this archive was built for so
+//! the driver can reject a mismatched selected target before linking.
 //!
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
 //! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
 //! function-name string pointer for contract diagnostics. Fatal helpers flush
-//! stdout/stderr and call `abort()`.
+//! stdout/stderr and terminate immediately through the one shared C
+//! helper: `abort()` on Linux, `_exit(1)` on MSVC (ADR-026).
 //!
 //! The pure-Rust helpers below are reference integer/boolean formatting and
 //! message builders used by host tests and diagnostics; the C shim mirrors
 //! their messages. Canonical `%g` float formatting lives in the C shim and is
 //! implemented independently by the MIR interpreter; the native/interpreter
 //! differential tests keep the two in sync.
+
+pub mod target;
 
 use std::fmt::Write as _;
 
@@ -25,8 +42,15 @@ pub const RUNTIME_ABI_VERSION: &str = "0.1.0";
 
 /// The compiled static archive bytes for the Phase 1 runtime shim.
 ///
-/// `yom-driver` writes these bytes to a temporary `libyom_runtime.a` and passes
+/// `yom-driver` writes these bytes to a temporary runtime archive
+/// (`libyom_runtime.a` on Linux, `yom_runtime.lib` under MSVC) and passes
 /// it to the system linker. Embedding the archive avoids install-path lookups.
+#[cfg(all(windows, target_env = "msvc"))]
+pub const RUNTIME_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yom_runtime.lib"));
+
+/// See the MSVC variant above; every other target embeds the `cc`/`ar`
+/// archive built by `build.rs`.
+#[cfg(not(all(windows, target_env = "msvc")))]
 pub const RUNTIME_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libyom_runtime.a"));
 
 /// Returns the compiled static runtime archive bytes.
@@ -45,6 +69,12 @@ pub enum TrapCategory {
     AssertionFailed,
     /// Control reached an unreachable block.
     Unreachable,
+    /// Array or buffer index was out of bounds.
+    BoundsCheck,
+    /// Heap allocation or size arithmetic failed.
+    AllocationFailed,
+    /// A structure or loop invariant predicate failed.
+    InvariantFailed,
 }
 
 impl TrapCategory {
@@ -55,6 +85,9 @@ impl TrapCategory {
             2 => Some(Self::DivideByZero),
             3 => Some(Self::AssertionFailed),
             4 => Some(Self::Unreachable),
+            5 => Some(Self::BoundsCheck),
+            6 => Some(Self::AllocationFailed),
+            7 => Some(Self::InvariantFailed),
             _ => None,
         }
     }
@@ -66,6 +99,9 @@ impl TrapCategory {
             Self::DivideByZero => "division by zero",
             Self::AssertionFailed => "assertion failed",
             Self::Unreachable => "unreachable code reached",
+            Self::BoundsCheck => "index out of bounds",
+            Self::AllocationFailed => "allocation failed",
+            Self::InvariantFailed => "invariant failed",
         }
     }
 }
@@ -103,6 +139,22 @@ pub fn trap_message(kind: i64, line: i64, column: i64) -> String {
     }
 }
 
+/// Builds the stdout detail line printed by a failing bundled
+/// `std.testing` integer assertion (ADR-027, P3.40) before the
+/// assertion trap fires at the caller's position. `invert` selects
+/// the not-equal helper: an equality failure reports
+/// `expected {expected}`, an inequality failure reports
+/// `expected different from {expected}`. The interpreter and the C
+/// shim format this same line; signed extrema print through the
+/// plain decimal conversion without negation.
+pub fn testing_assertion_detail(actual: i64, expected: i64, invert: bool) -> String {
+    if invert {
+        format!("testing assertion failed: actual {actual}, expected different from {expected}")
+    } else {
+        format!("testing assertion failed: actual {actual}, expected {expected}")
+    }
+}
+
 /// Builds the fatal-error line for a violated contract clause.
 ///
 /// `kind` is `0` for a precondition and `1` for a postcondition.
@@ -110,6 +162,7 @@ pub fn contract_message(kind: i64, function: &str, line: i64, column: i64) -> St
     let clause = match kind {
         0 => "precondition",
         1 => "postcondition",
+        2 => "invariant",
         _ => "contract clause",
     };
     let mut output = String::new();
@@ -131,7 +184,7 @@ pub fn contract_message(kind: i64, function: &str, line: i64, column: i64) -> St
 mod tests {
     use super::{
         RUNTIME_ABI_VERSION, RUNTIME_ARCHIVE, TrapCategory, contract_message, format_bool,
-        format_int, format_uint, runtime_archive, trap_message,
+        format_int, format_uint, runtime_archive, testing_assertion_detail, trap_message,
     };
 
     #[test]
@@ -139,6 +192,9 @@ mod tests {
         assert_eq!(format_bool(0), "false");
         assert_eq!(format_bool(1), "true");
         assert_eq!(format_int(-42), "-42");
+        assert_eq!(format_int(i64::MIN), "-9223372036854775808");
+        assert_eq!(format_int(i64::MAX), "9223372036854775807");
+        assert_eq!(format_int(0), "0");
         assert_eq!(format_uint(u64::MAX), "18446744073709551615");
     }
 
@@ -151,8 +207,23 @@ mod tests {
             Some(TrapCategory::AssertionFailed)
         );
         assert_eq!(TrapCategory::from_code(4), Some(TrapCategory::Unreachable));
+        assert_eq!(TrapCategory::from_code(5), Some(TrapCategory::BoundsCheck));
+        assert_eq!(
+            TrapCategory::from_code(6),
+            Some(TrapCategory::AllocationFailed)
+        );
+        assert_eq!(
+            TrapCategory::from_code(7),
+            Some(TrapCategory::InvariantFailed)
+        );
         assert_eq!(TrapCategory::from_code(99), None);
         assert_eq!(TrapCategory::Overflow.message(), "integer overflow");
+        assert_eq!(TrapCategory::BoundsCheck.message(), "index out of bounds");
+        assert_eq!(
+            TrapCategory::AllocationFailed.message(),
+            "allocation failed"
+        );
+        assert_eq!(TrapCategory::InvariantFailed.message(), "invariant failed");
     }
 
     #[test]
@@ -186,6 +257,31 @@ mod tests {
             contract_message(9, "", 1, 1),
             "fatal error: contract clause failed at line 1, column 1"
         );
+        assert_eq!(
+            contract_message(2, "Guard.bump", 3, 5),
+            "fatal error: invariant failed in function `Guard.bump` at line 3, column 5"
+        );
+    }
+
+    #[test]
+    fn formats_testing_assertion_details() {
+        assert_eq!(
+            testing_assertion_detail(3, 4, false),
+            "testing assertion failed: actual 3, expected 4"
+        );
+        assert_eq!(
+            testing_assertion_detail(3, 3, true),
+            "testing assertion failed: actual 3, expected different from 3"
+        );
+        assert_eq!(
+            testing_assertion_detail(i64::MIN, i64::MAX, false),
+            "testing assertion failed: actual -9223372036854775808, \
+             expected 9223372036854775807"
+        );
+        assert_eq!(
+            testing_assertion_detail(-7, -7, true),
+            "testing assertion failed: actual -7, expected different from -7"
+        );
     }
 
     #[test]
@@ -195,13 +291,37 @@ mod tests {
         assert_eq!(archive, RUNTIME_ARCHIVE);
         assert!(archive.starts_with(b"!<arch>\n"), "ar archive magic");
         for symbol in [
+            b"yom_runtime_init".as_slice(),
             b"yom_print_bool".as_slice(),
             b"yom_print_int".as_slice(),
             b"yom_print_uint".as_slice(),
             b"yom_print_f32".as_slice(),
             b"yom_print_f64".as_slice(),
             b"yom_trap".as_slice(),
+            b"yom_assert_int".as_slice(),
             b"yom_contract_trap".as_slice(),
+            b"yom_contract_trap_details".as_slice(),
+            b"yom_alloc".as_slice(),
+            b"yom_free".as_slice(),
+            b"yom_alloc_count".as_slice(),
+            b"yom_free_count".as_slice(),
+            b"yom_live_allocations".as_slice(),
+            b"yom_check_leaks".as_slice(),
+            b"yom_string_new".as_slice(),
+            b"yom_int_to_string".as_slice(),
+            b"yom_monotonic_ns".as_slice(),
+            b"yom_unix_ns".as_slice(),
+            b"yom_read_line".as_slice(),
+            b"yom_string_byte_at".as_slice(),
+            b"yom_string_slice".as_slice(),
+            b"yom_write_stream".as_slice(),
+            b"yom_decode_utf8".as_slice(),
+            b"yom_encode_utf8".as_slice(),
+            b"yom_string_concat".as_slice(),
+            b"yom_buffer_new".as_slice(),
+            b"yom_buffer_push".as_slice(),
+            b"yom_drop_value".as_slice(),
+            b"yom_clone_value".as_slice(),
         ] {
             assert!(
                 archive.windows(symbol.len()).any(|window| window == symbol),

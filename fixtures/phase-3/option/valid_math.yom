@@ -1,0 +1,18 @@
+import std.math
+
+fn show(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+fn exercise():
+    let found = Option.Some(math.min(7, 3))
+    print(show(found))
+    print(math.max(2, 9))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

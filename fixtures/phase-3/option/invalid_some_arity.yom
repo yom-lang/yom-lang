@@ -1,0 +1,3 @@
+fn main():
+    let found = Option.Some(1, 2)
+    print(1)

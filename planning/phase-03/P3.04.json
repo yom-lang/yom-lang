@@ -2,17 +2,42 @@
   "id": "P3.04",
   "phase": 3,
   "title": "Exclusive mutation",
-  "status": "pending",
+  "status": "completed",
+  "independent_review": "ACCEPT. No blocking findings. Reviewer independently verified all fixtures A-D, alias-set rule, exclusivity modes, skip rules, positive controls, source E2021 parity, P3.03/P3.20 preservation, and docs. Independent rbuild exclusive_borrows 15 20261227T113323Z-637db9230b13, driver borrows 5 20261227T113349Z-cdafbf6fbed2, focused 316 20261227T113425Z-f1a4dd6eff77.",
+  "optional_notes": "Non-blocking: diagnostic renders shared root as bare index while IR example shows %0 (tests assert prefix); BufferPush extra operands beyond arity are included in pair scan before structural rejection; builder_evidence readability note is in docs/IR.md. No valid-program or safety impact.",
+  "readability": "No new beginner rule. Source still reports E2021 for mutate_read(o.inner.text, mut o); P3.04 rejects malformed MIR that bypasses the source check by using a live view alongside an exclusive alias in one call. Correct approach is to read or snapshot before the exclusive call and reload after.",
+  "lead_validation": "All five rbuild validation_commands passed in order on 7a37210 plus P3.04: focused 316 20261227T065733Z-34c154709264; check 666 20261227T112502Z-5e50c5925353; release 666 20261227T112608Z-9c5d9f654efe; rustdoc 20261227T112716Z-752483555cd5; C runtime sanitizer 20261227T112738Z-2b79bdbec98d (generated instructions not instrumented).",
+  "builder_evidence": "Builder session disconnected after implementation; repository inspected and focused rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver passed 316 tests, job 20261227T065733Z-34c154709264. New exclusive_borrows MIR suite, driver source negative/positive parity, IR docs present.",
   "dependencies": [
     "P3.03"
   ],
   "required_phase_gate": "P2",
+  "parallel_scope": "Primary phase-2 worktree at 7a37210. P2 approved; P3.01, P3.02, P3.03, P3.20, P3.22 and P3.24 accepted. No other builder active. Verifier-only E9000 enforcement; no source checker, ownership mirror, target, codegen, runtime or CLI changes.",
   "specifications": [
+    "docs/ADR-005.md",
+    "docs/ADR-009.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
     "docs/IR.md",
-    "docs/RUNTIME.md"
+    "docs/RUNTIME.md",
+    "docs/CONTRACTS.md",
+    "docs/CORE.md",
+    "docs/PHASES.md"
+  ],
+  "allowed_files": [
+    "crates/yom-mir/src/verify/borrow_lifetimes.rs",
+    "crates/yom-mir/src/verify.rs",
+    "crates/yom-mir/tests/borrow_lifetimes.rs",
+    "crates/yom-mir/tests/exclusive_borrows.rs",
+    "crates/yom-driver/tests/borrows.rs",
+    "docs/IR.md"
+  ],
+  "inputs": [
+    "Unverified MIR after P3.03 with resolved call signatures, live projection roots, reachable CFG states, malformed local/function metadata, and valid lowered programs from Yom source."
+  ],
+  "outputs": [
+    "verify_module rejects a reachable call whose operands include an exclusive access and another operand aliasing the same root, with E9000 at the call, before VerifiedMir. Existing source E2021 diagnostics, valid lowering, interpreter/native outputs and ABI remain unchanged."
   ],
   "scope": [
     "Exclusive mutation",
@@ -20,7 +45,10 @@
   ],
   "out_of_scope": [
     "Unrelated work packages",
-    "Unapproved semantic changes"
+    "Unapproved semantic changes",
+    "P3.05 return/store escape rules",
+    "Ownership-pass duplication of projection provenance",
+    "New syntax, new diagnostic codes, ABI/runtime/codegen changes or optimization"
   ],
   "deliverables": [
     "Implementation or reviewed design artifact",
@@ -30,14 +58,29 @@
   ],
   "acceptance_criteria": [
     "Reject conflicting mutable and read aliases",
-    "Applicable existing tests pass",
-    "Independent reviewer accepts changes"
+    "For each local l define alias set A(l) = {l} union roots(l) from the existing P3.03 BorrowState. For two distinct local operands of the same reachable Call, reject when their alias sets intersect and at least one operand is exclusive. Exclusive means resolved signature ParamMode Mut, MutReceiver or Take, or argument 0 of BufferPush. Read/read calls and disjoint roots remain valid.",
+    "Reject all four reviewer cases: Read view + Mut owner; MutReceiver view + Mut owner; MutReceiver view + Read owner; Read view + Take owner. Also reject two distinct exclusive/aliased operands, a view established through a container, and conflicts inside reachable branches/loops. Skip unknown signatures and malformed indices safely; preserve P3.02 markers and P3.03 expiry checks.",
+    "No false positives on valid lowering: MutReceiver projected receiver with scalar sibling, Read/Read same root, disjoint owners, Clone/deep copy, scalar field snapshot, unused live view when an exclusive call happens, existing projected receiver fresh reloads, contracts and seven Core applications. Do not add P3.05 live-return rejection; preserve existing tests.",
+    "Document the new verifier rule, exact fixtures and before/after MIR in docs/IR.md; include a readability note in the task evidence. Independent reviewer accepts changes.",
+    "Applicable existing tests pass"
+  ],
+  "unresolved_semantics": [
+    "No new language rule or ADR amendment: enforce ADR-005 INV-BORROW-2 and INV-BORROW-5 for malformed MIR, matching the existing E9000 pattern in P3.03. Source-level E2021 remains authoritative for user programs and must not change.",
+    "Check only reachable blocks/states, consistent with P3.03. Unknown user function signatures are already rejected structurally and may be skipped for this alias check. Check all operand kinds known to the signature; never index locals or signatures without bounds checks.",
+    "A view that exists but is not an operand of a mutating call is allowed at that call; P3.03 expires it for later uses. Do not treat merely existing roots as a conflict. MutReceiver is exempt from P3.03 derived-handle Take/Mut rejection but is exclusive for P3.04 same-call aliasing."
+  ],
+  "fixtures": [
+    "Concrete malformed MIR A: Box { text: string }; mutate_while_read(s: string Read, mut b: Box) replaces b.text then prints s. Caller loads %1 = %0.text, then Borrow(0,%1); BorrowMut(1,%0); Call mutate_while_read [%1,%0]; EndBorrow(1,%0); EndBorrow(0,%1). Current verifier accepts; new verifier must reject with E9000 at the call.",
+    "Malformed MIR D: Read view + Take owner in one call, markers only for the read argument; reject. Malformed MIR B/C: Inner MutReceiver view of Outer.inner plus Mut or Read of Outer; reject. Two-view case where two FieldLoad views share root and one is exclusive; reject. Put one conflict inside a reachable branch or loop and reject there; unreachable conflict is not required to be checked.",
+    "Positive MIR controls: Read/Read same root via view and owner -> Ok; disjoint Box owners -> Ok; Clone of view and scalar snapshot passed as sibling to exclusive call -> Ok; live view left unused while exclusive call mutates owner -> Ok; valid projected MutReceiver call followed by fresh reload -> Ok. No malformed MIR may execute.",
+    "Source controls via driver: negative source `mutate_read(o.inner.text, mut o)` must keep exactly user E2021, internal false, no artifact. Positive example with Inner { n: 1, text: 'hi' }, Outer, projected mutating method/read receiver, Read/Read show(o.inner.text, o), and add_outer(mut o, 4) must run identically on interpreter and native, expected stdout `3`, `2`, `hi`, `hi`, `2`, `6`, and all existing Core application/integration tests must pass."
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

@@ -1,11 +1,23 @@
 # Yom implementation roadmap
 
-Status: proposed execution baseline. No dates promised. All tasks start pending. ODARC and confirmed language features remain unchanged.
+For priorities, use the [working plan](WORKING_PLAN.md) and
+[current work](../planning/CURRENT.md). This detailed roadmap defines phase
+requirements; the [ledger](../planning/roadmap.json) and
+[progress record](../planning/progress.json) hold task and gate information.
+No dates promised. ODARC and confirmed language features remain unchanged.
 
 ## Governance
 Every task requires applicable positive and negative tests, green CI, examples, updated specifications and independent review. Lead resolves contradictions through ADRs before implementation. No placeholder success. Advanced optimizations follow correctness. Dependencies below are conservative sequential defaults; Lead may parallelize independent work after documenting interface and dependency changes. Phase gates require explicit approval.
 
 Status: pending → ready → in_progress → testing → review → completed; blocked, failed and changes_requested do not unlock dependents.
+
+Scope related tasks together by default, including in future phases.
+Design may precede dependency completion. Record shared rules, interfaces,
+file ownership, fixtures and dependency analysis once; refine each work
+order and independently review the combined design before dispatch.
+Keep individual validation and acceptance records, then review the
+integrated revision. Use isolated worktrees for independent parallel
+changes. Reconcile dependencies and review any changed interface first.
 
 Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --workspace`, plus applicable conformance, differential, sanitizer and benchmark checks. Record actual results; no unverified claims.
 
@@ -87,6 +99,19 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P2.16 | Ownership conformance | Stress moves branches and destruction |
 | P2.17 | Structure and loop invariants | Test construction, allowed mutation boundaries, loop entry/back edges and exits |
 | P2.18 | Old-value capture and ownership semantics | Capture scalar projections once; reject owned snapshots and moved reads |
+| P2.19 | Protect build inputs | Reject aliased outputs without changing source bytes |
+| P2.20 | Aggregate storage consistency | Validate handle slots, offsets, strides, clone and drop across backends |
+| P2.21 | Effective predicate purity | Reject implicit effects in defaults used by contracts and invariants |
+| P2.22 | Protected mutation paths | Enforce invariants through nested fields, indices and mutating calls |
+| P2.23 | Read-only buffer parameters | Reject mutation through ordinary borrowed parameters |
+| P2.24 | Bounded frontend recursion | Guard block/type recursion and recursive default expansion |
+| P2.25 | Evaluation order and frontend conformance | Preserve explicit initializer order, spans and independent parser budgets; reject raw NUL in comments |
+| P2.26 | Close borrow overlap and verifier gaps | Reject overlapping root mutation and invalid Move/Drop/string-constant MIR |
+
+The owner-authorized stabilization track P2.19–P2.26 starts from completed
+P1.30 and the approved P1 gate, not from acceptance of P2.01–P2.18.
+It corrects the existing checkout so those reviews can finish; it does not
+unlock dependents of unaccepted work. Require both tracks before P2 approval.
 
 **Exit gate:** Owned strings and structs; use-after-move rejected; no double drops in instrumented tests. Contract gate: Capture scalar projections once; reject owned snapshots and moved reads.
 
@@ -95,24 +120,52 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | ID | Work package | Acceptance target |
 |---|---|---|
 | P3.01 | Parameter ownership modes | Check read mut and take calls |
+| P3.22 | Everyday simplicity | Fixed-array `len`, integer `to_string`, `else if` and updated Core examples |
+| P3.24 | Basic VS Code support | Start alongside P3.22 after P3.01; editor-only files and stable CLI. Verify highlighting, indentation, snippets, commands and diagnostics on save against accepted P3.22 before review |
 | P3.02 | Borrow representation | Represent borrow start and end in MIR |
 | P3.03 | Borrow lifetime analysis | Reject access beyond borrow scope |
 | P3.04 | Exclusive mutation | Reject conflicting mutable and read aliases |
 | P3.05 | Borrow escape analysis | Reject returning or storing restricted borrows |
 | P3.06 | Enum foundation | Validate discriminants and payload layout |
 | P3.07 | Pattern matching | Check exhaustive matching and safe extraction |
+| P3.25 | Built-in name protection | Reject primitive type redefinitions and warn on function shadowing; parallel worktree after P3.06, combined review with P3.07 before integration |
+| P3.26 | Bundled standard module imports and loading | After P3.07 and P3.25, load bundled Yom source deterministically, enforce visibility and verify qualified calls before proceeding to P3.08 |
+| P3.27 | std.math integer clamp | Inclusive bounds and contracts in debug and release |
+| P3.28 | std.testing assertions | Integer equality and inequality through native test runner |
+| P3.29 | std.string basics | UTF-8 byte count, emptiness and owned concatenation |
 | P3.08 | Option type | Test Some and None |
 | P3.09 | Result type | Test Ok and Err payload ownership |
 | P3.10 | Error propagation | Propagate errors with cleanup |
+| P3.30 | Mandatory Result handling | Reject accidental error loss with actionable text and JSON diagnostics |
+| P3.23 | Interactive applications | Test `read_line` and `parse_int` with recoverable errors and scripted input |
 | P3.11 | Resource declarations | Reject resource copying |
 | P3.12 | Scoped resource blocks | Acquire and release scoped resources |
-| P3.13 | Cleanup control flow | Test return break continue and error cleanup |
+| P3.13 | Cleanup control flow | Test return break continue and error cleanup; [P3.13–19 batch design](ADR-024.md) |
 | P3.14 | Panic behavior | Specify abort versus supported unwind behavior |
 | P3.15 | Destructor validation | Reject fallible destructor signatures |
 | P3.16 | Resource test fixtures | Verify mock resource cleanup order |
 | P3.17 | Resource contracts | Check resource boundaries without double drop or invalid access |
 | P3.18 | Contracts during error propagation | Check Err returns and verify normal cleanup; distinguish abort |
 | P3.19 | Contract expression purity enforcement | Reject effects, unsafe calls, suspension and unknown termination |
+| P3.20 | Target abstraction (formerly P8.04) | Separate layout and ABI selection; preserve Linux x86-64 behavior |
+| P3.21 | Windows x86-64 (formerly P8.06) | Build and run native Windows executables; compare conformance with Linux x86-64 |
+| P3.31 | Multiline contracts | [Transfer findings](ADR-025.md): preserve expression semantics, indentation and spans |
+| P3.32 | Result-aware postconditions | Check selected clauses on explicit and propagated outcomes without consuming them |
+| P3.33 | Contract failure details | Explain failed comparisons without re-evaluation or default value disclosure |
+| P3.34 | External benchmark harness | [Baseline protocol](../planning/benchmarks.md) after P3.17–19 |
+| P3.35 | Equivalent workloads | Check identical results across Yom, C, Rust, Go and Python |
+| P3.36 | Native performance baseline | Compare within each Linux and Windows x86-64 host after P3.21 |
+| P3.37 | Performance analysis | Prioritize measured bottlenecks and follow-up experiments |
+| P3.38 | Alpha 1 native optimization | Validate Cranelift `speed` on both hosts; investigate Result copies separately |
+| P3.39 | Alpha 1 Result optimization | Transfer fresh enum temporaries and verify ownership, contracts and allocation counts |
+| P3.40 | Bundled library expansion | Implement safe Core subsets, caller diagnostics and combined conformance |
+
+After P2 approval, P3.20 can proceed independently of the borrowing work.
+P3.17–19 share one implementation and review after P3.16 under
+[ADR-024](ADR-024.md), with separate acceptance evidence. P3.21 requires
+all three plus P3.20 and must complete before Phase 4.
+It also gates [Yom v0.1.0-alpha.1](../planning/releases/v0.1.0-alpha.1.md):
+the first preview requires native Windows and Linux x86-64 together.
 
 **Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.
 
@@ -155,8 +208,8 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P5.06 | Foreign function calls | Call C fixtures with correct ABI |
 | P5.07 | Foreign callbacks | Test callback lifetime and thread contracts |
 | P5.08 | Foreign resource wrappers | Match foreign allocator and release functions |
-| P5.09 | Module system | Resolve imports visibility and cycles |
-| P5.10 | Standard library loading | Load standard modules deterministically |
+| P5.09 | Module system | Extend P3.26 resolution to general imports, visibility and cycles |
+| P5.10 | Standard library loading | Extend P3.26 to deterministic loading across the module graph |
 | P5.11 | Filesystem | Test file errors and cleanup |
 | P5.12 | Paths | Test path handling |
 | P5.13 | Environment and arguments | Read args and environment safely |
@@ -173,6 +226,10 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 **Exit gate:** SQLite fixture and usable local remote-build CLI subset; reproducible dependencies.
 
 ## Phase 6 — Concurrency and networking
+
+[ADR-022](ADR-022.md) and the [supervised tasks proposal](../planning/phase-06/supervised-tasks.md)
+map background task ownership and observability to the work below.
+Detailed scheduling is pending review.
 
 | ID | Work package | Acceptance target |
 |---|---|---|
@@ -223,7 +280,7 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P7.12 | Language server | Implement LSP lifecycle |
 | P7.13 | IDE navigation | Test hover references and definitions |
 | P7.14 | Completion | Test completion in incomplete source |
-| P7.15 | VS Code extension | Run editor smoke tests |
+| P7.15 | VS Code language server integration | Extend P3.24 with LSP and run editor smoke tests |
 | P7.16 | Documentation generator | Generate API documentation |
 | P7.17 | Benchmark runner | Measure repeatable workloads |
 | P7.18 | Coverage support | Verify coverage mapping |
@@ -249,9 +306,7 @@ Validation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-target
 | P8.01 | Arena allocator | Release arena storage safely |
 | P8.02 | Generational handles | Reject stale and wrong-arena handles |
 | P8.03 | Graph collections | Test graph traversal and deletion |
-| P8.04 | Target abstraction | Separate target layouts and ABI |
 | P8.05 | Linux ARM64 | Run ARM64 conformance |
-| P8.06 | Windows x86-64 | Run Windows conformance |
 | P8.07 | macOS ARM64 | Run macOS conformance |
 | P8.08 | Cross-compilation | Validate target linker and sysroot |
 | P8.09 | Runtime portability | Test platform runtime services |

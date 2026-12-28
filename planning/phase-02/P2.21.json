@@ -1,0 +1,19 @@
+{
+  "id": "P2.21", "phase": 2, "title": "Effective predicate purity", "status": "completed",
+  "final_review": "ACCEPT. Independent review verified all acceptance criteria, targeted/full jobs and CLI reproductions. Optional: richer diagnostic context and additional driver assertions. General default cycle diagnosis remains P2.24.",
+  "validation_recheck": "After field-based traversal and lifetime elision: targeted 153 passed 20261226T090536Z-7949924e8970; full check 428 passed 20261226T090558Z-32b5fbe44468; prior CLI repro and explicit override passed 20261226T090644Z-9bf45aabe5c4.",
+  "field_recheck": "153 targeted tests passed 20261226T090403Z-e8c6050f8291; check job 20261226T090427Z-90867cadc4dd failed clippy needless_lifetimes on check_module.",
+  "evidence": ["Initial targeted 148 passed 20261226T085920Z-401d904ee66b; check 423 passed 20261226T085944Z-1c33f40320e0. Probe 20261226T090036Z-6103eb378348: selecting different fields of the same struct skipped an impure nested default in requires, ensures and loop invariants."],
+  "dependencies": ["P2.20"], "required_phase_gate": "P1",
+  "specifications": ["docs/CONTRACTS.md", "docs/ADR-004.md"],
+  "scope": ["Check implicit defaults in predicates including nested defaults without unbounded recursion."],
+  "out_of_scope": ["Permitting new calls"],
+  "deliverables": ["Predicate checker, fixtures and documentation"],
+  "acceptance_criteria": ["Flag{}.ok with effectful omitted default fails E2013 in clauses and E2020 in invariants; ordinary defaults still run."],
+  "allowed_files": ["crates/yom-types/src/check.rs", "crates/yom-types/tests/contracts.rs", "crates/yom-types/tests/phase2.rs", "crates/yom-driver/tests/phase2.rs", "docs/CONTRACTS.md"],
+  "inputs": ["Resolved predicate AST and field default declarations, including forward references"],
+  "outputs": ["E2013 or E2020 before lowering on effective calls; preserve existing E2019 precedence"],
+  "fixtures": ["fn effect() -> bool prints 42 and returns true; struct Flag with ok: bool = effect(); requires Flag {}.ok, ensures Flag {}.ok, loop and structure invariant Flag {}.ok; nested wrapper default; explicit Flag { ok: true } must not evaluate the overridden default"],
+  "unresolved_semantics": ["Only inspect defaults actually selected. Keep direct call spans and purity precedence. Use bounded traversal; general default cycle diagnostics belong to P2.24."],
+  "validation_commands": ["rbuild cargo test --locked -p yom-types -p yom-driver", "rbuild --profile check"], "review_required": true
+}

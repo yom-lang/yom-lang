@@ -1,0 +1,5 @@
+warning[W2001]: `len` hides the built-in `len`; consider renaming this declaration
+  --> src/main.yom:2:9
+  |
+2 |     let len = 100
+  |         ^^^

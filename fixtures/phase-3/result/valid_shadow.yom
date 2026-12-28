@@ -1,0 +1,21 @@
+enum Result:
+    Ok(string)
+    Err(string)
+
+fn show(take value: Result) -> string:
+    match value:
+        case Result.Ok(text):
+            return text
+        case Result.Err(reason):
+            return reason
+
+fn exercise():
+    var ok = Result.Ok("user")
+    print(show(move ok))
+    var bad = Result.Err("user-bad")
+    print(show(move bad))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

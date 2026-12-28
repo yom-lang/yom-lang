@@ -1,0 +1,5 @@
+struct Node:
+    next: Result[Node, int]
+
+fn main():
+    print(1)

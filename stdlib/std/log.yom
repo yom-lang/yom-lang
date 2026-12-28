@@ -1,0 +1,20 @@
+fn write_level(level: string, message: string) -> int:
+    return __write_stderr(level + ": " + message + "\n")
+
+pub fn info(message: string) -> Result[int, InputError]:
+    let written = write_level("INFO", message)
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)
+
+pub fn warn(message: string) -> Result[int, InputError]:
+    let written = write_level("WARN", message)
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)
+
+pub fn error(message: string) -> Result[int, InputError]:
+    let written = write_level("ERROR", message)
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)

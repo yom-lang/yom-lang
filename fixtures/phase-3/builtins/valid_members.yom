@@ -1,0 +1,13 @@
+# P3.25: a field, a method and a local may use built-in or primitive
+# names without hiding anything unqualified, so no warning fires.
+struct Holder:
+    int: int
+    fn len(self) -> int:
+        return self.int
+
+fn main():
+    let int = 5
+    assert int == 5
+    let holder = Holder { int: 7 }
+    assert holder.len() == 7
+    assert holder.int == 7

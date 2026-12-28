@@ -1,0 +1,17 @@
+fn unwrap_or_empty(take value: Option[string]) -> string:
+    match value:
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""
+
+fn exercise():
+    var found = Option.Some("hello")
+    print(unwrap_or_empty(move found))
+    var missing: Option[string] = Option.None
+    print(unwrap_or_empty(move missing))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

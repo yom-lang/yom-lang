@@ -1,0 +1,22 @@
+resource Partial:
+    label: string
+    value: int
+
+    fn close(mut self):
+        print(self.label)
+
+fn fail() -> Result[int, string]:
+    return Result.Err("error")
+
+fn run() -> Result[int, string]:
+    let p = Partial { label: "made", value: fail()? }
+    return Result.Ok(p.value)
+
+fn main():
+    let base = live_allocations()
+    match run():
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(e)
+    print(live_allocations() - base)

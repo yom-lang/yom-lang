@@ -330,6 +330,7 @@ fn assignment_operators_lower_to_copy_and_binary_then_copy() {
         .iter()
         .filter(|kind| matches!(kind, InstructionKind::Copy { .. }))
         .count();
-    // var x initializer, x = 2, and one copy after each compound assignment.
-    assert_eq!(copies, 4);
+    // var x initializer, x = 2, and per compound assignment a snapshot
+    // copy of the old value plus the result copy (ADR-009/B2).
+    assert_eq!(copies, 6);
 }

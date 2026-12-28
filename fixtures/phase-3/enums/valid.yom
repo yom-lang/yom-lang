@@ -1,0 +1,44 @@
+enum Color:
+    Red
+    Green
+    Blue
+
+enum Shape:
+    Circle(float)
+    Rect(float, float)
+    Empty
+
+enum Label:
+    Text(string)
+    Blank
+
+struct Tagged:
+    color: Color
+    shape: Shape
+    label: Label
+
+fn color_rank(c: Color) -> int:
+    return 1
+
+fn recolor(mut c: Color) -> int:
+    c = Color.Blue
+    return 2
+
+fn take_label(take label: Label) -> int:
+    return 3
+
+fn exercise() -> int:
+    var c = Color.Red
+    let c2 = c
+    var shape = Shape.Rect(2.0, 3.0)
+    var label = Label.Text("hi")
+    var t = Tagged { color: c, shape: shape, label: clone(label) }
+    print(color_rank(c2))
+    print(recolor(mut c))
+    print(take_label(move label))
+    return 7
+
+fn main():
+    let base = live_allocations()
+    print(exercise())
+    print(live_allocations() - base)

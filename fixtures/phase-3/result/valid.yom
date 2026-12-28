@@ -1,0 +1,29 @@
+fn show_int(value: Result[int, int]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(n):
+            return n
+
+fn exercise():
+    let ok: Result[int, int] = Result.Ok(7)
+    let err: Result[int, int] = Result.Err(3)
+    print(show_int(ok))
+    print(show_int(err))
+    let done: Result[void, string] = Result.Ok()
+    let failed: Result[void, string] = Result.Err("bad")
+    match done:
+        case Result.Ok():
+            print(1)
+        case Result.Err(reason):
+            print(reason)
+    match failed:
+        case Result.Ok():
+            print(1)
+        case Result.Err(reason):
+            print(reason)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

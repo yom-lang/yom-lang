@@ -3,10 +3,10 @@
 
 use std::fmt;
 
-pub use yom_hir::{CallTarget, UnaryOp};
+pub use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{ConstValue, Type};
+use yom_types::{ArrayElement, ConstValue, Layout, Type};
 
 /// A dense index into a [`MirFunction`]'s locals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -65,6 +65,14 @@ pub struct MirLocal {
     pub mutable: bool,
     /// Whether this local is a function parameter.
     pub is_param: bool,
+    /// Whether this local is a borrowed view (never dropped by a temporary).
+    pub is_borrowed: bool,
+    /// Ownership mode for parameters (P3.01): read parameters borrow
+    /// read-only, `mut` parameters are exclusive copy-in/copy-out
+    /// borrows, and `take` parameters own their value. Always `Read`
+    /// for non-parameter locals. The verifier rejects mode metadata
+    /// that contradicts `is_param`/`is_borrowed`.
+    pub param_mode: ParamMode,
 }
 
 /// The kinds of traps a MIR terminator can raise.
@@ -80,6 +88,12 @@ pub enum TrapKind {
     PreconditionFailed,
     /// An `ensures` contract predicate evaluated to false.
     PostconditionFailed,
+    /// A structure or loop invariant predicate evaluated to false.
+    InvariantFailed,
+    /// An array or buffer index was out of bounds.
+    BoundsCheck,
+    /// A heap allocation failed or overflowed its size calculation.
+    AllocationFailed,
     /// Control reached an unreachable block.
     Unreachable,
 }
@@ -94,6 +108,9 @@ impl TrapKind {
             Self::AssertionFailed => "assertion failed",
             Self::PreconditionFailed => "precondition failed",
             Self::PostconditionFailed => "postcondition failed",
+            Self::InvariantFailed => "invariant failed",
+            Self::BoundsCheck => "index out of bounds",
+            Self::AllocationFailed => "allocation failed",
             Self::Unreachable => "unreachable code reached",
         }
     }
@@ -165,7 +182,79 @@ pub struct Instruction {
     pub span: SourceSpan,
 }
 
-/// MIR instruction forms for Phase 1.
+/// A checked physical struct field layout attached to a MIR module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirField {
+    /// Field name.
+    pub name: String,
+    /// Checked field type.
+    pub ty: Type,
+    /// Physical byte offset within the struct payload. Owned handles occupy
+    /// pointer-sized slots even when their logical aggregate layout is smaller.
+    pub offset: usize,
+}
+
+/// Checked physical struct payload metadata attached to a MIR module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirStruct {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Fields in declaration order with physical handle-slot offsets.
+    pub fields: Vec<MirField>,
+    /// Destruction hook for a resource (ADR-021): `Some(hook_symbol)`
+    /// for a resource declaration, `None` for an ordinary struct. The
+    /// verifier recomputes copyability and hook correspondence without
+    /// trusting this or the `copyable` bit.
+    pub destruction_hook: Option<SymbolId>,
+    /// Whether all fields are Copy.
+    pub copyable: bool,
+    /// Physical payload layout used for allocation and clone/drop descriptors.
+    pub layout: Layout,
+}
+
+/// One positional payload field of a MIR enum variant (P3.06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirEnumField {
+    /// Checked payload type.
+    pub ty: Type,
+    /// Absolute physical byte offset within the enum payload (the tag
+    /// occupies offsets 0..4; payload fields start at `payload_offset`).
+    pub offset: usize,
+}
+
+/// One variant of a MIR enum (P3.06).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirVariant {
+    /// Variant name.
+    pub name: String,
+    /// Unsigned 32-bit discriminant stored in the tag at offset 0.
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order (empty for a unit
+    /// variant), with absolute physical offsets.
+    pub payload: Vec<MirEnumField>,
+}
+
+/// Checked physical enum metadata attached to a MIR module (P3.06).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MirEnum {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<MirVariant>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical payload layout (tag plus payload union) used for
+    /// allocation and clone/drop descriptors.
+    pub layout: Layout,
+}
+
+/// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
     /// Store a typed constant into a local.
@@ -175,11 +264,168 @@ pub enum InstructionKind {
         /// Constant value (must match the destination type).
         value: ConstValue,
     },
-    /// Copy a value from an operand into a local.
+    /// Copy a Copy-typed value from an operand into a local.
     Copy {
         /// Destination local.
         dest: LocalId,
         /// Source value.
+        source: Operand,
+    },
+    /// Move a uniquely owned value from a local into a destination local.
+    Move {
+        /// Destination local.
+        dest: LocalId,
+        /// Source local.
+        source: LocalId,
+    },
+    /// Start a read borrow of `local` for argument `arg_index` of the
+    /// immediately following user call (P3.02). Representation only:
+    /// no runtime effect, allocation or CFG edge.
+    Borrow {
+        /// Argument position in the following call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
+    /// Start an exclusive borrow of `local` for argument `arg_index`
+    /// of the immediately following user call (P3.02). Representation
+    /// only: no runtime effect, allocation or CFG edge.
+    BorrowMut {
+        /// Argument position in the following call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
+    /// End the borrow for argument `arg_index` started before the
+    /// immediately preceding user call; ends appear in reverse
+    /// argument order (P3.02). Representation only.
+    EndBorrow {
+        /// Argument position in the preceding call.
+        arg_index: usize,
+        /// Borrowed local (the call operand for that position).
+        local: LocalId,
+    },
+    /// Allocate a fresh owned UTF-8 string from a literal value.
+    MakeString {
+        /// Destination local.
+        dest: LocalId,
+        /// Literal contents.
+        value: String,
+    },
+    /// Drop the owned value currently held in a local.
+    Drop {
+        /// Local holding the value to drop.
+        local: LocalId,
+    },
+    /// Allocate a zero-initialized struct payload.
+    StructAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+    },
+    /// Load a struct field into a borrowed destination local.
+    FieldLoad {
+        /// Destination local.
+        dest: LocalId,
+        /// Struct handle operand.
+        object: Operand,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index.
+        field_index: usize,
+    },
+    /// Store a field value into a struct payload (dropping an existing owned
+    /// field value if present).
+    FieldStore {
+        /// Struct handle local.
+        object: LocalId,
+        /// Struct symbol.
+        struct_symbol: SymbolId,
+        /// Field index.
+        field_index: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Allocate a zero-initialized enum payload and write the active
+    /// variant's discriminant tag at offset 0 (P3.06).
+    EnumAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+    },
+    /// Store one positional payload field into an enum payload (dropping
+    /// an existing owned field value if present), like `FieldStore`.
+    EnumFieldStore {
+        /// Enum handle local.
+        object: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Positional payload field index within the variant.
+        field_index: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Atomically transfer every payload field of the active variant
+    /// out of an owned enum temporary into distinct destination locals
+    /// and retire the enum shell exactly once (P3.07, ADR-013). The
+    /// destinations are in payload order, one per field; the shell
+    /// allocation is freed without dropping the transferred fields.
+    /// There is no partial or repeated extraction: the object is
+    /// consumed, fields move without implicit copying, and the
+    /// verifier requires the object's known active variant to be this
+    /// variant with complete construction.
+    EnumUnpack {
+        /// Owned enum shell local, consumed by the unpack.
+        object: LocalId,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// Active variant index in declaration order.
+        variant_index: usize,
+        /// Destination locals, one per payload field in order.
+        dests: Vec<LocalId>,
+    },
+    /// Allocate a zero-initialized array payload.
+    ArrayAlloc {
+        /// Destination handle local.
+        dest: LocalId,
+        /// Element type.
+        element: ArrayElement,
+        /// Element count.
+        length: usize,
+    },
+    /// Load an array element with a mandatory bounds check.
+    IndexLoad {
+        /// Destination local.
+        dest: LocalId,
+        /// Array handle operand.
+        object: Operand,
+        /// Index operand.
+        index: Operand,
+        /// Element count.
+        length: usize,
+    },
+    /// Store an array element with a mandatory bounds check.
+    IndexStore {
+        /// Array handle local.
+        object: LocalId,
+        /// Index operand.
+        index: Operand,
+        /// Element count.
+        length: usize,
+        /// New value operand.
+        value: Operand,
+    },
+    /// Deep clone an explicit value (`clone(x)`).
+    Clone {
+        /// Destination local.
+        dest: LocalId,
+        /// Source operand.
         source: Operand,
     },
     /// Apply a unary operator (`not` or checked `-`) to an operand.
@@ -226,6 +472,70 @@ pub struct Terminator {
     pub span: SourceSpan,
 }
 
+/// Maximum number of eligible scalar inputs carried by a
+/// [`TerminatorKind::ContractTrap`] (ADR-025, P3.33).
+pub const MAX_CONTRACT_DETAIL_INPUTS: usize = 4;
+
+/// Maximum byte length of one contract-detail input label.
+pub const MAX_CONTRACT_DETAIL_LABEL_BYTES: usize = 128;
+
+/// Maximum byte length of one encoded contract-detail line, including
+/// its trailing LF. Longer lines are not emitted at all.
+pub const MAX_CONTRACT_DETAIL_LINE_BYTES: usize = 2048;
+
+/// One eligible scalar input of a [`TerminatorKind::ContractTrap`]
+/// (ADR-025, P3.33): a direct integer parameter read or a use of an
+/// integer `old(...)` parameter/field-path capture, snapshotted as a
+/// scalar at the predicate's original evaluation. `label` is the
+/// parameter identifier or `old(path)` spelling; `ty` is the integer
+/// primitive the operand is formatted at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContractTrapInput {
+    /// The `input` label (`amount`, `old(sender.balance)`, ...).
+    pub label: String,
+    /// The preserved scalar operand holding the input's value.
+    pub operand: Operand,
+    /// The input's declared integer type.
+    pub ty: Type,
+}
+
+/// Whether `label` is a valid contract-detail input label: an ASCII
+/// identifier `[A-Za-z_][A-Za-z0-9_]*` of at most
+/// [`MAX_CONTRACT_DETAIL_LABEL_BYTES`] bytes, or `old(path)` with a
+/// dot-separated identifier path under the same total bound. Labels
+/// never contain commas, quotes, whitespace or other characters that
+/// could break the text/JSON encodings or the comma-separated C
+/// labels list.
+pub fn is_valid_contract_detail_label(label: &str) -> bool {
+    fn identifier(text: &str) -> bool {
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+            _ => return false,
+        }
+        chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    }
+    if label.is_empty() || label.len() > MAX_CONTRACT_DETAIL_LABEL_BYTES {
+        return false;
+    }
+    if let Some(path) = label
+        .strip_prefix("old(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return path.split('.').all(identifier);
+    }
+    identifier(label)
+}
+
+/// One variant edge of an [`TerminatorKind::EnumDispatch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnumEdge {
+    /// Variant index in declaration order.
+    pub variant_index: usize,
+    /// Successor block entered when the tag names this variant.
+    pub target: BlockId,
+}
+
 /// Block terminator forms.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminatorKind {
@@ -243,6 +553,20 @@ pub enum TerminatorKind {
         /// Taken when the condition is false.
         else_block: BlockId,
     },
+    /// Checked dispatch on an enum value's stored `u32` discriminant
+    /// tag (P3.07, ADR-013): exactly one edge per variant, in any
+    /// order. The verifier refines the object's known active variant
+    /// to the edge's variant along that edge only; an unmatched tag
+    /// traps as unreachable at runtime. The object is read, not
+    /// consumed — `EnumUnpack` on the taken edge retires it.
+    EnumDispatch {
+        /// Enum value operand (a local).
+        object: Operand,
+        /// Enum symbol.
+        enum_symbol: SymbolId,
+        /// One edge per variant.
+        edges: Vec<EnumEdge>,
+    },
     /// Return from the function with an optional value.
     Return {
         /// Return value; `None` for `void` functions.
@@ -252,6 +576,34 @@ pub enum TerminatorKind {
     Trap {
         /// Trap category.
         kind: TrapKind,
+    },
+    /// Raise a contract failure with opt-in scalar comparison detail
+    /// (ADR-025, P3.33). This is the additive false-edge terminator
+    /// for an eligible `requires`/`ensures` check: a top-level integer
+    /// equality whose already-evaluated operands are preserved as
+    /// scalars at their original evaluation. All other contract
+    /// failures keep [`TerminatorKind::Trap`]. The terminator is
+    /// terminal like `Trap` (no successors): on the detail-enabled
+    /// path the native runtime prints the unchanged fatal line plus
+    /// one bounded detail line before aborting, and the interpreter
+    /// reports the same structured detail without aborting its host.
+    /// The verifier requires `kind` to be
+    /// [`TrapKind::PreconditionFailed`] or
+    /// [`TrapKind::PostconditionFailed`], `left`/`right` to match the
+    /// integer `operand_ty`, and at most
+    /// [`MAX_CONTRACT_DETAIL_INPUTS`] inputs with valid unique labels
+    /// and matching integer operand types, all live on this edge.
+    ContractTrap {
+        /// Contract failure category (precondition or postcondition).
+        kind: TrapKind,
+        /// Preserved left comparison operand, at `operand_ty`.
+        left: Operand,
+        /// Preserved right comparison operand, at `operand_ty`.
+        right: Operand,
+        /// The declared comparison operand type (an integer primitive).
+        operand_ty: Type,
+        /// Eligible scalar inputs in predicate use order (at most four).
+        inputs: Vec<ContractTrapInput>,
     },
 }
 
@@ -284,6 +636,12 @@ pub struct MirFunction {
     pub return_type: Type,
     /// The function's source span.
     pub span: SourceSpan,
+    /// Destruction-hook identity (ADR-021): `Some(owner_symbol)` when
+    /// this function is the verified `close(mut self)` hook of that
+    /// resource owner; `None` for ordinary functions. Explicit calls
+    /// to a hook function are invalid MIR; only the guarded drop path
+    /// invokes it.
+    pub destruction_hook_for: Option<SymbolId>,
 }
 
 /// A discovered test declaration and its lowered body function.
@@ -300,7 +658,11 @@ pub struct MirTest {
 /// A lowered module ready for verification.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirModule {
-    /// Module functions in source order.
+    /// Struct layout metadata in source order.
+    pub structs: Vec<MirStruct>,
+    /// Enum layout metadata in source order.
+    pub enums: Vec<MirEnum>,
+    /// Module functions and flattened methods in source order.
     pub functions: Vec<MirFunction>,
     /// Test declarations in source order.
     pub tests: Vec<MirTest>,

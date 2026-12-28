@@ -1,0 +1,4 @@
+import std.testing
+
+test "equal assertion fails":
+    testing.assert_eq_int(3, 4)

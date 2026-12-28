@@ -1,0 +1,19 @@
+{
+  "id": "P2.25", "phase": 2, "title": "Evaluation order and frontend conformance", "status": "completed",
+  "final_review": "ACCEPT, no blockers. Independent review covered downstream field indices, ownership, invariant timing, budgets and clause spans. Lead CLI probe 20261226T105750Z-d2c7b3394d66: full-line and trailing comment NUL each exited 1 with E1001 and no program output. Optional: retain CLI regression and clarify comments about grouped clause ends and invariant checks after all stores.",
+  "evidence": ["Builder corrected formatting and obsolete grouped-clause end assertion; focused suites passed. Lead rbuild --profile check: 457 passed 20261226T104516Z-633475f128c3; rbuild cargo test --workspace --release --locked: 457 passed 20261226T104604Z-af2611deef7c."],
+  "dependencies": ["P2.24"], "required_phase_gate": "P1",
+  "specifications": ["docs/LANGUAGE.md", "docs/ADR-004.md", "docs/CONTRACTS.md", "docs/ADR-008.md"],
+  "scope": ["Explicit initializer evaluation order, comment NUL checks, expression budgets and full clause spans."],
+  "out_of_scope": ["New syntax or changing default evaluation policy without ADR"],
+  "deliverables": ["Frontend corrections, fixtures and conformance evidence"],
+  "acceptance_criteria": ["Pair{second:mark(2), first:mark(1)} prints 2 then 1; E1001 for comment NUL; assignment after 128-node initializer accepted; complete requires (false) span."],
+  "allowed_files": ["crates/yom-hir/src/lower.rs", "crates/yom-hir/src/lib.rs", "crates/yom-lexer/src/lexer.rs", "crates/yom-parser/src/parser.rs", "crates/yom-parser/src/expr.rs", "crates/yom-lexer/tests/lexer.rs", "crates/yom-parser/tests/contracts.rs", "crates/yom-parser/tests/recovery.rs", "crates/yom-driver/tests/phase2.rs", "docs/LANGUAGE.md"],
+  "inputs": ["Source bytes, clause tokens, assignment targets and resolved struct literals"],
+  "outputs": ["Correct diagnostics, full spans and left-to-right explicit field effects in both backends"],
+  "fixtures": ["Pair declared first then second; mark prints and returns its argument; reversed explicit fields then print(p.first) => 2,1,1; raw NUL in full and trailing comments; -1 plus 63 additions then x = 2; requires ((false))"],
+  "unresolved_semantics": [],
+  "resolution": "Owner approved ADR-008. HIR lib.rs limited to StructLit order documentation; ADR owned by Lead.",
+  "boundary_cases": ["ADR-008 four-field fixture: effects 40,20,1,3 then print a,b,c,d => 1,20,3,40 in both backends. Verify invariant after initialization and overridden defaults skipped.", "Assert exact NUL byte spans including indented comments, clean ordinary comments. Assignment target and RHS each start fresh; reject >128 nodes with E1108, preserve nesting safeguards. Exact grouped requires, ensures and invariant spans through final closing delimiter excluding comment/newline, preserve inner expression spans."],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked"], "review_required": true
+}

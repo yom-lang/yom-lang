@@ -36,12 +36,22 @@ pub enum SymbolKind {
     Builtin,
     /// A module-level function.
     Function,
-    /// A function parameter.
+    /// A nominal struct type declaration.
+    Struct,
+    /// A nominal enum type declaration (P3.06).
+    Enum,
+    /// A method declared inside a struct.
+    Method,
+    /// A function parameter or method receiver.
     Parameter,
     /// A `let`/`var` local binding.
     Local,
     /// The read-only `result` pseudo-binding in non-void `ensures` clauses.
     Result,
+    /// An import qualifier occupying module scope (ADR-015). A module is
+    /// not a value or callable; it only qualifies public exports of the
+    /// imported module, and ordinary lexical bindings shadow it locally.
+    Module,
 }
 
 /// A declared symbol.
@@ -141,11 +151,73 @@ pub struct ResolvedName {
     pub symbol: SymbolId,
 }
 
+/// One public export of an imported module, named by the exporting
+/// module's own resolution (ADR-015). `symbol` is meaningful only in the
+/// exporting module's [`SymbolTable`]; importers never use it directly,
+/// they receive a placeholder symbol of their own instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleExport {
+    /// The exported declaration name.
+    pub name: String,
+    /// The export's symbol in the exporting module's table.
+    pub symbol: SymbolId,
+    /// The export declaration's name span in the exporting module.
+    pub span: SourceSpan,
+}
+
+/// An imported module made available to [`crate::resolve_module_with_imports`]:
+/// its dotted path plus its public exports.
+#[derive(Clone, Debug)]
+pub struct ImportedModule {
+    /// Dotted path segments, for example `["std", "math"]`.
+    pub path: Vec<String>,
+    /// Public exports in declaration order.
+    pub exports: Vec<ModuleExport>,
+}
+
+/// One import declaration resolved in a module (ADR-015).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedImport {
+    /// Dotted path segments as written.
+    pub path: Vec<String>,
+    /// The module-scope symbol bound to the final path segment.
+    pub symbol: SymbolId,
+    /// The full `import ...` span.
+    pub span: SourceSpan,
+    /// The qualifier (final segment) span.
+    pub qualifier_span: SourceSpan,
+}
+
+impl ResolvedImport {
+    /// Returns the dotted path spelling.
+    pub fn dotted_path(&self) -> String {
+        self.path.join(".")
+    }
+}
+
+/// A placeholder symbol in an importing module for one public function of
+/// an imported module (ADR-015). Qualified uses record this symbol at the
+/// member span, so later stages dispatch by resolved identity and never
+/// re-derive the target from the source spelling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalFunction {
+    /// The placeholder symbol in the importing module's table.
+    pub symbol: SymbolId,
+    /// The exported function name.
+    pub name: String,
+    /// The exporting module's dotted path segments.
+    pub module_path: Vec<String>,
+    /// The function's symbol in the exporting module's table.
+    pub export_symbol: SymbolId,
+}
+
 /// The resolution result for one module.
 #[derive(Clone, Debug)]
 pub struct Resolution {
     symbols: SymbolTable,
     names: Vec<ResolvedName>,
+    imports: Vec<ResolvedImport>,
+    external_functions: Vec<ExternalFunction>,
 }
 
 impl Resolution {
@@ -154,6 +226,8 @@ impl Resolution {
         Self {
             symbols: SymbolTable::new(),
             names: Vec::new(),
+            imports: Vec::new(),
+            external_functions: Vec::new(),
         }
     }
 
@@ -181,8 +255,45 @@ impl Resolution {
         self.symbol_at(span).and_then(|id| self.symbols.get(id))
     }
 
+    /// Returns the resolved imports in declaration order.
+    pub fn imports(&self) -> &[ResolvedImport] {
+        &self.imports
+    }
+
+    /// Returns the import recorded for a module-scope symbol, if any.
+    pub fn import_for_symbol(&self, symbol: SymbolId) -> Option<&ResolvedImport> {
+        self.imports.iter().find(|import| import.symbol == symbol)
+    }
+
+    /// Returns the dotted path of the module bound to `symbol`, if any.
+    pub fn import_path(&self, symbol: SymbolId) -> Option<String> {
+        self.import_for_symbol(symbol)
+            .map(ResolvedImport::dotted_path)
+    }
+
+    /// Returns the external-function placeholders created for qualified
+    /// uses, in first-use order.
+    pub fn external_functions(&self) -> &[ExternalFunction] {
+        &self.external_functions
+    }
+
+    /// Returns the external function recorded for a placeholder symbol.
+    pub fn external_function(&self, symbol: SymbolId) -> Option<&ExternalFunction> {
+        self.external_functions
+            .iter()
+            .find(|external| external.symbol == symbol)
+    }
+
     pub(crate) fn record(&mut self, span: SourceSpan, symbol: SymbolId) {
         self.names.push(ResolvedName { span, symbol });
+    }
+
+    pub(crate) fn record_import(&mut self, import: ResolvedImport) {
+        self.imports.push(import);
+    }
+
+    pub(crate) fn record_external_function(&mut self, external: ExternalFunction) {
+        self.external_functions.push(external);
     }
 
     pub(crate) fn symbols_mut(&mut self) -> &mut SymbolTable {

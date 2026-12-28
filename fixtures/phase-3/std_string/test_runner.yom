@@ -1,0 +1,15 @@
+import std.string
+
+fn main():
+    print(string.byte_len("é"))
+
+test "byte_len counts utf8 bytes":
+    assert string.byte_len("é") == 2
+    assert string.byte_len("😀") == 4
+    assert string.byte_len("") == 0
+
+test "is_empty and concat":
+    assert string.is_empty("") == true
+    assert string.is_empty("x") == false
+    assert string.concat("é", "!") == "é!"
+    assert string.concat("ab", "ab") == "abab"

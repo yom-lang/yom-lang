@@ -2,12 +2,39 @@
   "id": "P3.11",
   "phase": 3,
   "title": "Resource declarations",
-  "status": "pending",
+  "status": "completed",
+  "implementation_review_3": "ACCEPT: independent full review against e62b695 confirmed both correction rounds and ADR-021 compliance. Reviewer reran Linux rbuild driver 30/30 20261228T052745Z-350e20a7cb9f, parser 4/4 and MIR 18/18 20261228T052827Z-6479597ab0c3, and workspace check 20261228T053057Z-14da70c4e1fa. Release, rustdoc and sanitizer evidence in lead_validation_3.",
+  "lead_validation_3": "Linux rbuild workspace check 20261228T051259Z-d12a4032bbba, release workspace 20261228T051356Z-12080ecf11f2, rustdoc 20261228T051543Z-40fa2f3baf8c and aggregate sanitizer smoke 20261228T051604Z-aae0677b5927 passed after round 2 corrections. Sanitizers cover the C runtime only, not generated Cranelift code.",
+  "correction_2": "Reproduced internal symbol leak 20261228T050357Z-406670bc9a12. Use nominal names and explain implicit cleanup in predicates. Added exact span, rendered message and malformed MIR regressions. Linux rbuild driver 30/30 20261228T051155Z-b0c758006e25, MIR 18/18 20261228T050628Z-8877fa12ba16, focused packages 20261228T051011Z-0a4cad8913a6, fmt 20261228T050918Z-424e4ffb1773 and clippy 20261228T050933Z-89031a0aa5e4 passed.",
+  "implementation_review_2": "CHANGES_REQUESTED: inference fixes accepted and independent driver suite 27/27 passed 20261228T050013Z-46e3c92eb1ee. Declaration-time nested storage E2026 shows internal symbols instead of resource names. Require diagnostic span checks and missing malformed-MIR cases for duplicate hooks/owners, partial return/back-edge and dropped then replaced mutable borrow.",
+  "lead_validation_2": "After inference correction, Linux rbuild workspace check 20261228T044306Z-f032fd6a2a73 and release workspace 20261228T044356Z-1d0263771723 passed including E2026, ordinary inference and self-assignment regressions. Rustdoc 20261228T044552Z-48360391b23b and aggregate sanitizer smoke 20261228T044618Z-e9de9900d753 passed (C runtime instrumentation only; generated Cranelift code uninstrumented).",
+  "correction_1": "Reproduced E9000 on Option.Some(t) in 20261228T043022Z-2d3c043cfe47. Corrected source checks for synthesized Option/Result and array inference. Resource driver 27/27 20261228T044214Z-bc832c15e8e1 including E2026, ordinary inference and self-assignment E2001; focused packages 20261228T044051Z-3458cd6d6d6d, fmt 20261228T043944Z-0a5b85a09e23 and clippy 20261228T044013Z-fe53de26d08e passed.",
+  "implementation_review_1": "CHANGES_REQUESTED by inspection: inferred Option.Some and arrays bypass the source resource-storage restriction, risking E9000; array repeats report E2016 or cascade. Require single E2026, no artifact, and positive inference controls. Lock down self-assignment rejection too.",
+  "lead_validation_1": "Linux rbuild workspace check 20261228T040743Z-46483d1d0da8 and release workspace tests 20261228T040838Z-1b818823f123 passed including driver, MIR and parser resource suites. Rustdoc 20261228T041030Z-f610770262b3 and aggregate sanitizer smoke 20261228T041055Z-faa2327acb9a passed (C runtime instrumentation only; generated Cranelift code uninstrumented).",
+  "builder_validation": "Linux rbuild resource driver 24/24 20261228T040023Z-ffa21dfdd458, focused packages 20261228T040330Z-b0e0a0aff3a0, diagnostics/AST 20261228T040507Z-5063b5834a53, fmt 20261228T040607Z-86deea360929 and clippy 20261228T040626Z-b49adf315c43 passed.",
+  "design_review_3": "ACCEPT by independent inspection against 8ff124f. Both rounds of findings resolved. Implementation and independent validation still required.",
+  "design_review_2": "CHANGES_REQUESTED: uninitialized var, exact hook ABI/entry exclusion, borrowed drops and four fixture clarifications. Revised for round 3.",
+  "design_review_1": "CHANGES_REQUESTED: verify completeness, hook roles and copyability; specify initialization order, reentrancy, fixtures and diagnostics. Revised for independent re-review.",
+  "baseline": "f847567; P3.10 accepted, P2 approved.",
+  "allowed_files": [
+    "crates/yom-{ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen,driver}/src/** (resource support and affected constructors only)",
+    "crates/yom-*/tests/** (resource tests and directly affected construction sites only)",
+    "fixtures/phase-3/resources/**",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,MEMORY_MODEL,CONTRACTS,IR,DIAGNOSTICS,RUNTIME,TESTING}.md"
+  ],
+  "inputs": ["Direct resource declarations and uses per ADR-021, malformed MIR and ordinary struct controls."],
+  "outputs": ["Verified move-only ownership and exactly-once hook traces on normal drops, or actionable diagnostics without artifacts."],
+  "unresolved_semantics": [],
   "dependencies": [
     "P3.10"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-021.md",
+    "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
+    "docs/ADR-018.md",
+    "docs/ADR-019.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -23,21 +50,36 @@
     "Unapproved semantic changes"
   ],
   "deliverables": [
-    "Implementation or reviewed design artifact",
+    "Compiler implementation, interpreter and native execution under reviewed ADR-021",
     "Applicable positive and negative fixtures",
     "Review and validation report",
     "Updated affected documentation"
   ],
   "acceptance_criteria": [
-    "Reject resource copying",
+    "Reject resource copying and cloning even with only scalar fields; preserve borrowing, moves, ordinary struct behavior, contracts and Result handling.",
+    "Match interpreter and native stdout and zero allocation delta after all owners are dropped or consumed and the exercise scope returns. Observe live owner and string field allocations inside close before release. Invalid sources have stable human/JSON diagnostics and produce no executable. Reject malformed resource MIR.",
     "Applicable existing tests pass",
     "Independent reviewer accepts changes"
   ],
+  "fixtures": [
+    "fixtures/phase-3/resources/ticket.yom: ADR-021 example, stdout 7\\n7\\n7\\n. Include a bundled import for coexistence. Unit test inside crates/yom-driver/src/modules.rs or its test submodule for owner/hook remap of synthetic non-entry HIR; keep source catalog function-only.",
+    "Driver negatives: var t: Ticket followed by whole assignment, by field assignment or by no use (also zero fields) each report E2026 on the type, no artifact or internal error. Paired initialized var and later whole replacement close both owners once. Reject resource invariant E2026 on clause.",
+    "Separate allocation probe: single resource with one owned string and a scalar baseline taken before construction. In close print live_allocations() - self.baseline before printing self.label. After helper returns print delta from original baseline. Expect 2\\nlive\\n0\\n on both backends.",
+    "owners.yom: helper returns string-bearing owner A, assign B over A, transfer B to take, leave C then D live. Print labels in close: A\\nB\\nD\\nC\\n0\\n including final live_allocations delta. Check temporary and mutable field cases too.",
+    "partial.yom: string initializer then failing ? in next field, no hook on incomplete object, matched error and zero delta: error\\n0\\n. Paired success closes once before cleanup completes.",
+    "invalid_clone.yom, invalid_move.yom, invalid_close.yom plus driver variants for declaration/receiver/return errors, manual hook calls, nested storage, borrowing, contract effects including defaults, E2025. Pair with ordinary struct close/clone and identifier resource controls.",
+    "Driver variants: outer temporary borrows an initializer ticket's scalar field and closes before it (outer then inner); snapshot x=1 before later bump(mut x) yields fields 1,2. Finite recursive close prints id 2 then constructs id 1, trace 2\\n1\\n. Test successful mutable field update.",
+    "E2026 at missing-hook type name, invalid hook name (visibility, receiver, extra params, return, clauses), hook call, builtin clone call, unsupported nested type including forward declarations, or mut whole-owner replacement target. E2003 duplicate top-level name; E2017 later duplicate close name including valid then invalid signature; E2001 moved use; existing borrow-escape diagnostics for attempted transfers. E2013/E2020 on effectful literal in predicate/invariant including selected defaults; E2019 whole-resource old; E2025 ignored outcome in hook.",
+    "Malformed MIR: reject hook with absent symbol, extra parameter, main name or test role. Reject Drop of Read, Mut (even if immediately replaced), MutReceiver and derived resource borrow; take owner drop remains valid.",
+    "crates/yom-driver/tests/resources.rs and MIR tests: forged copyable bit, Copy/Clone/builtin clone, nested fields/arrays/enum/Option/both Result slots, borrowed drops, wrong/missing/duplicate hook or owner, same-signature substitution, wrong receiver/return, direct hook call. Reject partial Drop, Move, Call, Return, duplicate stores, and branch/loop escape before construction completes. P3.16 expands cleanup-order coverage."
+  ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-driver --test resources",
+    "rbuild cargo test --locked -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

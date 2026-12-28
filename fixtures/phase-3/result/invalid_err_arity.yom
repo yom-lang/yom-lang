@@ -1,0 +1,3 @@
+fn main():
+    let value: Result[int, int] = Result.Err()
+    print(1)

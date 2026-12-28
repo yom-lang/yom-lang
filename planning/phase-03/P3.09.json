@@ -2,12 +2,42 @@
   "id": "P3.09",
   "phase": 3,
   "title": "Result type",
-  "status": "pending",
+  "status": "completed",
+  "independent_review":"ACCEPT. Full revision including new fixtures reviewed; independent focused rerun 20261227T194323Z-774a37cb1b81 passed. Confirmed ordered identity, lexical shadowing, contextual construction, ownership and cleanup, direct postconditions, merged imports and Option controls.",
+  "lead_validation":"Passed: workspace check 20261227T193907Z-234b4fcc0805, release workspace 20261227T194003Z-f193a19a9c5d (both include direct Ok/Err postcondition controls), rustdoc 20261227T194135Z-79a95739156b, aggregate sanitizer smoke 20261227T194152Z-01afb7e8a1d3 (C runtime only; generated Cranelift code uninstrumented).",
+  "direct_contract_validation":"Direct Result-returning postcondition failures on both Ok and Err checked on interpreter and native, including location and no subsequent output. Driver Result 13 and Option 10 passed 20261227T193636Z-b90d05070192; fmt 20261227T193711Z-7c31c5d61923, focused suite 20261227T193738Z-7fe36ffaaef6 and clippy 20261227T193823Z-9c19b3cd2c1a passed.",
+  "builder_validation":"Focused 20261227T193305Z-57e7db792473 (12 driver and 15 type Result tests), fmt 20261227T193247Z-0e3a1d06b548 and clippy 20261227T193357Z-f86c64a26885 passed. Lead requested direct postcondition trap controls on Result-returning functions before full gates.",
+  "baseline":"23066c5; P3.08 completed after round 2, P2 approved.",
+  "allowed_files":[
+    "crates/yom-{ast,parser,resolve,diagnostics,types,hir,mir,ownership,codegen}/src/**/*.rs",
+    "crates/yom-driver/src/{pipeline,modules}.rs",
+    "crates/yom-*/tests/**/*.rs (Result and affected Option controls)",
+    "fixtures/phase-3/result/**",
+    "fixtures/phase-3/option/invalid_result_type.yom (replace with invalid_unsupported_application.yom in same directory)",
+    "docs/{GRAMMAR,LANGUAGE,TYPE_SYSTEM,IR,DIAGNOSTICS}.md"
+  ],
+  "inputs":["ADR-016 Result annotations, qualified constructors and exhaustive patterns."],
+  "outputs":["Canonical checked enum specializations using the ordinary verified pipeline or stable user errors without artifacts."],
+  "unresolved_semantics":["ADR-016 P3.09 controls. Report conflicts. Preserve Option inference and shadow rules. No propagation operator, new ABI, keyword or implicit error conversion."],
+  "fixtures": [
+    "fixtures/phase-3/result/valid.yom: Result[int,int] Ok(7) and Err(3), Result[void,string] Ok() and Err(\"bad\") print 1 and bad, then allocation delta after helper exits. Both backends exact 7\\n3\\n1\\nbad\\n0\\n exit 0.",
+    "E2006 for wrong type arity, void error, missing context; E2010 for wrong constructor arity or explicit argument modes; E2005 for contextual payload mismatch; E2022 for unknown/missing variant or shadowed non-enum pattern; E2001 for borrowed consumption or moved reuse; E2013 for contract calls. Check recursion and depth limits.",
+    "Test order-sensitive canonical identity, Copy for void success and Copy error, repeated Copy use, active string clone/drop, both branches returning through ensures, lexical user Result shadowing and std.math import parity. Keep negative coverage of unsupported generic application in Option tests.",
+    "Match Ok(7) and Err(3) for integer payloads; print 7 and 3. Exercise Result[void,E] with Ok() and an owned error. Check both backends and zero live-allocation delta.",
+    "Test owned string on each side separately and both together. Extract, return and drop just the active payload. Reject reuse after consuming the whole result, including when only the inactive variant has a non-Copy payload (E2001).",
+    "Cover wrong Ok/Err arity, incompatible error type, missing Err arm, and nested Option payloads. Reuse P3.08 representation and defer propagation syntax to P3.10."
+  ],
   "dependencies": [
     "P3.08"
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-016.md",
+    "docs/ADR-012.md",
+    "docs/ADR-013.md",
+    "docs/ADR-002.md",
+    "docs/CONTRACTS.md",
+    "docs/GRAMMAR.md",
     "docs/MEMORY_MODEL.md",
     "docs/LANGUAGE.md",
     "docs/TYPE_SYSTEM.md",
@@ -34,10 +64,11 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-parser -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership -p yom-driver",
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env 'RUSTDOCFLAGS=-D warnings' cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh"
   ],
   "review_required": true
 }

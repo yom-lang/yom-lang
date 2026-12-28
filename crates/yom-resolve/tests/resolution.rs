@@ -236,7 +236,7 @@ fn functions_are_resolved_globally_for_forward_and_recursive_calls() {
 }
 
 #[test]
-fn duplicate_function_test_and_builtin_names_are_rejected() {
+fn duplicate_names_remain_errors_but_builtin_shadows_warn() {
     let duplicate_function = resolve("fn f():\n    return\nfn f():\n    return\n");
     assert!(
         codes(&duplicate_function).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned())
@@ -246,11 +246,20 @@ fn duplicate_function_test_and_builtin_names_are_rejected() {
         resolve("test \"same\":\n    assert true\ntest \"same\":\n    assert true\n");
     assert!(codes(&duplicate_test).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
 
+    // ADR-014: a user `print` is accepted with its user meaning and
+    // warns once at the declaration (`W2001`), never an `E2003`.
     let redefine_print = resolve("fn print(x: int):\n    return\n");
-    assert!(codes(&redefine_print).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+    assert_eq!(codes(&redefine_print), vec!["W2001".to_owned()]);
+    assert!(!redefine_print.has_errors());
+    assert_eq!(
+        redefine_print.diagnostics[0].severity,
+        yom_diagnostics::Severity::Warning
+    );
+    assert!(redefine_print.diagnostics[0].message.contains("renaming"));
 
     let shadow_print = resolve("fn main():\n    if true:\n        let print = 1\n");
-    assert!(codes(&shadow_print).contains(&DiagnosticCode::DUPLICATE_NAME.as_str().to_owned()));
+    assert_eq!(codes(&shadow_print), vec!["W2001".to_owned()]);
+    assert!(!shadow_print.has_errors());
 }
 
 #[test]
@@ -300,4 +309,226 @@ fn resolution_records_all_name_uses_inside_expressions() {
         output.resolution.symbol_at(x_spans[0]),
         output.resolution.symbol_at(x_spans[1])
     );
+}
+
+#[test]
+fn len_and_to_string_fall_back_to_builtins_without_user_declarations() {
+    let source = concat!(
+        "fn main():\n",
+        "    let values = [1, 2, 3]\n",
+        "    print(len(values))\n",
+        "    print(len(values))\n",
+        "    print(to_string(len(values)))\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let len_spans = spans_of(source, "len");
+    assert_eq!(len_spans.len(), 3);
+    let ids: Vec<_> = len_spans
+        .iter()
+        .map(|span| output.resolution.symbol_at(*span).expect("len symbol"))
+        .collect();
+    assert!(ids.iter().all(|id| *id == ids[0]), "one fallback symbol");
+    let symbol = output.resolution.symbols().get(ids[0]).expect("len symbol");
+    assert_eq!(symbol.kind, SymbolKind::Builtin);
+    assert_eq!(symbol.name, "len");
+    assert!(symbol.span.is_none());
+    let to_string_span = spans_of(source, "to_string")[0];
+    let to_string_symbol = output
+        .resolution
+        .symbol_at(to_string_span)
+        .expect("to_string symbol");
+    assert_ne!(to_string_symbol, ids[0]);
+    let to_string = output
+        .resolution
+        .symbols()
+        .get(to_string_symbol)
+        .expect("to_string symbol");
+    assert_eq!(to_string.kind, SymbolKind::Builtin);
+    assert_eq!(to_string.name, "to_string");
+}
+
+#[test]
+fn user_len_and_to_string_declarations_win_before_and_after_use() {
+    // Forward declarations: uses in main precede the declarations.
+    let source = concat!(
+        "fn main():\n",
+        "    print(len([1, 2]))\n",
+        "    print(to_string(1))\n",
+        "fn len(values: [int; 2]) -> int:\n",
+        "    return 2\n",
+        "fn to_string(n: int) -> string:\n",
+        "    return \"u\"\n",
+    );
+    let output = resolve(source);
+    // Each hiding declaration warns once (ADR-014); neither is an error.
+    assert_eq!(codes(&output), vec!["W2001".to_owned(), "W2001".to_owned()]);
+    assert!(!output.has_errors(), "{:?}", output.diagnostics);
+    for name in ["len", "to_string"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 2, "{name}");
+        let use_symbol = output.resolution.symbol_at(spans[0]).expect("use");
+        let decl_symbol = output.resolution.symbol_at(spans[1]).expect("declaration");
+        assert_eq!(use_symbol, decl_symbol, "{name}");
+        let symbol = output.resolution.symbols().get(use_symbol).expect("symbol");
+        assert_eq!(symbol.kind, SymbolKind::Function, "{name}");
+        assert_eq!(symbol.span, Some(spans[1]), "{name}");
+    }
+
+    // Earlier declarations win the same way.
+    let source = concat!(
+        "fn len(n: int) -> int:\n",
+        "    return n\n",
+        "fn main():\n",
+        "    print(len(1))\n",
+    );
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned()]);
+    assert!(!output.has_errors(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "len");
+    assert_eq!(spans.len(), 2);
+    let symbol_id = output.resolution.symbol_at(spans[1]).expect("use");
+    assert_eq!(
+        output.resolution.symbols().get(symbol_id).map(|s| s.kind),
+        Some(SymbolKind::Function)
+    );
+}
+
+#[test]
+fn locals_and_parameters_named_len_or_to_string_shadow_the_fallback() {
+    let source = concat!(
+        "fn show(len: int, to_string: int):\n",
+        "    print(len)\n",
+        "    print(to_string)\n",
+        "fn main():\n",
+        "    let values = [1, 2, 3]\n",
+        "    print(len(values))\n",
+        "    if true:\n",
+        "        let len = 5\n",
+        "        print(len)\n",
+        "    print(len(values))\n",
+    );
+    let output = resolve(source);
+    // The `len` parameter, the `to_string` parameter and the nested
+    // `len` local each warn once (ADR-014); uses warn never.
+    assert_eq!(
+        codes(&output),
+        vec!["W2001".to_owned(), "W2001".to_owned(), "W2001".to_owned()]
+    );
+    assert!(!output.has_errors(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "len");
+    // param decl, param use, builtin call, local decl, local use, builtin call
+    assert_eq!(spans.len(), 6, "{spans:?}");
+    let kinds: Vec<SymbolKind> = spans
+        .iter()
+        .map(|span| {
+            let id = output.resolution.symbol_at(*span).expect("len symbol");
+            output.resolution.symbols().get(id).expect("symbol").kind
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            SymbolKind::Parameter,
+            SymbolKind::Parameter,
+            SymbolKind::Builtin,
+            SymbolKind::Local,
+            SymbolKind::Local,
+            SymbolKind::Builtin,
+        ]
+    );
+}
+
+#[test]
+fn forward_user_print_wins_over_the_predeclared_builtin() {
+    // ADR-014 fixture shape: the use precedes the declaration, yet
+    // resolves to the user function by identity, never to `print`.
+    let source = concat!(
+        "fn main():\n",
+        "    assert print(4) == 5\n",
+        "fn print(x: int) -> int:\n",
+        "    return x + 1\n",
+    );
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned()]);
+    let spans = spans_of(source, "print");
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!(output.diagnostics[0].span, Some(spans[1]));
+    let use_symbol = output.resolution.symbol_at(spans[0]).expect("use");
+    let decl_symbol = output.resolution.symbol_at(spans[1]).expect("declaration");
+    assert_eq!(use_symbol, decl_symbol);
+    let symbol = output.resolution.symbols().get(use_symbol).expect("symbol");
+    assert_eq!(symbol.kind, SymbolKind::Function);
+    assert!(!symbol.is_print_builtin());
+}
+
+#[test]
+fn fields_methods_and_primitive_named_locals_do_not_warn() {
+    let source = concat!(
+        "struct Holder:\n",
+        "    int: int\n",
+        "    print: int\n",
+        "    fn len(self) -> int:\n",
+        "        return self.int\n",
+        "    fn clone(self) -> int:\n",
+        "        return self.print\n",
+        "fn main():\n",
+        "    let int = 5\n",
+        "    let holder = Holder { int: 1, print: 2 }\n",
+        "    print(holder.len())\n",
+        "    print(holder.clone())\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+}
+
+#[test]
+fn type_declarations_named_like_builtins_warn_at_the_declaration() {
+    let enum_source = "enum clone:\n    Text\nfn main():\n    let x = 1\n";
+    let output = resolve(enum_source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned()]);
+    assert_eq!(
+        output.diagnostics[0].span,
+        Some(spans_of(enum_source, "clone")[0])
+    );
+
+    let struct_source = "struct buffer_push:\n    value: int\nfn main():\n    let x = 1\n";
+    let output = resolve(struct_source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned()]);
+    assert_eq!(
+        output.diagnostics[0].span,
+        Some(spans_of(struct_source, "buffer_push")[0])
+    );
+}
+
+#[test]
+fn duplicate_user_print_warns_once_then_reports_e2003() {
+    let source = concat!(
+        "fn print(x: int) -> int:\n",
+        "    return x\n",
+        "fn print(x: int) -> int:\n",
+        "    return x\n",
+        "fn main():\n",
+        "    let y = 1\n",
+    );
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned(), "E2003".to_owned()]);
+    assert!(output.has_errors());
+    let spans = spans_of(source, "print");
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    assert_eq!(output.diagnostics[0].span, Some(spans[0]));
+    assert_eq!(output.diagnostics[1].span, Some(spans[1]));
+}
+
+#[test]
+fn local_len_warns_once_at_declaration_not_per_use() {
+    let source = "fn main():\n    let len = 100\n    assert len + len == 200\n";
+    let output = resolve(source);
+    assert_eq!(codes(&output), vec!["W2001".to_owned()]);
+    let spans = spans_of(source, "len");
+    assert_eq!(spans.len(), 3, "{spans:?}");
+    assert_eq!(output.diagnostics[0].span, Some(spans[0]));
+    let decl = output.resolution.symbol_at(spans[0]).expect("decl");
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+    assert_eq!(output.resolution.symbol_at(spans[2]), Some(decl));
 }

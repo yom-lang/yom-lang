@@ -1,0 +1,68 @@
+# `std.option` and `std.result` outcomes (P3.40, ADR-027):
+# concrete integer and text presence helpers, plus explicit
+# inspection of `convert.parse_int` results. Integer options are
+# Copy and stay reusable after a read; text options are consumed
+# with `move`; results are handled by passing them to a helper or
+# by an explicit `match` — never implicitly.
+# Expected stdout is checked in as `outcomes.yom.stdout`, and the
+# helper scope must leave no net live allocations.
+
+import std.convert
+import std.option
+import std.result
+
+fn exercise():
+    let found = option.some_int(7)
+    print(option.is_some_int(found))
+    print(option.is_none_int(found))
+    print(option.unwrap_or_int(found, 42))
+    print(option.unwrap_or_zero_int(option.none_int()))
+    print(option.unwrap_or_int(option.none_int(), 42))
+
+    var greeting = option.some_string("hello")
+    print(option.is_some_string(move greeting))
+    var missing_text = option.none_string()
+    print(option.is_none_string(move missing_text))
+
+    var named = option.some_string("yom")
+    print(option.unwrap_or_string(move named, "fallback"))
+    let fallback = "fallback"
+    var unnamed = option.none_string()
+    print(option.unwrap_or_string(move unnamed, fallback))
+    print(fallback)
+    var absent_text = option.none_string()
+    print(option.is_some_string(move absent_text))
+    var present_text = option.some_string("present")
+    print(option.is_none_string(move present_text))
+    var empty_named = option.none_string()
+    print(option.unwrap_or_empty_string(move empty_named))
+
+    let good = convert.parse_int("42")
+    print(result.is_ok(good))
+    print(result.is_err(good))
+    print(result.unwrap_or_int(good, -1))
+    print(result.error_code_int(good))
+
+    let bad = convert.parse_int("42x")
+    print(result.is_ok(bad))
+    print(result.is_err(bad))
+    print(result.unwrap_or_zero_int(bad))
+    print(result.error_code_int(bad))
+
+    let overflow = convert.parse_int("9223372036854775808")
+    print(result.error_code_int(overflow))
+
+    let maybe = result.to_option_int(good)
+    print(option.unwrap_or_int(maybe, -1))
+    print(option.is_none_int(result.to_option_int(bad)))
+
+    match convert.parse_int("-7"):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(0)
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

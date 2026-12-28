@@ -1,0 +1,37 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn fail_id() -> Result[int, string]:
+    return Result.Err("no id")
+
+fn ok_id() -> Result[int, string]:
+    return Result.Ok(3)
+
+fn run_fail() -> Result[int, string]:
+    with scoped = Ticket { id: 1 }:
+        let local = Ticket { id: 2 }
+        let third = Ticket { id: fail_id()? }
+        return Result.Ok(third.id)
+
+fn run_ok() -> Result[int, string]:
+    var out = 0
+    with scoped = Ticket { id: 1 }:
+        let local = Ticket { id: 2 }
+        let third = Ticket { id: ok_id()? }
+        out = third.id
+    return Result.Ok(out)
+
+fn main():
+    match run_fail():
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(9)
+    match run_ok():
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(e):
+            print(9)

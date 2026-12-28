@@ -1,0 +1,95 @@
+{
+  "id": "P3.21",
+  "phase": 3,
+  "title": "Windows x86-64",
+  "status": "completed",
+  "implementation_review": "Independent ACCEPT at 60ba3ee against ADR-026. No blockers. Follow-ups: clarify historical testing/toolchain wording, surface symlink skip status, add Windows nonzero-linker control and narrow path normalization.",
+  "integrated_linux": "5064338 passed rbuild check 20261228T155227Z-72139601000b, release workspace 20261228T155415Z-f11ea8cb5244 and C runtime aggregate sanitizers 20261228T155542Z-d3fb44748f75. Rustdoc -Dwarnings 20261228T155125Z-e1bd540c78ac passed on the same source.",
+  "native_pass": "8dcb02ef28f6106280ea13b82213de078cfc444f https://github.com/yom-lang/yom-lang/actions/runs/52326988524 Windows 161835939568 (MSVC 14.52.37025 SDK 10.0.26100.0 Python 3.11.9), Linux 161835940100 (Python 3.11.18), both rustc/Cargo 1.101.0 and Yom 0.1.0. Comparison 161842757809 matched 174 observations with speed enabled.",
+  "fifth_integrated_run": "1b55ba9e45e008135a8bfcde19d96238f1315259 https://github.com/yom-lang/yom-lang/actions/runs/52324875550 Linux 161828666388 passed; Windows 161828666911 passed the prior CLI regressions but exposed shared probe.obj, nonassignable CRT streams, full-width native exit codes and Win32 path normalization. Comparison 161833284080 skipped.",
+  "fourth_integrated_run": "357b703794a18db0d92912b38f49e3cd5efecc7a https://github.com/yom-lang/yom-lang/actions/runs/52322541958 Linux 161820681567 passed, Windows 161820681015 debug CLI failed on valid nesting (100) and missing default target parents. Comparison 161827124849 skipped. Scope: match Linux CLI main stack reserve on MSVC and permit a fresh final filename only beneath confirmed prospective directories.",
+  "third_integrated_run": "6bf9db85044860c16025cd6f6b5082e037af5959 https://github.com/yom-lang/yom-lang/actions/runs/52322011491 Linux 161818893748 and Windows 161818894381 stopped at rustfmt import ordering. Comparison 161819919347 skipped.",
+  "second_integrated_run": "739c7f8c647256476910f12ab4f34569992423c6: https://github.com/yom-lang/yom-lang/actions/runs/52319958052 benchmarks passed Linux 161811875618 and Windows 161811876027. https://github.com/yom-lang/yom-lang/actions/runs/52319958014 Linux 161811874778 reached observation script (invalid Windows prefix literal); Windows 161811875186 stopped at lint (Unix-only imports and file creation mode). Comparison 161818003140 skipped.",
+  "first_native_benchmarks": "PASS https://github.com/yom-lang/yom-lang/actions/runs/52319032233 at 7978b353c551305e3da3104e0fb3efadadd503e1. Ubuntu 24.04 job 161808711380 artifact 18058588761 (GCC 13.3, Python 3.11.18); Windows 2025 job 161808711725 artifact 18061095599 (MSVC 14.52.37025, Python 3.11.9). Both: rustc 1.101.0, Go 1.27.5, Yom 0.1.0. Both sizes and grammar verified; 495 timed samples per host. Exploratory unoptimized Yom codegen; not P3.36 or full conformance.",
+  "first_integrated_run": "7978b353c551305e3da3104e0fb3efadadd503e1: rbuild check 20261228T144924Z-464e88e1d40d, release 20261228T145131Z-ce6bf085dc9c, rustdoc 20261228T145302Z-aa17ef267b94 and sanitizers 20261228T145315Z-2302f1220153 passed. https://github.com/yom-lang/yom-lang/actions/runs/52319032207 stopped at Clippy: Linux 161808711231 items_after_test_module; Windows 161808711618 Unix-only probe helpers. Comparison skipped. Moved test module last and scoped Unix probes; formatting 20261228T145353Z-64663825ea9b passed.",
+  "integration": "Runtime 9cf5315, conformance d0b0c76, codegen 97e3c7e, driver fc3b0e3. Linux focused pre-driver tests 20261228T144126Z-fc5baa21059f passed. See integrated_linux and native_pass for final results.",
+  "dependency": "Windows-only same-file 1.0.6. Remote generation 20261228T142435Z-9fbea5f843e8 and verified download 20261228T142510Z-3b9080b2e445. Kept existing proc-macro2 and syn pins after diff review.",
+  "design_review_2": "ACCEPT at ecca853: confirmed native host gate for driver and codegen, normative termination policy, Windows file identity refusal and test plan. Lead prepares target-specific dependency before parallel implementation.",
+  "design_review_1": "CHANGES_REQUESTED at dec2a11. Lead amended the normative abort contract, specified a single host selection gate for direct and driver emission and fail-closed E9002 identity handling with negative controls. Updated CRT startup and shared evidence requirements.",
+  "readiness": "P2 approved, P3.20 complete, all four ADR-024 verdicts ACCEPT at 28f3d7a and Windows preflight passed. Refine implementation scope and host-specific validation before dispatch.",
+  "builder_readiness": "PASS 2026-12-28 https://github.com/yom-lang/yom-lang/actions/runs/52210059162/job/161451634491; PR #1 head 94cc9d01e2e0726aa31d87a584e3cbf3703da652, merge SHA bb12cfb2f0f1b075bb68fb6571ddcd7d824c2097. win25-vs2026 20261213.340.1, MSVC 14.52.37025, SDK 10.0.26100.0, Rust/Cargo 1.101.0 x86_64-pc-windows-msvc. Toolchain only. Refine Windows build and test commands before implementation; current rbuild commands cover Linux only.",
+  "release_milestone": "Required for Yom v0.1.0-alpha.1 alongside Linux x86-64; see planning/releases/v0.1.0-alpha.1.md.",
+  "dependencies": [
+    "P3.17",
+    "P3.18",
+    "P3.19",
+    "P3.20"
+  ],
+  "required_phase_gate": "P2",
+  "allowed_files": [
+    "crates/yom-driver/Cargo.toml", "Cargo.lock",
+    "crates/yom-runtime/build.rs", "crates/yom-runtime/src/{lib.rs,target.rs,runtime.c}", "crates/yom-runtime/tests/**/*.rs",
+    "crates/yom-codegen/src/{target,lib,abi,emit}.rs", "crates/yom-codegen/tests/**/*.rs",
+    "crates/yom-driver/src/{linker,pipeline,target,test_runner}.rs", "crates/yom-driver/src/modules/{interactive,std_string,std_math}.rs (test code only)", "crates/yom-driver/tests/**/*.rs",
+    "crates/yom-cli/src/lib.rs", "crates/yom-cli/build.rs", "crates/yom-cli/tests/**/*.rs",
+    ".github/workflows/windows-native.yml", "scripts/conformance/**",
+    ".github/workflows/benchmarks.yml and benchmarks/workloads/README.md (enable exploratory native Yom on both hosted runners; no formal P3.36 baseline)",
+    "docs/{COMPILER,TOOLCHAIN,RUNTIME,TESTING,CONTRACTS}.md", "planning/releases/windows-builder.md"
+  ],
+  "inputs": ["Accepted P3.20 descriptors, verified MIR, bundled runtime bytes, ADR-020 stdin and ADR-025 detail ABI, x64 MSVC DevShell and Linux GNU tools."],
+  "outputs": ["Host-native COFF/PE or ELF, exact CLI output paths, native runtime, conformance workflow and observations from the same revision."],
+  "fixtures": [
+    "Foreign target with matching injected archive and unsupported host both refuse before emission or filesystem effects. Existing Windows output locked against handle lookup and injected source identity error: E9002 exit 3, actionable OS/path diagnostic, no files, directories or linker invocation; preserve aliases. Confirmed aliases remain E0104 exit 1.",
+    "ADR-026 seven Core programs and hello addition; exact check/run/test/build and direct execution, PE AMD64 or ELF x86-64; default, spaces, explicit extensionless and temporary paths.",
+    "Grammar and contract manifest rejects (10 + 18), runtime pre/post failures, E0104 hard link, case, symlink and missing-parent aliases with source intact, E2001 moved resource and E2025 unhandled Result. Reject foreign target and wrong runtime before linker; missing and failing linker controls.",
+    "Interactive raw CRLF, lone CR, embedded Ctrl-Z, NUL, UTF-8, 65536/65537 bytes, EOF, prompt order, failed input/output and test null stdin. Trap CLI exit 1 versus normal 3 and 7. Exact LF and diagnostic parity, contract_details extremes, cleanup and abort suites."
+  ],
+  "integration_plan": "Lead owns Windows-only same-file dependency and remote lock regeneration. Isolated runtime, codegen, driver, CLI and conformance lanes preserve public interfaces; integrate in order, then Lead records same-SHA evidence. Toolchain installation means setup and builds from checkout; distribution is separate.",
+  "unresolved_semantics": [],
+  "specifications": [
+    "docs/ADR-026.md",
+    "docs/ADR-020.md",
+    "docs/ADR-025.md",
+    "docs/TOOLCHAIN.md",
+    "planning/releases/windows-builder.md",
+    "docs/RUNTIME.md",
+    "docs/COMPILER.md",
+    "docs/TESTING.md",
+    "docs/INTEROP.md"
+  ],
+  "scope": [
+    "Native Windows x86-64 CLI, COFF emission, runtime and linking to a Windows executable without WSL",
+    "Run Windows conformance"
+  ],
+  "out_of_scope": [
+    "Unrelated work packages",
+    "Unapproved semantic changes"
+  ],
+  "deliverables": [
+    "Working native Windows toolchain and documented installation and test commands",
+    "Applicable positive and negative fixtures",
+    "Review and validation report",
+    "Updated affected documentation"
+  ],
+  "acceptance_criteria": [
+    "Run check, run, test and build natively on Windows and Linux x86-64. Execute the resulting .exe and ELF binaries on their respective hosts.",
+    "Compare seven Core examples and negative fixtures on both hosts in debug and release, including interpreter/native output, exit behavior, ownership and contract checks, diagnostic codes and spans.",
+    "Applicable existing tests pass",
+    "Independent reviewer accepts changes"
+  ],
+  "validation_commands": [
+    "rbuild --profile check",
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "GitHub Actions ubuntu-24.04 and windows-2025 native: cargo fmt --all -- --check",
+    "GitHub Actions both hosts: cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "GitHub Actions both hosts: cargo build --workspace --locked",
+    "GitHub Actions both hosts: cargo test --workspace --locked",
+    "GitHub Actions both hosts: cargo build --workspace --release --locked",
+    "GitHub Actions both hosts: cargo test --workspace --release --locked",
+    "GitHub Actions both hosts: python scripts/conformance/native.py --output observations.json",
+    "GitHub Actions comparison: python scripts/conformance/native.py --compare linux/observations.json windows/observations.json"
+  ],
+  "review_required": true
+}

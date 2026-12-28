@@ -1,0 +1,4 @@
+fn main():
+    var number = 7
+    let value: Result[int, int] = Result.Ok(mut number)
+    print(1)

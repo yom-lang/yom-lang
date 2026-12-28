@@ -17,7 +17,8 @@ use std::fmt;
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
 ///
 /// Phase 1 adds the lexer/parser (`E1xxx`), name/type (`E2xxx`), driver
-/// (`E0103`) and internal (`E9xxx`) codes documented in `docs/ADR-004.md`.
+/// (`E0103`-`E0104`) and internal (`E9xxx`) codes documented in
+/// `docs/ADR-004.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiagnosticCode(&'static str);
 
@@ -34,6 +35,8 @@ impl DiagnosticCode {
     pub const SOURCE_INVALID_UTF8: Self = Self::new("E0102");
     /// Build or run requested but the module has no entry point `main`.
     pub const MISSING_ENTRY_POINT: Self = Self::new("E0103");
+    /// Build output path identifies the loaded source file (alias, link or identity).
+    pub const OUTPUT_ALIASES_SOURCE: Self = Self::new("E0104");
 
     /// Invalid character or raw NUL byte in source.
     pub const INVALID_CHARACTER: Self = Self::new("E1001");
@@ -71,6 +74,8 @@ impl DiagnosticCode {
 
     /// Reference to a name with no visible declaration.
     pub const UNDEFINED_NAME: Self = Self::new("E2002");
+    /// Use of a value after it was moved (Phase 2).
+    pub const USE_AFTER_MOVE: Self = Self::new("E2001");
     /// Duplicate declaration in the same scope or duplicate function/test name.
     pub const DUPLICATE_NAME: Self = Self::new("E2003");
     /// Assignment to an immutable binding.
@@ -95,6 +100,46 @@ impl DiagnosticCode {
     pub const CONTRACT_NOT_PURE: Self = Self::new("E2013");
     /// `result` used outside `ensures` of a non-void function.
     pub const RESULT_OUT_OF_SCOPE: Self = Self::new("E2014");
+    /// Read of an uninitialized local, field, or element.
+    pub const UNINITIALIZED_USE: Self = Self::new("E2015");
+    /// Implicit copy of a non-Copy value where an owned transfer is required.
+    pub const IMPLICIT_COPY: Self = Self::new("E2016");
+    /// Invalid struct declaration, construction, field access, or layout.
+    pub const STRUCT_ERROR: Self = Self::new("E2017");
+    /// Direct mutation of an invariant-bearing field outside its methods.
+    pub const INVARIANT_MUTATION: Self = Self::new("E2018");
+    /// Invalid `old(...)` capture placement or expression.
+    pub const INVALID_OLD_CAPTURE: Self = Self::new("E2019");
+    /// Invalid structure or loop invariant placement, type, or purity.
+    pub const INVALID_INVARIANT: Self = Self::new("E2020");
+    /// Overlapping mutable and read access to the same root binding
+    /// (INV-BORROW-2 whole-root borrow conflict).
+    pub const CONFLICTING_BORROW: Self = Self::new("E2021");
+    /// Invalid enum declaration, discriminant, variant or layout.
+    pub const ENUM_ERROR: Self = Self::new("E2022");
+    /// A struct or enum declaration redefines a built-in type name
+    /// (any `Primitive::from_name` spelling, ADR-014).
+    pub const BUILTIN_TYPE_REDEFINED: Self = Self::new("E2023");
+    /// A user declaration hides a built-in function name (ADR-014).
+    /// This is a warning, not an error: the declaration keeps its
+    /// user meaning and compilation succeeds.
+    pub const SHADOWED_BUILTIN: Self = Self::new("W2001");
+    /// A module import cannot be resolved from the bundled catalog, or a
+    /// qualified name is not a public export of its module (ADR-015).
+    pub const UNKNOWN_MODULE: Self = Self::new("E2024");
+    /// A `Result[T, E]` value is lost without being handled, returned,
+    /// transferred or explicitly discarded (ADR-019, P3.30).
+    pub const UNHANDLED_RESULT: Self = Self::new("E2025");
+    /// An invalid resource declaration or use (ADR-021, P3.11):
+    /// missing or malformed destruction hook, unsupported nested
+    /// storage, an explicit hook call, builtin cloning, an
+    /// uninitialized resource binding, or whole-owner replacement
+    /// through a mutable borrow.
+    pub const INVALID_RESOURCE: Self = Self::new("E2026");
+    /// An outcome selector on an `ensures` clause (`Result.Ok:` /
+    /// `Result.Err:`) names an unknown tag, or the enclosing function
+    /// does not return a compiler-known `Result[T, E]` (ADR-025, P3.32).
+    pub const INVALID_RESULT_SELECTOR: Self = Self::new("E2027");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -157,8 +202,10 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 31] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 47] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
+        DiagnosticCode::OUTPUT_ALIASES_SOURCE,
+        DiagnosticCode::USE_AFTER_MOVE,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,
         DiagnosticCode::INVALID_INDENTATION,
@@ -188,6 +235,20 @@ mod tests {
         DiagnosticCode::CONTRACT_NOT_BOOL,
         DiagnosticCode::CONTRACT_NOT_PURE,
         DiagnosticCode::RESULT_OUT_OF_SCOPE,
+        DiagnosticCode::UNINITIALIZED_USE,
+        DiagnosticCode::IMPLICIT_COPY,
+        DiagnosticCode::STRUCT_ERROR,
+        DiagnosticCode::INVARIANT_MUTATION,
+        DiagnosticCode::INVALID_OLD_CAPTURE,
+        DiagnosticCode::INVALID_INVARIANT,
+        DiagnosticCode::CONFLICTING_BORROW,
+        DiagnosticCode::ENUM_ERROR,
+        DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+        DiagnosticCode::SHADOWED_BUILTIN,
+        DiagnosticCode::UNKNOWN_MODULE,
+        DiagnosticCode::UNHANDLED_RESULT,
+        DiagnosticCode::INVALID_RESOURCE,
+        DiagnosticCode::INVALID_RESULT_SELECTOR,
         DiagnosticCode::INVALID_MIR,
     ];
 
@@ -201,7 +262,10 @@ mod tests {
         ]);
         for text in &all {
             assert_eq!(text.len(), 5, "code {text:?} must be five characters");
-            assert!(text.starts_with('E'), "code {text:?} must start with E");
+            assert!(
+                text.starts_with('E') || text.starts_with('W'),
+                "code {text:?} must start with E (error) or W (warning)"
+            );
             assert!(
                 text[1..].bytes().all(|byte| byte.is_ascii_digit()),
                 "code {text:?} must end with four digits"
@@ -210,8 +274,32 @@ mod tests {
         let unique: HashSet<&str> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len());
         assert!(
-            !unique.contains("E2001"),
-            "E2001 stays reserved for Phase 2"
+            unique.contains("E2001"),
+            "E2001 allocated for use-after-move"
+        );
+        assert!(
+            unique.contains("E2023"),
+            "E2023 allocated for built-in type redefinition"
+        );
+        assert!(
+            unique.contains("W2001"),
+            "W2001 allocated for shadowed built-in"
+        );
+        assert!(
+            unique.contains("E2024"),
+            "E2024 allocated for unknown module or export"
+        );
+        assert!(
+            unique.contains("E2025"),
+            "E2025 allocated for unhandled Result"
+        );
+        assert!(
+            unique.contains("E2026"),
+            "E2026 allocated for invalid resource declarations and uses"
+        );
+        assert!(
+            unique.contains("E2027"),
+            "E2027 allocated for invalid Result outcome selectors"
         );
     }
 

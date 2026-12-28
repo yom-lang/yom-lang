@@ -1,0 +1,23 @@
+fn fail_path(take message: string) -> Result[string, string]:
+    ensures Result.Ok: 1 / 0 == 0
+    ensures Result.Err: true
+    return Result.Err(message)
+
+fn ok_path(take message: string) -> Result[string, string]:
+    ensures Result.Ok: true
+    ensures Result.Err: 1 / 0 == 0
+    return Result.Ok(message)
+
+fn main():
+    let err_message = "err-payload"
+    match fail_path(move err_message):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(text):
+            print(text)
+    let ok_message = "ok-payload"
+    match ok_path(move ok_message):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(text):
+            print(text)

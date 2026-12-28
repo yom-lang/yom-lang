@@ -1,17 +1,200 @@
 //! Type inference and checking for the Phase 1 foundation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
-    AssignOp, BinaryOp, Block, ContractClause, Expr, ExprKind, Function, Ident, Module, Stmt,
-    StmtKind, TypeExpr, UnaryOp,
+    AssignOp, BinaryOp, Block, ContractClause, ContractKind, Expr, ExprKind, FieldInit, Function,
+    Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
-use yom_diagnostics::{Diagnostic, DiagnosticCode};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
-use crate::primitive::{Primitive, Type};
+use crate::primitive::{ArrayElement, Layout, OwnershipCategory, Primitive, Type};
+use crate::{MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH};
+
+use crate::layout::{HANDLE_LAYOUT, align_up as checked_align_up, array_layout, slot_layout};
+
+enum LayoutCheckError {
+    Cycle { name: String },
+    Layout(String),
+}
+
+/// Checked metadata for one struct field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructFieldInfo {
+    /// Field name.
+    pub name: String,
+    /// Checked field type.
+    pub ty: Type,
+    /// Byte offset in the struct layout.
+    pub offset: usize,
+    /// Whether the field declares a default expression.
+    pub has_default: bool,
+    /// Field declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for a struct method.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MethodInfo {
+    /// Method symbol.
+    pub symbol: SymbolId,
+    /// Receiver mode.
+    pub receiver: Option<yom_ast::ReceiverMode>,
+    /// Parameter types excluding the receiver.
+    pub params: Vec<Type>,
+    /// Parameter ownership modes excluding the receiver (P3.01).
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names excluding the receiver, parallel to `params`.
+    pub param_names: Vec<String>,
+    /// Return type.
+    pub return_type: Type,
+}
+
+/// Checked signature of one module-level function, exposed so an
+/// importing module can check qualified calls through the ordinary
+/// function-call rules (ADR-015) without re-deriving anything from
+/// source spelling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionInfo {
+    /// Parameter types in declaration order.
+    pub params: Vec<Type>,
+    /// Parameter ownership modes parallel to `params`.
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    pub param_names: Vec<String>,
+    /// Checked return type.
+    pub return_type: Type,
+}
+
+/// A symbol-independent canonical type descriptor (ADR-020, P3.23):
+/// the semantic identity of a compiler-known type, used to carry a
+/// bundled module's exported signature into its importer without ever
+/// passing an exporter-local enum symbol number across checkers. A
+/// `Result` success of `Primitive::Void` is the unit-`Ok` form.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CanonicalType {
+    /// A primitive type (including `void` as a `Result` success).
+    Primitive(Primitive),
+    /// The compiler-provided `InputError` unit enum (no payloads).
+    InputError,
+    /// `Option[T]` keyed by its canonical payload.
+    Option(Box<CanonicalType>),
+    /// `Result[T, E]` keyed by its canonical ordered payload pair.
+    Result(Box<CanonicalType>, Box<CanonicalType>),
+    /// A fixed array of a canonical primitive element type.
+    Array(Box<CanonicalType>, usize),
+}
+
+impl CanonicalType {
+    /// Returns the readable diagnostic spelling of this canonical type.
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Primitive(primitive) => primitive.name().to_owned(),
+            Self::InputError => "InputError".to_owned(),
+            Self::Option(payload) => format!("Option[{}]", payload.display_name()),
+            Self::Result(success, error) => {
+                format!(
+                    "Result[{}, {}]",
+                    success.display_name(),
+                    error.display_name()
+                )
+            }
+            Self::Array(element, length) => format!("[{}; {length}]", element.display_name()),
+        }
+    }
+}
+
+/// One imported function's signature in canonical form (ADR-020,
+/// widened by P3.40): primitive, `Option[int]`/`Option[string]`, and
+/// `Result[int, InputError]` parameters, with primitive,
+/// `Option[int]`/`Option[string]`, or reviewed `ResultOfInput`
+/// returns, keyed by semantic identity rather than exporter-local
+/// symbols. The importer materializes it with its own interners
+/// before checking any use.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExternalFunctionInfo {
+    /// Canonical parameter types in declaration order.
+    pub params: Vec<CanonicalType>,
+    /// Parameter ownership modes parallel to `params`.
+    pub param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    pub param_names: Vec<String>,
+    /// Canonical return type.
+    pub return_type: CanonicalType,
+    /// Export declaration span, used as the first-mention span when an
+    /// imported specialization is interned in the importer.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for one nominal struct.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructInfo {
+    /// Resolved struct symbol.
+    pub symbol: SymbolId,
+    /// Struct name.
+    pub name: String,
+    /// Fields in declaration order.
+    pub fields: Vec<StructFieldInfo>,
+    /// Methods by name.
+    pub methods: HashMap<String, MethodInfo>,
+    /// Whether the struct declares invariants.
+    pub has_invariants: bool,
+    /// Whether this is a `resource` declaration (ADR-021): always
+    /// move-only, with automatic destruction-hook cleanup.
+    pub is_resource: bool,
+    /// The resolved `close(mut self)` destruction-hook symbol for a
+    /// valid resource declaration; `None` for ordinary structs.
+    pub close_symbol: Option<SymbolId>,
+    /// Whether all fields are Copy. Always `false` for resources.
+    pub copyable: bool,
+    /// Target layout.
+    pub layout: Layout,
+}
+
+/// Checked metadata for one enum payload field (positional, unnamed).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumPayloadFieldInfo {
+    /// Checked payload type.
+    pub ty: Type,
+    /// Absolute byte offset within the enum layout (tag at 0, payload union
+    /// after `payload_offset`).
+    pub offset: usize,
+    /// Payload type declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for one enum variant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumVariantInfo {
+    /// Variant name.
+    pub name: String,
+    /// Resolved `u32` discriminant (implicit rules applied).
+    pub discriminant: u32,
+    /// Positional payload fields in declaration order.
+    pub payload: Vec<EnumPayloadFieldInfo>,
+    /// Variant declaration span.
+    pub span: SourceSpan,
+}
+
+/// Checked metadata for one nominal enum (P3.06, ADR-012).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnumInfo {
+    /// Resolved enum symbol.
+    pub symbol: SymbolId,
+    /// Enum name.
+    pub name: String,
+    /// Variants in declaration order.
+    pub variants: Vec<EnumVariantInfo>,
+    /// Whether every payload field of every variant is Copy.
+    pub copyable: bool,
+    /// Offset of the payload union after the 4-byte tag at offset 0.
+    pub payload_offset: usize,
+    /// Physical layout: tag plus payload union, per ADR-012.
+    pub layout: Layout,
+}
 
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
@@ -19,6 +202,16 @@ pub struct TypeInfo {
     expr_types: Vec<(SourceSpan, Type)>,
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
+    function_infos: Vec<(SymbolId, FunctionInfo)>,
+    structs: Vec<StructInfo>,
+    enums: Vec<EnumInfo>,
+    method_targets: Vec<(SourceSpan, SymbolId)>,
+    /// Number of compiler-interned `Option[T]`/`Result[T, E]`
+    /// specialization symbols allocated past the resolution symbol
+    /// table (P3.08/P3.09, ADR-016). The driver adds this to the
+    /// resolution table size when merging modules, so synthetic
+    /// symbols never collide with another module's offset symbols.
+    synthetic_symbols: usize,
 }
 
 impl TypeInfo {
@@ -49,6 +242,135 @@ impl TypeInfo {
             .map(|(_, ty)| *ty)
     }
 
+    /// Returns checked metadata for all nominal structs in source order.
+    pub fn structs(&self) -> &[StructInfo] {
+        &self.structs
+    }
+
+    /// Looks up struct metadata by symbol.
+    pub fn struct_by_symbol(&self, symbol: SymbolId) -> Option<&StructInfo> {
+        self.structs.iter().find(|info| info.symbol == symbol)
+    }
+
+    /// Looks up struct metadata by name.
+    pub fn struct_by_name(&self, name: &str) -> Option<&StructInfo> {
+        self.structs.iter().find(|info| info.name == name)
+    }
+
+    /// Returns checked metadata for all nominal enums in source order.
+    pub fn enums(&self) -> &[EnumInfo] {
+        &self.enums
+    }
+
+    /// Looks up enum metadata by symbol.
+    pub fn enum_by_symbol(&self, symbol: SymbolId) -> Option<&EnumInfo> {
+        self.enums.iter().find(|info| info.symbol == symbol)
+    }
+
+    /// Looks up enum metadata by name.
+    pub fn enum_by_name(&self, name: &str) -> Option<&EnumInfo> {
+        self.enums.iter().find(|info| info.name == name)
+    }
+
+    /// Returns how many synthetic `Option[T]`/`Result[T, E]` symbols
+    /// were interned past the resolution symbol table while checking
+    /// this module (P3.08/P3.09).
+    pub fn synthetic_symbol_count(&self) -> usize {
+        self.synthetic_symbols
+    }
+
+    /// Returns the semantic (symbol-independent) canonical form of a
+    /// type checked in this module, if it has one (ADR-020, P3.23).
+    ///
+    /// Primitives, fixed arrays of primitives, and the compiler-known
+    /// enums (`InputError`, `Option[T]`, `Result[T, E]`, keyed
+    /// structurally by kind and recursively canonical payloads) have
+    /// canonical forms; user structs/enums and arrays of them do not,
+    /// because their identity is the declaring module's symbol, never
+    /// an exporter-local number another checker could reuse. This is
+    /// the only form in which an exported signature may cross from a
+    /// bundled module into its importer.
+    pub fn canonical_type_of(&self, ty: Type) -> Option<CanonicalType> {
+        canonical_type_of(ty, &self.enums)
+    }
+
+    /// Returns the resolved method target for a method call expression span.
+    pub fn method_target(&self, call_span: SourceSpan) -> Option<SymbolId> {
+        self.method_targets
+            .iter()
+            .rev()
+            .find(|(span, _)| *span == call_span)
+            .map(|(_, symbol)| *symbol)
+    }
+
+    /// Returns the checked signature recorded for a module-level
+    /// function symbol, if any (methods keep their `MethodInfo` and are
+    /// not recorded here).
+    pub fn function_info(&self, symbol: SymbolId) -> Option<&FunctionInfo> {
+        self.function_infos
+            .iter()
+            .rev()
+            .find(|(recorded, _)| *recorded == symbol)
+            .map(|(_, info)| info)
+    }
+
+    /// Returns whether `ty` is a resource type (ADR-021): a direct
+    /// nominal resource struct. Resources cannot be stored nested, so
+    /// no other type form counts.
+    pub fn is_resource_type(&self, ty: Type) -> bool {
+        matches!(ty, Type::Struct(symbol)
+            if self.struct_by_symbol(symbol).is_some_and(|info| info.is_resource))
+    }
+
+    /// Returns the destruction-hook symbol of a resource struct, if the
+    /// declaration carried a valid `close(mut self)` hook (ADR-021).
+    pub fn resource_hook(&self, struct_symbol: SymbolId) -> Option<SymbolId> {
+        self.struct_by_symbol(struct_symbol)
+            .and_then(|info| info.close_symbol)
+    }
+
+    /// Returns whether values of `ty` are trivially Copy in this module.
+    pub fn is_copy_type(&self, ty: Type) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer) => false,
+            Type::Primitive(Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => self
+                .struct_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
+            Type::Enum(symbol) => self
+                .enum_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
+            Type::Array { element, .. } => match element {
+                ArrayElement::Primitive(Primitive::String | Primitive::Buffer) => false,
+                ArrayElement::Primitive(Primitive::Void) => false,
+                ArrayElement::Primitive(_) => true,
+                ArrayElement::Struct(symbol) => self
+                    .struct_by_symbol(symbol)
+                    .is_some_and(|info| info.copyable),
+            },
+            Type::Error => true,
+        }
+    }
+
+    /// Returns target layout for a type using checked struct layouts.
+    pub fn layout_of(&self, ty: Type) -> Option<Layout> {
+        ty.layout_with(&|symbol| {
+            self.struct_by_symbol(symbol)
+                .map(|info| info.layout)
+                .or_else(|| self.enum_by_symbol(symbol).map(|info| info.layout))
+        })
+    }
+
+    /// Returns ownership category using module copyability.
+    pub fn ownership_of(&self, ty: Type) -> OwnershipCategory {
+        if self.is_copy_type(ty) {
+            OwnershipCategory::Copy
+        } else {
+            OwnershipCategory::Owned
+        }
+    }
+
     fn record_expr(&mut self, span: SourceSpan, ty: Type) {
         self.expr_types.push((span, ty));
     }
@@ -59,6 +381,10 @@ impl TypeInfo {
 
     fn record_function_return(&mut self, symbol: SymbolId, ty: Type) {
         self.function_returns.push((symbol, ty));
+    }
+
+    fn record_method_target(&mut self, span: SourceSpan, symbol: SymbolId) {
+        self.method_targets.push((span, symbol));
     }
 }
 
@@ -72,9 +398,13 @@ pub struct TypeCheckResult {
 }
 
 impl TypeCheckResult {
-    /// Returns whether any type error was reported.
+    /// Returns whether any type *error* was reported.
+    ///
+    /// Warning-severity diagnostics do not make checking fail.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }
 
@@ -84,7 +414,35 @@ impl TypeCheckResult {
 /// resilient to missing resolution entries for recovery tests. It never runs
 /// after resolution errors in the compiler pipeline.
 pub fn check_module(module: &Module, resolution: &Resolution) -> TypeCheckResult {
+    check_module_with_external(module, resolution, &HashMap::new())
+}
+
+/// Type-checks `module` like [`check_module`], additionally giving the
+/// checker the checked signatures of imported functions keyed by this
+/// module's placeholder symbols (ADR-015; see
+/// `yom_resolve::ExternalFunction`). Qualified calls are then checked as
+/// ordinary direct calls against those signatures, with the same arity,
+/// argument-mode and argument-type diagnostics.
+pub fn check_module_with_external(
+    module: &Module,
+    resolution: &Resolution,
+    external: &HashMap<SymbolId, FunctionInfo>,
+) -> TypeCheckResult {
     let mut checker = TypeChecker::new(resolution);
+    checker.external_signatures = external
+        .iter()
+        .map(|(symbol, info)| {
+            (
+                *symbol,
+                FunctionSig {
+                    params: info.params.clone(),
+                    param_modes: info.param_modes.clone(),
+                    param_names: info.param_names.clone(),
+                    return_type: info.return_type,
+                },
+            )
+        })
+        .collect();
     checker.check_module(module);
     TypeCheckResult {
         info: checker.info,
@@ -92,32 +450,234 @@ pub fn check_module(module: &Module, resolution: &Resolution) -> TypeCheckResult
     }
 }
 
+/// Type-checks `module` with imported signatures in canonical form
+/// (ADR-020, P3.23), plus a pre-materialization list.
+///
+/// Every canonical type in `materialize` and every imported signature
+/// is interned with this checker's own interners *before* the module
+/// is checked, so an annotation such as `Result[string, InputError]`
+/// in the entry and the imported `read_line` return share one entry
+/// specialization symbol, and even an imported-but-unused module's
+/// included bodies have a merge target. Placeholder signatures are
+/// then checked exactly like local ones.
+pub fn check_module_with_external_canonical(
+    module: &Module,
+    resolution: &Resolution,
+    external: &HashMap<SymbolId, ExternalFunctionInfo>,
+    materialize: &[(CanonicalType, SourceSpan)],
+) -> TypeCheckResult {
+    let mut checker = TypeChecker::new(resolution);
+    for (canonical, span) in materialize {
+        let _ = checker.materialize_canonical(canonical, *span);
+    }
+    for (symbol, info) in external {
+        let mut params = Vec::with_capacity(info.params.len());
+        for param in &info.params {
+            params.push(checker.materialize_canonical(param, info.span));
+        }
+        let return_type = checker.materialize_canonical(&info.return_type, info.span);
+        checker.external_signatures.insert(
+            *symbol,
+            FunctionSig {
+                params,
+                param_modes: info.param_modes.clone(),
+                param_names: info.param_names.clone(),
+                return_type,
+            },
+        );
+    }
+    checker.check_module(module);
+    TypeCheckResult {
+        info: checker.info,
+        diagnostics: checker.diagnostics,
+    }
+}
+
+/// One declared struct field, identified by its struct symbol and field index.
+type DefaultField = (SymbolId, usize);
+
+/// ADR-007 expansion budgets: expression nodes along one expanded path, and
+/// introduced expression nodes across the whole module.
+const MAX_DEFAULT_EXPANSION_PATH: usize = 128;
+const MAX_DEFAULT_EXPANSION_NODES: usize = 100_000;
+
+/// Per-field expanded `(size, path)` costs, each capped just above its budget
+/// so arithmetic saturates instead of growing with the expanded tree.
+type DefaultCosts = HashMap<DefaultField, (usize, usize)>;
+
+/// Field names and default presence by struct symbol, in declaration order.
+/// Built once per validation so lazy selection scans names without touching
+/// checker state while an explicit traversal stack is live.
+type DefaultFieldTables = HashMap<SymbolId, Vec<(String, bool)>>;
+
+fn cap_expansion_size(value: usize) -> usize {
+    value.min(MAX_DEFAULT_EXPANSION_NODES + 1)
+}
+
+fn cap_expansion_path(value: usize) -> usize {
+    value.min(MAX_DEFAULT_EXPANSION_PATH + 1)
+}
+
+fn add_expansion_size(left: usize, right: usize) -> usize {
+    cap_expansion_size(left.saturating_add(right))
+}
+
+/// One struct-literal occurrence in a default expression, flattened without
+/// expanding its omitted fields. Explicit names are the field names written
+/// in the literal (input-sized); omitted fields are scanned lazily later.
+#[derive(Clone)]
+struct SelectEvent {
+    symbol: SymbolId,
+    span: SourceSpan,
+    explicit: Vec<String>,
+}
+
+/// Resumable scan of one literal's omitted fields during an iterative
+/// default-graph traversal. Only the next field index is retained; the
+/// omitted list itself is never materialized.
+struct OmittedScan {
+    symbol: SymbolId,
+    span: SourceSpan,
+    next_field: usize,
+    explicit: HashSet<String>,
+}
+
+/// One explicit-stack frame for iterative default-graph traversal. Events
+/// are flattened occurrences, so resuming a frame never rescans its
+/// expression and never clones an adjacency list.
+struct DefaultFrame {
+    node: DefaultField,
+    events: Vec<SelectEvent>,
+    event_index: usize,
+    omitted: Option<OmittedScan>,
+}
+
 #[derive(Clone, Debug)]
 struct FunctionSig {
     params: Vec<Type>,
+    /// Ownership mode per parameter (receiver first for methods).
+    param_modes: Vec<ParamMode>,
+    /// Parameter names parallel to `params`, for diagnostics.
+    param_names: Vec<String>,
     return_type: Type,
 }
 
-struct TypeChecker<'a> {
+struct TypeChecker<'a, 'm> {
     resolution: &'a Resolution,
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
     signatures: HashMap<SymbolId, FunctionSig>,
+    /// Checked signatures of imported functions by this module's
+    /// placeholder symbol (ADR-015).
+    external_signatures: HashMap<SymbolId, FunctionSig>,
+    /// Resolved identities of same-module free functions eligible as
+    /// checked predicate helpers (P3.19, ADR-024 section C), computed
+    /// from the resolved declarations before any contract, invariant
+    /// or selected default in a predicate is checked. Eligibility is
+    /// by symbol identity only (never spelling or an annotation), and
+    /// imported functions are never members.
+    predicate_helpers: HashSet<SymbolId>,
+    struct_symbols: HashMap<String, SymbolId>,
+    enum_symbols: HashMap<String, SymbolId>,
+    /// Symbols of all `resource` declarations in this module (ADR-021),
+    /// collected before any field/payload type is resolved so forward
+    /// references are covered.
+    resource_symbols: HashSet<SymbolId>,
+    /// Symbols of each resource's first `close` method (the potential
+    /// destruction hook), collected up front by resolved identity so
+    /// explicit calls can be rejected wherever they appear (ADR-021).
+    resource_hook_symbols: HashSet<SymbolId>,
+    /// Borrowed field default expressions by struct symbol, parallel to
+    /// declaration order, collected up front so predicate purity can
+    /// inspect defaults selected by struct literals regardless of
+    /// declaration order.
+    field_defaults: HashMap<SymbolId, Vec<Option<&'m Expr>>>,
     local_types: HashMap<SymbolId, Type>,
+    /// Ownership mode of the current function's parameters/receiver by
+    /// symbol (P3.01). Used to tell an owned `take` parameter from a
+    /// borrowed read/`mut` one when a value is moved or mutated through.
+    current_param_modes: HashMap<SymbolId, ParamMode>,
+    /// Resolved symbols introduced by `with` bindings in the current
+    /// function (P3.12, ADR-023). A use resolving to one of these
+    /// symbols is a whole-owner use of a scoped owner, which the
+    /// checker rejects at the transfer sites before lowering; uses
+    /// resolving to any other symbol (an outer or inner binding of
+    /// the same spelling) are unaffected. Cleared per function in
+    /// `begin_context`.
+    scoped_symbols: HashSet<SymbolId>,
     current_return: Type,
     loop_depth: usize,
+    current_self_struct: Option<SymbolId>,
+    in_ensures: bool,
+    /// Set when default-expansion validation fails (cycle or ADR-007
+    /// budget). Recursive consumers that follow selected defaults, such as
+    /// predicate purity inspection, are then skipped fail-closed: the
+    /// module is already rejected with `E2017` and never reaches lowering.
+    default_expansion_rejected: bool,
+    /// `(mutation span, root)` pairs already reported as `E2021`, so the
+    /// same conflict reached through overlapping walks (later-sibling and
+    /// call-boundary checks) is diagnosed once, not cascaded.
+    reported_borrow_conflicts: HashSet<(SourceSpan, SymbolId)>,
+    /// Nominal display names by symbol, including interned `Option[T]`
+    /// and `Result[T, E]` specializations (P3.08/P3.09), for readable
+    /// synthetic enum names.
+    nominal_names: HashMap<SymbolId, String>,
+    /// Payload variants of interned `Option[T]`/`Result[T, E]`
+    /// specializations by synthetic symbol, merged into the layout
+    /// pass before it runs.
+    synthetic_enum_payloads: HashMap<SymbolId, Vec<Vec<Type>>>,
+    /// Canonical payload type -> interned specialization symbol.
+    option_intern: HashMap<Type, SymbolId>,
+    /// Interned specialization symbol -> canonical payload type.
+    option_payload_by_symbol: HashMap<SymbolId, Type>,
+    /// Canonical ordered payload pair -> interned `Result[T, E]`
+    /// specialization symbol. Order matters: `Result[int, string]`
+    /// and `Result[string, int]` are distinct specializations.
+    result_intern: HashMap<(Type, Type), SymbolId>,
+    /// Interned specialization symbol -> canonical ordered payload
+    /// pair. The success type may be `void` (a unit `Ok` variant).
+    result_pair_by_symbol: HashMap<SymbolId, (Type, Type)>,
+    /// The one compiler-provided `InputError` enum symbol (ADR-020),
+    /// interned on demand like the specializations above.
+    input_error_symbol: Option<SymbolId>,
+    /// First synthetic symbol index (the resolution table size).
+    synthetic_base: usize,
+    /// Next synthetic symbol index to allocate.
+    next_synthetic: usize,
 }
 
-impl<'a> TypeChecker<'a> {
+impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
             resolution,
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
+            external_signatures: HashMap::new(),
+            predicate_helpers: HashSet::new(),
+            struct_symbols: HashMap::new(),
+            enum_symbols: HashMap::new(),
+            resource_symbols: HashSet::new(),
+            resource_hook_symbols: HashSet::new(),
+            field_defaults: HashMap::new(),
             local_types: HashMap::new(),
+            current_param_modes: HashMap::new(),
+            scoped_symbols: HashSet::new(),
             current_return: Type::void(),
             loop_depth: 0,
+            current_self_struct: None,
+            in_ensures: false,
+            default_expansion_rejected: false,
+            reported_borrow_conflicts: HashSet::new(),
+            nominal_names: HashMap::new(),
+            synthetic_enum_payloads: HashMap::new(),
+            option_intern: HashMap::new(),
+            option_payload_by_symbol: HashMap::new(),
+            result_intern: HashMap::new(),
+            result_pair_by_symbol: HashMap::new(),
+            input_error_symbol: None,
+            synthetic_base: resolution.symbols().len(),
+            next_synthetic: resolution.symbols().len(),
         }
     }
 
@@ -126,49 +686,728 @@ impl<'a> TypeChecker<'a> {
             .push(Diagnostic::error(code, message).with_span(span));
     }
 
-    fn check_module(&mut self, module: &Module) {
-        // First pass: resolve signatures, parameter/local symbol types and the
-        // entry point contract.
+    /// Returns whether `ty` is directly a resource struct type (ADR-021).
+    fn is_resource_ty(&self, ty: Type) -> bool {
+        match ty {
+            Type::Struct(symbol) => self.resource_symbols.contains(&symbol),
+            _ => false,
+        }
+    }
+
+    /// Reports `E2026` and returns `true` when `ty` is a resource type
+    /// being stored nested (ADR-021 round 1: inference-formed storage
+    /// — `Option.Some(t)`, `[t]`, `[t; n]` — is guarded at exactly the
+    /// same sites as annotated storage, so no synthesized `Option` /
+    /// array type containing a resource ever reaches later passes).
+    fn reject_resource_storage(&mut self, ty: Type, span: SourceSpan, context: &str) -> bool {
+        if self.is_resource_ty(ty) {
+            self.error_resource_storage(ty, span, context);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reports `E2026` for a nested-storage use of a resource type
+    /// (ADR-021) at `span`, naming the storage context.
+    fn error_resource_storage(&mut self, ty: Type, span: SourceSpan, context: &str) {
+        // Field/payload storage is diagnosed before `StructInfo`
+        // metadata exists, so `display_type` can leak the internal
+        // `struct#sym#N` fallback; the early nominal table (populated
+        // from the declarations before any field type resolves,
+        // forward references included) always names the resource.
+        let ty_display = self.display_with_nominal(ty);
+        self.error(
+            DiagnosticCode::INVALID_RESOURCE,
+            format!(
+                "resource `{ty_display}` cannot be stored in {context}; \
+                 resources are direct owners only — borrow the value to read it \
+                 or move it to transfer ownership"
+            ),
+            span,
+        );
+    }
+
+    /// Returns the source name and span when `expr` is (through any
+    /// explicit `mut`/`move` argument wrapper) a plain name resolving
+    /// to a `with`-scoped symbol of the current function (P3.12,
+    /// ADR-023). Parenthesised names need no unwrapping here: the
+    /// parser returns the inner expression directly. Identity is by
+    /// resolved symbol, never by spelling, so an outer or inner
+    /// binding that merely shares the scoped binding's name is not
+    /// matched.
+    fn scoped_name(&self, expr: &Expr) -> Option<(String, SourceSpan)> {
+        let operand = unwrap_argument(expr);
+        let ExprKind::Name(ident) = &operand.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.scoped_symbols
+            .contains(&symbol)
+            .then(|| (ident.name.clone(), ident.span))
+    }
+
+    /// Reports `E2026` for a whole-owner transfer of a scoped (`with`)
+    /// resource (P3.12, ADR-023) at `span`. `action` is the full
+    /// clause before the semicolon, naming the binding and the move;
+    /// the advice always offers borrowing to read or an ordinary
+    /// owner instead.
+    fn error_scoped_transfer(&mut self, action: String, span: SourceSpan) {
+        self.error(
+            DiagnosticCode::INVALID_RESOURCE,
+            format!(
+                "cannot {action}; a `with` owner cannot be moved or \
+                 replaced — borrow it to read it, or use an ordinary \
+                 owner instead"
+            ),
+            span,
+        );
+    }
+
+    /// Returns the source name and span when `expr` (through any
+    /// explicit `mut`/`move` wrapper) is a plain name of a borrowed
+    /// parameter or receiver — read or `mut`, `self` included —
+    /// which cannot be acquired by a `with` binding (P3.12,
+    /// ADR-023). A `take` parameter owns its value and is a legal
+    /// acquisition source, as is any ordinary local.
+    fn borrowed_acquisition_source(&self, expr: &Expr) -> Option<(String, SourceSpan)> {
+        let operand = unwrap_argument(expr);
+        let ExprKind::Name(ident) = &operand.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        let info = self.resolution.symbols().get(symbol)?;
+        if info.kind == SymbolKind::Parameter && self.param_mode_of(symbol) != ParamMode::Take {
+            Some((ident.name.clone(), ident.span))
+        } else {
+            None
+        }
+    }
+
+    /// Rejects a struct or enum declaration whose name is a built-in
+    /// type name (ADR-014, `E2023`).
+    ///
+    /// [`Primitive::from_name`] is the single authority for which
+    /// spellings are built-in types, including the sized numeric types,
+    /// `buffer` and `void`. Only type *declarations* are protected: a
+    /// field, method or local with a primitive name stays legal and is
+    /// never diagnosed here. The declaration is still registered by
+    /// the caller for recovery, but the module is rejected, so the
+    /// pipeline never lowers it.
+    fn reject_builtin_type_name(&mut self, name: &Ident) {
+        // `InputError` is likewise reserved against type declarations
+        // (ADR-020): it names the one compiler-provided enum, so a
+        // struct/enum declaration of that name is `E2023` before any
+        // ordinary type lookup could be shadowed by it. Fields,
+        // methods, locals and functions keep their ordinary meaning.
+        if name.name == "InputError" {
+            self.error(
+                DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                format!(
+                    "`{}` is a compiler-provided type name and cannot be redefined; \
+                     choose a distinct type name for this declaration",
+                    name.name
+                ),
+                name.span,
+            );
+        }
+        if Primitive::from_name(&name.name).is_some() {
+            self.error(
+                DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                format!(
+                    "`{}` is a built-in type name and cannot be redefined; \
+                     choose a distinct type name for this declaration",
+                    name.name
+                ),
+                name.span,
+            );
+        }
+    }
+
+    fn check_module(&mut self, module: &'m Module) {
+        for structure in &module.structs {
+            self.reject_builtin_type_name(&structure.name);
+            if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
+                self.struct_symbols
+                    .insert(structure.name.name.clone(), symbol);
+                if structure.is_resource {
+                    self.resource_symbols.insert(symbol);
+                    // The first `close` method is the potential hook
+                    // (ADR-021); record it now so explicit calls are
+                    // rejected by identity even before signatures are
+                    // declared. Later duplicates stay ordinary methods
+                    // for signature purposes and are reported E2017.
+                    if let Some(method) = structure
+                        .methods
+                        .iter()
+                        .find(|method| method.name.name == "close")
+                        && let Some(hook) = self.resolution.symbol_at(method.name.span)
+                    {
+                        self.resource_hook_symbols.insert(hook);
+                    }
+                }
+                self.field_defaults.insert(
+                    symbol,
+                    structure
+                        .fields
+                        .iter()
+                        .map(|field| field.default.as_ref())
+                        .collect(),
+                );
+            }
+        }
+        for enumeration in &module.enums {
+            self.reject_builtin_type_name(&enumeration.name);
+            if let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) {
+                self.enum_symbols
+                    .insert(enumeration.name.name.clone(), symbol);
+            }
+        }
+        // Display names are available before any field/payload type is
+        // resolved so interned `Option[T]` specializations created
+        // during that resolution get readable names (`Option[int]`,
+        // `Option[SomeStruct]`, ...) from the start.
+        for (name, symbol) in &self.struct_symbols {
+            self.nominal_names.insert(*symbol, name.clone());
+        }
+        for (name, symbol) in &self.enum_symbols {
+            self.nominal_names.insert(*symbol, name.clone());
+        }
+        let mut field_types_by_symbol = HashMap::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let mut seen_fields = HashSet::new();
+            let mut field_types = Vec::with_capacity(structure.fields.len());
+            for field in &structure.fields {
+                if !seen_fields.insert(field.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "duplicate field `{}` in struct `{}`",
+                            field.name.name, structure.name.name
+                        ),
+                        field.name.span,
+                    );
+                }
+                let ty = self.resolve_type(&field.ty, false);
+                if self.is_resource_ty(ty) {
+                    self.error_resource_storage(
+                        ty,
+                        field.ty.span,
+                        &format!(
+                            "field `{}` of struct `{}`",
+                            field.name.name, structure.name.name
+                        ),
+                    );
+                }
+                field_types.push(ty);
+            }
+            field_types_by_symbol.insert(symbol, field_types);
+        }
+        // Enum payload types per symbol (per variant, in declaration
+        // order) plus discriminant resolution (ADR-012): implicit values
+        // start at 0 and increment by one; explicit values must fit the
+        // `u32` discriminant type and be unique within the enum.
+        let mut enum_payloads_by_symbol: HashMap<SymbolId, Vec<Vec<Type>>> = HashMap::new();
+        let mut enum_discriminants_by_symbol: HashMap<SymbolId, Vec<u32>> = HashMap::new();
+        for enumeration in &module.enums {
+            let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
+                continue;
+            };
+            if enumeration.variants.is_empty() {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!("enum `{}` has no variants", enumeration.name.name),
+                    enumeration.name.span,
+                );
+            }
+            let mut seen_variants: HashSet<String> = HashSet::new();
+            let mut seen_discriminants: HashMap<u32, String> = HashMap::new();
+            let mut previous: Option<u32> = None;
+            let mut payloads = Vec::with_capacity(enumeration.variants.len());
+            let mut discriminants = Vec::with_capacity(enumeration.variants.len());
+            for variant in &enumeration.variants {
+                if !seen_variants.insert(variant.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "duplicate variant `{}` in enum `{}`",
+                            variant.name.name, enumeration.name.name
+                        ),
+                        variant.name.span,
+                    );
+                }
+                let mut variant_payload = Vec::with_capacity(variant.payload.len());
+                for payload_ty in &variant.payload {
+                    let payload = self.resolve_type(payload_ty, false);
+                    if self.is_resource_ty(payload) {
+                        self.error_resource_storage(
+                            payload,
+                            payload_ty.span,
+                            &format!(
+                                "payload of variant `{}` in enum `{}`",
+                                variant.name.name, enumeration.name.name
+                            ),
+                        );
+                    }
+                    variant_payload.push(payload);
+                }
+                payloads.push(variant_payload);
+                let (discriminant, valid) = match variant.discriminant {
+                    Some(raw) if raw > u32::MAX as u128 => {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "discriminant {raw} of variant `{}` is out of range for the enum discriminant type (0..=4294967295)",
+                                variant.name.name
+                            ),
+                            variant.discriminant_span.unwrap_or(variant.name.span),
+                        );
+                        (u32::MAX, false)
+                    }
+                    Some(raw) => (raw as u32, true),
+                    None => match previous {
+                        None => (0, true),
+                        Some(prev) if prev == u32::MAX => {
+                            self.error(
+                                DiagnosticCode::ENUM_ERROR,
+                                format!(
+                                    "implicit discriminant of variant `{}` overflows the enum discriminant type (0..=4294967295)",
+                                    variant.name.name
+                                ),
+                                variant.name.span,
+                            );
+                            (u32::MAX, false)
+                        }
+                        Some(prev) => (prev + 1, true),
+                    },
+                };
+                if valid {
+                    if let Some(earlier) = seen_discriminants.get(&discriminant) {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "duplicate discriminant {discriminant} in enum `{}`: variant `{}` repeats `{earlier}`",
+                                enumeration.name.name, variant.name.name
+                            ),
+                            variant.name.span,
+                        );
+                    } else {
+                        seen_discriminants.insert(discriminant, variant.name.name.clone());
+                    }
+                    previous = Some(discriminant);
+                }
+                discriminants.push(discriminant);
+            }
+            enum_payloads_by_symbol.insert(symbol, payloads);
+            enum_discriminants_by_symbol.insert(symbol, discriminants);
+        }
+        // Specializations interned while resolving field/payload types
+        // above participate in the layout pass exactly like declared
+        // enums, so recursive layouts through them are detected here.
+        enum_payloads_by_symbol.extend(self.synthetic_enum_payloads.clone());
+        let mut nominal_names: HashMap<SymbolId, String> = HashMap::new();
+        for (name, symbol) in &self.struct_symbols {
+            nominal_names.insert(*symbol, name.clone());
+        }
+        for (name, symbol) in &self.enum_symbols {
+            nominal_names.insert(*symbol, name.clone());
+        }
+        for (symbol, name) in &self.nominal_names {
+            nominal_names.entry(*symbol).or_insert_with(|| name.clone());
+        }
+        let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
+        let mut struct_infos = Vec::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let (layout, copyable, layout_ok) = match type_layout_and_copy(
+                Type::Struct(symbol),
+                &field_types_by_symbol,
+                &enum_payloads_by_symbol,
+                &nominal_names,
+                &self.resource_symbols,
+                &mut Vec::new(),
+                &mut layout_cache,
+            ) {
+                Ok(result) => (result.0, result.1, true),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has a recursive by-value field cycle involving `{name}`",
+                            structure.name.name
+                        ),
+                        structure.name.span,
+                    );
+                    (Layout { size: 0, align: 1 }, false, false)
+                }
+                Err(LayoutCheckError::Layout(message)) => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has an invalid layout: {message}",
+                            structure.name.name
+                        ),
+                        structure.name.span,
+                    );
+                    (Layout { size: 0, align: 1 }, false, false)
+                }
+            };
+            let field_types = field_types_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let mut offset = 0usize;
+            let mut align = 1usize;
+            let mut fields = Vec::new();
+            for (index, field) in structure.fields.iter().enumerate() {
+                let ty = field_types.get(index).copied().unwrap_or(Type::Error);
+                let field_layout = if layout_ok {
+                    type_layout_and_copy(
+                        ty,
+                        &field_types_by_symbol,
+                        &enum_payloads_by_symbol,
+                        &nominal_names,
+                        &self.resource_symbols,
+                        &mut Vec::new(),
+                        &mut layout_cache,
+                    )
+                    .map(|(layout, _)| layout)
+                    .unwrap_or(Layout { size: 0, align: 1 })
+                } else {
+                    Layout { size: 0, align: 1 }
+                };
+                let aligned = checked_align_up(offset, field_layout.align.max(1)).unwrap_or(offset);
+                let next = aligned.checked_add(field_layout.size).unwrap_or(aligned);
+                fields.push(StructFieldInfo {
+                    name: field.name.name.clone(),
+                    ty,
+                    offset: aligned,
+                    has_default: field.default.is_some(),
+                    span: field.span,
+                });
+                offset = next;
+                align = align.max(field_layout.align.max(1));
+            }
+            let size = if layout_ok {
+                layout.size
+            } else {
+                checked_align_up(offset, align).unwrap_or(0)
+            };
+            struct_infos.push(StructInfo {
+                symbol,
+                name: structure.name.name.clone(),
+                fields,
+                methods: HashMap::new(),
+                // Resource invariants use the same invariant machinery
+                // as ordinary structs since P3.17 (ADR-024 section B):
+                // checked at complete construction and ordinary method
+                // boundaries, never at destruction (the hook is
+                // excluded by its verified identity in MIR lowering).
+                has_invariants: !structure.invariants.is_empty(),
+                is_resource: structure.is_resource,
+                close_symbol: None,
+                copyable,
+                layout: Layout { size, align },
+            });
+        }
+        self.info.structs = struct_infos;
+
+        // Enum metadata: physical layout (4-byte tag plus payload union),
+        // discriminants and copyability from the unified layout pass, so a
+        // struct/enum by-value cycle is reported for both nominal kinds
+        // (struct `E2017` above, enum `E2022` here).
+        let mut enum_infos = Vec::new();
+        for enumeration in &module.enums {
+            let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
+                continue;
+            };
+            let payloads = enum_payloads_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let structural = enum_layout_from_payloads(&payloads)
+                .ok()
+                .map(|(layout, payload_offset, _)| (layout, payload_offset));
+            let (layout, copyable, layout_ok) = match type_layout_and_copy(
+                Type::Enum(symbol),
+                &field_types_by_symbol,
+                &enum_payloads_by_symbol,
+                &nominal_names,
+                &self.resource_symbols,
+                &mut Vec::new(),
+                &mut layout_cache,
+            ) {
+                Ok((layout, copyable)) => (layout, copyable, true),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "enum `{}` has a recursive by-value payload cycle involving `{name}`",
+                            enumeration.name.name
+                        ),
+                        enumeration.name.span,
+                    );
+                    (
+                        structural
+                            .map(|(layout, _)| layout)
+                            .unwrap_or(Layout { size: 4, align: 4 }),
+                        false,
+                        false,
+                    )
+                }
+                Err(LayoutCheckError::Layout(message)) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "enum `{}` has an invalid layout: {message}",
+                            enumeration.name.name
+                        ),
+                        enumeration.name.span,
+                    );
+                    (
+                        structural
+                            .map(|(layout, _)| layout)
+                            .unwrap_or(Layout { size: 4, align: 4 }),
+                        false,
+                        false,
+                    )
+                }
+            };
+            let _ = layout_ok;
+            let payload_offset = structural.map(|(_, offset)| offset).unwrap_or(4);
+            let offsets = enum_layout_from_payloads(&payloads)
+                .map(|(_, _, offsets)| offsets)
+                .unwrap_or_default();
+            let discriminants = enum_discriminants_by_symbol
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_default();
+            let mut variants = Vec::with_capacity(enumeration.variants.len());
+            for (index, variant) in enumeration.variants.iter().enumerate() {
+                let payload_types = payloads.get(index).cloned().unwrap_or_default();
+                let payload_offsets = offsets.get(index).cloned().unwrap_or_default();
+                let mut payload = Vec::with_capacity(payload_types.len());
+                for (field_index, ty) in payload_types.iter().enumerate() {
+                    payload.push(EnumPayloadFieldInfo {
+                        ty: *ty,
+                        offset: payload_offsets
+                            .get(field_index)
+                            .copied()
+                            .unwrap_or(payload_offset),
+                        span: variant
+                            .payload
+                            .get(field_index)
+                            .map(|ty| ty.span)
+                            .unwrap_or(variant.span),
+                    });
+                }
+                variants.push(EnumVariantInfo {
+                    name: variant.name.name.clone(),
+                    discriminant: discriminants
+                        .get(index)
+                        .copied()
+                        .unwrap_or(index.min(u32::MAX as usize) as u32),
+                    payload,
+                    span: variant.span,
+                });
+            }
+            enum_infos.push(EnumInfo {
+                symbol,
+                name: enumeration.name.name.clone(),
+                variants,
+                copyable,
+                payload_offset,
+                layout,
+            });
+        }
+        // Preserve specializations interned while resolving struct
+        // field and enum payload types above: assigning the declared
+        // enums must not drop their metadata (later interns of the same
+        // payload return the existing symbol without re-pushing it).
+        let mut synthetics: Vec<EnumInfo> = self
+            .info
+            .enums
+            .iter()
+            .filter(|info| self.is_synthetic_enum(info.symbol))
+            .cloned()
+            .collect();
+        enum_infos.append(&mut synthetics);
+        self.info.enums = enum_infos;
+        // Struct/enum copyability is complete now, so provisional
+        // `Option[T]` copyable flags (computed while some payload layout
+        // was still unresolved) become exact before bodies are checked.
+        self.finalize_synthetic_enums();
+
         for function in &module.functions {
             self.declare_function_signature(function);
         }
-
-        // Second pass: check function bodies.
-        for function in &module.functions {
-            let signature = self
-                .resolution
-                .symbol_at(function.name.span)
-                .and_then(|symbol| self.signatures.get(&symbol).cloned());
-            let (return_type, has_signature) = match signature {
-                Some(signature) => (signature.return_type, true),
-                None => (Type::Error, false),
+        for structure in &module.structs {
+            let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
             };
-            self.current_return = return_type;
-            self.local_types.clear();
-            self.loop_depth = 0;
-            for clause in &function.contracts {
-                self.check_contract_clause(clause);
+            let mut seen_methods = HashSet::new();
+            let mut close_seen = false;
+            for method in &structure.methods {
+                if !seen_methods.insert(method.name.name.clone()) {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "duplicate method `{}` on struct `{}`",
+                            method.name.name, structure.name.name
+                        ),
+                        method.name.span,
+                    );
+                }
+                // ADR-021: the first `close` on a resource is validated
+                // as the destruction hook below; later duplicates are
+                // already E2017 above and are not revalidated as hooks.
+                let is_first_close =
+                    structure.is_resource && method.name.name == "close" && !close_seen;
+                if method.name.name == "close" {
+                    close_seen = true;
+                }
+                self.declare_method_signature(struct_symbol, method, is_first_close);
+                if is_first_close {
+                    self.validate_resource_hook(struct_symbol, &structure.name.name, method);
+                }
             }
-            self.check_block(&function.body);
-            if has_signature
-                && !return_type.is_error()
-                && !return_type.is_void()
-                && !block_always_returns(&function.body)
-            {
+            if structure.is_resource && !close_seen {
                 self.error(
-                    DiagnosticCode::MISSING_RETURN,
-                    format!("not all paths return a value of type `{return_type}`"),
-                    function.name.span,
+                    DiagnosticCode::INVALID_RESOURCE,
+                    format!(
+                        "resource `{}` must declare exactly one private destruction \
+                         hook `fn close(mut self)`; without it the owner cannot \
+                         release its fields — declare the hook or use an ordinary struct",
+                        structure.name.name
+                    ),
+                    structure.name.span,
                 );
             }
         }
 
-        // Test bodies behave like void functions with their own local scope.
+        // Checked predicate helper eligibility (P3.19, ADR-024
+        // section C) is computed from the resolved declarations here,
+        // after every signature exists and before any contract,
+        // invariant or selected default in a predicate is checked, so
+        // declaration order never matters for a helper use.
+        self.compute_predicate_helpers(module);
+
+        self.validate_default_expansion(module);
+
+        for structure in &module.structs {
+            let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            let struct_ty = Type::Struct(struct_symbol);
+            for field in &structure.fields {
+                let Some(default) = &field.default else {
+                    continue;
+                };
+                let field_ty = self
+                    .info
+                    .struct_by_symbol(struct_symbol)
+                    .and_then(|info| {
+                        info.fields
+                            .iter()
+                            .find(|entry| entry.name == field.name.name)
+                            .map(|entry| entry.ty)
+                    })
+                    .unwrap_or(Type::Error);
+                self.begin_context(Type::void(), None);
+                let _ = self.infer_expr(default, Some(field_ty));
+                self.check_borrow_overlaps_expr(default);
+            }
+            for invariant in &structure.invariants {
+                // Resource invariants (P3.17, ADR-024 section B) enter
+                // the same machinery as ordinary struct invariants:
+                // existing predicate typing, protected mutation
+                // (`E2018` via `has_invariants`), `old` scalar capture
+                // and invariant diagnostics (`E2020`/`E2019`). Resource
+                // construction inside a predicate (including selected
+                // defaults) stays impure through `check_predicate`.
+                self.begin_context(Type::void(), Some(struct_symbol));
+                if let Some(self_symbol) = self.resolution.symbol_at(invariant.span) {
+                    self.local_types.insert(self_symbol, struct_ty);
+                    self.info.record_symbol(self_symbol, struct_ty);
+                }
+                self.check_predicate(&invariant.expr, "invariant");
+            }
+            for method in &structure.methods {
+                self.check_function_body(method, Some(struct_symbol));
+            }
+        }
+        for function in &module.functions {
+            self.check_function_body(function, None);
+        }
+
         for test in &module.tests {
-            self.current_return = Type::void();
-            self.local_types.clear();
-            self.loop_depth = 0;
+            self.begin_context(Type::void(), None);
             self.check_block(&test.body);
+            self.check_borrow_overlaps_block(&test.body);
+        }
+        self.finalize_synthetic_enums();
+        self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
+    }
+
+    fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
+        self.current_return = return_type;
+        self.local_types.clear();
+        self.current_param_modes.clear();
+        self.scoped_symbols.clear();
+        self.loop_depth = 0;
+        self.current_self_struct = self_struct;
+        self.in_ensures = false;
+    }
+
+    fn check_function_body(&mut self, function: &Function, self_struct: Option<SymbolId>) {
+        let symbol = self.resolution.symbol_at(function.name.span);
+        let signature = symbol.and_then(|symbol| self.signatures.get(&symbol).cloned());
+        let (return_type, has_signature) = match signature {
+            Some(signature) => (signature.return_type, true),
+            None => (Type::Error, false),
+        };
+        self.begin_context(return_type, self_struct);
+        if let Some(receiver) = function.receiver
+            && let Some(self_symbol) = self.resolution.symbol_at(receiver.span)
+        {
+            self.current_param_modes.insert(
+                self_symbol,
+                match receiver.mode {
+                    yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+                    yom_ast::ReceiverMode::Value => ParamMode::Read,
+                },
+            );
+            if let Some(struct_symbol) = self_struct {
+                self.local_types
+                    .insert(self_symbol, Type::Struct(struct_symbol));
+            }
+        }
+        for param in &function.params {
+            if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                self.current_param_modes.insert(param_symbol, param.mode);
+            }
+        }
+        for clause in &function.contracts {
+            self.check_contract_clause(clause);
+        }
+        self.check_block(&function.body);
+        self.check_borrow_overlaps_block(&function.body);
+        if has_signature
+            && !return_type.is_error()
+            && !return_type.is_void()
+            && !block_always_returns(&function.body)
+        {
+            let return_display = self.display_type(return_type);
+            self.error(
+                DiagnosticCode::MISSING_RETURN,
+                format!("not all paths return a value of type `{return_display}`"),
+                function.name.span,
+            );
         }
     }
 
@@ -177,9 +1416,13 @@ impl<'a> TypeChecker<'a> {
             return;
         };
         let mut params = Vec::with_capacity(function.params.len());
+        let mut param_modes = Vec::with_capacity(function.params.len());
+        let mut param_names = Vec::with_capacity(function.params.len());
         for param in &function.params {
             let ty = self.resolve_type(&param.ty, false);
             params.push(ty);
+            param_modes.push(param.mode);
+            param_names.push(param.name.name.clone());
             if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
                 self.info.record_symbol(param_symbol, ty);
             }
@@ -189,7 +1432,15 @@ impl<'a> TypeChecker<'a> {
             None => Type::void(),
         };
         self.info.record_function_return(symbol, return_type);
-
+        self.info.function_infos.push((
+            symbol,
+            FunctionInfo {
+                params: params.clone(),
+                param_modes: param_modes.clone(),
+                param_names: param_names.clone(),
+                return_type,
+            },
+        ));
         if function.name.name == "main"
             && (!params.is_empty() || !(return_type.is_void() || return_type == Type::int()))
         {
@@ -199,17 +1450,373 @@ impl<'a> TypeChecker<'a> {
                 function.name.span,
             );
         }
-
         self.signatures.insert(
             symbol,
             FunctionSig {
                 params,
+                param_modes,
+                param_names,
                 return_type,
             },
         );
     }
 
+    /// Validates the first `close` method of a resource as its
+    /// destruction hook (ADR-021): exactly one private
+    /// `fn close(mut self)` returning `void`, with no extra parameters
+    /// and no contract clauses. Each defect is `E2026` at the hook
+    /// name. Only a fully valid hook is recorded as the resource's
+    /// `close_symbol`.
+    fn validate_resource_hook(
+        &mut self,
+        struct_symbol: SymbolId,
+        resource_name: &str,
+        method: &Function,
+    ) {
+        let mut valid = true;
+        let mut reject = |this: &mut Self, problem: &str| {
+            valid = false;
+            this.error(
+                DiagnosticCode::INVALID_RESOURCE,
+                format!(
+                    "invalid destruction hook for resource `{resource_name}`: {problem}; \
+                     the hook must be a private `fn close(mut self)` returning `void` \
+                     with no extra parameters or contract clauses"
+                ),
+                method.name.span,
+            );
+        };
+        if method.is_pub {
+            reject(self, "the hook must not be `pub`");
+        }
+        match method.receiver {
+            Some(receiver) if receiver.mode == yom_ast::ReceiverMode::Mut => {}
+            Some(_) => {
+                reject(self, "the hook receiver must be `mut self`");
+            }
+            None => {
+                reject(self, "the hook must declare a `mut self` receiver");
+            }
+        }
+        if !method.params.is_empty() {
+            reject(self, "the hook takes no parameters besides `mut self`");
+        }
+        if !method.contracts.is_empty() {
+            reject(self, "the hook must not declare contract clauses");
+        }
+        if let Some(symbol) = self.resolution.symbol_at(method.name.span)
+            && let Some(return_type) = self.info.function_return_type(symbol)
+            && !return_type.is_void()
+        {
+            reject(self, "the hook must return `void`");
+        }
+        if valid
+            && let Some(symbol) = self.resolution.symbol_at(method.name.span)
+            && let Some(info) = self
+                .info
+                .structs
+                .iter_mut()
+                .find(|info| info.symbol == struct_symbol)
+        {
+            info.close_symbol = Some(symbol);
+        }
+    }
+
+    fn declare_method_signature(
+        &mut self,
+        struct_symbol: SymbolId,
+        method: &Function,
+        resource_hook_candidate: bool,
+    ) {
+        let Some(method_symbol) = self.resolution.symbol_at(method.name.span) else {
+            return;
+        };
+        let struct_ty = Type::Struct(struct_symbol);
+        let Some(receiver) = method.receiver else {
+            // A resource's first `close` without a receiver is reported
+            // as E2026 by hook validation instead (ADR-021), not as the
+            // ordinary missing-receiver E2017.
+            if !resource_hook_candidate {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "method `{}` must declare a `self` or `mut self` receiver",
+                        method.name.name
+                    ),
+                    method.name.span,
+                );
+            }
+            return;
+        };
+        if let Some(receiver_symbol) = self.resolution.symbol_at(receiver.span) {
+            self.info.record_symbol(receiver_symbol, struct_ty);
+        }
+        let mut method_params = Vec::with_capacity(method.params.len());
+        let mut method_modes = Vec::with_capacity(method.params.len());
+        let mut all_params = vec![struct_ty];
+        let mut all_modes = vec![match receiver.mode {
+            yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+            yom_ast::ReceiverMode::Value => ParamMode::Read,
+        }];
+        let mut method_names = vec!["self".to_owned()];
+        let mut method_param_names = Vec::with_capacity(method.params.len());
+        for param in &method.params {
+            let ty = self.resolve_type(&param.ty, false);
+            method_params.push(ty);
+            method_modes.push(param.mode);
+            all_modes.push(param.mode);
+            method_names.push(param.name.name.clone());
+            method_param_names.push(param.name.name.clone());
+            all_params.push(ty);
+            if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                self.info.record_symbol(param_symbol, ty);
+            }
+        }
+        let return_type = match &method.return_type {
+            Some(ty) => self.resolve_type(ty, true),
+            None => Type::void(),
+        };
+        self.info.record_function_return(method_symbol, return_type);
+        self.signatures.insert(
+            method_symbol,
+            FunctionSig {
+                params: all_params,
+                param_modes: all_modes,
+                param_names: method_names,
+                return_type,
+            },
+        );
+        if let Some(info) = self
+            .info
+            .structs
+            .iter_mut()
+            .find(|info| info.symbol == struct_symbol)
+        {
+            info.methods.insert(
+                method.name.name.clone(),
+                MethodInfo {
+                    symbol: method_symbol,
+                    receiver: Some(receiver.mode),
+                    params: method_params,
+                    param_modes: method_modes,
+                    param_names: method_param_names,
+                    return_type,
+                },
+            );
+        }
+    }
+
     fn resolve_type(&mut self, ty: &TypeExpr, allow_void: bool) -> Type {
+        if let Some(array) = &ty.array {
+            let element = self.resolve_type(&array.element, false);
+            if element.is_error() {
+                return Type::Error;
+            }
+            if self.is_resource_ty(element) {
+                self.error_resource_storage(element, array.element.span, "an array element");
+                return Type::Error;
+            }
+            let array_element = match element {
+                Type::Primitive(primitive) if primitive != Primitive::Void => {
+                    ArrayElement::Primitive(primitive)
+                }
+                Type::Struct(symbol) => ArrayElement::Struct(symbol),
+                _ => {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        "array element type must be a primitive or struct type",
+                        array.element.span,
+                    );
+                    return Type::Error;
+                }
+            };
+            if !self.validate_array_layout(array_element, array.length, ty.span) {
+                return Type::Error;
+            }
+            return Type::Array {
+                element: array_element,
+                length: array.length,
+            };
+        }
+        // Compiler-known `Option[T]` application (ADR-016, P3.08). An
+        // existing user struct/enum named `Option` shadows the fallback
+        // in type position and never takes type arguments; every other
+        // name with `[...]` arguments is rejected rather than treated
+        // as a general generic application.
+        if ty.name.name == "Option"
+            && !self.struct_symbols.contains_key("Option")
+            && !self.enum_symbols.contains_key("Option")
+        {
+            let Some(args) = &ty.type_args else {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option` alone is not a concrete type; write `Option[T]` \
+                     with one payload type, such as `Option[int]`",
+                    ty.span,
+                );
+                return Type::Error;
+            };
+            if args.len() != 1 {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`Option` expects exactly one payload type argument, found {}",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            let arg = &args[0];
+            if arg.array.is_none() && arg.type_args.is_none() && arg.name.name == "void" {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option[T]` payload cannot be `void`",
+                    arg.span,
+                );
+                return Type::Error;
+            }
+            let payload = self.resolve_type(arg, false);
+            if payload.is_error() {
+                return Type::Error;
+            }
+            if self.is_resource_ty(payload) {
+                self.error_resource_storage(payload, arg.span, "an `Option` payload");
+                return Type::Error;
+            }
+            return self.intern_option(payload, ty.span);
+        }
+        // Compiler-known `Result[T, E]` application (ADR-016, P3.09):
+        // the ordered pair of two payload types, of which only the
+        // success side may be `void` (a unit `Ok` variant). An existing
+        // user struct/enum named `Result` shadows the fallback in type
+        // position and never takes type arguments, exactly like
+        // `Option` above; lowercase contract `result` is unaffected.
+        if ty.name.name == "Result"
+            && !self.struct_symbols.contains_key("Result")
+            && !self.enum_symbols.contains_key("Result")
+        {
+            let Some(args) = &ty.type_args else {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Result` alone is not a concrete type; write `Result[T, E]` \
+                     with a success and an error payload type, such as \
+                     `Result[int, string]`",
+                    ty.span,
+                );
+                return Type::Error;
+            };
+            if args.len() != 2 {
+                for (index, arg) in args.iter().enumerate() {
+                    // A leading `void` is the one legal `void` payload
+                    // position (unit `Ok`); resolving it as an ordinary
+                    // type would add a second cascaded `E2006`.
+                    if index == 0 && is_bare_void_type(arg) {
+                        continue;
+                    }
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`Result` expects exactly two payload type arguments, found {}",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            let ok_arg = &args[0];
+            let err_arg = &args[1];
+            let ok_ty = if is_bare_void_type(ok_arg) {
+                Type::void()
+            } else {
+                self.resolve_type(ok_arg, false)
+            };
+            if is_bare_void_type(err_arg) {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Result[T, E]` error payload cannot be `void`; only the \
+                     success payload may be `void`",
+                    err_arg.span,
+                );
+                return Type::Error;
+            }
+            let err_ty = self.resolve_type(err_arg, false);
+            if ok_ty.is_error() || err_ty.is_error() {
+                return Type::Error;
+            }
+            let mut resource_payload = false;
+            if self.is_resource_ty(ok_ty) {
+                self.error_resource_storage(ok_ty, ok_arg.span, "a `Result` success payload");
+                resource_payload = true;
+            }
+            if self.is_resource_ty(err_ty) {
+                self.error_resource_storage(err_ty, err_arg.span, "a `Result` error payload");
+                resource_payload = true;
+            }
+            if resource_payload {
+                return Type::Error;
+            }
+            return self.intern_result(ok_ty, err_ty, ty.span);
+        }
+        // Compiler-provided `InputError` (ADR-020, P3.23): available
+        // in type position everywhere, even without imports, and
+        // reserved against struct/enum declarations (`E2023` above)
+        // before ordinary lookup, so no user type shadows it here.
+        // It takes no type arguments.
+        if ty.name.name == "InputError" {
+            if let Some(args) = &ty.type_args {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`InputError` does not take type arguments, found {}; \
+                         write `InputError` as the type",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self.intern_input_error(ty.span);
+        }
+        if let Some(args) = &ty.type_args {
+            for arg in args {
+                let _ = self.resolve_type(arg, false);
+            }
+            if ty.name.name == "Option" {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Option` is declared as a user type here and does not take \
+                     type arguments; use the declared type or rename it",
+                    ty.span,
+                );
+            } else if ty.name.name == "Result" {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Result` is declared as a user type here and does not take \
+                     type arguments; use the declared type or rename it",
+                    ty.span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "type `{}` does not take type arguments; only the \
+                         compiler-known `Option[T]` and `Result[T, E]` do",
+                        ty.name.name
+                    ),
+                    ty.span,
+                );
+            }
+            return Type::Error;
+        }
         match Primitive::from_name(&ty.name.name) {
             Some(Primitive::Void) if !allow_void => {
                 self.error(
@@ -221,6 +1828,12 @@ impl<'a> TypeChecker<'a> {
             }
             Some(primitive) => Type::Primitive(primitive),
             None => {
+                if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+                    return Type::Struct(symbol);
+                }
+                if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+                    return Type::Enum(symbol);
+                }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     format!("unknown type `{}`", ty.name.name),
@@ -231,27 +1844,1450 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn check_contract_clause(&mut self, clause: &ContractClause) {
-        let mut call_spans = Vec::new();
-        collect_contract_calls(&clause.expr, &mut call_spans);
-        if !call_spans.is_empty() {
-            for span in call_spans {
+    fn validate_array_layout(
+        &mut self,
+        element: ArrayElement,
+        length: usize,
+        span: SourceSpan,
+    ) -> bool {
+        if length > MAX_ARRAY_LENGTH {
+            self.error(
+                DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                format!(
+                    "array length {length} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                ),
+                span,
+            );
+            return false;
+        }
+        let element_layout = match element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => {
+                self.info.struct_by_symbol(symbol).map(|info| info.layout)
+            }
+        };
+        let Some(element_layout) = element_layout else {
+            // Struct layouts are not available yet while resolving struct field
+            // types; the struct layout pass validates the aggregate size.
+            return true;
+        };
+        match array_layout(element_layout, length) {
+            Ok(layout) if layout.size <= MAX_AGGREGATE_BYTES => true,
+            Ok(layout) => {
                 self.error(
-                    DiagnosticCode::CONTRACT_NOT_PURE,
-                    "contract expressions must be pure; calls are not allowed in Phase 1 contracts",
+                    DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                    format!(
+                        "array size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                        layout.size
+                    ),
+                    span,
+                );
+                false
+            }
+            Err(_) => {
+                self.error(
+                    DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                    "array layout overflows the target size",
+                    span,
+                );
+                false
+            }
+        }
+    }
+
+    fn display_type(&self, ty: Type) -> String {
+        match ty {
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+            Type::Struct(symbol) => self
+                .info
+                .struct_by_symbol(symbol)
+                .map(|info| info.name.clone())
+                .unwrap_or_else(|| ty.name()),
+            Type::Enum(symbol) => self
+                .info
+                .enum_by_symbol(symbol)
+                .map(|info| info.name.clone())
+                .unwrap_or_else(|| ty.name()),
+            Type::Array { element, length } => {
+                format!("[{}; {length}]", self.display_type(element.to_type()))
+            }
+            Type::Error => "<error>".to_owned(),
+        }
+    }
+
+    fn check_contract_clause(&mut self, clause: &ContractClause) {
+        // Outcome selectors (P3.32, ADR-025) are validated before the
+        // predicate: an invalid selector emits one `E2027` and suppresses
+        // the predicate's secondary checks for that clause only, while
+        // every other clause is still checked independently. A valid
+        // selector (or no selector) checks the predicate normally, so a
+        // non-matching clause can never hide a static error.
+        if let Some(selector) = &clause.selector
+            && self.reject_invalid_result_selector(clause.kind, selector)
+        {
+            return;
+        }
+        let previous = self.in_ensures;
+        self.in_ensures = clause.kind == ContractKind::Ensures;
+        self.check_predicate(&clause.expr, "contract");
+        self.in_ensures = previous;
+    }
+
+    /// Validates an `ensures` outcome selector (P3.32, ADR-025) against
+    /// the enclosing function's checked return type (`current_return`,
+    /// set by `check_function_body` before its clauses). Returns `true`
+    /// when the clause was rejected and its predicate must be suppressed.
+    ///
+    /// Precedence (ADR-025): an unknown tag is rejected first, with one
+    /// `E2027` spanning `Result` through the tag; only a known tag then
+    /// requires the return type to be a compiler-interned `Result[T, E]`
+    /// specialization — a user enum named `Result` never qualifies. When
+    /// the return type already failed resolution (`Type::Error`) the
+    /// dependent return-type rejection is suppressed instead, and the
+    /// predicate is checked normally (its own `result` uses already see
+    /// the error type). A selector on a non-`ensures` clause cannot be
+    /// produced by the parser (it reports `E1101` there); reject it here
+    /// too so hand-built ASTs fail closed instead of silently ignoring
+    /// the guard in lowering.
+    fn reject_invalid_result_selector(
+        &mut self,
+        kind: ContractKind,
+        selector: &ResultSelector,
+    ) -> bool {
+        if kind != ContractKind::Ensures {
+            self.error(
+                DiagnosticCode::SYNTAX_ERROR,
+                "`Result.<tag>:` outcome selectors are only allowed in `ensures` clauses",
+                selector.span,
+            );
+            return true;
+        }
+        if selector.tag.name != "Ok" && selector.tag.name != "Err" {
+            self.error(
+                DiagnosticCode::INVALID_RESULT_SELECTOR,
+                format!(
+                    "unknown `Result` outcome selector `Result.{}`; the allowed \
+                     tags are `Result.Ok` and `Result.Err`",
+                    selector.tag.name
+                ),
+                selector.span,
+            );
+            return true;
+        }
+        let return_ty = self.current_return;
+        if return_ty.is_error() {
+            return false;
+        }
+        if self.result_spec_pair(return_ty).is_some() {
+            return false;
+        }
+        let display = self.display_type(return_ty);
+        let lookalike = match return_ty {
+            Type::Enum(symbol) => self
+                .info
+                .enum_by_symbol(symbol)
+                .is_some_and(|info| info.name == "Result"),
+            _ => false,
+        };
+        self.error(
+            DiagnosticCode::INVALID_RESULT_SELECTOR,
+            format!(
+                "`Result.{tag}:` selectors require the function to return a \
+                 compiler-known `Result[T, E]`, found `{display}`{lookalike}; \
+                 use an unconditional `ensures` clause instead",
+                tag = selector.tag.name,
+                lookalike = if lookalike {
+                    " (a user enum named `Result` is not the compiler-known `Result[T, E]`)"
+                } else {
+                    ""
+                },
+            ),
+            selector.span,
+        );
+        true
+    }
+
+    /// Computes checked predicate helper eligibility (P3.19,
+    /// ADR-024 section C) by resolved identity from the module's free
+    /// function declarations. A helper qualifies only when it is a
+    /// same-module ordinary free function over read-only `int`/`bool`
+    /// parameters returning `bool`, carries no contracts, and its
+    /// entire body is one `return` of a whitelist expression over its
+    /// own parameters (see `predicate_helper_expr_ok`). Any extra
+    /// statement — before or after the return, even if unreachable —
+    /// disqualifies it, as do nested calls, loops, recursion,
+    /// mutation, allocation, projections, arithmetic or hidden
+    /// effects of any kind, so the subset terminates syntactically
+    /// without relying on tests or optimizer facts. Methods, imports
+    /// and builtins are never eligible (they are not in
+    /// `module.functions` or fail the shape checks).
+    ///
+    /// The return expression is also type-checked under the normal
+    /// rules with diagnostics suppressed (the ordinary body check
+    /// re-reports any defect exactly once, later), so an ill-typed
+    /// body cannot qualify while no diagnostic is duplicated:
+    /// declaration order is irrelevant because every signature is
+    /// already declared when this runs.
+    fn compute_predicate_helpers(&mut self, module: &'m Module) {
+        for function in &module.functions {
+            if function.receiver.is_some() || !function.contracts.is_empty() {
+                continue;
+            }
+            let Some(symbol) = self.resolution.symbol_at(function.name.span) else {
+                continue;
+            };
+            let Some(signature) = self.signatures.get(&symbol).cloned() else {
+                continue;
+            };
+            if signature.return_type != Type::bool()
+                || signature
+                    .params
+                    .iter()
+                    .any(|ty| *ty != Type::int() && *ty != Type::bool())
+                || signature
+                    .param_modes
+                    .iter()
+                    .any(|mode| *mode != ParamMode::Read)
+            {
+                continue;
+            }
+            let [statement] = function.body.statements.as_slice() else {
+                continue;
+            };
+            let StmtKind::Return { value: Some(expr) } = &statement.kind else {
+                continue;
+            };
+            let param_symbols: HashSet<SymbolId> = function
+                .params
+                .iter()
+                .filter_map(|param| self.resolution.symbol_at(param.name.span))
+                .collect();
+            if param_symbols.len() != function.params.len()
+                || !self.predicate_helper_expr_ok(expr, &param_symbols)
+            {
+                continue;
+            }
+            self.begin_context(Type::bool(), None);
+            for (param, ty) in function.params.iter().zip(signature.params.iter()) {
+                if let Some(param_symbol) = self.resolution.symbol_at(param.name.span) {
+                    self.local_types.insert(param_symbol, *ty);
+                }
+            }
+            let diagnostic_count = self.diagnostics.len();
+            let actual = self.infer_expr(expr, Some(Type::bool()));
+            let well_typed = self.diagnostics.len() == diagnostic_count && actual == Type::bool();
+            self.diagnostics.truncate(diagnostic_count);
+            if well_typed {
+                self.predicate_helpers.insert(symbol);
+            }
+        }
+    }
+
+    /// The syntactic whitelist for a checked helper's entire return
+    /// expression (P3.19): only reads of the helper's own parameters,
+    /// `int`/`bool` literals, scalar comparisons, `not`, `and` and
+    /// `or`. Every other form — nested calls, member/index
+    /// projections, arithmetic (including unary minus), float/string
+    /// literals, allocations, `old(...)`, argument wrappers and `?` —
+    /// disqualifies, including in operands that are unreachable at
+    /// run time.
+    fn predicate_helper_expr_ok(&self, expr: &Expr, param_symbols: &HashSet<SymbolId>) -> bool {
+        match &expr.kind {
+            ExprKind::IntLit(_) | ExprKind::BoolLit(_) => true,
+            ExprKind::Name(ident) => self
+                .resolution
+                .symbol_at(ident.span)
+                .is_some_and(|symbol| param_symbols.contains(&symbol)),
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => self.predicate_helper_expr_ok(operand, param_symbols),
+            ExprKind::Binary {
+                op:
+                    BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::And
+                    | BinaryOp::Or,
+                left,
+                right,
+            } => {
+                self.predicate_helper_expr_ok(left, param_symbols)
+                    && self.predicate_helper_expr_ok(right, param_symbols)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `callee` resolves by identity to an eligible checked
+    /// predicate helper (P3.19): a plain name whose symbol is a
+    /// same-module function in `predicate_helpers`. Qualified,
+    /// method, imported, builtin and shadowed-local callees fail.
+    fn is_checked_predicate_helper_call(&self, callee: &Expr) -> bool {
+        let ExprKind::Name(ident) = &callee.kind else {
+            return false;
+        };
+        let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+            return false;
+        };
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Function)
+            && self.predicate_helpers.contains(&symbol)
+    }
+
+    /// Whether `callee` resolves by identity to a compiler builtin.
+    /// Builtin calls keep their existing purity wording exactly
+    /// (P3.19, ADR-024 section C).
+    fn is_builtin_callee(&self, callee: &Expr) -> bool {
+        let ExprKind::Name(ident) = &callee.kind else {
+            return false;
+        };
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|entry| entry.kind == SymbolKind::Builtin)
+    }
+
+    fn check_predicate(&mut self, expr: &Expr, label: &str) {
+        let is_invariant = label != "contract";
+        let purity_code = if is_invariant {
+            DiagnosticCode::INVALID_INVARIANT
+        } else {
+            DiagnosticCode::CONTRACT_NOT_PURE
+        };
+        let bool_code = if is_invariant {
+            DiagnosticCode::INVALID_INVARIANT
+        } else {
+            DiagnosticCode::CONTRACT_NOT_BOOL
+        };
+        let mut call_spans = Vec::new();
+        let mut resource_spans = Vec::new();
+        // Fail closed: when default-expansion validation has already
+        // rejected the module with `E2017`, do not re-enter the recursive
+        // purity traversal through selected defaults. The predicate's own
+        // expression is still inferred below for its `bool` check.
+        if !self.default_expansion_rejected {
+            self.collect_contract_calls(
+                expr,
+                &mut call_spans,
+                &mut resource_spans,
+                &mut HashSet::new(),
+            );
+        }
+        if !call_spans.is_empty() || !resource_spans.is_empty() {
+            for (span, is_builtin) in call_spans {
+                // Builtin calls keep their existing wording exactly;
+                // every other rejected call keeps the same phrase and
+                // names the one exception — checked predicate helpers
+                // (P3.19, ADR-024 section C).
+                let message = if is_builtin {
+                    format!("{label} expressions must be pure; calls are not allowed in {label}s")
+                } else {
+                    format!(
+                        "{label} expressions must be pure; calls are not allowed in {label}s; \
+                         only checked predicate helpers may be called in {label}s"
+                    )
+                };
+                self.error(purity_code, message, span);
+            }
+            // Same code and span, but the reason is cleanup, not a
+            // call: constructing a resource would run its destruction
+            // hook when the temporary drops (ADR-021).
+            for span in resource_spans {
+                self.error(
+                    purity_code,
+                    format!(
+                        "{label} expressions must be pure; constructing a resource in a \
+                         {label} would run its destruction hook during cleanup, an \
+                         implicit effect, so it is not allowed in {label}s"
+                    ),
                     span,
                 );
             }
             return;
         }
-        let actual = self.infer_expr(&clause.expr, None);
+        let actual = self.infer_expr(expr, None);
         if !actual.is_error() && actual != Type::bool() {
+            let actual_display = self.display_type(actual);
             self.error(
-                DiagnosticCode::CONTRACT_NOT_BOOL,
-                format!("contract expression must have type `bool`, found `{actual}`"),
-                clause.expr.span,
+                bool_code,
+                format!("{label} expression must have type `bool`, found `{actual_display}`"),
+                expr.span,
             );
         }
+    }
+
+    /// Returns the declared defaults selected by a struct literal: fields
+    /// omitted from `fields` that declare a default, in declaration order,
+    /// as `(struct symbol, field index, default expression)`. An explicitly
+    /// supplied field selects its given value instead, so its default is
+    /// never part of the result. This one selection rule is shared by
+    /// contract-purity inspection (P2.21) and default-cycle checking
+    /// (P2.24); unknown structs select nothing here and are reported by
+    /// ordinary struct-literal checking.
+    fn selected_defaults(
+        &self,
+        type_name: &Ident,
+        fields: &[FieldInit],
+    ) -> Vec<(SymbolId, usize, &'m Expr)> {
+        let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+            return Vec::new();
+        };
+        let Some(info) = self.info.struct_by_symbol(symbol) else {
+            return Vec::new();
+        };
+        let Some(defaults) = self.field_defaults.get(&symbol) else {
+            return Vec::new();
+        };
+        let mut selected = Vec::new();
+        for (index, field_info) in info.fields.iter().enumerate() {
+            if fields
+                .iter()
+                .any(|field| field.name.name == field_info.name)
+            {
+                continue;
+            }
+            if let Some(Some(default)) = defaults.get(index).copied() {
+                selected.push((symbol, index, default));
+            }
+        }
+        selected
+    }
+
+    /// Collects call spans that evaluating `expr` as a predicate would
+    /// perform, including calls hidden in field defaults selected by a
+    /// struct literal in the predicate (P2.21, effective purity). A field
+    /// supplied explicitly in the literal selects its given value instead,
+    /// so its default is not inspected; a read of an already-constructed
+    /// value (a name or member chain) selects no default. `old(...)`
+    /// subtrees are skipped so invalid captures keep reporting `E2019`
+    /// from capture checking rather than being converted to, or masked
+    /// as, a purity error. Calls to checked predicate helpers
+    /// (P3.19) are not collected, but their arguments are still
+    /// recursively inspected, so a hidden impure argument or selected
+    /// default fails at its own underlying site; every other call is
+    /// collected with whether its callee is a builtin, so the caller
+    /// can keep the existing builtin wording exactly. Default
+    /// expansion is visited by field identity
+    /// (`visited` holds the `(struct symbol, field index)` of each default
+    /// already expanded for this predicate): distinct fields — including
+    /// distinct fields of the same struct reached through a default —
+    /// each expand once, while revisiting the same field default stops
+    /// that branch. This bounds traversal without unbounded recursion
+    /// and diagnoses each distinct call site once per predicate (general
+    /// default-cycle diagnostics belong to P2.24).
+    fn collect_contract_calls(
+        &self,
+        expr: &Expr,
+        spans: &mut Vec<(SourceSpan, bool)>,
+        resource_spans: &mut Vec<SourceSpan>,
+        visited: &mut HashSet<(SymbolId, usize)>,
+    ) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+            ExprKind::Unary { operand, .. } => {
+                self.collect_contract_calls(operand, spans, resource_spans, visited)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_contract_calls(left, spans, resource_spans, visited);
+                self.collect_contract_calls(right, spans, resource_spans, visited);
+            }
+            ExprKind::Call { callee, args } => {
+                // Checked predicate helpers (P3.19) are admitted by
+                // resolved identity; their arguments are still
+                // recursively checked below. Every other call — an
+                // ineligible user function, a method, an import
+                // (including a qualified call), a builtin, an enum
+                // construction or any other callee shape — is
+                // collected at the whole call span.
+                if !self.is_checked_predicate_helper_call(callee) {
+                    spans.push((expr.span, self.is_builtin_callee(callee)));
+                }
+                self.collect_contract_calls(callee, spans, resource_spans, visited);
+                for arg in args {
+                    self.collect_contract_calls(arg, spans, resource_spans, visited);
+                }
+            }
+            ExprKind::Member { object, .. } => {
+                self.collect_contract_calls(object, spans, resource_spans, visited)
+            }
+            ExprKind::Index { object, index } => {
+                self.collect_contract_calls(object, spans, resource_spans, visited);
+                self.collect_contract_calls(index, spans, resource_spans, visited);
+            }
+            ExprKind::StructLit { type_name, fields } => {
+                // ADR-021: constructing a resource in a predicate would
+                // run its destruction hook on cleanup, an effect, so it
+                // is impure exactly like a call (E2013/E2020 via the
+                // caller's purity code). This also covers resource
+                // literals reached through selected field defaults,
+                // which recurse through this same traversal.
+                if let Some(symbol) = self.struct_symbols.get(&type_name.name)
+                    && self.resource_symbols.contains(symbol)
+                {
+                    resource_spans.push(expr.span);
+                }
+                for field in fields {
+                    self.collect_contract_calls(&field.value, spans, resource_spans, visited);
+                }
+                // Only omitted fields evaluate their defaults; explicit
+                // fields select their given value in lowering (see
+                // `selected_defaults`).
+                for (symbol, index, default) in self.selected_defaults(type_name, fields) {
+                    if !visited.insert((symbol, index)) {
+                        continue;
+                    }
+                    self.collect_contract_calls(default, spans, resource_spans, visited);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_contract_calls(element, spans, resource_spans, visited);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_contract_calls(value, spans, resource_spans, visited)
+            }
+            ExprKind::Old(_) => {
+                // Calls and defaults inside `old(...)` are validated by the
+                // old-capture checker and reported as `E2019` rather than
+                // generic purity `E2013`/`E2020`.
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.collect_contract_calls(inner, spans, resource_spans, visited);
+            }
+            ExprKind::Propagate(inner) => {
+                // Propagation is an effect with a possible early return
+                // (P3.10, ADR-018), never a pure predicate step: report
+                // it at the whole `operand?` span (`E2013`/`E2020` via
+                // the caller's purity code) and still inspect the
+                // operand for calls/defaults it would evaluate.
+                spans.push((expr.span, false));
+                self.collect_contract_calls(inner, spans, resource_spans, visited);
+            }
+        }
+    }
+
+    /// Validates field-default expansion before any recursive consumer
+    /// (predicate purity here, HIR lowering in the driver), reporting the
+    /// first failure as `E2017` (P2.24/ADR-007).
+    ///
+    /// Every declared field default is a node, identified by field rather
+    /// than by struct, so re-entering the same struct through a different
+    /// field is acyclic when that field's default terminates. An edge from
+    /// a default to each default it *selects* while being evaluated: a
+    /// struct literal omitting that field, wherever the literal appears in
+    /// the default expression — inside an explicit field value, a call
+    /// argument, an array element, or any other evaluated subexpression.
+    /// Explicitly supplied fields select their value and create no edge,
+    /// so `S { x: 1 }.x` terminates a would-be self-selection. Ordinary
+    /// calls create no edge into the callee body: call recursion is a
+    /// runtime property, not default expansion, while literals in the
+    /// call's arguments (and receiver) are still followed. `old(...)`
+    /// subtrees are skipped for the same reason as in purity checking:
+    /// they are validated as captures (`E2019`), not evaluated defaults.
+    ///
+    /// A cycle exists exactly when expansion reaches a field already on
+    /// the active selection path; selecting the same acyclic default
+    /// repeatedly (a shared/diamond expansion) finishes that field first
+    /// and is not a cycle. For acyclic input the ADR-007 budgets also
+    /// bound one expanded path (128 expression nodes, surrounding
+    /// expression included) and the module's total introduced nodes
+    /// (100,000, counted per occurrence), computed iteratively from
+    /// memoized costs without building expanded trees. Reporting here,
+    /// during type checking, and failing closed (see
+    /// `default_expansion_rejected`), keeps cyclic or over-budget
+    /// programs from reaching recursive purity inspection or HIR
+    /// lowering, which substitute defaults into struct literals; the
+    /// driver stops on type diagnostics before lowering in any case.
+    fn validate_default_expansion(&mut self, module: &'m Module) {
+        let (nodes, defaults, tables) = self.default_graph_inputs(module);
+        if let Some((cycle, span)) = self.find_default_cycle(&nodes, &defaults, &tables) {
+            self.default_expansion_rejected = true;
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "cyclic field default expansion: {cycle}; a default cannot select \
+                     itself, directly or indirectly — supply the field explicitly in \
+                     the struct literal or make the default terminate"
+                ),
+                span,
+            );
+            return;
+        }
+        let costs = self.compute_default_costs(&nodes, &defaults, &tables);
+        for node in &nodes {
+            if let Some(&(_, path)) = costs.get(node)
+                && path > MAX_DEFAULT_EXPANSION_PATH
+                && let Some(default) = defaults.get(node)
+            {
+                let span = self.deep_literal_span(default, &costs);
+                let field = self.default_field_display(*node);
+                self.default_expansion_rejected = true;
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "field default expansion depth for `{field}` exceeds the limit of \
+                         {MAX_DEFAULT_EXPANSION_PATH} expression nodes; supply an explicit \
+                         field value or use a simpler initializer"
+                    ),
+                    span,
+                );
+                return;
+            }
+        }
+        for root in self.expression_roots(module) {
+            let (_, path) = self.expanded_cost(root, &costs, true);
+            if path > MAX_DEFAULT_EXPANSION_PATH {
+                let span = self.deep_literal_span(root, &costs);
+                self.default_expansion_rejected = true;
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "expanded expression depth exceeds the limit of \
+                         {MAX_DEFAULT_EXPANSION_PATH} expression nodes; supply an explicit \
+                         field value or use a simpler initializer"
+                    ),
+                    span,
+                );
+                return;
+            }
+        }
+        if let Some(span) = self.first_over_budget_literal(module, &costs) {
+            self.default_expansion_rejected = true;
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "field default expansion size exceeds the module budget of \
+                     {MAX_DEFAULT_EXPANSION_NODES} introduced expression nodes; supply \
+                     explicit field values or use simpler initializers"
+                ),
+                span,
+            );
+        }
+    }
+
+    fn default_graph_inputs(
+        &self,
+        module: &'m Module,
+    ) -> (
+        Vec<DefaultField>,
+        HashMap<DefaultField, &'m Expr>,
+        DefaultFieldTables,
+    ) {
+        let mut nodes = Vec::new();
+        let mut defaults = HashMap::new();
+        let mut tables: DefaultFieldTables = HashMap::new();
+        for structure in &module.structs {
+            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
+                continue;
+            };
+            tables.insert(
+                symbol,
+                structure
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.name.clone(), field.default.is_some()))
+                    .collect(),
+            );
+            for (index, field) in structure.fields.iter().enumerate() {
+                let Some(default) = &field.default else {
+                    continue;
+                };
+                let node = (symbol, index);
+                nodes.push(node);
+                defaults.insert(node, default);
+            }
+        }
+        (nodes, defaults, tables)
+    }
+
+    /// Iteratively finds the first active selected-default cycle in
+    /// declaration order, if any. `active` and `finished` are hash sets, so
+    /// membership is O(1); the explicit frame stack is the only path state
+    /// searched, and only once when a cycle is reported. Targets are
+    /// produced lazily by `next_default_target`, and the search stops at
+    /// the first back edge, so dense graphs neither materialize their
+    /// adjacency nor flood diagnostics.
+    fn find_default_cycle(
+        &self,
+        nodes: &[DefaultField],
+        defaults: &HashMap<DefaultField, &'m Expr>,
+        tables: &DefaultFieldTables,
+    ) -> Option<(String, SourceSpan)> {
+        let mut active: HashSet<DefaultField> = HashSet::new();
+        let mut finished: HashSet<DefaultField> = HashSet::new();
+        for root in nodes {
+            if finished.contains(root) {
+                continue;
+            }
+            let mut stack = vec![self.default_frame(*root, defaults)];
+            active.insert(*root);
+            while !stack.is_empty() {
+                let target_span = {
+                    let Some(frame) = stack.last_mut() else {
+                        break;
+                    };
+                    Self::next_default_target(frame, tables)
+                };
+                let Some((target, span)) = target_span else {
+                    let frame = stack.pop().expect("stack checked non-empty");
+                    active.remove(&frame.node);
+                    finished.insert(frame.node);
+                    continue;
+                };
+                if active.contains(&target) {
+                    let position = stack
+                        .iter()
+                        .position(|frame| frame.node == target)
+                        .expect("active field is on the stack");
+                    let cycle = self.cycle_path_display(&stack, position, target);
+                    return Some((cycle, span));
+                }
+                if finished.contains(&target) {
+                    continue;
+                }
+                active.insert(target);
+                stack.push(self.default_frame(target, defaults));
+            }
+        }
+        None
+    }
+
+    /// Formats a cycle segment with at most eight displayed field names:
+    /// the whole segment when it is short, otherwise its first four and
+    /// last two fields around an ellipsis, plus the closing field.
+    fn cycle_path_display(
+        &self,
+        stack: &[DefaultFrame],
+        start: usize,
+        target: DefaultField,
+    ) -> String {
+        let mut names: Vec<String> = Vec::new();
+        if stack.len() - start <= 7 {
+            for frame in &stack[start..] {
+                names.push(self.default_field_display(frame.node));
+            }
+        } else {
+            for frame in &stack[start..start + 4] {
+                names.push(self.default_field_display(frame.node));
+            }
+            names.push("...".to_owned());
+            for frame in &stack[stack.len() - 2..] {
+                names.push(self.default_field_display(frame.node));
+            }
+        }
+        names.push(self.default_field_display(target));
+        names
+            .iter()
+            .map(|name| {
+                if name == "..." {
+                    name.clone()
+                } else {
+                    format!("`{name}`")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ")
+    }
+
+    /// Flattens the struct-literal occurrences in `expr` whose omitted
+    /// fields may select defaults, in evaluation traversal order, without
+    /// expanding any default. Following evaluated subexpressions only: a
+    /// call contributes its callee expression and arguments, never the
+    /// callee body, and `old(...)` subtrees are skipped as in purity
+    /// checking. The traversal is iterative; `expr` is one source
+    /// expression, already parser-bounded.
+    fn selected_default_events(&self, expr: &Expr) -> Vec<SelectEvent> {
+        let mut events = Vec::new();
+        let mut stack = vec![expr];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                ExprKind::StructLit { type_name, fields } => {
+                    if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied() {
+                        events.push(SelectEvent {
+                            symbol,
+                            span: expr.span,
+                            explicit: fields.iter().map(|field| field.name.name.clone()).collect(),
+                        });
+                    }
+                    for field in fields.iter().rev() {
+                        stack.push(&field.value);
+                    }
+                }
+                ExprKind::Unary { operand, .. } => stack.push(operand),
+                ExprKind::Binary { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push(arg);
+                    }
+                    stack.push(callee);
+                }
+                ExprKind::Member { object, .. } => stack.push(object),
+                ExprKind::Index { object, index } => {
+                    stack.push(index);
+                    stack.push(object);
+                }
+                ExprKind::ArrayLit(elements) => {
+                    for element in elements.iter().rev() {
+                        stack.push(element);
+                    }
+                }
+                ExprKind::ArrayRepeat { value, .. } => stack.push(value),
+                ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push(inner),
+                ExprKind::Propagate(inner) => stack.push(inner),
+                ExprKind::IntLit(_)
+                | ExprKind::FloatLit(_)
+                | ExprKind::BoolLit(_)
+                | ExprKind::StringLit(_)
+                | ExprKind::Name(_)
+                | ExprKind::Old(_) => {}
+            }
+        }
+        events
+    }
+
+    fn default_frame(
+        &self,
+        node: DefaultField,
+        defaults: &HashMap<DefaultField, &'m Expr>,
+    ) -> DefaultFrame {
+        let events = defaults
+            .get(&node)
+            .map(|expr| self.selected_default_events(expr))
+            .unwrap_or_default();
+        DefaultFrame {
+            node,
+            events,
+            event_index: 0,
+            omitted: None,
+        }
+    }
+
+    /// Returns the next selected default of `frame`, scanning omitted
+    /// fields of one literal at a time and resuming exactly where the
+    /// previous call stopped. A dense literal (a wide struct built with
+    /// `{}`) therefore costs O(1) state plus the fields actually scanned
+    /// to reach the returned target, never a materialized edge list.
+    fn next_default_target(
+        frame: &mut DefaultFrame,
+        tables: &DefaultFieldTables,
+    ) -> Option<(DefaultField, SourceSpan)> {
+        loop {
+            if frame.omitted.is_some() {
+                let mut found = None;
+                if let Some(scan) = &mut frame.omitted
+                    && let Some(fields) = tables.get(&scan.symbol)
+                {
+                    while scan.next_field < fields.len() {
+                        let index = scan.next_field;
+                        scan.next_field += 1;
+                        let (name, has_default) = &fields[index];
+                        if !has_default || scan.explicit.contains(name.as_str()) {
+                            continue;
+                        }
+                        found = Some(((scan.symbol, index), scan.span));
+                        break;
+                    }
+                }
+                if let Some(target) = found {
+                    return Some(target);
+                }
+                frame.omitted = None;
+                continue;
+            }
+            if frame.event_index >= frame.events.len() {
+                return None;
+            }
+            let event = frame.events[frame.event_index].clone();
+            frame.event_index += 1;
+            frame.omitted = Some(OmittedScan {
+                symbol: event.symbol,
+                span: event.span,
+                next_field: 0,
+                explicit: event.explicit.into_iter().collect(),
+            });
+        }
+    }
+
+    /// Computes capped expanded `(size, path)` costs for every declared
+    /// default by iterative postorder traversal of the (already proven
+    /// acyclic) selection graph. Repeated selections reuse the memoized
+    /// cost of their target, so a doubling diamond costs one entry per
+    /// field instead of an exponentially expanded tree. Costs saturate
+    /// just above the budgets, so counting stops growing at overflow.
+    fn compute_default_costs(
+        &self,
+        nodes: &[DefaultField],
+        defaults: &HashMap<DefaultField, &'m Expr>,
+        tables: &DefaultFieldTables,
+    ) -> DefaultCosts {
+        let mut costs: DefaultCosts = HashMap::new();
+        let mut visiting: HashSet<DefaultField> = HashSet::new();
+        for root in nodes {
+            if costs.contains_key(root) {
+                continue;
+            }
+            let mut stack = vec![self.default_frame(*root, defaults)];
+            visiting.insert(*root);
+            while !stack.is_empty() {
+                let target = {
+                    let Some(frame) = stack.last_mut() else {
+                        break;
+                    };
+                    Self::next_default_target(frame, tables)
+                };
+                let Some((target, _span)) = target else {
+                    let frame = stack.pop().expect("stack checked non-empty");
+                    visiting.remove(&frame.node);
+                    let cost = defaults
+                        .get(&frame.node)
+                        .map(|expr| self.expanded_cost(expr, &costs, true))
+                        .unwrap_or((0, 0));
+                    costs.insert(frame.node, cost);
+                    continue;
+                };
+                if costs.contains_key(&target) || visiting.contains(&target) {
+                    continue;
+                }
+                visiting.insert(target);
+                stack.push(self.default_frame(target, defaults));
+            }
+        }
+        costs
+    }
+
+    /// Capped expanded `(size, path)` of one source expression: `size`
+    /// counts every expression node introduced by substituting selected
+    /// defaults (each occurrence separately, via memoized target costs),
+    /// and `path` is the longest root-to-leaf node count in the expanded
+    /// tree. Recursion follows only this source expression (parser-bounded
+    /// depth); selected defaults are accounted through `costs`, never
+    /// re-entered. With `expand_selected` false (inside `old(...)`), a
+    /// struct literal contributes only its explicit values.
+    fn expanded_cost(
+        &self,
+        expr: &Expr,
+        costs: &DefaultCosts,
+        expand_selected: bool,
+    ) -> (usize, usize) {
+        match &expr.kind {
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => (1, 1),
+            ExprKind::Unary { operand, .. } => {
+                let (size, path) = self.expanded_cost(operand, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Binary { left, right, .. } => {
+                let (left_size, left_path) = self.expanded_cost(left, costs, expand_selected);
+                let (right_size, right_path) = self.expanded_cost(right, costs, expand_selected);
+                (
+                    add_expansion_size(add_expansion_size(1, left_size), right_size),
+                    cap_expansion_path(left_path.max(right_path).saturating_add(1)),
+                )
+            }
+            ExprKind::Call { callee, args } => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for child in std::iter::once(callee.as_ref()).chain(args.iter()) {
+                    let (child_size, child_path) =
+                        self.expanded_cost(child, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                (size, path)
+            }
+            ExprKind::Member { object, .. } => {
+                let (size, path) = self.expanded_cost(object, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Index { object, index } => {
+                let (object_size, object_path) = self.expanded_cost(object, costs, expand_selected);
+                let (index_size, index_path) = self.expanded_cost(index, costs, expand_selected);
+                (
+                    add_expansion_size(add_expansion_size(1, object_size), index_size),
+                    cap_expansion_path(object_path.max(index_path).saturating_add(1)),
+                )
+            }
+            ExprKind::StructLit { type_name, fields } => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for field in fields {
+                    let (child_size, child_path) =
+                        self.expanded_cost(&field.value, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                if expand_selected {
+                    for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
+                        let (child_size, child_path) =
+                            costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
+                        size = add_expansion_size(size, child_size);
+                        path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                    }
+                }
+                (size, path)
+            }
+            ExprKind::ArrayLit(elements) => {
+                let mut size = 1usize;
+                let mut path = 1usize;
+                for element in elements {
+                    let (child_size, child_path) =
+                        self.expanded_cost(element, costs, expand_selected);
+                    size = add_expansion_size(size, child_size);
+                    path = path.max(cap_expansion_path(child_path.saturating_add(1)));
+                }
+                (size, path)
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                let (size, path) = self.expanded_cost(value, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::Old(inner) => {
+                let (size, path) = self.expanded_cost(inner, costs, false);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) | ExprKind::Propagate(inner) => {
+                let (size, path) = self.expanded_cost(inner, costs, expand_selected);
+                (
+                    cap_expansion_size(size.saturating_add(1)),
+                    cap_expansion_path(path.saturating_add(1)),
+                )
+            }
+        }
+    }
+
+    /// Finds the first struct literal (in traversal order) whose selected
+    /// default pushes the expanded path from `root` over the depth budget,
+    /// for diagnosing an over-deep expansion at a relevant literal. Falls
+    /// back to `root`'s span when no single literal accounts for it. The
+    /// prefix counts expression nodes on the source path from `root`.
+    fn deep_literal_span(&self, root: &Expr, costs: &DefaultCosts) -> SourceSpan {
+        let mut stack: Vec<(&Expr, usize)> = vec![(root, 0)];
+        while let Some((expr, prefix)) = stack.pop() {
+            let here = prefix.saturating_add(1);
+            match &expr.kind {
+                ExprKind::StructLit { type_name, fields } => {
+                    for (symbol, index, _default) in self.selected_defaults(type_name, fields) {
+                        let (_, child_path) =
+                            costs.get(&(symbol, index)).copied().unwrap_or((0, 0));
+                        if here.saturating_add(child_path) > MAX_DEFAULT_EXPANSION_PATH {
+                            return expr.span;
+                        }
+                    }
+                    for field in fields.iter().rev() {
+                        stack.push((&field.value, here));
+                    }
+                }
+                ExprKind::Unary { operand, .. } => stack.push((operand, here)),
+                ExprKind::Binary { left, right, .. } => {
+                    stack.push((right, here));
+                    stack.push((left, here));
+                }
+                ExprKind::Call { callee, args } => {
+                    for arg in args.iter().rev() {
+                        stack.push((arg, here));
+                    }
+                    stack.push((callee, here));
+                }
+                ExprKind::Member { object, .. } => stack.push((object, here)),
+                ExprKind::Index { object, index } => {
+                    stack.push((index, here));
+                    stack.push((object, here));
+                }
+                ExprKind::ArrayLit(elements) => {
+                    for element in elements.iter().rev() {
+                        stack.push((element, here));
+                    }
+                }
+                ExprKind::ArrayRepeat { value, .. } => stack.push((value, here)),
+                ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => stack.push((inner, here)),
+                ExprKind::Propagate(inner) => stack.push((inner, here)),
+                ExprKind::IntLit(_)
+                | ExprKind::FloatLit(_)
+                | ExprKind::BoolLit(_)
+                | ExprKind::StringLit(_)
+                | ExprKind::Name(_)
+                | ExprKind::Old(_) => {}
+            }
+        }
+        root.span
+    }
+
+    /// Collects every maximal non-default expression in the module —
+    /// invariants, contract clauses, and statement expressions in methods,
+    /// functions, and tests — as a root whose expanded path is depth
+    /// checked including its surrounding source nodes. Declared defaults
+    /// are checked as roots separately, in declaration order. Traversal
+    /// follows only source blocks and expressions, both parser-bounded.
+    fn expression_roots(&self, module: &'m Module) -> Vec<&'m Expr> {
+        let mut roots = Vec::new();
+        for structure in &module.structs {
+            for invariant in &structure.invariants {
+                roots.push(&invariant.expr);
+            }
+            for method in &structure.methods {
+                for clause in &method.contracts {
+                    roots.push(&clause.expr);
+                }
+                self.collect_block_roots(&method.body, &mut roots);
+            }
+        }
+        for function in &module.functions {
+            for clause in &function.contracts {
+                roots.push(&clause.expr);
+            }
+            self.collect_block_roots(&function.body, &mut roots);
+        }
+        for test in &module.tests {
+            self.collect_block_roots(&test.body, &mut roots);
+        }
+        roots
+    }
+
+    fn collect_block_roots(&self, block: &'m Block, roots: &mut Vec<&'m Expr>) {
+        for statement in &block.statements {
+            match &statement.kind {
+                StmtKind::Let {
+                    value: Some(value), ..
+                } => roots.push(value),
+                StmtKind::Assign { target, value, .. } => {
+                    roots.push(target);
+                    roots.push(value);
+                }
+                StmtKind::Expr(expr) => roots.push(expr),
+                StmtKind::Return {
+                    value: Some(value), ..
+                } => roots.push(value),
+                StmtKind::Assert { condition } => roots.push(condition),
+                StmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    roots.push(condition);
+                    self.collect_block_roots(then_block, roots);
+                    if let Some(else_block) = else_block {
+                        self.collect_block_roots(else_block, roots);
+                    }
+                }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body,
+                } => {
+                    roots.push(condition);
+                    for invariant in invariants {
+                        roots.push(&invariant.expr);
+                    }
+                    self.collect_block_roots(body, roots);
+                }
+                StmtKind::With { value, body, .. } => {
+                    roots.push(value);
+                    self.collect_block_roots(body, roots);
+                }
+                StmtKind::Match { scrutinee, arms } => {
+                    roots.push(scrutinee);
+                    for arm in arms {
+                        self.collect_block_roots(&arm.body, roots);
+                    }
+                }
+                StmtKind::Let { .. }
+                | StmtKind::Return { .. }
+                | StmtKind::Break
+                | StmtKind::Continue => {}
+            }
+        }
+    }
+
+    /// Sums, over every selected-default occurrence in the module, the
+    /// capped expanded size of the selected default, counting each
+    /// occurrence separately — including occurrences inside declared
+    /// defaults and predicates, and at every actual use site. Unrelated
+    /// source expressions contribute nothing. Counting stops at the first
+    /// literal whose occurrence pushes the total over the module budget,
+    /// and that literal's span is returned. Occurrences are visited in
+    /// deterministic module order over source expressions only; selected
+    /// defaults are accounted through memoized costs, never re-entered.
+    fn first_over_budget_literal(
+        &self,
+        module: &'m Module,
+        costs: &DefaultCosts,
+    ) -> Option<SourceSpan> {
+        let mut total = 0usize;
+        for structure in &module.structs {
+            for field in &structure.fields {
+                if let Some(default) = &field.default
+                    && let Some(span) = self.count_expansion_in_expr(default, costs, &mut total)
+                {
+                    return Some(span);
+                }
+            }
+            for invariant in &structure.invariants {
+                if let Some(span) = self.count_expansion_in_expr(&invariant.expr, costs, &mut total)
+                {
+                    return Some(span);
+                }
+            }
+            for method in &structure.methods {
+                if let Some(span) = self.count_expansion_in_function(method, costs, &mut total) {
+                    return Some(span);
+                }
+            }
+        }
+        for function in &module.functions {
+            if let Some(span) = self.count_expansion_in_function(function, costs, &mut total) {
+                return Some(span);
+            }
+        }
+        for test in &module.tests {
+            if let Some(span) = self.count_expansion_in_block(&test.body, costs, &mut total) {
+                return Some(span);
+            }
+        }
+        None
+    }
+
+    fn count_expansion_in_function(
+        &self,
+        function: &'m Function,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        for clause in &function.contracts {
+            if let Some(span) = self.count_expansion_in_expr(&clause.expr, costs, total) {
+                return Some(span);
+            }
+        }
+        self.count_expansion_in_block(&function.body, costs, total)
+    }
+
+    fn count_expansion_in_block(
+        &self,
+        block: &'m Block,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        for statement in &block.statements {
+            match &statement.kind {
+                StmtKind::Let {
+                    value: Some(value), ..
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Assign { target, value, .. } => {
+                    if let Some(span) = self.count_expansion_in_expr(target, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Expr(expr) => {
+                    if let Some(span) = self.count_expansion_in_expr(expr, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Return {
+                    value: Some(value), ..
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Assert { condition } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_block(then_block, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(else_block) = else_block
+                        && let Some(span) = self.count_expansion_in_block(else_block, costs, total)
+                    {
+                        return Some(span);
+                    }
+                }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body,
+                } => {
+                    if let Some(span) = self.count_expansion_in_expr(condition, costs, total) {
+                        return Some(span);
+                    }
+                    for invariant in invariants {
+                        if let Some(span) =
+                            self.count_expansion_in_expr(&invariant.expr, costs, total)
+                        {
+                            return Some(span);
+                        }
+                    }
+                    if let Some(span) = self.count_expansion_in_block(body, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::With { value, body, .. } => {
+                    if let Some(span) = self.count_expansion_in_expr(value, costs, total) {
+                        return Some(span);
+                    }
+                    if let Some(span) = self.count_expansion_in_block(body, costs, total) {
+                        return Some(span);
+                    }
+                }
+                StmtKind::Match { scrutinee, arms } => {
+                    if let Some(span) = self.count_expansion_in_expr(scrutinee, costs, total) {
+                        return Some(span);
+                    }
+                    for arm in arms {
+                        if let Some(span) = self.count_expansion_in_block(&arm.body, costs, total) {
+                            return Some(span);
+                        }
+                    }
+                }
+                StmtKind::Let { .. }
+                | StmtKind::Return { .. }
+                | StmtKind::Break
+                | StmtKind::Continue => {}
+            }
+        }
+        None
+    }
+
+    fn count_expansion_in_expr(
+        &self,
+        expr: &Expr,
+        costs: &DefaultCosts,
+        total: &mut usize,
+    ) -> Option<SourceSpan> {
+        match &expr.kind {
+            ExprKind::StructLit { type_name, fields } => {
+                // Charge this literal's own selections first, in field
+                // declaration order, stopping as soon as the budget breaks.
+                if let Some(symbol) = self.struct_symbols.get(&type_name.name).copied()
+                    && let Some(info) = self.info.struct_by_symbol(symbol)
+                    && let Some(defaults) = self.field_defaults.get(&symbol)
+                {
+                    for (index, field_info) in info.fields.iter().enumerate() {
+                        if fields
+                            .iter()
+                            .any(|field| field.name.name == field_info.name)
+                        {
+                            continue;
+                        }
+                        if let Some(Some(_default)) = defaults.get(index).copied() {
+                            let size = costs.get(&(symbol, index)).map(|cost| cost.0).unwrap_or(0);
+                            *total = add_expansion_size(*total, size);
+                            if *total > MAX_DEFAULT_EXPANSION_NODES {
+                                return Some(expr.span);
+                            }
+                        }
+                    }
+                }
+                for field in fields {
+                    if let Some(span) = self.count_expansion_in_expr(&field.value, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::Unary { operand, .. } => self.count_expansion_in_expr(operand, costs, total),
+            ExprKind::Binary { left, right, .. } => self
+                .count_expansion_in_expr(left, costs, total)
+                .or_else(|| self.count_expansion_in_expr(right, costs, total)),
+            ExprKind::Call { callee, args } => {
+                if let Some(span) = self.count_expansion_in_expr(callee, costs, total) {
+                    return Some(span);
+                }
+                for arg in args {
+                    if let Some(span) = self.count_expansion_in_expr(arg, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::Member { object, .. } => self.count_expansion_in_expr(object, costs, total),
+            ExprKind::Index { object, index } => self
+                .count_expansion_in_expr(object, costs, total)
+                .or_else(|| self.count_expansion_in_expr(index, costs, total)),
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    if let Some(span) = self.count_expansion_in_expr(element, costs, total) {
+                        return Some(span);
+                    }
+                }
+                None
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.count_expansion_in_expr(value, costs, total)
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.count_expansion_in_expr(inner, costs, total)
+            }
+            ExprKind::Propagate(inner) => self.count_expansion_in_expr(inner, costs, total),
+            // `old(...)` contents are capture projections, not evaluated
+            // default-producing expressions (see purity checking).
+            ExprKind::Old(_)
+            | ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => None,
+        }
+    }
+
+    fn default_field_display(&self, field: DefaultField) -> String {
+        let (symbol, index) = field;
+        if let Some(info) = self.info.struct_by_symbol(symbol)
+            && let Some(field_info) = info.fields.get(index)
+        {
+            return format!("{}.{}", info.name, field_info.name);
+        }
+        let name = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .map(|symbol| symbol.name.as_str())
+            .unwrap_or("?");
+        format!("{name} field {index}")
     }
 
     fn check_block(&mut self, block: &Block) {
@@ -263,91 +3299,89 @@ impl<'a> TypeChecker<'a> {
     fn check_statement(&mut self, statement: &Stmt) {
         match &statement.kind {
             StmtKind::Let {
-                name, ty, value, ..
+                mutable,
+                name,
+                ty,
+                value,
             } => {
                 let annotation = ty
                     .as_ref()
                     .map(|type_expr| self.resolve_type(type_expr, false));
-                let value_ty = self.infer_expr(value, annotation);
+                let value_ty = value.as_ref().map(|value| {
+                    // A whole scoped (`with`) owner as an initializer
+                    // would move it out of its block (P3.12,
+                    // ADR-023): reject with `E2026` at the owner use
+                    // (checked through parentheses, which the parser
+                    // has already stripped) and infer without the
+                    // expected type so no mismatch cascades.
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!(
+                            "move scoped resource `{source}` into binding `{}`",
+                            name.name
+                        );
+                        self.error_scoped_transfer(action, span);
+                        self.infer_expr(value, None)
+                    } else {
+                        self.infer_expr(value, annotation)
+                    }
+                });
                 let binding_ty = match annotation {
                     Some(annotation) if annotation.is_error() => Type::Error,
-                    Some(_) if value_ty.is_error() => Type::Error,
+                    Some(_) if value_ty.is_some_and(|ty| ty.is_error()) => Type::Error,
                     Some(annotation) => annotation,
-                    None if value_ty.is_void() => {
+                    None if value_ty.is_none() => {
                         self.error(
                             DiagnosticCode::TYPE_MISMATCH,
-                            "cannot bind a value of type `void`",
-                            value.span,
+                            "uninitialized bindings require a type annotation",
+                            statement.span,
                         );
                         Type::Error
                     }
-                    None => value_ty,
+                    None if value_ty == Some(Type::void()) => {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            "cannot bind a value of type `void`",
+                            value.as_ref().map(|v| v.span).unwrap_or(statement.span),
+                        );
+                        Type::Error
+                    }
+                    None => value_ty.unwrap_or(Type::Error),
                 };
+                if value.is_none() && matches!(annotation, Some(ann) if self.is_resource_ty(ann)) {
+                    // ADR-021: every resource binding needs an
+                    // initializer at its declaration (even zero-field
+                    // types); an uninitialized shell would have no
+                    // complete owner to run the hook on. Never lowered.
+                    let ty_span = ty.as_ref().map(|ty| ty.span).unwrap_or(statement.span);
+                    let binding_display = annotation.map(|ann| self.display_type(ann));
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "resource binding `{}` of type `{}` requires an initializer \
+                             at its declaration, such as `var {} = {} {{ ... }}`; \
+                             borrow or move an existing owner instead of declaring \
+                             an empty shell",
+                            name.name,
+                            binding_display.as_deref().unwrap_or("?"),
+                            name.name,
+                            binding_display.as_deref().unwrap_or("?")
+                        ),
+                        ty_span,
+                    );
+                } else if !mutable && value.is_none() {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "immutable bindings require an initializer",
+                        name.span,
+                    );
+                }
                 if let Some(symbol) = self.resolution.symbol_at(name.span) {
                     self.local_types.insert(symbol, binding_ty);
                     self.info.record_symbol(symbol, binding_ty);
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let symbol = self.resolution.symbol_at(target.span);
-                let mut target_ty = Type::Error;
-                let mut mutable = false;
-                let mut found_symbol = false;
-                if let Some(symbol_id) = symbol {
-                    if let Some(info) = self.resolution.symbols().get(symbol_id) {
-                        found_symbol = true;
-                        mutable = info.mutable && info.kind == SymbolKind::Local;
-                    }
-                    target_ty = self
-                        .local_types
-                        .get(&symbol_id)
-                        .copied()
-                        .or_else(|| self.info.symbol_type(symbol_id))
-                        .unwrap_or(Type::Error);
-                }
-                if !found_symbol {
-                    self.error(
-                        DiagnosticCode::UNDEFINED_NAME,
-                        format!("undefined name `{}`", target.name),
-                        target.span,
-                    );
-                } else if !mutable {
-                    self.error(
-                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
-                        format!("cannot assign to immutable binding `{}`", target.name),
-                        target.span,
-                    );
-                }
-
-                match op {
-                    AssignOp::Assign => {
-                        let expected = if target_ty.is_error() {
-                            None
-                        } else {
-                            Some(target_ty)
-                        };
-                        let _ = self.infer_expr(value, expected);
-                    }
-                    AssignOp::AddAssign | AssignOp::SubAssign => {
-                        if !target_ty.is_error() && !target_ty.is_numeric() {
-                            self.error(
-                                DiagnosticCode::INVALID_OPERATION,
-                                format!(
-                                    "compound assignment requires a numeric binding, found `{target_ty}`"
-                                ),
-                                statement.span,
-                            );
-                            let _ = self.infer_expr(value, None);
-                        } else {
-                            let expected = if target_ty.is_error() {
-                                None
-                            } else {
-                                Some(target_ty)
-                            };
-                            let _ = self.infer_expr(value, expected);
-                        }
-                    }
-                }
+                self.check_assignment(target, *op, value, statement.span);
             }
             StmtKind::Expr(expr) => {
                 let _ = self.infer_expr(expr, None);
@@ -355,29 +3389,49 @@ impl<'a> TypeChecker<'a> {
             StmtKind::Return { value } => match (self.current_return, value) {
                 (return_type, _) if return_type.is_error() => {
                     if let Some(value) = value {
-                        let _ = self.infer_expr(value, None);
+                        // Recovery context: the declared return type
+                        // already failed (e.g. its resource-storage
+                        // annotation), so infer against `Error` to
+                        // avoid cascading a second diagnostic.
+                        let _ = self.infer_expr(value, Some(Type::Error));
                     }
                 }
                 (return_type, None) if return_type.is_void() => {}
                 (return_type, None) => {
+                    let return_display = self.display_type(return_type);
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
-                        format!("missing return value of type `{return_type}`"),
+                        format!("missing return value of type `{return_display}`"),
                         statement.span,
                     );
                 }
                 (return_type, Some(value)) if return_type.is_void() => {
-                    let value_ty = self.infer_expr(value, None);
-                    if !value_ty.is_error() {
-                        self.error(
-                            DiagnosticCode::TYPE_MISMATCH,
-                            "void function cannot return a value",
-                            value.span,
-                        );
+                    // Returning a whole scoped owner is the more
+                    // specific `E2026` (P3.12, ADR-023); otherwise the
+                    // ordinary void-return mismatch applies.
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!("return scoped resource `{source}`");
+                        self.error_scoped_transfer(action, span);
+                        let _ = self.infer_expr(value, None);
+                    } else {
+                        let value_ty = self.infer_expr(value, None);
+                        if !value_ty.is_error() {
+                            self.error(
+                                DiagnosticCode::TYPE_MISMATCH,
+                                "void function cannot return a value",
+                                value.span,
+                            );
+                        }
                     }
                 }
                 (return_type, Some(value)) => {
-                    let _ = self.infer_expr(value, Some(return_type));
+                    if let Some((source, span)) = self.scoped_name(value) {
+                        let action = format!("return scoped resource `{source}`");
+                        self.error_scoped_transfer(action, span);
+                        let _ = self.infer_expr(value, None);
+                    } else {
+                        let _ = self.infer_expr(value, Some(return_type));
+                    }
                 }
             },
             StmtKind::Assert { condition } => {
@@ -394,11 +3448,24 @@ impl<'a> TypeChecker<'a> {
                     self.check_block(else_block);
                 }
             }
-            StmtKind::While { condition, body } => {
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
                 let _ = self.infer_expr(condition, Some(Type::bool()));
+                for invariant in invariants {
+                    self.check_predicate(&invariant.expr, "loop invariant");
+                }
                 self.loop_depth += 1;
                 self.check_block(body);
                 self.loop_depth -= 1;
+            }
+            StmtKind::With { name, value, body } => {
+                self.check_with(name, value, body);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                self.check_match(scrutinee, arms, statement.span);
             }
             StmtKind::Break => {
                 if self.loop_depth == 0 {
@@ -421,14 +3488,1576 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
+    /// Checks a `with` statement (P3.12, ADR-023): the initializer
+    /// is evaluated once in the enclosing scope and must be an owned
+    /// direct resource — a literal, a call returning one (through
+    /// `?` as well), or a transfer from an ordinary owned name
+    /// (including a `take` parameter), exactly as for an initialized
+    /// local. The mutable scoped symbol is registered before the
+    /// suite is checked so whole-owner transfer sites inside the
+    /// suite can reject it by resolved identity. Diagnostics:
+    ///
+    /// * acquiring a whole outer scoped owner is the scoped-transfer
+    ///   `E2026` at the source name (the shared check's nested-
+    ///   acquisition site);
+    /// * a non-resource initializer (ordinary structs — `close`
+    ///   method or not — included) is `E2026` at the initializer
+    ///   suggesting `let`, and a `void` initializer is `E2026`
+    ///   explaining that no resource is produced and suggesting
+    ///   calling it separately (this defect is diagnosed before
+    ///   the borrowed-source one, so a borrowed non-resource is
+    ///   not also a borrowed acquisition);
+    /// * acquiring a resource from a read/`mut` parameter or
+    ///   receiver is the existing use-after-move `E2001` at the
+    ///   source name;
+    /// * when checking the initializer already emitted an error, or
+    ///   it inferred the error type, no acquisition diagnostic is
+    ///   added — the original error (for example `clone(owner)` or
+    ///   `owner.close()`, both `E2026` from ADR-021) stands alone,
+    ///   even when its recovered type is `void`.
+    fn check_with(&mut self, name: &Ident, value: &Expr, body: &Block) {
+        let scoped_source = self.scoped_name(value);
+        let mark = self.diagnostics.len();
+        let init_ty = self.infer_expr(value, None);
+        let init_had_error = self
+            .diagnostics
+            .iter()
+            .skip(mark)
+            .any(|diagnostic| diagnostic.severity == Severity::Error);
+        if let Some((source, span)) = scoped_source {
+            let action = format!(
+                "move scoped resource `{source}` into another `with` \
+                 block for `{}`",
+                name.name
+            );
+            self.error_scoped_transfer(action, span);
+        } else if !init_had_error && !init_ty.is_error() {
+            // The non-resource defect is diagnosed first: an owned
+            // ordinary value would be rejected the same way, so a
+            // borrowed non-resource source is not additionally a
+            // borrowed-acquisition error. Only a resource-typed
+            // borrowed source reaches the `E2001` below.
+            if !self.is_resource_ty(init_ty) {
+                if init_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "`with` binding `{}` requires a resource \
+                             initializer, but the expression produces no \
+                             resource (type `void`); call it separately \
+                             instead of binding it with `with`",
+                            name.name
+                        ),
+                        value.span,
+                    );
+                } else {
+                    let ty_display = self.display_type(init_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "`with` binding `{}` requires a resource \
+                             initializer, found `{ty_display}`; use \
+                             `let {} = ...` for an ordinary value",
+                            name.name, name.name
+                        ),
+                        value.span,
+                    );
+                }
+            } else if let Some((source, span)) = self.borrowed_acquisition_source(value) {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    format!(
+                        "cannot acquire borrowed resource `{source}` for \
+                         `with` binding `{}`; a read or `mut` parameter or \
+                         receiver is only borrowed for the call — use \
+                         `{source}` directly without `with` instead",
+                        name.name
+                    ),
+                    span,
+                );
+            }
+        }
+        let binding_ty = if init_ty.is_error() || init_ty.is_void() {
+            // Recovery type: a void (or failed) initializer must not
+            // cascade further diagnostics from uses in the suite.
+            Type::Error
+        } else {
+            init_ty
+        };
+        if let Some(symbol) = self.resolution.symbol_at(name.span) {
+            self.local_types.insert(symbol, binding_ty);
+            self.info.record_symbol(symbol, binding_ty);
+            self.scoped_symbols.insert(symbol);
+        }
+        self.check_block(body);
+    }
+
+    /// Checks a `match` statement (P3.07, ADR-013): the scrutinee is
+    /// evaluated once and must be an enum value (`E2005` otherwise);
+    /// a non-Copy scrutinee is consumed exactly like `let tmp = expr`
+    /// (borrowed parameters and projections are `E2001`); arms must
+    /// cover every variant of that enum exactly once under its own
+    /// qualifier (missing, repeated, wrong-enum and unknown variants
+    /// are `E2022`), with positional bindings matching the payload
+    /// arity (`E2010`). Arm bindings are immutable locals typed from
+    /// the payload, scoped to their arm by resolution.
+    fn check_match(&mut self, scrutinee: &Expr, arms: &[MatchArm], statement_span: SourceSpan) {
+        let scrutinee_ty = self.infer_expr(scrutinee, None);
+        let enum_symbol = match scrutinee_ty {
+            Type::Enum(symbol) => Some(symbol),
+            Type::Error => None,
+            other => {
+                let display = self.display_type(other);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("`match` requires an enum value, found `{display}`"),
+                    scrutinee.span,
+                );
+                None
+            }
+        };
+        if enum_symbol.is_some() && !self.info.is_copy_type(scrutinee_ty) {
+            self.check_match_consumption(scrutinee);
+        }
+        let mut seen: HashMap<usize, SourceSpan> = HashMap::new();
+        for arm in arms {
+            let mut qualifier = self
+                .resolution
+                .symbol_at(arm.enum_name.span)
+                .filter(|symbol| {
+                    self.resolution
+                        .symbols()
+                        .get(*symbol)
+                        .is_some_and(|info| info.kind == SymbolKind::Enum)
+                });
+            // Fallback `Option`/`Result` arms (ADR-016): only a
+            // qualifier with no resolved symbol at all (true absence,
+            // shared with construction detection via
+            // `is_option_fallback_name`/`is_result_fallback_name`)
+            // denotes the matched specialization itself, and only when
+            // the scrutinee actually is that specialization.
+            // `qualifier` being `None` is NOT enough: the filter above
+            // also yields `None` for a resolved non-enum symbol — a
+            // parameter, local or match binding named `Option`/`Result`
+            // — and that lexical shadow must keep the ordinary
+            // `(Some, None)` diagnostic path below (`E2022`, not a
+            // fallback arm).
+            if qualifier.is_none()
+                && let Some(expected) = enum_symbol
+                && ((self.is_option_fallback_name(&arm.enum_name)
+                    && self.option_payload(expected).is_some())
+                    || (self.is_result_fallback_name(&arm.enum_name)
+                        && self.result_pair(expected).is_some())
+                    || (self.is_input_error_fallback_name(&arm.enum_name)
+                        && self.is_input_error_symbol(expected)))
+            {
+                qualifier = Some(expected);
+            }
+            // Payload types from the qualifier's own variant when it
+            // names one, so bindings keep their types even when the
+            // qualifier is the wrong enum for this scrutinee.
+            let mut payload_tys: Vec<Type> = Vec::new();
+            if let Some(qualifier_symbol) = qualifier
+                && let Some(info) = self.info.enum_by_symbol(qualifier_symbol)
+                && let Some(variant) = info.variants.iter().find(|v| v.name == arm.variant.name)
+            {
+                payload_tys = variant
+                    .payload
+                    .iter()
+                    .map(|field| field.ty)
+                    .collect::<Vec<_>>();
+            }
+            match (enum_symbol, qualifier) {
+                (Some(expected), Some(actual)) if actual != expected => {
+                    let expected_name = self.enum_display_name(expected);
+                    let actual_name = self.enum_display_name(actual);
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "match on `{expected_name}` cannot use variant `{}` of enum `{actual_name}`",
+                            arm.variant.name
+                        ),
+                        arm.pattern_span,
+                    );
+                }
+                (Some(expected), Some(_)) => {
+                    let expected_name = self.enum_display_name(expected);
+                    let variant_index = self.info.enum_by_symbol(expected).and_then(|info| {
+                        info.variants
+                            .iter()
+                            .position(|v| v.name == arm.variant.name)
+                    });
+                    match variant_index {
+                        Some(index) => {
+                            if let Some(previous) = seen.get(&index).copied() {
+                                let diagnostic = Diagnostic::error(
+                                    DiagnosticCode::ENUM_ERROR,
+                                    format!(
+                                        "duplicate variant `{}` in match on enum `{expected_name}`",
+                                        arm.variant.name
+                                    ),
+                                )
+                                .with_span(arm.variant.span)
+                                .with_related(
+                                    RelatedDiagnostic::new(
+                                        format!(
+                                            "previous `case` for variant `{}` here",
+                                            arm.variant.name
+                                        ),
+                                        Some(previous),
+                                    ),
+                                );
+                                self.diagnostics.push(diagnostic);
+                            } else {
+                                seen.insert(index, arm.variant.span);
+                            }
+                        }
+                        None => {
+                            self.error(
+                                DiagnosticCode::ENUM_ERROR,
+                                format!(
+                                    "enum `{expected_name}` has no variant `{}`",
+                                    arm.variant.name
+                                ),
+                                arm.variant.span,
+                            );
+                        }
+                    }
+                }
+                (Some(_), None) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "`{}` is not an enum type; `match` arms must name a variant of the matched enum",
+                            arm.enum_name.name
+                        ),
+                        arm.enum_name.span,
+                    );
+                }
+                (None, _) => {}
+            }
+            // Arity is judged against the qualifier's variant: the
+            // bindings must name every payload field positionally.
+            let qualifier_has_variant = qualifier.is_some_and(|symbol| {
+                self.info
+                    .enum_by_symbol(symbol)
+                    .is_some_and(|info| info.variants.iter().any(|v| v.name == arm.variant.name))
+            });
+            if qualifier_has_variant && arm.bindings.len() != payload_tys.len() {
+                let qualifier_name = qualifier
+                    .map(|symbol| self.enum_display_name(symbol))
+                    .unwrap_or_default();
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "variant `{}` of enum `{qualifier_name}` expects {} binding(s), found {}",
+                        arm.variant.name,
+                        payload_tys.len(),
+                        arm.bindings.len()
+                    ),
+                    arm.pattern_span,
+                );
+            }
+            for (index, binding) in arm.bindings.iter().enumerate() {
+                let binding_ty = payload_tys.get(index).copied().unwrap_or(Type::Error);
+                if let Some(symbol) = self.resolution.symbol_at(binding.span) {
+                    self.local_types.insert(symbol, binding_ty);
+                    self.info.record_symbol(symbol, binding_ty);
+                }
+            }
+            self.check_block(&arm.body);
+        }
+        if let Some(expected) = enum_symbol
+            && let Some(info) = self.info.enum_by_symbol(expected).cloned()
+        {
+            for (index, variant) in info.variants.iter().enumerate() {
+                if !seen.contains_key(&index) {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "non-exhaustive match on enum `{}`: missing variant `{}`",
+                            info.name, variant.name
+                        ),
+                        statement_span,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Rejects consuming a non-Copy scrutinee that `let tmp = expr`
+    /// would refuse to move from: a borrowed (read/`mut`/receiver)
+    /// parameter name is `E2001`, and a field/element projection is a
+    /// partial move (`E2001`). Owned locals, arm bindings, `take`
+    /// parameters and freshly produced temporaries (calls,
+    /// constructions, `clone(...)`) consume normally, exactly as a
+    /// `let` initializer would (ADR-013).
+    fn check_match_consumption(&mut self, scrutinee: &Expr) {
+        match &scrutinee.kind {
+            ExprKind::Name(ident) => {
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let Some(info) = self.resolution.symbols().get(symbol) else {
+                    return;
+                };
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol) != ParamMode::Take
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot consume borrowed parameter `{}` in `match`; matching a non-Copy enum moves it, so take ownership with a `take` parameter or match `clone({})`",
+                            ident.name, ident.name
+                        ),
+                        scrutinee.span,
+                    );
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "matching a non-Copy enum consumes the whole value; a field or element projection cannot be partially moved — clone it first",
+                    scrutinee.span,
+                );
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_match_consumption(inner);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_assignment(
+        &mut self,
+        target: &Expr,
+        op: AssignOp,
+        value: &Expr,
+        statement_span: SourceSpan,
+    ) {
+        let target_is_scoped = op == AssignOp::Assign && self.scoped_name(target).is_some();
+        let target_ty = self.infer_assignment_target(target, op);
+        self.info.record_expr(target.span, target_ty);
+        match op {
+            AssignOp::Assign => {
+                if target_is_scoped {
+                    // Whole replacement of a scoped owner is already
+                    // reported at the target by
+                    // `infer_assignment_target` (P3.12, ADR-023); a
+                    // self-assignment reports just the target, so the
+                    // right-hand side gets no second scoped-transfer
+                    // diagnostic. It is still inferred (with no
+                    // expected type) for its own internal checks.
+                    let _ = self.infer_expr(value, None);
+                } else if let Some((source, span)) = self.scoped_name(value) {
+                    let action = format!("move scoped resource `{source}` by assignment");
+                    self.error_scoped_transfer(action, span);
+                    let _ = self.infer_expr(value, None);
+                } else {
+                    // An `Error` target type is passed through as the
+                    // recovery context (the annotation already failed),
+                    // so nested inference does not cascade a second
+                    // diagnostic.
+                    let _ = self.infer_expr(value, Some(target_ty));
+                }
+            }
+            AssignOp::AddAssign | AssignOp::SubAssign => {
+                if !target_ty.is_error() && !target_ty.is_numeric() {
+                    let target_display = self.display_type(target_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!(
+                            "compound assignment requires a numeric binding, found `{target_display}`"
+                        ),
+                        statement_span,
+                    );
+                    let _ = self.infer_expr(value, None);
+                } else {
+                    let _ = self.infer_expr(value, Some(target_ty));
+                }
+            }
+        }
+    }
+
+    fn infer_assignment_target(&mut self, target: &Expr, op: AssignOp) -> Type {
+        match &target.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.resolution.symbol_at(ident.span);
+                let mut target_ty = Type::Error;
+                let mut mutable = false;
+                let mut is_self = false;
+                if let Some(symbol_id) = symbol {
+                    if let Some(info) = self.resolution.symbols().get(symbol_id) {
+                        // Mutable bindings: `var` locals and `mut`
+                        // parameters (P3.01). The `mut self` receiver is
+                        // mutable as a symbol but is still rejected by the
+                        // dedicated `is_self` check below, exactly as
+                        // before.
+                        mutable = info.mutable
+                            && matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter);
+                        is_self = info.name == "self" && info.kind == SymbolKind::Parameter;
+                    }
+                    target_ty = self
+                        .local_types
+                        .get(&symbol_id)
+                        .copied()
+                        .or_else(|| self.info.symbol_type(symbol_id))
+                        .unwrap_or(Type::Error);
+                }
+                if symbol.is_none() {
+                    self.error(
+                        DiagnosticCode::UNDEFINED_NAME,
+                        format!("undefined name `{}`", ident.name),
+                        ident.span,
+                    );
+                } else if is_self {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "cannot reassign the receiver `self`; assign to a field instead",
+                        ident.span,
+                    );
+                } else if op == AssignOp::Assign
+                    && symbol.is_some_and(|symbol| self.scoped_symbols.contains(&symbol))
+                {
+                    // ADR-023: a `with` binding is mutable only for
+                    // field updates and checked `mut` loans; replacing
+                    // the whole owner (a self-assignment included) is
+                    // reported here, at the target, with `E2026`.
+                    let action = format!("replace scoped resource `{}`", ident.name);
+                    self.error_scoped_transfer(action, ident.span);
+                } else if op == AssignOp::Assign
+                    && self.is_resource_ty(target_ty)
+                    && symbol.is_some_and(|symbol| self.param_mode_of(symbol) == ParamMode::Mut)
+                {
+                    // ADR-021: replacing a whole resource owner through
+                    // an exclusive borrow would copy the replacement
+                    // back over a live hook owner; deferred until
+                    // copy-back supports hooks. Field mutation through
+                    // the same borrow stays allowed.
+                    let target_display = self.display_type(target_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "cannot replace resource `{ident_name}` of type \
+                             `{target_display}` through a mutable borrow; \
+                             assign fields through the borrow, or move the \
+                             owner into a local `var` and replace that instead",
+                            ident_name = ident.name
+                        ),
+                        ident.span,
+                    );
+                } else if !mutable {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        format!("cannot assign to immutable binding `{}`", ident.name),
+                        ident.span,
+                    );
+                }
+                target_ty
+            }
+            ExprKind::Member { object, field } => {
+                let object_ty = self.infer_expr(object, None);
+                match object_ty {
+                    Type::Struct(symbol) => {
+                        let field_info = self
+                            .info
+                            .struct_by_symbol(symbol)
+                            .and_then(|info| info.fields.iter().find(|f| f.name == field.name))
+                            .cloned();
+                        let Some(field_info) = field_info else {
+                            self.error(
+                                DiagnosticCode::STRUCT_ERROR,
+                                format!("struct has no field `{}`", field.name),
+                                field.span,
+                            );
+                            return Type::Error;
+                        };
+                        let protected = self.report_protected_mutation(target);
+                        if !protected && !self.is_mutable_lvalue(object) {
+                            self.error(
+                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                format!(
+                                    "cannot assign to field `{}` of an immutable value",
+                                    field.name
+                                ),
+                                target.span,
+                            );
+                        }
+                        field_info.ty
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        let other_display = self.display_type(other);
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("cannot assign to a field of `{other_display}`"),
+                            target.span,
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::Index { object, index } => {
+                let object_ty = self.infer_expr(object, None);
+                let index_ty = self.infer_expr(index, Some(Type::int()));
+                if !index_ty.is_error() && !index_ty.is_integer() {
+                    let index_display = self.display_type(index_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OPERATION,
+                        format!("array index must be an integer, found `{index_display}`"),
+                        index.span,
+                    );
+                }
+                match object_ty {
+                    Type::Array { element, .. } => {
+                        let protected = self.report_protected_mutation(target);
+                        if !protected && !self.is_mutable_lvalue(object) {
+                            self.error(
+                                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                                "cannot assign to an element of an immutable array",
+                                target.span,
+                            );
+                        }
+                        element.to_type()
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        let other_display = self.display_type(other);
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("index assignment is not supported for `{other_display}`"),
+                            target.span,
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::INVALID_OPERATION,
+                    "invalid assignment target; expected a name, field, or array element",
+                    target.span,
+                );
+                Type::Error
+            }
+        }
+    }
+
+    /// Reports `E2018` when a mutation path traverses a protected field.
+    ///
+    /// A field step is protected when its object type is an
+    /// invariant-bearing struct. The one authorization is a step whose
+    /// object is exactly `self` in a method of that struct: the method's
+    /// entry/exit invariant checks then bound the mutation. A same-typed
+    /// unrelated value does not gain access merely from `current_self`.
+    /// Only projections of `path` itself are walked; reads nested inside
+    /// index expressions or call arguments on the path are not mutations
+    /// of the path and are ignored. Returns whether a diagnostic was
+    /// reported, so callers can skip the ordinary immutability check for
+    /// the same path instead of cascading a second diagnostic.
+    fn report_protected_mutation(&mut self, path: &Expr) -> bool {
+        let Some((field, span)) = self.protected_mutation_violation(path) else {
+            return false;
+        };
+        self.error(
+            DiagnosticCode::INVARIANT_MUTATION,
+            format!(
+                "field `{field}` belongs to an invariant-bearing struct and cannot be mutated outside its methods"
+            ),
+            span,
+        );
+        true
+    }
+
+    /// Finds the first protected step from the root outward. Recursing
+    /// into the object prefix before checking this step preserves that
+    /// order without collecting steps. Object types come from
+    /// `expr_type`, recorded by the `infer_expr` call each caller already
+    /// made on this path, so no inference is repeated here.
+    fn protected_mutation_violation(&self, path: &Expr) -> Option<(String, SourceSpan)> {
+        match &path.kind {
+            ExprKind::Member { object, field } => {
+                if let Some(violation) = self.protected_mutation_violation(object) {
+                    return Some(violation);
+                }
+                let Type::Struct(symbol) = self.info.expr_type(object.span)? else {
+                    return None;
+                };
+                let info = self.info.struct_by_symbol(symbol)?;
+                if info.has_invariants
+                    && !(self.is_self_receiver(object) && self.current_self_struct == Some(symbol))
+                {
+                    return Some((field.name.clone(), path.span));
+                }
+                None
+            }
+            ExprKind::Index { object, .. } => self.protected_mutation_violation(object),
+            _ => None,
+        }
+    }
+
+    fn is_self_receiver(&self, expr: &Expr) -> bool {
+        let ExprKind::Name(ident) = &expr.kind else {
+            return false;
+        };
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|symbol| symbol.name == "self" && symbol.kind == SymbolKind::Parameter)
+    }
+
+    fn is_mutable_lvalue(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Name(ident) => self
+                .resolution
+                .symbol_at(ident.span)
+                .and_then(|symbol| self.resolution.symbols().get(symbol))
+                .is_some_and(|symbol| {
+                    symbol.mutable
+                        && matches!(symbol.kind, SymbolKind::Local | SymbolKind::Parameter)
+                }),
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.is_mutable_lvalue(object)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the root binding name when `path` is rooted in a read-only
+    /// borrowed parameter: an ordinary parameter or a read-only `self`
+    /// receiver (INV-BORROW-1). Since P3.01 the classification is by
+    /// parameter mode, not by the symbol's `mutable` flag alone: a
+    /// `mut` parameter (like `mut self`) and an owned `take` parameter
+    /// may be pushed to, while a read parameter may not. Owned locals
+    /// resolve to `Local` symbols regardless of `let`/`var`, because
+    /// `buffer_push` mutates a buffer's contents rather than rebinding
+    /// it (so `let b = buffer_new()` may be pushed to).
+    /// Projections and indexed paths share their root's binding; reads
+    /// nested in index expressions are not part of the path. Any other
+    /// root (an owned local, a `clone(...)` or call result, an unresolved
+    /// name) returns `None`. Classification uses only the resolved
+    /// symbol, so no expression inference is repeated here.
+    fn read_only_borrowed_root_name(&self, path: &Expr) -> Option<String> {
+        match &path.kind {
+            ExprKind::Name(ident) => {
+                let symbol_id = self.resolution.symbol_at(ident.span)?;
+                let symbol = self.resolution.symbols().get(symbol_id)?;
+                if symbol.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol_id) == ParamMode::Read
+                {
+                    Some(symbol.name.clone())
+                } else {
+                    None
+                }
+            }
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.read_only_borrowed_root_name(object)
+            }
+            _ => None,
+        }
+    }
+
+    /// INV-BORROW-2 whole-root overlap check (P2.26/R1).
+    ///
+    /// Lowering evaluates subexpressions left to right and only uses an
+    /// earlier subexpression's operand after the later siblings have run.
+    /// A field/element projection of handle type (struct, array, string or
+    /// buffer) lowers to a borrowed temporary holding that part's handle,
+    /// so it stays live across the remaining siblings of its enclosing
+    /// assignment target, call (receiver or earlier argument), index or
+    /// binary expression. If a later sibling mutates the projection's
+    /// root binding (a `mut self` method call or `buffer_push`), the
+    /// mutation may drop or replace the storage the temporary aliases, so
+    /// the pair is rejected with `E2021` at the mutating access, with the
+    /// still-live projection as a related location. The entire root
+    /// binding is the alias unit (ADR-005 INV-BORROW-2); no per-field
+    /// disjointness is attempted.
+    ///
+    /// Completed reads are not holds: scalar projections copy their value
+    /// into a temporary at load time, `clone(...)` and call results are
+    /// fresh owned values, a plain name operand is the root's own slot
+    /// (a mutating call on the root does not free the root payload), and
+    /// reads in earlier statements complete before later statements run.
+    /// The mutating operation itself is never in conflict with its own
+    /// receiver or first `buffer_push` argument: only pairs with a
+    /// strictly later sibling are reported, once per distinct conflict.
+    /// This pass runs after inference for the enclosing body, so recorded
+    /// expression types classify handle projections without repeating
+    /// inference; expressions without a recorded type (already diagnosed
+    /// elsewhere) never become holds.
+    ///
+    /// The mutating call boundary itself is also a mutation point: its
+    /// arguments are evaluated into borrowed temporaries before the call
+    /// runs, so a `mut self` method (or `buffer_push`) whose root matches
+    /// another argument operand's projection root invalidates that
+    /// operand when the callee replaces part of the root — for example
+    /// `o.replace_with(o.inner)` and `o.inner.set_s_len(o.inner.s)`.
+    /// Those pairs are reported at the call, related to the projection
+    /// argument; the receiver/target operand itself is excluded.
+    fn check_borrow_overlaps_block(&mut self, block: &Block) {
+        for statement in &block.statements {
+            self.check_borrow_overlaps_statement(statement);
+        }
+    }
+
+    fn check_borrow_overlaps_statement(&mut self, statement: &Stmt) {
+        match &statement.kind {
+            StmtKind::Let { value, .. } => {
+                if let Some(value) = value {
+                    self.check_borrow_overlaps_expr(value);
+                }
+            }
+            StmtKind::Assign { target, value, .. } => {
+                self.check_borrow_overlaps_expr(target);
+                // The target object chain is evaluated before the RHS and
+                // its handle is used by the final store, so it stays live
+                // across RHS evaluation. Index expressions inside the
+                // target are covered by the expression walk above.
+                let held = match &target.kind {
+                    ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                        Some(object.as_ref())
+                    }
+                    _ => None,
+                };
+                if let Some(object) = held {
+                    self.report_mutation_of_held(object, &[value]);
+                }
+                self.check_borrow_overlaps_expr(value);
+            }
+            StmtKind::Expr(expr) => self.check_borrow_overlaps_expr(expr),
+            StmtKind::Return { value } => {
+                if let Some(value) = value {
+                    self.check_borrow_overlaps_expr(value);
+                }
+            }
+            StmtKind::Assert { condition } => self.check_borrow_overlaps_expr(condition),
+            StmtKind::If {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(then_block);
+                if let Some(else_block) = else_block {
+                    self.check_borrow_overlaps_block(else_block);
+                }
+            }
+            StmtKind::While {
+                condition, body, ..
+            } => {
+                self.check_borrow_overlaps_expr(condition);
+                self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::With { value, body, .. } => {
+                self.check_borrow_overlaps_expr(value);
+                self.check_borrow_overlaps_block(body);
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                self.check_borrow_overlaps_expr(scrutinee);
+                for arm in arms {
+                    self.check_borrow_overlaps_block(&arm.body);
+                }
+            }
+            StmtKind::Break | StmtKind::Continue => {}
+        }
+    }
+
+    fn check_borrow_overlaps_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Binary { left, right, .. } => {
+                self.report_mutation_of_held(left, &[right.as_ref()]);
+                self.check_borrow_overlaps_expr(left);
+                self.check_borrow_overlaps_expr(right);
+            }
+            ExprKind::Call { callee, args } => {
+                // Enum construction evaluates and stores each payload
+                // argument in turn (like a struct literal), so no
+                // argument stays live across a later one.
+                if let ExprKind::Member { object, .. } = &callee.kind
+                    && (self.enum_construction_symbol(object).is_some()
+                        || self.option_fallback_ident(object).is_some()
+                        || self.result_fallback_ident(object).is_some()
+                        || self.input_error_fallback_ident(object).is_some())
+                {
+                    for arg in args {
+                        self.check_borrow_overlaps_expr(arg);
+                    }
+                    return;
+                }
+                // Overlap checks are restricted to the declared arity
+                // (review R3.3): extra operands are already reported
+                // by the arity `E2010` and must not cascade `E2021`.
+                let arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                let declared = &args[..arity];
+                // Evaluation order: a method receiver is evaluated before
+                // the arguments, and every argument operand is used by the
+                // call after all arguments have been evaluated. A plain
+                // name callee evaluates nothing.
+                let mut sequence: Vec<&Expr> = Vec::with_capacity(declared.len() + 1);
+                if let ExprKind::Member { object, .. } = &callee.kind {
+                    sequence.push(object);
+                }
+                sequence.extend(declared.iter());
+                for (index, earlier) in sequence.iter().enumerate() {
+                    self.report_mutation_of_held(earlier, &sequence[index + 1..]);
+                }
+                match &callee.kind {
+                    ExprKind::Name(ident) if self.is_buffer_push_callee(ident) => {
+                        self.report_call_boundary_conflicts(expr, callee, declared);
+                    }
+                    _ => self.report_direct_mode_conflicts(expr, callee, declared),
+                }
+                self.check_borrow_overlaps_expr(callee);
+                for arg in declared {
+                    self.check_borrow_overlaps_expr(arg);
+                }
+            }
+            ExprKind::Member { object, .. } => self.check_borrow_overlaps_expr(object),
+            ExprKind::Index { object, index } => {
+                self.report_mutation_of_held(object, &[index.as_ref()]);
+                self.check_borrow_overlaps_expr(object);
+                self.check_borrow_overlaps_expr(index);
+            }
+            ExprKind::Unary { operand, .. } => self.check_borrow_overlaps_expr(operand),
+            ExprKind::StructLit { fields, .. } => {
+                // Each field value is stored (or deep-copied, for Copy
+                // fields) before the next field evaluates, so no field
+                // value stays live across a later field.
+                for field in fields {
+                    self.check_borrow_overlaps_expr(&field.value);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.check_borrow_overlaps_expr(element);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.check_borrow_overlaps_expr(value),
+            ExprKind::Old(inner) => self.check_borrow_overlaps_expr(inner),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_borrow_overlaps_expr(inner)
+            }
+            // `?` itself mutates nothing, but its operand evaluates in
+            // place (and may early-return), so overlaps inside it are
+            // checked exactly like any other subexpression.
+            ExprKind::Propagate(inner) => self.check_borrow_overlaps_expr(inner),
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+        }
+    }
+
+    /// Reports `E2021` for each mutation of `held`'s root inside any of
+    /// the strictly later sibling expressions.
+    fn report_mutation_of_held(&mut self, held: &Expr, later: &[&Expr]) {
+        let Some(root) = self.held_operand_root(held) else {
+            return;
+        };
+        for sibling in later {
+            let mut mutations = Vec::new();
+            self.collect_root_mutations(sibling, &mut mutations);
+            for (mutation_root, mutation_span) in mutations {
+                if mutation_root == root {
+                    self.report_borrow_conflict(root, mutation_span, held.span);
+                }
+            }
+        }
+    }
+
+    /// Reports `E2021` when a mutating call's own boundary invalidates a
+    /// projection argument of the same root. Arguments are evaluated
+    /// before the callee runs, so a `mut self` receiver root (or the
+    /// `buffer_push` target root) compared against every other direct
+    /// handle-projection operand catches `o.replace_with(o.inner)` and
+    /// `o.inner.set_s_len(o.inner.s)`, which have no later sibling. The
+    /// receiver/target operand itself is excluded; scalar projections,
+    /// `clone(...)` results and disjoint roots never match.
+    fn report_call_boundary_conflicts(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) {
+        let (boundary_root, first_other) = match &callee.kind {
+            ExprKind::Member { object, field }
+                if self.is_mut_method_receiver(object, &field.name) =>
+            {
+                match self.place_root(object) {
+                    Some(root) => (root, 0),
+                    None => return,
+                }
+            }
+            ExprKind::Name(ident) if self.is_buffer_push_callee(ident) => {
+                let Some(first) = args.first() else {
+                    return;
+                };
+                match self.place_root(first) {
+                    Some(root) => (root, 1),
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        for arg in &args[first_other..] {
+            if self.held_projection_root(arg) == Some(boundary_root) {
+                self.report_borrow_conflict(boundary_root, call.span, arg.span);
+            }
+        }
+    }
+
+    /// Reports `E2021` for competing explicit modes on the same root
+    /// within one call (P3.01): the receiver (for methods) and every
+    /// argument are held simultaneously for the call, so any pair
+    /// sharing a root binding conflicts unless both accesses are
+    /// reads. This covers same-root mut/read, mut/mut and move/read
+    /// (and move/mut, move/move) in either order, for plain named
+    /// bindings and for handle projections held in borrowed
+    /// temporaries. Scalar projections are completed copies and fresh
+    /// values (`clone(...)`, call results) have no root of their own,
+    /// so neither conflicts as a direct entry, preserving the P2.26
+    /// controls — but reads performed *inside* any operand expression
+    /// (wrapped reads, nested read-call arguments) still count against
+    /// a live exclusive operand for the same root (review R2.1). A conflict against
+    /// the receiver is reported at the call span (the P2.26 boundary
+    /// convention, related to the conflicting operand); a conflict
+    /// between arguments is reported at the later operand, related to
+    /// the earlier one. Repeated reports for one `(span, root)` are
+    /// deduplicated by `report_borrow_conflict`.
+    fn report_direct_mode_conflicts(&mut self, call: &Expr, callee: &Expr, args: &[Expr]) {
+        struct Entry {
+            span: SourceSpan,
+            mode: ParamMode,
+            root: SymbolId,
+            is_receiver: bool,
+            operand_index: usize,
+        }
+        let mut entries: Vec<Entry> = Vec::with_capacity(args.len() + 1);
+        // Every root read while evaluating each direct operand
+        // (receiver first), with the read occurrence span (review
+        // R2.1: wrapped reads such as `x + 0` or `g(n)` count).
+        let mut read_roots: Vec<(SymbolId, SourceSpan, usize)> = Vec::new();
+        let mut operand_base = 0usize;
+        match &callee.kind {
+            ExprKind::Member { object, field } => {
+                let Some(Type::Struct(symbol)) = self.place_type(object) else {
+                    return;
+                };
+                let Some(method) = self
+                    .info
+                    .struct_by_symbol(symbol)
+                    .and_then(|info| info.methods.get(&field.name))
+                else {
+                    return;
+                };
+                let mode = match method.receiver {
+                    Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
+                    _ => ParamMode::Read,
+                };
+                operand_base = 1;
+                self.collect_read_roots(object, 0, &mut read_roots);
+                if let Some(root) = self.direct_entry_root(object) {
+                    entries.push(Entry {
+                        span: object.span,
+                        mode,
+                        root,
+                        is_receiver: true,
+                        operand_index: 0,
+                    });
+                }
+            }
+            ExprKind::Name(ident) => {
+                // Direct mode conflicts are a user-function/method
+                // signature rule. Builtins are gated here so an invalid
+                // builtin call (e.g. `print(mut x, x)`, already `E2010`)
+                // does not cascade a spurious `E2021` (review B6).
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let callable = self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|info| info.kind == SymbolKind::Function);
+                if !callable {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        for (arg_index, arg) in args.iter().enumerate() {
+            let operand_index = operand_base + arg_index;
+            self.collect_read_roots(arg, operand_index, &mut read_roots);
+            if let Some(root) = self.direct_entry_root(arg) {
+                entries.push(Entry {
+                    span: arg.span,
+                    mode: argument_mode(arg),
+                    root,
+                    is_receiver: false,
+                    operand_index,
+                });
+            }
+        }
+        for (index, earlier) in entries.iter().enumerate() {
+            for later in &entries[index + 1..] {
+                if earlier.root != later.root {
+                    continue;
+                }
+                if earlier.mode == ParamMode::Read && later.mode == ParamMode::Read {
+                    continue;
+                }
+                if earlier.is_receiver {
+                    self.report_borrow_conflict(earlier.root, call.span, later.span);
+                } else {
+                    self.report_borrow_conflict(earlier.root, later.span, earlier.span);
+                }
+            }
+        }
+        // Wrapped reads against explicit modes (R2.1): a read of the
+        // root anywhere while evaluating another direct operand
+        // conflicts with a live exclusive operand for that root, in
+        // either order. The later access is primary (the call span
+        // for receiver conflicts, per P2.26), related to the earlier.
+        for entry in &entries {
+            if !(entry.mode.is_exclusive() || entry.mode == ParamMode::Take) {
+                continue;
+            }
+            for (root, span, operand_index) in &read_roots {
+                if *root != entry.root || *operand_index == entry.operand_index {
+                    continue;
+                }
+                // Reads inside the receiver operand itself are the
+                // receiver entry's own access, already reported by the
+                // entry-pair loop above; do not duplicate it here.
+                if !entry.is_receiver
+                    && *operand_index == 0
+                    && entries
+                        .iter()
+                        .any(|other| other.is_receiver && other.root == entry.root)
+                {
+                    continue;
+                }
+                if entry.is_receiver {
+                    self.report_borrow_conflict(entry.root, call.span, *span);
+                } else if entry.operand_index < *operand_index {
+                    self.report_borrow_conflict(entry.root, *span, entry.span);
+                } else {
+                    self.report_borrow_conflict(entry.root, entry.span, *span);
+                }
+            }
+        }
+    }
+
+    /// Collects `(root, occurrence span, operand index)` for every
+    /// read of a local/parameter binding performed while evaluating
+    /// `expr` (review R2.1). Plain names count (including inside
+    /// binary/index/nested-call expressions); handle-typed projections
+    /// count once at the projection; scalar projections are completed
+    /// loads and do not count (P2.26), nor do their object chains.
+    /// Nested explicit `mut`/`move` operands are not reads — they are
+    /// sequential nested effects handled by the held-operand rule, so
+    /// `pair(n, bump(mut n))` stays legal under the ADR-009 snapshot.
+    /// Fresh call results contribute the reads performed to compute
+    /// them, never a root of their own; `clone(...)` is exempt because
+    /// its deep copy completes into fresh storage (P2.26 control).
+    fn collect_read_roots(
+        &self,
+        expr: &Expr,
+        operand_index: usize,
+        out: &mut Vec<(SymbolId, SourceSpan, usize)>,
+    ) {
+        fn is_handle(ty: Type) -> bool {
+            matches!(
+                ty,
+                Type::Struct(_)
+                    | Type::Enum(_)
+                    | Type::Array { .. }
+                    | Type::Primitive(Primitive::String | Primitive::Buffer)
+            )
+        }
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                if let Some(symbol) = self.resolution.symbol_at(ident.span)
+                    && self.resolution.symbols().get(symbol).is_some_and(|info| {
+                        matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter)
+                    })
+                {
+                    out.push((symbol, ident.span, operand_index));
+                }
+            }
+            ExprKind::Member { object, .. } => {
+                // Base access counts only for handle projections;
+                // computed indices inside the object chain always
+                // count as reads (review R3.1), even when the whole
+                // projection is a completed scalar load.
+                if let Some(ty) = self.info.expr_type(expr.span)
+                    && is_handle(ty)
+                    && let Some(root) = self.place_root(expr)
+                {
+                    out.push((root, expr.span, operand_index));
+                }
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Index { object, index } => {
+                if let Some(ty) = self.info.expr_type(expr.span)
+                    && is_handle(ty)
+                    && let Some(root) = self.place_root(expr)
+                {
+                    out.push((root, expr.span, operand_index));
+                }
+                self.collect_read_roots(index, operand_index, out);
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Unary { operand, .. } => self.collect_read_roots(operand, operand_index, out),
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_read_roots(left, operand_index, out);
+                self.collect_read_roots(right, operand_index, out);
+            }
+            ExprKind::Call { callee, args } => {
+                // `clone(...)` completes a deep copy into fresh storage
+                // before any consumer runs, so reads inside it are
+                // completed snapshots, not live whole-root accesses
+                // (the P2.26 `o.replace_with(clone(o.inner))` control).
+                // Other nested calls' argument reads do count.
+                if let ExprKind::Name(ident) = &callee.kind
+                    && self
+                        .resolution
+                        .symbol_at(ident.span)
+                        .and_then(|symbol| self.resolution.symbols().get(symbol))
+                        .is_some_and(|info| {
+                            info.kind == SymbolKind::Builtin && info.name == "clone"
+                        })
+                {
+                    return;
+                }
+                match &callee.kind {
+                    ExprKind::Member { object, field } => {
+                        // A nested mutating receiver's base access is
+                        // the mutation itself (handled by the held rule
+                        // against earlier holds), not a read — but
+                        // indices computing that receiver place are
+                        // genuine reads and still count.
+                        if self.is_mut_method_receiver(object, &field.name) {
+                            self.collect_place_indices(object, operand_index, out);
+                        } else {
+                            self.collect_read_roots(object, operand_index, out);
+                        }
+                    }
+                    ExprKind::Name(_) => {}
+                    _ => self.collect_read_roots(callee, operand_index, out),
+                }
+                let nested_arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                for (arg_index, arg) in args.iter().enumerate() {
+                    if arg_index >= nested_arity {
+                        break;
+                    }
+                    match &arg.kind {
+                        ExprKind::MutArg(_) | ExprKind::MoveArg(_) => {}
+                        _ => {
+                            // `buffer_push`'s target base is a mutation
+                            // access (held rule), but indices computing
+                            // the target place are reads. Note the
+                            // statement-level `buffer_push(buffers[i],
+                            // bump_i(mut i))` control stays legal: the
+                            // target place (and its index snapshot)
+                            // completes before the nested call runs —
+                            // only reads *during a live exclusive
+                            // operand of an enclosing call* conflict.
+                            let is_push_target = arg_index == 0
+                                && matches!(&callee.kind, ExprKind::Name(ident) if self.is_buffer_push_callee(ident));
+                            if is_push_target {
+                                self.collect_place_indices(arg, operand_index, out);
+                            } else {
+                                self.collect_read_roots(arg, operand_index, out);
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.collect_read_roots(&field.value, operand_index, out);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_read_roots(element, operand_index, out);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_read_roots(value, operand_index, out)
+            }
+            ExprKind::Old(inner) => self.collect_read_roots(inner, operand_index, out),
+            ExprKind::Propagate(inner) => self.collect_read_roots(inner, operand_index, out),
+            ExprKind::MutArg(_) | ExprKind::MoveArg(_) => {}
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_) => {}
+        }
+    }
+
+    /// Collects reads performed *computing a place* (index
+    /// expressions along a projection chain) without counting the
+    /// base access itself (review R3.1). Used for scalar/completed
+    /// projections and for mutating-receiver places, where the base
+    /// is a mutation access handled by the held-operand rule but the
+    /// indices are genuine reads evaluated during the operand.
+    fn collect_place_indices(
+        &self,
+        expr: &Expr,
+        operand_index: usize,
+        out: &mut Vec<(SymbolId, SourceSpan, usize)>,
+    ) {
+        match &expr.kind {
+            ExprKind::Index { object, index } => {
+                self.collect_read_roots(index, operand_index, out);
+                self.collect_place_indices(object, operand_index, out);
+            }
+            ExprKind::Member { object, .. } => {
+                self.collect_place_indices(object, operand_index, out)
+            }
+            ExprKind::Name(_) => {}
+            _ => self.collect_read_roots(expr, operand_index, out),
+        }
+    }
+
+    /// Root binding of one direct call operand for mode-conflict
+    /// purposes: a plain name is its own root; a member/index operand
+    /// counts only as a held handle projection (scalar projections
+    /// complete at load and are not holds). Any other expression is a
+    /// fresh value with no root.
+    fn direct_entry_root(&self, expr: &Expr) -> Option<SymbolId> {
+        let operand = unwrap_argument(expr);
+        match &operand.kind {
+            ExprKind::Name(ident) => self.resolution.symbol_at(ident.span),
+            ExprKind::Member { .. } | ExprKind::Index { .. } => self.held_projection_root(operand),
+            _ => None,
+        }
+    }
+
+    /// Emits one `E2021` for `(mutation span, root)`, related to the
+    /// still-live projection. Repeated detections of the same conflict
+    /// at the same mutation span are deduplicated; distinct mutation
+    /// locations keep their own diagnostics.
+    fn report_borrow_conflict(
+        &mut self,
+        root: SymbolId,
+        mutation_span: SourceSpan,
+        held_span: SourceSpan,
+    ) {
+        if !self.reported_borrow_conflicts.insert((mutation_span, root)) {
+            return;
+        }
+        let root_name = self
+            .resolution
+            .symbols()
+            .get(root)
+            .map(|symbol| symbol.name.clone())
+            .unwrap_or_else(|| format!("{root}"));
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::CONFLICTING_BORROW,
+                format!(
+                    "conflicting access to `{root_name}` while a borrowed part of it is \
+                     still in use; use separate statements: finish using the \
+                     borrowed value before the mutation, or evaluate the \
+                     mutating call first and store its result in a variable"
+                ),
+            )
+            .with_span(mutation_span)
+            .with_related(RelatedDiagnostic::new(
+                "borrowed value is still in use here",
+                Some(held_span),
+            )),
+        );
+    }
+
+    /// Returns the root binding symbol when `expr` is an operand that
+    /// stays live across later sibling evaluation (review B2):
+    ///
+    /// - a field/element projection of handle type (a borrowed temp),
+    ///   via `held_projection_root`;
+    /// - a plain name of handle type (its slot handle is read only when
+    ///   the enclosing operation consumes it, and a later mutation may
+    ///   replace/drop the payload it aliases);
+    /// - an explicit `mut` operand of any type (an exclusive borrow of
+    ///   the slot itself, which later nested effects cannot overlap).
+    ///
+    /// Plain scalar reads are *not* holds: lowering snapshots them into
+    /// a temporary at their evaluation point (see MIR lowering), so
+    /// `pair(n, bump(mut n))` legally captures the earlier `n`.
+    fn held_operand_root(&self, expr: &Expr) -> Option<SymbolId> {
+        let operand = unwrap_argument(expr);
+        match &operand.kind {
+            ExprKind::Name(_) => {
+                let ty = self.place_type(operand)?;
+                let is_handle = matches!(
+                    ty,
+                    Type::Struct(_)
+                        | Type::Enum(_)
+                        | Type::Array { .. }
+                        | Type::Primitive(Primitive::String | Primitive::Buffer)
+                );
+                if is_handle || argument_mode(expr) == ParamMode::Mut {
+                    self.place_root(operand)
+                } else {
+                    None
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => self.held_projection_root(operand),
+            _ => None,
+        }
+    }
+
+    /// Returns the root binding symbol when `expr` is a field/element
+    /// projection of handle type rooted at a name. Scalar projections are
+    /// completed copies at load time, so they are not live holds; plain
+    /// names are classified by `held_operand_root` instead.
+    fn held_projection_root(&self, expr: &Expr) -> Option<SymbolId> {
+        if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
+            return None;
+        }
+        let ty = self.info.expr_type(expr.span)?;
+        let is_handle = matches!(
+            ty,
+            Type::Struct(_)
+                | Type::Enum(_)
+                | Type::Array { .. }
+                | Type::Primitive(Primitive::String | Primitive::Buffer)
+        );
+        if !is_handle {
+            return None;
+        }
+        self.place_root(expr)
+    }
+
+    /// Returns the root binding symbol of a place expression, following
+    /// member/index object links only (index expressions are evaluated
+    /// separately and are not part of the outer place).
+    fn place_root(&self, expr: &Expr) -> Option<SymbolId> {
+        match &expr.kind {
+            ExprKind::Name(ident) => self.resolution.symbol_at(ident.span),
+            ExprKind::Member { object, .. } | ExprKind::Index { object, .. } => {
+                self.place_root(object)
+            }
+            _ => None,
+        }
+    }
+
+    fn place_type(&self, expr: &Expr) -> Option<Type> {
+        if let Some(ty) = self.info.expr_type(expr.span) {
+            return Some(ty);
+        }
+        if let ExprKind::Name(ident) = &expr.kind
+            && let Some(symbol) = self.resolution.symbol_at(ident.span)
+        {
+            return self
+                .local_types
+                .get(&symbol)
+                .copied()
+                .or_else(|| self.info.symbol_type(symbol));
+        }
+        None
+    }
+
+    /// Collects `(root, span)` for every operation inside `expr` that can
+    /// mutate or invalidate a root binding during evaluation: `mut
+    /// self` method calls, `buffer_push` on its first argument, and any
+    /// call with an explicit `mut` (exclusive mutation) or `move`
+    /// (ownership transfer) argument rooted at the binding (P3.01).
+    /// Plain read arguments and read-only methods cannot mutate their
+    /// receiver, so neither counts here.
+    fn collect_root_mutations(&self, expr: &Expr, mutations: &mut Vec<(SymbolId, SourceSpan)>) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                // Declared-arity truncation (R3.3): mutations from
+                // extra operands must not cascade `E2021`.
+                let arity = self
+                    .declared_arity(callee)
+                    .unwrap_or(args.len())
+                    .min(args.len());
+                let declared = &args[..arity];
+                for arg in declared {
+                    if argument_mode(arg) != ParamMode::Read
+                        && let Some(root) = self.place_root(unwrap_argument(arg))
+                    {
+                        mutations.push((root, expr.span));
+                    }
+                }
+                match &callee.kind {
+                    ExprKind::Member { object, field } => {
+                        if self.is_mut_method_receiver(object, &field.name)
+                            && let Some(root) = self.place_root(object)
+                        {
+                            mutations.push((root, expr.span));
+                        }
+                    }
+                    ExprKind::Name(ident) => {
+                        if self.is_buffer_push_callee(ident)
+                            && let Some(first) = args.first()
+                            && let Some(root) = self.place_root(first)
+                        {
+                            mutations.push((root, expr.span));
+                        }
+                    }
+                    _ => {}
+                }
+                self.collect_root_mutations(callee, mutations);
+                for arg in declared {
+                    self.collect_root_mutations(arg, mutations);
+                }
+            }
+            ExprKind::Member { object, .. } => self.collect_root_mutations(object, mutations),
+            ExprKind::Index { object, index } => {
+                self.collect_root_mutations(object, mutations);
+                self.collect_root_mutations(index, mutations);
+            }
+            ExprKind::Unary { operand, .. } => self.collect_root_mutations(operand, mutations),
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_root_mutations(left, mutations);
+                self.collect_root_mutations(right, mutations);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.collect_root_mutations(&field.value, mutations);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_root_mutations(element, mutations);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.collect_root_mutations(value, mutations);
+            }
+            ExprKind::Old(inner) => self.collect_root_mutations(inner, mutations),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.collect_root_mutations(inner, mutations)
+            }
+            ExprKind::Propagate(inner) => self.collect_root_mutations(inner, mutations),
+            ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::BoolLit(_)
+            | ExprKind::StringLit(_)
+            | ExprKind::Name(_) => {}
+        }
+    }
+
+    fn is_mut_method_receiver(&self, object: &Expr, field: &str) -> bool {
+        let Some(Type::Struct(symbol)) = self.place_type(object) else {
+            return false;
+        };
+        self.info
+            .struct_by_symbol(symbol)
+            .and_then(|info| info.methods.get(field))
+            .is_some_and(|method| method.receiver == Some(yom_ast::ReceiverMode::Mut))
+    }
+
+    /// Declared argument count for overlap-check truncation (review
+    /// R3.3): user functions/methods from signatures, builtins from
+    /// their fixed arities, anything else unrestricted (`None`).
+    fn declared_arity(&self, callee: &Expr) -> Option<usize> {
+        match &callee.kind {
+            ExprKind::Name(ident) => {
+                let symbol = self.resolution.symbol_at(ident.span)?;
+                let info = self.resolution.symbols().get(symbol)?;
+                match info.kind {
+                    SymbolKind::Function => self
+                        .signatures
+                        .get(&symbol)
+                        .map(|signature| signature.params.len()),
+                    SymbolKind::Builtin => Some(match info.name.as_str() {
+                        "__write_stdout" | "__write_stderr" => 1,
+                        "__decode_utf8" | "__encode_utf8" => 1,
+                        "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
+                        | "discard_result" => 1,
+                        "buffer_push" | "buffer_get" | "__byte_at" => 2,
+                        "__slice" => 3,
+                        _ => 0,
+                    }),
+                    _ => None,
+                }
+            }
+            ExprKind::Member { object, field } => {
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    return self.info.enum_by_symbol(enum_symbol).and_then(|info| {
+                        info.variants
+                            .iter()
+                            .find(|variant| variant.name == field.name)
+                            .map(|variant| variant.payload.len())
+                    });
+                }
+                if self.option_fallback_ident(object).is_some() {
+                    return match field.name.as_str() {
+                        "Some" => Some(1),
+                        "None" => Some(0),
+                        _ => None,
+                    };
+                }
+                if self.input_error_fallback_ident(object).is_some() {
+                    return Some(0);
+                }
+                if self.result_fallback_ident(object).is_some() {
+                    return match field.name.as_str() {
+                        // A `void`-success `Ok` is unit (arity 0); the
+                        // recorded object type is the interned
+                        // specialization when one was checked, and the
+                        // `.min(args.len())` truncation at call sites
+                        // makes the payload-`Ok` fallback exact too.
+                        "Ok" => Some(
+                            self.info
+                                .expr_type(object.span)
+                                .and_then(|ty| self.result_spec_pair(ty))
+                                .and_then(|(ok_ty, _)| ok_ty.is_void().then_some(0))
+                                .unwrap_or(1),
+                        ),
+                        "Err" => Some(1),
+                        _ => None,
+                    };
+                }
+                // Qualified module calls truncate overlap operands by
+                // the exported signature's arity, like local functions.
+                if self.module_receiver_symbol(object).is_some() {
+                    let placeholder = self.resolution.symbol_at(field.span)?;
+                    return self
+                        .external_signatures
+                        .get(&placeholder)
+                        .map(|signature| signature.params.len());
+                }
+                let Type::Struct(symbol) = self.place_type(object)? else {
+                    return None;
+                };
+                self.info
+                    .struct_by_symbol(symbol)
+                    .and_then(|info| info.methods.get(&field.name))
+                    .map(|method| method.params.len())
+            }
+            _ => None,
+        }
+    }
+
+    fn is_buffer_push_callee(&self, ident: &Ident) -> bool {
+        self.resolution
+            .symbol_at(ident.span)
+            .and_then(|symbol| self.resolution.symbols().get(symbol))
+            .is_some_and(|symbol| {
+                symbol.kind == SymbolKind::Builtin && symbol.name == "buffer_push"
+            })
+    }
+
     fn infer_expr(&mut self, expr: &Expr, expected: Option<Type>) -> Type {
         let actual = self.infer_expr_inner(expr, expected);
         let final_type = match expected {
             Some(expected) if expected.is_error() || actual.is_error() => Type::Error,
             Some(expected) if actual != expected => {
+                let expected_display = self.display_type(expected);
+                let actual_display = self.display_type(actual);
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("expected `{expected}`, found `{actual}`"),
+                    format!("expected `{expected_display}`, found `{actual_display}`"),
                     expr.span,
                 );
                 Type::Error
@@ -451,33 +5080,1644 @@ impl<'a> TypeChecker<'a> {
             ExprKind::Binary { op, left, right } => {
                 self.infer_binary(*op, left, right, expected, expr.span)
             }
-            ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span),
+            ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span, expected),
             ExprKind::Member { object, field } => {
-                let object_ty = self.infer_expr(object, None);
-                if !object_ty.is_error() {
-                    self.error(
-                        DiagnosticCode::INVALID_OPERATION,
-                        format!(
-                            "member access `.{}` is not supported for `{object_ty}` in Phase 1",
-                            field.name
-                        ),
-                        expr.span,
-                    );
+                // `Enum.Variant` construction: the object is the enum
+                // type name itself, not a value, so it is never inferred
+                // as a name use (which would be `E2010`).
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
                 }
-                Type::Error
+                if self.option_fallback_ident(object).is_some() {
+                    return self.infer_option_construction(object, field, &[], expr.span, expected);
+                }
+                if self.result_fallback_ident(object).is_some() {
+                    return self.infer_result_construction(object, field, &[], expr.span, expected);
+                }
+                if self.input_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
+                let object_ty = self.infer_expr(object, None);
+                match object_ty {
+                    Type::Struct(symbol) => {
+                        let field_ty = self
+                            .info
+                            .struct_by_symbol(symbol)
+                            .and_then(|info| info.fields.iter().find(|f| f.name == field.name))
+                            .map(|f| f.ty);
+                        match field_ty {
+                            Some(ty) => ty,
+                            None => {
+                                self.error(
+                                    DiagnosticCode::STRUCT_ERROR,
+                                    format!("struct has no field `{}`", field.name),
+                                    field.span,
+                                );
+                                Type::Error
+                            }
+                        }
+                    }
+                    Type::Error => Type::Error,
+                    other => {
+                        let other_display = self.display_type(other);
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!(
+                                "member access `.{}` is not supported for `{other_display}`",
+                                field.name
+                            ),
+                            expr.span,
+                        );
+                        Type::Error
+                    }
+                }
             }
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer_expr(object, None);
-                let _ = self.infer_expr(index, None);
-                if !object_ty.is_error() {
+                let index_ty = self.infer_expr(index, Some(Type::int()));
+                if !index_ty.is_error() && !index_ty.is_integer() {
+                    let index_display = self.display_type(index_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("indexing is not supported for `{object_ty}` in Phase 1"),
-                        expr.span,
+                        format!("array index must be an integer, found `{index_display}`"),
+                        index.span,
                     );
                 }
+                match object_ty {
+                    Type::Array { element, .. } => element.to_type(),
+                    Type::Error => Type::Error,
+                    other => {
+                        let other_display = self.display_type(other);
+                        self.error(
+                            DiagnosticCode::INVALID_OPERATION,
+                            format!("indexing is not supported for `{other_display}`"),
+                            expr.span,
+                        );
+                        Type::Error
+                    }
+                }
+            }
+            ExprKind::StructLit { type_name, fields } => {
+                self.infer_struct_literal(type_name, fields, expr.span)
+            }
+            ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
+            ExprKind::ArrayRepeat { value, count } => {
+                self.infer_array_repeat(value, *count, expected, expr.span)
+            }
+            ExprKind::Old(inner) => self.infer_old(inner, expr.span),
+            // Explicit argument modifiers carry no type of their own:
+            // the operand is checked with the parameter's expected type.
+            // Mode/target validation happens in `check_call_argument`
+            // for direct call arguments; any other occurrence is
+            // rejected by the parser or the enclosing call check.
+            ExprKind::MutArg(operand) | ExprKind::MoveArg(operand) => {
+                self.infer_expr(operand, expected)
+            }
+            ExprKind::Propagate(operand) => self.infer_propagate(operand, expr.span),
+        }
+    }
+
+    /// Checks postfix Result propagation `operand?` (P3.10, ADR-018).
+    ///
+    /// The operand is inferred independently (`expected` is never
+    /// forwarded to it), so `?` cannot invent a missing constructor
+    /// context: `Result.Ok(7)?` without an annotation stays the
+    /// construction's `E2006`. Only the compiler-known
+    /// `Result[T, E]` specialization qualifies — `Option[T]`, user
+    /// enums with lookalike variants and every other type are `E2005`.
+    /// The enclosing function's checked return type must be a
+    /// `Result[U, E]` with exactly the operand's canonical error type
+    /// `E` (success types may differ, including `void`); a void
+    /// (test/default), non-`Result` or mismatched-error context is
+    /// `E2005`. Consumption mirrors `match` (ADR-013): a non-Copy
+    /// operand moves exactly like a match scrutinee, so borrowed
+    /// parameters and projections are `E2001`. The result type is the
+    /// success payload `T` (possibly `void`, usable only where a void
+    /// expression statement is allowed); on a context/type failure the
+    /// recovery type suppresses cascaded expected-type mismatches.
+    fn infer_propagate(&mut self, operand: &Expr, span: SourceSpan) -> Type {
+        let operand_ty = self.infer_expr(operand, None);
+        if operand_ty.is_error() {
+            return Type::Error;
+        }
+        let Some((success_ty, err_ty)) = self.result_spec_pair(operand_ty) else {
+            let display = self.display_type(operand_ty);
+            if self.option_spec_payload(operand_ty).is_some() {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` propagates only `Result[T, E]`, found `{display}`; \
+                         `Option` has no error to return, so handle absence with `match`"
+                    ),
+                    span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("`?` requires a `Result[T, E]` value, found `{display}`"),
+                    span,
+                );
+            }
+            return Type::Error;
+        };
+        if !self.info.is_copy_type(operand_ty) {
+            self.check_propagate_consumption(operand);
+        }
+        let return_ty = self.current_return;
+        if return_ty.is_error() {
+            return success_ty;
+        }
+        let err_display = self.display_type(err_ty);
+        if return_ty.is_void() {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!(
+                    "`?` can only propagate from a function returning \
+                     `Result[U, {err_display}]`; this context has no enclosing \
+                     `Result`-returning function — propagation is not allowed \
+                     in tests, field defaults or contracts"
+                ),
+                span,
+            );
+            return Type::Error;
+        }
+        match self.result_spec_pair(return_ty) {
+            Some((_, return_err)) if return_err == err_ty => success_ty,
+            Some(_) => {
+                let return_display = self.display_type(return_ty);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` propagates error type `{err_display}`, but the enclosing \
+                         function returns `{return_display}`; the error types must \
+                         match exactly, so return `Result[U, {err_display}]`"
+                    ),
+                    span,
+                );
                 Type::Error
             }
+            None => {
+                let return_display = self.display_type(return_ty);
+                let operand_display = self.display_type(operand_ty);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "`?` cannot propagate `{operand_display}` from a function \
+                         returning `{return_display}`; the enclosing function must \
+                         return `Result[U, {err_display}]`"
+                    ),
+                    span,
+                );
+                Type::Error
+            }
+        }
+    }
+
+    /// Rejects consuming a non-Copy propagation operand that `match`
+    /// would refuse to move from (ADR-018: `?` consumes exactly like a
+    /// match scrutinee): a borrowed (read/`mut`/receiver) parameter
+    /// name is `E2001`, and a field/element projection is a partial
+    /// move (`E2001`). Owned locals, arm bindings, `take` parameters
+    /// and fresh temporaries (calls, constructions, `clone(...)`,
+    /// nested `?` successes) consume normally; reuse after the move is
+    /// reported by ownership validation on the lowered shell move.
+    fn check_propagate_consumption(&mut self, operand: &Expr) {
+        match &operand.kind {
+            ExprKind::Name(ident) => {
+                let Some(symbol) = self.resolution.symbol_at(ident.span) else {
+                    return;
+                };
+                let Some(info) = self.resolution.symbols().get(symbol) else {
+                    return;
+                };
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol) != ParamMode::Take
+                {
+                    self.error(
+                        DiagnosticCode::USE_AFTER_MOVE,
+                        format!(
+                            "cannot propagate borrowed parameter `{}` with `?`; \
+                             propagating a non-Copy result consumes it, so take \
+                             ownership with a `take` parameter or propagate \
+                             `clone({})?`",
+                            ident.name, ident.name
+                        ),
+                        operand.span,
+                    );
+                }
+            }
+            ExprKind::Member { .. } | ExprKind::Index { .. } => {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "`?` consumes the whole result; a field or element projection \
+                     cannot be partially moved — clone it first and propagate \
+                     the clone",
+                    operand.span,
+                );
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.check_propagate_consumption(inner);
+            }
+            _ => {}
+        }
+    }
+
+    fn infer_old(&mut self, inner: &Expr, span: SourceSpan) -> Type {
+        if !self.in_ensures {
+            self.error(
+                DiagnosticCode::INVALID_OLD_CAPTURE,
+                "`old(...)` is only allowed in `ensures` clauses",
+                span,
+            );
+            return Type::Error;
+        }
+        let Some(ty) = self.resolve_old_projection(inner) else {
+            return Type::Error;
+        };
+        if !is_old_capture_scalar(ty) {
+            let ty_display = self.display_type(ty);
+            self.error(
+                DiagnosticCode::INVALID_OLD_CAPTURE,
+                format!(
+                    "`old(...)` may only capture copyable scalar projections, found `{ty_display}`"
+                ),
+                span,
+            );
+            return Type::Error;
+        }
+        ty
+    }
+
+    fn resolve_old_projection(&mut self, expr: &Expr) -> Option<Type> {
+        match &expr.kind {
+            ExprKind::Name(ident) => {
+                let symbol_id = self.resolution.symbol_at(ident.span)?;
+                let entry = self.resolution.symbols().get(symbol_id)?;
+                if entry.kind == SymbolKind::Result {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        "`result` is not available inside `old(...)`; capture entry state instead",
+                        expr.span,
+                    );
+                    return None;
+                }
+                if entry.kind != SymbolKind::Parameter {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` must reference a parameter or scalar field projection, found `{}`",
+                            ident.name
+                        ),
+                        expr.span,
+                    );
+                    return None;
+                }
+                let ty = self
+                    .local_types
+                    .get(&symbol_id)
+                    .copied()
+                    .or_else(|| self.info.symbol_type(symbol_id));
+                let Some(ty) = ty else {
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!("cannot determine type of old capture `{}`", ident.name),
+                        expr.span,
+                    );
+                    return None;
+                };
+                self.info.record_expr(expr.span, ty);
+                Some(ty)
+            }
+            ExprKind::Member { object, field } => {
+                let object_ty = self.resolve_old_projection(object)?;
+                let Type::Struct(struct_symbol) = object_ty else {
+                    let object_display = self.display_type(object_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` field projection requires a struct parameter, found `{object_display}`"
+                        ),
+                        expr.span,
+                    );
+                    return None;
+                };
+                let field_ty = self
+                    .info
+                    .struct_by_symbol(struct_symbol)
+                    .and_then(|info| info.fields.iter().find(|entry| entry.name == field.name))
+                    .map(|entry| entry.ty);
+                let Some(ty) = field_ty else {
+                    let object_display = self.display_type(object_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_OLD_CAPTURE,
+                        format!(
+                            "`old(...)` references unknown field `{}` of `{object_display}`",
+                            field.name
+                        ),
+                        field.span,
+                    );
+                    return None;
+                };
+                self.info.record_expr(expr.span, ty);
+                Some(ty)
+            }
+            ExprKind::Old(_) => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "nested `old(...)` is not allowed",
+                    expr.span,
+                );
+                None
+            }
+            ExprKind::Call { .. } => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "calls are not allowed inside `old(...)`",
+                    expr.span,
+                );
+                None
+            }
+            ExprKind::Propagate(_) => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "`?` propagation is not allowed inside `old(...)`; capture a \
+                     copyable scalar parameter or field projection instead",
+                    expr.span,
+                );
+                None
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::INVALID_OLD_CAPTURE,
+                    "`old(...)` only supports copyable scalar parameter or field projections",
+                    expr.span,
+                );
+                None
+            }
+        }
+    }
+
+    /// Returns the enum symbol when `object` is exactly the enum type
+    /// name in an `Enum.Variant` construction, else `None`.
+    fn enum_construction_symbol(&self, object: &Expr) -> Option<SymbolId> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|info| info.kind == SymbolKind::Enum)
+            .then_some(symbol)
+    }
+
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `Option` name (ADR-016): spelled `Option`, with no resolved
+    /// visible binding (resolution records a symbol for every user
+    /// declaration or lexical shadow, and suppresses only this fallback
+    /// when nothing is visible) and no user struct/enum type of that
+    /// name. A resolved symbol of any kind — local, parameter, module
+    /// function/struct/enum or import qualifier — means the name keeps
+    /// its ordinary meaning and is never an option construction.
+    fn option_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_option_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `Result` name (ADR-016, P3.09), under the same true-absence
+    /// rule as [`Self::option_fallback_ident`]. Lowercase contract
+    /// `result` never matches: it resolves to its own symbol kind.
+    fn result_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_result_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `InputError` name (ADR-020), under the same true-absence rule
+    /// as [`Self::option_fallback_ident`]: a lexical binding named
+    /// `InputError` (local, parameter, match binding, module function
+    /// or import qualifier) wins and is never reinterpreted.
+    fn input_error_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_input_error_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns whether `ident` is the fallback `InputError` name
+    /// (ADR-020): exact spelling, no resolved symbol at all, and no
+    /// user struct/enum type of that name (such a declaration is
+    /// separately rejected `E2023`).
+    fn is_input_error_fallback_name(&self, ident: &Ident) -> bool {
+        self.is_fallback_name(ident, "InputError")
+    }
+
+    /// Returns whether `symbol` is this module's interned `InputError`.
+    fn is_input_error_symbol(&self, symbol: SymbolId) -> bool {
+        self.input_error_symbol == Some(symbol)
+    }
+
+    /// Returns whether `ident` is the fallback `Option` name (ADR-016):
+    /// spelled `Option`, with **no resolved symbol at all** in
+    /// resolution, and no user struct/enum type of that name. True
+    /// absence is essential: a resolved-but-non-enum symbol (a
+    /// parameter, local or match binding named `Option` shadowing the
+    /// fallback) is not absence — filtering it away and then treating
+    /// the qualifier as the fallback would silently reinterpret a
+    /// lexical shadow. Shared by construction detection here and the
+    /// `match` qualifier check in [`Self::check_match`], whose names
+    /// are bare identifiers rather than expressions.
+    fn is_option_fallback_name(&self, ident: &Ident) -> bool {
+        self.is_fallback_name(ident, "Option")
+    }
+
+    /// Returns whether `ident` is the fallback `Result` name
+    /// (ADR-016, P3.09), under exactly the rule of
+    /// [`Self::is_option_fallback_name`]: a parameter, local or match
+    /// binding named `Result`, or a module-level user type named
+    /// `Result`, shadows the fallback and is never reinterpreted.
+    fn is_result_fallback_name(&self, ident: &Ident) -> bool {
+        self.is_fallback_name(ident, "Result")
+    }
+
+    /// Shared true-absence test for the compiler-known `Option` and
+    /// `Result` fallback names (ADR-016): the exact spelling, no
+    /// resolved symbol at all in resolution, and no user struct/enum
+    /// type of that name in this module.
+    fn is_fallback_name(&self, ident: &Ident, name: &str) -> bool {
+        ident.name == name
+            && self.resolution.symbol_at(ident.span).is_none()
+            && !self.enum_symbols.contains_key(name)
+            && !self.struct_symbols.contains_key(name)
+    }
+
+    /// Returns the canonical payload type when `symbol` is an interned
+    /// `Option[T]` specialization, else `None` (ordinary user enums and
+    /// unknown symbols have no option payload).
+    fn option_payload(&self, symbol: SymbolId) -> Option<Type> {
+        self.option_payload_by_symbol.get(&symbol).copied()
+    }
+
+    /// Returns the payload type when `ty` is an `Option[T]` type.
+    fn option_spec_payload(&self, ty: Type) -> Option<Type> {
+        match ty {
+            Type::Enum(symbol) => self.option_payload(symbol),
+            _ => None,
+        }
+    }
+
+    /// Returns the canonical ordered payload pair when `symbol` is an
+    /// interned `Result[T, E]` specialization, else `None`. The
+    /// success type is `void` exactly for the unit-`Ok` form.
+    fn result_pair(&self, symbol: SymbolId) -> Option<(Type, Type)> {
+        self.result_pair_by_symbol.get(&symbol).copied()
+    }
+
+    /// Returns the ordered payload pair when `ty` is a `Result[T, E]`
+    /// type.
+    fn result_spec_pair(&self, ty: Type) -> Option<(Type, Type)> {
+        match ty {
+            Type::Enum(symbol) => self.result_pair(symbol),
+            _ => None,
+        }
+    }
+
+    /// Returns whether `symbol` is any compiler-interned synthetic
+    /// specialization (`Option[T]` or `Result[T, E]`), as opposed to a
+    /// declared user enum.
+    fn is_synthetic_enum(&self, symbol: SymbolId) -> bool {
+        self.option_payload(symbol).is_some()
+            || self.result_pair(symbol).is_some()
+            || self.is_input_error_symbol(symbol)
+    }
+
+    /// Readable type name using the early nominal table, for naming
+    /// interned specializations before `TypeInfo` structs/enums exist.
+    fn display_with_nominal(&self, ty: Type) -> String {
+        match ty {
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+            Type::Struct(symbol) | Type::Enum(symbol) => self
+                .nominal_names
+                .get(&symbol)
+                .cloned()
+                .unwrap_or_else(|| ty.name()),
+            Type::Array { element, length } => {
+                format!(
+                    "[{}; {length}]",
+                    self.display_with_nominal(element.to_type())
+                )
+            }
+            Type::Error => "<error>".to_owned(),
+        }
+    }
+
+    /// Copyability of a payload type for a (possibly provisional)
+    /// specialization flag. Struct and user-enum copyability come from
+    /// their checked flags; nested specializations recurse through
+    /// their own payload (a finite chain, since each payload type
+    /// existed before the specialization wrapping it was interned).
+    /// Missing metadata (a struct whose fields are still resolving)
+    /// provisionally counts as non-Copy and is corrected by
+    /// [`Self::finalize_synthetic_enums`] once all layouts are known.
+    fn synthetic_copyable(&self, ty: Type) -> bool {
+        match ty {
+            Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
+            Type::Primitive(_) => true,
+            Type::Struct(symbol) => self
+                .info
+                .struct_by_symbol(symbol)
+                .is_some_and(|info| info.copyable),
+            Type::Enum(symbol) => {
+                if self.is_input_error_symbol(symbol) {
+                    // Unit variants only: always Copy (ADR-020).
+                    true
+                } else if let Some(payload) = self.option_payload(symbol) {
+                    self.synthetic_copyable(payload)
+                } else if let Some((ok_ty, err_ty)) = self.result_pair(symbol) {
+                    // Every *actual* payload must be Copy, regardless
+                    // of the active variant (ADR-016): a unit `Ok`
+                    // contributes no payload, so `Result[void, E]` is
+                    // Copy exactly when `E` is.
+                    (ok_ty.is_void() || self.synthetic_copyable(ok_ty))
+                        && self.synthetic_copyable(err_ty)
+                } else {
+                    self.info
+                        .enum_by_symbol(symbol)
+                        .is_some_and(|info| info.copyable)
+                }
+            }
+            Type::Array { element, .. } => self.synthetic_copyable(element.to_type()),
+            Type::Error => true,
+        }
+    }
+
+    /// Recomputes every interned specialization's `copyable` flag from
+    /// now-complete checked metadata. Layout/offsets are slot-based
+    /// (ADR-012) and were already exact at intern time.
+    fn finalize_synthetic_enums(&mut self) {
+        // One rule for both specializations: Copy exactly when every
+        // actual payload field of every variant is Copy (a unit
+        // variant contributes no fields). Computing it from the
+        // recorded variant payloads recurses through nested
+        // specializations, so iteration order cannot stale-date an
+        // outer flag against an inner one.
+        let payloads: Vec<(SymbolId, Vec<Vec<Type>>)> = self
+            .synthetic_enum_payloads
+            .iter()
+            .map(|(symbol, variants)| (*symbol, variants.clone()))
+            .collect();
+        for (symbol, variants) in payloads {
+            let copyable = variants
+                .iter()
+                .flatten()
+                .all(|ty| self.synthetic_copyable(*ty));
+            if let Some(info) = self
+                .info
+                .enums
+                .iter_mut()
+                .find(|info| info.symbol == symbol)
+            {
+                info.copyable = copyable;
+            }
+        }
+    }
+
+    /// Interns one concrete synthetic enum specialization (the shared
+    /// machinery behind `Option[T]` and `Result[T, E]`, ADR-016): one
+    /// synthetic symbol past the resolution table, variants laid out
+    /// by the ordinary ADR-012 rules, recorded for the layout pass
+    /// and the provisional/final copyability computation. Callers own
+    /// the canonical-identity map for their constructor and record
+    /// the returned symbol in it. Layout failures are user errors
+    /// (`E2006`) that allocate no symbol.
+    fn intern_synthetic_enum(
+        &mut self,
+        name: String,
+        variants: Vec<(String, u32, Vec<Type>)>,
+        span: SourceSpan,
+    ) -> Type {
+        let variants_payload: Vec<Vec<Type>> = variants
+            .iter()
+            .map(|(_, _, payload)| payload.clone())
+            .collect();
+        let (layout, payload_offset, offsets) = match enum_layout_from_payloads(&variants_payload) {
+            Ok(result) => result,
+            Err(LayoutCheckError::Layout(message)) => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!("type `{name}` has an invalid layout: {message}"),
+                    span,
+                );
+                return Type::Error;
+            }
+            Err(LayoutCheckError::Cycle { .. }) => {
+                // Slot-based enum layout cannot cycle; unreachable in
+                // practice, but fail closed with a user diagnostic.
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!("type `{name}` has a recursive payload layout"),
+                    span,
+                );
+                return Type::Error;
+            }
+        };
+        let symbol = SymbolId::from_index(self.next_synthetic);
+        self.next_synthetic += 1;
+        let copyable = variants_payload
+            .iter()
+            .flatten()
+            .all(|ty| self.synthetic_copyable(*ty));
+        self.synthetic_enum_payloads
+            .insert(symbol, variants_payload.clone());
+        self.nominal_names.insert(symbol, name.clone());
+        let variant_infos = variants
+            .into_iter()
+            .zip(offsets.iter())
+            .map(
+                |((variant_name, discriminant, payload), variant_offsets)| EnumVariantInfo {
+                    name: variant_name,
+                    discriminant,
+                    payload: payload
+                        .into_iter()
+                        .zip(variant_offsets.iter())
+                        .map(|(ty, offset)| EnumPayloadFieldInfo {
+                            ty,
+                            offset: *offset,
+                            span,
+                        })
+                        .collect(),
+                    span,
+                },
+            )
+            .collect();
+        self.info.enums.push(EnumInfo {
+            symbol,
+            name,
+            variants: variant_infos,
+            copyable,
+            payload_offset,
+            layout,
+        });
+        Type::Enum(symbol)
+    }
+
+    /// Interns the concrete `Option[payload]` specialization (ADR-016):
+    /// each distinct canonical payload gets exactly one synthetic enum
+    /// symbol past the resolution table, with `None` (tag 0) and
+    /// `Some(T)` (tag 1) variants laid out by the ordinary ADR-012
+    /// rules. `void` and error payloads were already diagnosed by the
+    /// caller and never intern here.
+    fn intern_option(&mut self, payload: Type, span: SourceSpan) -> Type {
+        if payload.is_error() {
+            return Type::Error;
+        }
+        if payload.is_void() {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                "`Option[T]` payload cannot be `void`",
+                span,
+            );
+            return Type::Error;
+        }
+        // ADR-021 backstop: no synthesized specialization may store a
+        // resource, whatever path reached interning. Callers that
+        // already diagnosed the payload (annotation resolution,
+        // inferred construction) return before calling here.
+        if self.reject_resource_storage(payload, span, "an `Option` payload") {
+            return Type::Error;
+        }
+        if let Some(symbol) = self.option_intern.get(&payload).copied() {
+            return Type::Enum(symbol);
+        }
+        let name = format!("Option[{}]", self.display_with_nominal(payload));
+        let ty = self.intern_synthetic_enum(
+            name,
+            vec![
+                ("None".to_owned(), 0, Vec::new()),
+                ("Some".to_owned(), 1, vec![payload]),
+            ],
+            span,
+        );
+        if let Type::Enum(symbol) = ty {
+            self.option_intern.insert(payload, symbol);
+            self.option_payload_by_symbol.insert(symbol, payload);
+        }
+        ty
+    }
+
+    /// Interns the concrete `Result[ok, err]` specialization
+    /// (ADR-016, P3.09): each distinct ordered payload pair gets
+    /// exactly one synthetic enum symbol, with `Ok` (tag 0) and
+    /// `Err` (tag 1) variants laid out by the ordinary ADR-012
+    /// rules. Only the success side may be `void`; then `Ok` is a
+    /// unit variant with no payload fields. Error payloads were
+    /// already diagnosed by the caller and never intern here.
+    fn intern_result(&mut self, ok_ty: Type, err_ty: Type, span: SourceSpan) -> Type {
+        if ok_ty.is_error() || err_ty.is_error() {
+            return Type::Error;
+        }
+        if err_ty.is_void() {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                "`Result[T, E]` error payload cannot be `void`",
+                span,
+            );
+            return Type::Error;
+        }
+        // ADR-021 backstop (see `intern_option`): neither slot of a
+        // synthesized specialization may store a resource.
+        if self.reject_resource_storage(ok_ty, span, "a `Result` success payload")
+            | self.reject_resource_storage(err_ty, span, "a `Result` error payload")
+        {
+            return Type::Error;
+        }
+        if let Some(symbol) = self.result_intern.get(&(ok_ty, err_ty)).copied() {
+            return Type::Enum(symbol);
+        }
+        let name = format!(
+            "Result[{}, {}]",
+            self.display_with_nominal(ok_ty),
+            self.display_with_nominal(err_ty)
+        );
+        let ok_payload = if ok_ty.is_void() {
+            Vec::new()
+        } else {
+            vec![ok_ty]
+        };
+        let ty = self.intern_synthetic_enum(
+            name,
+            vec![
+                ("Ok".to_owned(), 0, ok_payload),
+                ("Err".to_owned(), 1, vec![err_ty]),
+            ],
+            span,
+        );
+        if let Type::Enum(symbol) = ty {
+            self.result_intern.insert((ok_ty, err_ty), symbol);
+            self.result_pair_by_symbol.insert(symbol, (ok_ty, err_ty));
+        }
+        ty
+    }
+
+    /// Interns the one compiler-provided `InputError` unit enum
+    /// (ADR-020, P3.23): variants `EndOfInput`, `Io`, `InvalidText`,
+    /// `LineTooLong`, `InvalidInteger`, `Overflow` in that order with
+    /// tags 0-5 and no payloads, hence Copy. Synthesized on demand
+    /// alongside `Option`/`Result` specialization metadata; there is
+    /// no source declaration anywhere.
+    fn intern_input_error(&mut self, span: SourceSpan) -> Type {
+        if let Some(symbol) = self.input_error_symbol {
+            return Type::Enum(symbol);
+        }
+        let variants = INPUT_ERROR_VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| ((*name).to_owned(), tag as u32, Vec::new()))
+            .collect();
+        let ty = self.intern_synthetic_enum("InputError".to_owned(), variants, span);
+        if let Type::Enum(symbol) = ty {
+            self.input_error_symbol = Some(symbol);
+        }
+        ty
+    }
+
+    /// Materializes a canonical type descriptor (ADR-020) with this
+    /// checker's own interners, so an imported signature and a local
+    /// annotation of the same semantic type share one symbol. Nested
+    /// canonical enums materialize recursively (payloads first, via
+    /// the ordinary interning calls).
+    fn materialize_canonical(&mut self, canonical: &CanonicalType, span: SourceSpan) -> Type {
+        match canonical {
+            CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
+            CanonicalType::InputError => self.intern_input_error(span),
+            CanonicalType::Option(payload) => {
+                let payload_ty = self.materialize_canonical(payload, span);
+                self.intern_option(payload_ty, span)
+            }
+            CanonicalType::Result(success, error) => {
+                let success_ty = self.materialize_canonical(success, span);
+                let error_ty = self.materialize_canonical(error, span);
+                self.intern_result(success_ty, error_ty, span)
+            }
+            CanonicalType::Array(element, length) => match &**element {
+                CanonicalType::Primitive(primitive) => Type::Array {
+                    element: ArrayElement::Primitive(*primitive),
+                    length: *length,
+                },
+                // Arrays of non-primitives have no array type in Yom
+                // (element restrictions); canonical arrays built by
+                // `canonical_type_of` never nest further kinds.
+                _ => Type::Error,
+            },
+        }
+    }
+
+    /// Returns the import symbol when `object` is exactly a name that
+    /// resolved to an import qualifier (ADR-015), else `None`. Lexical
+    /// bindings shadow the qualifier in resolution, so a local receiver
+    /// of the same spelling never reaches this path.
+    fn module_receiver_symbol(&self, object: &Expr) -> Option<SymbolId> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        let symbol = self.resolution.symbol_at(ident.span)?;
+        self.resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|info| info.kind == SymbolKind::Module)
+            .then_some(symbol)
+    }
+
+    /// Checks a qualified module call `qualifier.export(args...)` as an
+    /// ordinary direct call (ADR-015): arity `E2010`, argument modes
+    /// `E2010`/`E2004`/`E2001` and argument types `E2005` exactly as for
+    /// a local function, through the export's checked signature keyed by
+    /// the resolver's placeholder symbol. Returns `None` when `object`
+    /// is not a module receiver.
+    fn infer_module_call(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+    ) -> Option<Type> {
+        let module_symbol = self.module_receiver_symbol(object)?;
+        let dotted = self
+            .resolution
+            .import_path(module_symbol)
+            .unwrap_or_else(|| field.name.clone());
+        let qualified = format!("{dotted}.{}", field.name);
+        // The qualifier itself is never inferred as a value (that would
+        // be `E2010`); record the recovery type for span-keyed lookups,
+        // exactly like a method callee's recorded error type.
+        self.info.record_expr(object.span, Type::Error);
+        let placeholder = self.resolution.symbol_at(field.span);
+        let signature = placeholder.and_then(|symbol| {
+            self.external_signatures
+                .get(&symbol)
+                .cloned()
+                .or_else(|| self.signatures.get(&symbol).cloned())
+        });
+        let Some(signature) = signature else {
+            // Resolution reports missing/private exports (`E2024`)
+            // before checking in the driver pipeline; standalone
+            // checkers without the external signature fail closed here.
+            self.error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "module `{dotted}` has no checked public export `{}`",
+                    field.name
+                ),
+                field.span,
+            );
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Some(Type::Error);
+        };
+        if args.len() != signature.params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "function `{qualified}` expects {} argument(s), found {}",
+                    signature.params.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let Some(expected) = signature.params.get(index).copied() else {
+                let _ = self.infer_expr(arg, None);
+                continue;
+            };
+            let mode = signature
+                .param_modes
+                .get(index)
+                .copied()
+                .unwrap_or(ParamMode::Read);
+            let param_name = signature
+                .param_names
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or("argument");
+            self.check_call_argument(arg, mode, Some(expected), param_name, &qualified);
+        }
+        if let Some(symbol) = placeholder {
+            self.info.record_method_target(span, symbol);
+        }
+        Some(signature.return_type)
+    }
+
+    fn enum_display_name(&self, symbol: SymbolId) -> String {
+        self.info
+            .enum_by_symbol(symbol)
+            .map(|info| info.name.clone())
+            .or_else(|| {
+                self.enum_symbols
+                    .iter()
+                    .find(|(_, s)| **s == symbol)
+                    .map(|(n, _)| n.clone())
+            })
+            .unwrap_or_else(|| Type::Enum(symbol).name())
+    }
+
+    /// Checks one enum construction (`Enum.Variant` bare, or
+    /// `Enum.Variant(args...)`): unknown variant `E2022`, arity `E2010`,
+    /// payload argument types `E2005` (through the expected-type path).
+    fn infer_enum_construction(
+        &mut self,
+        enum_symbol: SymbolId,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        _bare: bool,
+    ) -> Type {
+        let enum_name = self.enum_display_name(enum_symbol);
+        let variant = self.info.enum_by_symbol(enum_symbol).and_then(|info| {
+            info.variants
+                .iter()
+                .find(|variant| variant.name == field.name)
+                .cloned()
+        });
+        let Some(variant) = variant else {
+            self.error(
+                DiagnosticCode::ENUM_ERROR,
+                format!("enum `{enum_name}` has no variant `{}`", field.name),
+                field.span,
+            );
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        if args.len() != variant.payload.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "variant `{}` of enum `{enum_name}` expects {} argument(s), found {}",
+                    field.name,
+                    variant.payload.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            let expected = variant.payload.get(index).map(|field| field.ty);
+            // Payload arguments are plain values: explicit `mut`/`move`
+            // wrappers are rejected like builtin arguments (`E2010` at
+            // the argument span), while the inner operand is still
+            // inferred so no further cascade is reported (B2).
+            let (operand, spelling) = match &arg.kind {
+                ExprKind::MutArg(inner) => (inner.as_ref(), "mut"),
+                ExprKind::MoveArg(inner) => (inner.as_ref(), "move"),
+                _ => (arg, ""),
+            };
+            if !spelling.is_empty() {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{enum_name}.{}` does not accept a `{spelling}` argument; enum payload arguments are plain values",
+                        field.name
+                    ),
+                    arg.span,
+                );
+            }
+            let _ = self.infer_expr(operand, expected);
+            // Record the wrapper expression itself with the same type so
+            // later traversals keyed by span keep the operand's type.
+            if !spelling.is_empty()
+                && let Some(ty) = self.info.expr_type(operand.span)
+            {
+                self.info.record_expr(arg.span, ty);
+            }
+        }
+        Type::Enum(enum_symbol)
+    }
+
+    /// Checks one fallback option construction (ADR-016):
+    /// `Option.Some(expr)` infers its specialization from the argument
+    /// when no expected option type is present and checks the argument
+    /// against the payload when one is; `Option.None` (bare or with
+    /// `()`) always requires a concrete expected `Option[T]` and
+    /// reports its absence as `E2006` with annotation guidance. Wrong
+    /// arity is `E2010` and payload mismatches are `E2005` through the
+    /// ordinary expected-type path, exactly as for enum construction.
+    /// No implicit wrapping or unwrapping is ever performed.
+    fn infer_option_construction(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
+        match field.name.as_str() {
+            "Some" => {
+                let expected_payload = expected.and_then(|ty| self.option_spec_payload(ty));
+                if args.len() != 1 {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!("`Option.Some` expects 1 argument, found {}", args.len()),
+                        span,
+                    );
+                    for (index, arg) in args.iter().enumerate() {
+                        let arg_expected = if index == 0 { expected_payload } else { None };
+                        let _ = self.infer_expr(arg, arg_expected);
+                    }
+                    return match expected {
+                        Some(ty) if self.option_spec_payload(ty).is_some() => {
+                            self.info.record_expr(object.span, ty);
+                            ty
+                        }
+                        _ => {
+                            self.info.record_expr(object.span, Type::Error);
+                            Type::Error
+                        }
+                    };
+                }
+                let arg = &args[0];
+                // Payload arguments are plain values, exactly as for
+                // enum construction: explicit `mut`/`move` wrappers are
+                // `E2010` while the operand is still inferred.
+                let (operand, spelling) = match &arg.kind {
+                    ExprKind::MutArg(inner) => (inner.as_ref(), "mut"),
+                    ExprKind::MoveArg(inner) => (inner.as_ref(), "move"),
+                    _ => (arg, ""),
+                };
+                if !spelling.is_empty() {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!(
+                            "`Option.Some` does not accept a `{spelling}` argument; \
+                             the payload is a plain value"
+                        ),
+                        arg.span,
+                    );
+                }
+                if let (Some(spec), Some(payload_ty)) = (expected, expected_payload) {
+                    let inferred_payload = self.infer_expr(operand, Some(payload_ty));
+                    if self.is_resource_ty(payload_ty) || self.is_resource_ty(inferred_payload) {
+                        // Unreachable through annotation resolution
+                        // (which rejects the payload type itself), but
+                        // never let a resource payload flow into a
+                        // specialization from expected-type synthesis.
+                        self.info.record_expr(object.span, Type::Error);
+                        return Type::Error;
+                    }
+                    if !spelling.is_empty()
+                        && let Some(ty) = self.info.expr_type(operand.span)
+                    {
+                        self.info.record_expr(arg.span, ty);
+                    }
+                    self.info.record_expr(object.span, spec);
+                    return spec;
+                }
+                let operand_expected = if matches!(expected, Some(Type::Error)) {
+                    Some(Type::Error)
+                } else {
+                    None
+                };
+                let payload_ty = self.infer_expr(operand, operand_expected);
+                if !spelling.is_empty()
+                    && let Some(ty) = self.info.expr_type(operand.span)
+                {
+                    self.info.record_expr(arg.span, ty);
+                }
+                if payload_ty.is_error() {
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                if payload_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        "`Option.Some` payload cannot be `void`",
+                        operand.span,
+                    );
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                // ADR-021: an inferred payload may not store a
+                // resource either. With an `Error` expected type the
+                // enclosing annotation already reported the storage
+                // (single E2026); otherwise diagnose here, at the
+                // payload, and intern nothing.
+                if self.is_resource_ty(payload_ty) {
+                    if !matches!(expected, Some(Type::Error)) {
+                        self.error_resource_storage(
+                            payload_ty,
+                            operand.span,
+                            "an `Option` payload",
+                        );
+                    }
+                    self.info.record_expr(object.span, Type::Error);
+                    return Type::Error;
+                }
+                let spec = self.intern_option(payload_ty, object.span);
+                self.info.record_expr(object.span, spec);
+                spec
+            }
+            "None" => {
+                if !args.is_empty() {
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!("`Option.None` expects 0 arguments, found {}", args.len()),
+                        span,
+                    );
+                    for arg in args {
+                        let _ = self.infer_expr(arg, None);
+                    }
+                }
+                match expected {
+                    Some(ty) if self.option_spec_payload(ty).is_some() => {
+                        self.info.record_expr(object.span, ty);
+                        ty
+                    }
+                    Some(Type::Error) => {
+                        self.info.record_expr(object.span, Type::Error);
+                        Type::Error
+                    }
+                    _ => {
+                        self.error(
+                            DiagnosticCode::UNKNOWN_TYPE,
+                            "`Option.None` requires a concrete expected type \
+                             `Option[T]`; annotate the binding or context, for \
+                             example `let x: Option[int] = Option.None`",
+                            span,
+                        );
+                        self.info.record_expr(object.span, Type::Error);
+                        Type::Error
+                    }
+                }
+            }
+            other => {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!(
+                        "`Option` has no variant `{other}`; use `Option.Some(value)` \
+                         (tag 1) or `Option.None` (tag 0)"
+                    ),
+                    field.span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                self.info.record_expr(object.span, Type::Error);
+                Type::Error
+            }
+        }
+    }
+
+    /// Checks one fallback result construction (ADR-016, P3.09):
+    /// unlike `Option.Some`, neither `Result.Ok(expr)` nor
+    /// `Result.Err(expr)` can infer the specialization alone — the
+    /// other payload type is known only from a concrete expected
+    /// `Result[T, E]` (annotated binding, assignment, return, field
+    /// initializer, ordinary call argument or nested constructor).
+    /// Without one the construction is `E2006` with annotation
+    /// guidance; no error type is ever assumed and nothing is inferred
+    /// from later uses. With one, wrong arity (including `Ok()` for a
+    /// non-`void` success and `Ok(expr)` for a `void` success) and
+    /// explicit `mut`/`move` payload arguments are `E2010`, payload
+    /// mismatches are `E2005` through the ordinary expected-type
+    /// path, and unknown variants are `E2022` — exactly as for enum
+    /// construction. A plain-value payload argument is still inferred
+    /// in every error path so no further cascade is reported.
+    fn infer_result_construction(
+        &mut self,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
+        if field.name != "Ok" && field.name != "Err" {
+            self.error(
+                DiagnosticCode::ENUM_ERROR,
+                format!(
+                    "`Result` has no variant `{}`; use `Result.Ok(...)` \
+                     (tag 0) or `Result.Err(...)` (tag 1)",
+                    field.name
+                ),
+                field.span,
+            );
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            self.info.record_expr(object.span, Type::Error);
+            return Type::Error;
+        }
+        let is_ok = field.name == "Ok";
+        let expected_pair = expected.and_then(|ty| self.result_spec_pair(ty));
+        let expected_arity = expected_pair.map(|(ok_ty, _)| {
+            if is_ok {
+                if ok_ty.is_void() { 0 } else { 1 }
+            } else {
+                1
+            }
+        });
+        let expected_payload = expected_pair.and_then(|(ok_ty, err_ty)| {
+            if is_ok {
+                if ok_ty.is_void() { None } else { Some(ok_ty) }
+            } else {
+                Some(err_ty)
+            }
+        });
+        // Without a context `Err` still unambiguously takes one
+        // argument and `Ok` at most one (zero only for `void`); a
+        // clearly wrong count is `E2010` alone, with no missing-context
+        // cascade.
+        let arity_bad = match expected_arity {
+            Some(expected_count) => args.len() != expected_count,
+            None => {
+                if is_ok {
+                    args.len() > 1
+                } else {
+                    args.len() != 1
+                }
+            }
+        };
+        if arity_bad {
+            let message = match expected_arity {
+                Some(expected_count) => format!(
+                    "`Result.{}` expects {} argument(s), found {}",
+                    field.name,
+                    expected_count,
+                    args.len()
+                ),
+                None if is_ok => format!(
+                    "`Result.Ok` expects at most 1 argument, found {}",
+                    args.len()
+                ),
+                None => format!("`Result.Err` expects 1 argument, found {}", args.len()),
+            };
+            self.error(DiagnosticCode::INVALID_CALL, message, span);
+            for (index, arg) in args.iter().enumerate() {
+                let arg_expected = if index == 0 { expected_payload } else { None };
+                let _ = self.infer_expr(arg, arg_expected);
+            }
+            return match expected {
+                Some(ty) if expected_pair.is_some() => {
+                    self.info.record_expr(object.span, ty);
+                    ty
+                }
+                _ => {
+                    self.info.record_expr(object.span, Type::Error);
+                    Type::Error
+                }
+            };
+        }
+        let mut mode_error = false;
+        if let Some(arg) = args.first() {
+            // Payload arguments are plain values, exactly as for enum
+            // and option construction: explicit `mut`/`move` wrappers
+            // are `E2010` while the operand is still inferred.
+            let (operand, spelling) = match &arg.kind {
+                ExprKind::MutArg(inner) => (inner.as_ref(), "mut"),
+                ExprKind::MoveArg(inner) => (inner.as_ref(), "move"),
+                _ => (arg, ""),
+            };
+            if !spelling.is_empty() {
+                mode_error = true;
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`Result.{}` does not accept a `{spelling}` argument; \
+                         the payload is a plain value",
+                        field.name
+                    ),
+                    arg.span,
+                );
+            }
+            let payload_expected = expected_payload.or(if matches!(expected, Some(Type::Error)) {
+                Some(Type::Error)
+            } else {
+                None
+            });
+            let _ = self.infer_expr(operand, payload_expected);
+            if !spelling.is_empty()
+                && let Some(ty) = self.info.expr_type(operand.span)
+            {
+                self.info.record_expr(arg.span, ty);
+            }
+        }
+        if let Some(ty) = expected
+            && expected_pair.is_some()
+        {
+            self.info.record_expr(object.span, ty);
+            return ty;
+        }
+        if matches!(expected, Some(Type::Error)) {
+            // Recovery context: the enclosing annotation already
+            // failed, so the missing-context error would only cascade.
+            self.info.record_expr(object.span, Type::Error);
+            return Type::Error;
+        }
+        if !mode_error {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                format!(
+                    "`Result.{}` requires a concrete expected type \
+                     `Result[T, E]`; annotate the binding or context, for \
+                     example `let x: Result[int, string] = Result.{}`",
+                    field.name, field.name
+                ),
+                span,
+            );
+        }
+        self.info.record_expr(object.span, Type::Error);
+        Type::Error
+    }
+
+    fn infer_struct_literal(
+        &mut self,
+        type_name: &Ident,
+        fields: &[yom_ast::FieldInit],
+        span: SourceSpan,
+    ) -> Type {
+        let Some(struct_symbol) = self.struct_symbols.get(&type_name.name).copied() else {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!("unknown struct `{}`", type_name.name),
+                type_name.span,
+            );
+            for field in fields {
+                let _ = self.infer_expr(&field.value, None);
+            }
+            return Type::Error;
+        };
+        let struct_ty = Type::Struct(struct_symbol);
+        let info = self.info.struct_by_symbol(struct_symbol).cloned();
+        let mut seen = HashSet::new();
+        for field in fields {
+            if !seen.insert(field.name.name.clone()) {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!("duplicate field `{}` in struct literal", field.name.name),
+                    field.name.span,
+                );
+            }
+            let field_ty = info
+                .as_ref()
+                .and_then(|info| info.fields.iter().find(|f| f.name == field.name.name))
+                .map(|f| f.ty);
+            match field_ty {
+                Some(ty) => {
+                    let _ = self.infer_expr(&field.value, Some(ty));
+                }
+                None => {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "struct `{}` has no field `{}`",
+                            type_name.name, field.name.name
+                        ),
+                        field.name.span,
+                    );
+                    let _ = self.infer_expr(&field.value, None);
+                }
+            }
+        }
+        if let Some(info) = &info {
+            for field in &info.fields {
+                if !seen.contains(&field.name) && !field.has_default {
+                    self.error(
+                        DiagnosticCode::STRUCT_ERROR,
+                        format!(
+                            "missing field `{}` in construction of `{}`",
+                            field.name, type_name.name
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+        struct_ty
+    }
+
+    fn infer_array_literal(
+        &mut self,
+        elements: &[Expr],
+        expected: Option<Type>,
+        span: SourceSpan,
+    ) -> Type {
+        let expected_array = expected.and_then(|ty| match ty {
+            Type::Array { element, length } => Some((element, length)),
+            _ => None,
+        });
+        if elements.is_empty() {
+            if let Some((element, length)) = expected_array
+                && length == 0
+            {
+                return Type::Array { element, length };
+            }
+            if matches!(expected, Some(Type::Error)) {
+                // Recovery context: the enclosing annotation already
+                // failed; do not cascade a second diagnostic.
+                return Type::Error;
+            }
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "cannot infer the element type of an empty array literal",
+                span,
+            );
+            return Type::Error;
+        }
+        let mut inferred: Option<Type> = expected_array.map(|(element, _)| element.to_type());
+        let mut resource_reported = false;
+        for element in elements {
+            let ty = if let Some(expected_ty) = inferred {
+                self.infer_expr(element, Some(expected_ty))
+            } else {
+                // Propagate an `Error` recovery context so a nested
+                // literal under an already-failed annotation does not
+                // cascade a second storage diagnostic.
+                let element_expected = if matches!(expected, Some(Type::Error)) {
+                    Some(Type::Error)
+                } else {
+                    None
+                };
+                let ty = self.infer_expr(element, element_expected);
+                if !ty.is_error() {
+                    inferred = Some(ty);
+                }
+                ty
+            };
+            // ADR-021: a resource element is nested storage however
+            // the array type was reached (inferred from a local or a
+            // literal, nested, or in an argument). Diagnose once per
+            // literal at the first such element; with an `Error`
+            // expected type the annotation already reported it.
+            if self.is_resource_ty(ty) {
+                if !resource_reported && !matches!(expected, Some(Type::Error)) {
+                    self.error_resource_storage(ty, element.span, "an array element");
+                }
+                resource_reported = true;
+                inferred = Some(Type::Error);
+                continue;
+            }
+            if let Some(current) = inferred
+                && !ty.is_error()
+                && !current.is_error()
+                && current != ty
+            {
+                let current_display = self.display_type(current);
+                let ty_display = self.display_type(ty);
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("array elements must have the same type, found `{current_display}` and `{ty_display}`"),
+                    element.span,
+                );
+                inferred = Some(Type::Error);
+            }
+        }
+        let element_ty = inferred.unwrap_or(Type::Error);
+        let array_element = match element_ty {
+            Type::Error => return Type::Error,
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => {
+                if self.resource_symbols.contains(&symbol) {
+                    // Backstop for the loop guard above (e.g. an
+                    // expected element type reached without element
+                    // inference reporting it).
+                    if !resource_reported && !matches!(expected, Some(Type::Error)) {
+                        self.error_resource_storage(element_ty, span, "an array element");
+                    }
+                    return Type::Error;
+                }
+                ArrayElement::Struct(symbol)
+            }
+            // Enum array elements stay deferred in P3.06 (ADR-012).
+            Type::Enum(_) => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    span,
+                );
+                return Type::Error;
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    "array element type must be a primitive or struct type",
+                    span,
+                );
+                return Type::Error;
+            }
+        };
+        if !self.validate_array_layout(array_element, elements.len(), span) {
+            return Type::Error;
+        }
+        Type::Array {
+            element: array_element,
+            length: elements.len(),
+        }
+    }
+
+    fn infer_array_repeat(
+        &mut self,
+        value: &Expr,
+        count: usize,
+        expected: Option<Type>,
+        span: SourceSpan,
+    ) -> Type {
+        if count > MAX_ARRAY_LENGTH {
+            self.error(
+                DiagnosticCode::LITERAL_OUT_OF_RANGE,
+                format!(
+                    "array repeat count {count} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                ),
+                span,
+            );
+            let _ = self.infer_expr(value, None);
+            return Type::Error;
+        }
+        let expected_element = expected.and_then(|ty| match ty {
+            Type::Array { element, .. } => Some(element.to_type()),
+            _ => None,
+        });
+        let value_expected = expected_element.or(if matches!(expected, Some(Type::Error)) {
+            Some(Type::Error)
+        } else {
+            None
+        });
+        let value_ty = self.infer_expr(value, value_expected);
+        // ADR-021: repeating a resource is nested storage, diagnosed
+        // as E2026 here — before the non-Copy repeat check below, so
+        // it never surfaces as E2016. With an `Error` expected type
+        // the enclosing annotation already reported the storage
+        // (single diagnostic, no cascade).
+        if self.is_resource_ty(value_ty) {
+            if !matches!(expected, Some(Type::Error)) {
+                self.error_resource_storage(value_ty, value.span, "an array element");
+            }
+            return Type::Error;
+        }
+        // Enum array elements stay deferred (ADR-012): reject with
+        // `E2006` before the Copy-element check, so a non-Copy enum
+        // repeat reports only the deferred-element error, not `E2016`
+        // (B3).
+        if matches!(value_ty, Type::Enum(_)) {
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                "array element type must be a primitive or struct type",
+                value.span,
+            );
+            return Type::Error;
+        }
+        if !value_ty.is_error() && !self.info.is_copy_type(value_ty) {
+            let display = self.display_type(value_ty);
+            self.error(
+                DiagnosticCode::IMPLICIT_COPY,
+                format!("array repeat requires a Copy element type; `{display}` is non-Copy"),
+                value.span,
+            );
+            return Type::Error;
+        }
+        let array_element = match value_ty {
+            Type::Error => return Type::Error,
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            // Enum array elements stay deferred in P3.06 (ADR-012).
+            Type::Enum(_) => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    value.span,
+                );
+                return Type::Error;
+            }
+            _ => {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    "array element type must be a primitive or struct type",
+                    value.span,
+                );
+                return Type::Error;
+            }
+        };
+        if !self.validate_array_layout(array_element, count, span) {
+            return Type::Error;
+        }
+        Type::Array {
+            element: array_element,
+            length: count,
         }
     }
 
@@ -490,9 +6730,10 @@ impl<'a> TypeChecker<'a> {
         if let Some(primitive) = target.as_primitive()
             && !unsigned_literal_fits(primitive, value)
         {
+            let target_display = self.display_type(target);
             self.error(
                 DiagnosticCode::LITERAL_OUT_OF_RANGE,
-                format!("integer literal {value} is out of range for `{target}`"),
+                format!("integer literal {value} is out of range for `{target_display}`"),
                 span,
             );
         }
@@ -522,8 +6763,39 @@ impl<'a> TypeChecker<'a> {
 
     fn resolve_name_value(&mut self, ident: &Ident) -> Type {
         let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
-            // Resolution should have reported this; keep the checker usable on
-            // partial resolution tables.
+            // Bare fallback `Option` (ADR-016): resolution deliberately
+            // records nothing for the unshadowed name, so the checker
+            // reports it here instead of a generic undefined name. Any
+            // user declaration named `Option` resolves above.
+            if self.is_option_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Option` alone is not a concrete type or value; write \
+                     `Option[T]` as a type or `Option.Some(...)` / \
+                     `Option.None` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_result_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Result` alone is not a concrete type or value; write \
+                     `Result[T, E]` as a type or `Result.Ok(...)` / \
+                     `Result.Err(...)` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_input_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`InputError` alone is not a value; construct a variant \
+                     such as `InputError.Io` (the type `InputError` needs \
+                     no import)",
+                    ident.span,
+                );
+            }
+            // Resolution should have reported other missing names; keep
+            // the checker usable on partial resolution tables.
             return Type::Error;
         };
         let Some(kind) = self
@@ -548,11 +6820,29 @@ impl<'a> TypeChecker<'a> {
                 }
                 ty
             }
-            SymbolKind::Builtin | SymbolKind::Function => {
+            SymbolKind::Module => {
+                // A module qualifier only qualifies exports (ADR-015);
+                // using it as a value is `E2010`, never a silent capture.
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!(
-                        "`{}` is a function and cannot be used as a value; call it with `(...)`",
+                        "`{}` is a module, not a value; call a public function as \
+                         `{}.<function>(...)`",
+                        ident.name, ident.name
+                    ),
+                    ident.span,
+                );
+                Type::Error
+            }
+            SymbolKind::Builtin
+            | SymbolKind::Function
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Method => {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` is not a value; call it with `(...)` where applicable",
                         ident.name
                     ),
                     ident.span,
@@ -602,17 +6892,19 @@ impl<'a> TypeChecker<'a> {
                         operand_ty
                     }
                     Some(primitive) if primitive.is_unsigned_integer() => {
+                        let operand_display = self.display_type(operand_ty);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("cannot apply unary `-` to unsigned type `{operand_ty}`"),
+                            format!("cannot apply unary `-` to unsigned type `{operand_display}`"),
                             span,
                         );
                         Type::Error
                     }
                     _ => {
+                        let operand_display = self.display_type(operand_ty);
                         self.error(
                             DiagnosticCode::INVALID_OPERATION,
-                            format!("cannot apply unary `-` to `{operand_ty}`"),
+                            format!("cannot apply unary `-` to `{operand_display}`"),
                             span,
                         );
                         Type::Error
@@ -636,9 +6928,10 @@ impl<'a> TypeChecker<'a> {
         };
         if let Some(primitive) = target.as_primitive() {
             if !negative_literal_fits(primitive, magnitude) {
+                let target_display = self.display_type(target);
                 self.error(
                     DiagnosticCode::LITERAL_OUT_OF_RANGE,
-                    format!("integer literal -{magnitude} is out of range for `{target}`"),
+                    format!("integer literal -{magnitude} is out of range for `{target_display}`"),
                     span,
                 );
             }
@@ -668,28 +6961,38 @@ impl<'a> TypeChecker<'a> {
                 }
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
-                let forced = expected.filter(|ty| ty.is_numeric());
-                let (left_ty, right_ty) =
-                    self.infer_operand_pair(left, right, forced, |ty| ty.is_numeric());
+                let string_ty = Type::Primitive(Primitive::String);
+                let allow_string = op == BinaryOp::Add;
+                let forced =
+                    expected.filter(|ty| ty.is_numeric() || (allow_string && *ty == string_ty));
+                let (left_ty, right_ty) = self.infer_operand_pair(left, right, forced, |ty| {
+                    ty.is_numeric() || (allow_string && ty == string_ty)
+                });
                 if left_ty.is_error() || right_ty.is_error() {
                     return Type::Error;
                 }
                 if left_ty != right_ty {
+                    let left_display = self.display_type(left_ty);
+                    let right_display = self.display_type(right_ty);
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
                         format!(
-                            "operator `{}` requires operands of the same type, found `{left_ty}` and `{right_ty}`",
+                            "operator `{}` requires operands of the same type, found `{left_display}` and `{right_display}`",
                             binary_op_name(op)
                         ),
                         span,
                     );
                     return Type::Error;
                 }
+                if allow_string && left_ty == string_ty {
+                    return string_ty;
+                }
                 if !left_ty.is_numeric() {
+                    let left_display = self.display_type(left_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
                         format!(
-                            "operator `{}` is not valid for `{left_ty}`",
+                            "operator `{}` is not valid for `{left_display}`",
                             binary_op_name(op)
                         ),
                         span,
@@ -697,9 +7000,10 @@ impl<'a> TypeChecker<'a> {
                     return Type::Error;
                 }
                 if op == BinaryOp::Rem && left_ty.is_float() {
+                    let left_display = self.display_type(left_ty);
                     self.error(
                         DiagnosticCode::INVALID_OPERATION,
-                        format!("operator `%` is only valid for integers, found `{left_ty}`"),
+                        format!("operator `%` is only valid for integers, found `{left_display}`"),
                         span,
                     );
                     return Type::Error;
@@ -708,7 +7012,7 @@ impl<'a> TypeChecker<'a> {
             }
             BinaryOp::Eq | BinaryOp::Ne => {
                 let (left_ty, right_ty) =
-                    self.infer_operand_pair(left, right, None, |ty| ty.is_value_type());
+                    self.infer_operand_pair(left, right, None, is_equality_comparable);
                 self.check_comparison_result(left_ty, right_ty, op, span, true)
             }
             BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
@@ -731,10 +7035,12 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         }
         if left_ty != right_ty {
+            let left_display = self.display_type(left_ty);
+            let right_display = self.display_type(right_ty);
             self.error(
                 DiagnosticCode::TYPE_MISMATCH,
                 format!(
-                    "operator `{}` requires operands of the same type, found `{left_ty}` and `{right_ty}`",
+                    "operator `{}` requires operands of the same type, found `{left_display}` and `{right_display}`",
                     binary_op_name(op)
                 ),
                 span,
@@ -742,15 +7048,16 @@ impl<'a> TypeChecker<'a> {
             return Type::Error;
         }
         let valid = if equality {
-            left_ty.is_value_type()
+            is_equality_comparable(left_ty)
         } else {
             left_ty.is_numeric()
         };
         if !valid {
+            let left_display = self.display_type(left_ty);
             self.error(
                 DiagnosticCode::INVALID_OPERATION,
                 format!(
-                    "operator `{}` is not valid for `{left_ty}`",
+                    "operator `{}` is not valid for `{left_display}`",
                     binary_op_name(op)
                 ),
                 span,
@@ -795,128 +7102,1092 @@ impl<'a> TypeChecker<'a> {
         }
     }
 
-    fn infer_call(&mut self, callee: &Expr, args: &[Expr], span: SourceSpan) -> Type {
-        if let ExprKind::Name(ident) = &callee.kind {
-            // Function and builtin names have no first-class value type.
-            self.info.record_expr(callee.span, Type::Error);
-            let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
-                for arg in args {
-                    let _ = self.infer_expr(arg, None);
-                }
-                return Type::Error;
+    /// Ownership mode of a parameter symbol in the current function
+    /// (receiver included). Symbols that are not parameters of the
+    /// function being checked (for example the synthetic invariant
+    /// `self`) default to read-only.
+    fn param_mode_of(&self, symbol: SymbolId) -> ParamMode {
+        self.current_param_modes
+            .get(&symbol)
+            .copied()
+            .unwrap_or(ParamMode::Read)
+    }
+
+    /// Checks one explicit call argument against the mode its parameter
+    /// declares (P3.01), then type-checks the argument expression.
+    ///
+    /// A missing, extra or wrong modifier is `E2010` (the argument does
+    /// not match the callee signature) at the argument span. A correctly
+    /// spelled `mut`/`move` argument must also name a plain binding:
+    /// `mut` requires a mutable binding (`var` local, `mut` parameter or
+    /// `mut self`), otherwise `E2004`; `move` requires an owned binding
+    /// (any local, or a `take` parameter) and moving out of a borrowed
+    /// parameter or a partial move is `E2001`. A correctly-spelled
+    /// `move` of a whole scoped (`with`) owner is `E2026` (P3.12).
+    fn check_call_argument(
+        &mut self,
+        arg: &Expr,
+        expected_mode: ParamMode,
+        expected: Option<Type>,
+        param_name: &str,
+        callee_name: &str,
+    ) {
+        let actual = argument_mode(arg);
+        if actual != expected_mode {
+            let message = match expected_mode {
+                ParamMode::Read => format!(
+                    "`{callee_name}` parameter `{param_name}` is an ordinary read parameter; remove the `{}` modifier",
+                    argument_spelling(actual)
+                ),
+                ParamMode::Mut => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `mut` argument; write `mut <binding>`"
+                ),
+                ParamMode::Take => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `move` argument; write `move <binding>`"
+                ),
+                // Receivers are never explicit arguments.
+                ParamMode::MutReceiver => format!(
+                    "`{callee_name}` parameter `{param_name}` requires a `mut` argument; write `mut <binding>`"
+                ),
             };
-            let Some((kind, name)) = self
-                .resolution
-                .symbols()
-                .get(symbol_id)
-                .map(|symbol| (symbol.kind, symbol.name.clone()))
-            else {
-                for arg in args {
-                    let _ = self.infer_expr(arg, None);
+            self.error(DiagnosticCode::INVALID_CALL, message, arg.span);
+        } else if actual != ParamMode::Read {
+            self.check_argument_target(arg, actual);
+            // A correctly-spelled `move` of a whole scoped (`with`)
+            // owner would consume it out of its block (P3.12,
+            // ADR-023): reject with `E2026` at the whole argument
+            // (modifier included, like the target checks above).
+            // This is the one shared consuming-argument site, so it
+            // covers plain functions, methods and module calls, and
+            // nested calls reach it through their own inference.
+            // A mode mismatch above keeps its single `E2010`.
+            if actual == ParamMode::Take
+                && let Some((source, _)) = self.scoped_name(arg)
+            {
+                let action = format!("pass scoped resource `{source}` as a `move` argument");
+                self.error_scoped_transfer(action, arg.span);
+                let _ = self.infer_expr(arg, None);
+                return;
+            }
+        }
+        let _ = self.infer_expr(arg, expected);
+    }
+
+    /// Validates the binding named by a correctly-spelled `mut`/`move`
+    /// argument. Diagnostics are reported at the whole argument span
+    /// (modifier included) so the caret covers the explicit mode.
+    fn check_argument_target(&mut self, arg: &Expr, mode: ParamMode) {
+        let operand = unwrap_argument(arg);
+        let ExprKind::Name(ident) = &operand.kind else {
+            // P3.01 supports only plain named bindings for explicit
+            // arguments: no partial moves/borrows, no arbitrary
+            // expressions, nothing executed as an ordinary read.
+            if mode == ParamMode::Take {
+                self.error(
+                    DiagnosticCode::USE_AFTER_MOVE,
+                    "a `move` argument must name a binding directly; partial moves are rejected",
+                    arg.span,
+                );
+            } else {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "a `mut` argument must name a binding directly; write `mut <binding>`",
+                    arg.span,
+                );
+            }
+            return;
+        };
+        let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
+            return;
+        };
+        let Some(info) = self.resolution.symbols().get(symbol_id).cloned() else {
+            return;
+        };
+        match mode {
+            ParamMode::Mut => {
+                // ADR-009/B1: `mut self` permits checked changes to its
+                // contents, never replacement of the receiver binding,
+                // so forwarding it as an explicit replaceable `mut`
+                // argument is rejected uniformly (call a mutating
+                // method on `self` instead).
+                if info.kind == SymbolKind::Parameter
+                    && self.param_mode_of(symbol_id) == ParamMode::MutReceiver
+                {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        "cannot forward `self` as a `mut` argument; `mut self` permits changing its contents but not replacing `self`; call a mutating method on it instead",
+                        arg.span,
+                    );
+                    return;
                 }
-                return Type::Error;
-            };
-            match kind {
-                SymbolKind::Builtin => {
-                    if args.len() != 1 {
+                let mutable_binding =
+                    info.mutable && matches!(info.kind, SymbolKind::Local | SymbolKind::Parameter);
+                if !mutable_binding {
+                    self.error(
+                        DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                        format!(
+                            "cannot use `{}` as a `mut` argument; `mut` requires a `var` binding or a `mut` parameter",
+                            ident.name
+                        ),
+                        arg.span,
+                    );
+                }
+            }
+            ParamMode::Take => {
+                let owned = info.kind == SymbolKind::Local
+                    || (info.kind == SymbolKind::Parameter
+                        && self.param_mode_of(symbol_id) == ParamMode::Take);
+                if !owned {
+                    if info.kind == SymbolKind::Parameter {
                         self.error(
-                            DiagnosticCode::INVALID_CALL,
-                            format!("`print` expects exactly 1 argument, found {}", args.len()),
-                            span,
+                            DiagnosticCode::USE_AFTER_MOVE,
+                            format!("cannot move out of borrowed parameter `{}`", ident.name),
+                            arg.span,
+                        );
+                    } else {
+                        self.error(
+                            DiagnosticCode::USE_AFTER_MOVE,
+                            format!(
+                                "cannot move `{}`; `move` requires an owned binding",
+                                ident.name
+                            ),
+                            arg.span,
                         );
                     }
-                    for arg in args {
-                        let arg_ty = self.infer_expr(arg, None);
-                        if !arg_ty.is_error() && !arg_ty.is_printable() {
+                }
+            }
+            ParamMode::Read | ParamMode::MutReceiver => {}
+        }
+    }
+
+    fn infer_call(
+        &mut self,
+        callee: &Expr,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
+        match &callee.kind {
+            ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
+            ExprKind::Member { object, field } => {
+                self.info.record_expr(callee.span, Type::Error);
+                // `Enum.Variant(args...)` construction, not a method call.
+                if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
+                // `Option.Some(...)` / `Option.None(...)` fallback
+                // construction (ADR-016): the expected type, when one is
+                // present, determines a `None` payload and checks a
+                // `Some` payload exactly.
+                if self.option_fallback_ident(object).is_some() {
+                    return self.infer_option_construction(object, field, args, span, expected);
+                }
+                // `Result.Ok(...)` / `Result.Err(...)` fallback
+                // construction (ADR-016, P3.09): both payload types
+                // come from the expected `Result[T, E]` alone; unlike
+                // `Option.Some`, the single argument can never infer
+                // the specialization by itself.
+                if self.result_fallback_ident(object).is_some() {
+                    return self.infer_result_construction(object, field, args, span, expected);
+                }
+                // `InputError.Variant(...)` construction (ADR-020):
+                // ordinary unit-enum construction against the one
+                // synthesized enum, so arity is `E2010` and unknown
+                // variants are `E2022` exactly as for a declared enum.
+                if self.input_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
+                // `qualifier.export(args...)` on an imported module is an
+                // ordinary direct call to the exported function, never a
+                // method call with the module as a receiver (ADR-015).
+                if let Some(return_type) = self.infer_module_call(object, field, args, span) {
+                    return return_type;
+                }
+                let object_ty = self.infer_expr(object, None);
+                match object_ty {
+                    Type::Struct(struct_symbol) => {
+                        let method = self
+                            .info
+                            .struct_by_symbol(struct_symbol)
+                            .and_then(|info| info.methods.get(&field.name))
+                            .cloned();
+                        let Some(method) = method else {
                             self.error(
                                 DiagnosticCode::INVALID_CALL,
-                                format!("`print` cannot print a value of type `{arg_ty}`"),
-                                arg.span,
+                                format!("struct has no method `{}`", field.name),
+                                field.span,
                             );
+                            for arg in args {
+                                let _ = self.infer_expr(arg, None);
+                            }
+                            return Type::Error;
+                        };
+                        if self.resource_hook_symbols.contains(&method.symbol) {
+                            // ADR-021: the destruction hook is invoked
+                            // only by dropping the owner, never by an
+                            // explicit source call — direct, recursive,
+                            // or through a helper (all dispatch here by
+                            // resolved identity). Ordinary structs may
+                            // still define and call a `close` method.
+                            let owner_display = self.display_type(object_ty);
+                            self.error(
+                                DiagnosticCode::INVALID_RESOURCE,
+                                format!(
+                                    "destruction hook `close` of resource \
+                                     `{owner_display}` must not be called directly; \
+                                     it runs automatically when the owner is dropped \
+                                     — borrow the value to read it or move it to \
+                                     transfer ownership"
+                                ),
+                                span,
+                            );
+                            for arg in args {
+                                let _ = self.infer_expr(arg, None);
+                            }
+                            self.info.record_method_target(span, method.symbol);
+                            return method.return_type;
                         }
-                    }
-                    Type::void()
-                }
-                SymbolKind::Function => {
-                    let signature = self.signatures.get(&symbol_id).cloned();
-                    match signature {
-                        Some(signature) => {
-                            if args.len() != signature.params.len() {
+                        if method.receiver == Some(yom_ast::ReceiverMode::Mut) {
+                            let protected = self.report_protected_mutation(object);
+                            if !protected && !self.is_mutable_lvalue(object) {
                                 self.error(
-                                    DiagnosticCode::INVALID_CALL,
+                                    DiagnosticCode::IMMUTABLE_ASSIGNMENT,
                                     format!(
-                                        "function `{name}` expects {} argument(s), found {}",
-                                        signature.params.len(),
-                                        args.len()
+                                        "cannot call mutating method `{}` on an immutable receiver",
+                                        field.name
                                     ),
                                     span,
                                 );
                             }
-                            for (index, arg) in args.iter().enumerate() {
-                                let expected = signature.params.get(index).copied();
-                                let _ = self.infer_expr(arg, expected);
-                            }
-                            signature.return_type
                         }
-                        None => {
-                            for arg in args {
+                        if args.len() != method.params.len() {
+                            self.error(
+                                DiagnosticCode::INVALID_CALL,
+                                format!(
+                                    "method `{}` expects {} argument(s), found {}",
+                                    field.name,
+                                    method.params.len(),
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        }
+                        for (index, arg) in args.iter().enumerate() {
+                            // Arguments past the signature are covered
+                            // by the arity `E2010` above alone; checking
+                            // their modes too would duplicate it.
+                            let Some(expected) = method.params.get(index).copied() else {
                                 let _ = self.infer_expr(arg, None);
-                            }
-                            Type::Error
+                                continue;
+                            };
+                            let mode = method
+                                .param_modes
+                                .get(index)
+                                .copied()
+                                .unwrap_or(ParamMode::Read);
+                            let param_name = method
+                                .param_names
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or("argument");
+                            self.check_call_argument(
+                                arg,
+                                mode,
+                                Some(expected),
+                                param_name,
+                                &field.name,
+                            );
                         }
+                        self.info.record_method_target(span, method.symbol);
+                        method.return_type
                     }
-                }
-                SymbolKind::Local | SymbolKind::Parameter | SymbolKind::Result => {
-                    self.error(
-                        DiagnosticCode::INVALID_CALL,
-                        format!("`{name}` is not callable"),
-                        callee.span,
-                    );
-                    for arg in args {
-                        let _ = self.infer_expr(arg, None);
+                    Type::Error => {
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
                     }
-                    Type::Error
+                    other => {
+                        let other_display = self.display_type(other);
+                        self.error(
+                            DiagnosticCode::INVALID_CALL,
+                            format!(
+                                "method call `.{}` is not supported for `{other_display}`",
+                                field.name
+                            ),
+                            span,
+                        );
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
+                    }
                 }
             }
-        } else {
-            let _ = self.infer_expr(callee, None);
-            self.error(
-                DiagnosticCode::INVALID_CALL,
-                "expression is not callable in Phase 1; call a named function or `print`",
-                callee.span,
-            );
+            _ => {
+                let _ = self.infer_expr(callee, None);
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "expression is not callable; call a named function, builtin, or method",
+                    callee.span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Error
+            }
+        }
+    }
+
+    fn infer_named_call(
+        &mut self,
+        ident: &Ident,
+        callee_span: SourceSpan,
+        args: &[Expr],
+        span: SourceSpan,
+    ) -> Type {
+        self.info.record_expr(callee_span, Type::Error);
+        let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
+            // Bare fallback `Option(...)` call: resolution records no
+            // symbol for the unshadowed name (ADR-016), so diagnose the
+            // missing specialization here rather than silently.
+            if self.is_option_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Option` alone is not callable or a concrete type; write \
+                     `Option[T]` as a type or `Option.Some(...)` / \
+                     `Option.None` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_result_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`Result` alone is not callable or a concrete type; write \
+                     `Result[T, E]` as a type or `Result.Ok(...)` / \
+                     `Result.Err(...)` as a value",
+                    ident.span,
+                );
+            }
+            if self.is_input_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`InputError` alone is not callable; construct a variant \
+                     such as `InputError.Io`",
+                    ident.span,
+                );
+            }
             for arg in args {
                 let _ = self.infer_expr(arg, None);
             }
-            Type::Error
+            return Type::Error;
+        };
+        let Some((kind, name)) = self
+            .resolution
+            .symbols()
+            .get(symbol_id)
+            .map(|symbol| (symbol.kind, symbol.name.clone()))
+        else {
+            for arg in args {
+                let _ = self.infer_expr(arg, None);
+            }
+            return Type::Error;
+        };
+        match kind {
+            SymbolKind::Builtin => self.infer_builtin_call(&name, args, span),
+            SymbolKind::Function => {
+                let signature = self.signatures.get(&symbol_id).cloned();
+                match signature {
+                    Some(signature) => {
+                        if args.len() != signature.params.len() {
+                            self.error(
+                                DiagnosticCode::INVALID_CALL,
+                                format!(
+                                    "function `{name}` expects {} argument(s), found {}",
+                                    signature.params.len(),
+                                    args.len()
+                                ),
+                                span,
+                            );
+                        }
+                        for (index, arg) in args.iter().enumerate() {
+                            // Extra arguments are covered by the arity
+                            // `E2010` alone (no duplicate mode `E2010`).
+                            let Some(expected) = signature.params.get(index).copied() else {
+                                let _ = self.infer_expr(arg, None);
+                                continue;
+                            };
+                            let mode = signature
+                                .param_modes
+                                .get(index)
+                                .copied()
+                                .unwrap_or(ParamMode::Read);
+                            let param_name = signature
+                                .param_names
+                                .get(index)
+                                .map(String::as_str)
+                                .unwrap_or("argument");
+                            self.check_call_argument(arg, mode, Some(expected), param_name, &name);
+                        }
+                        signature.return_type
+                    }
+                    None => {
+                        for arg in args {
+                            let _ = self.infer_expr(arg, None);
+                        }
+                        Type::Error
+                    }
+                }
+            }
+            SymbolKind::Local
+            | SymbolKind::Parameter
+            | SymbolKind::Result
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Method
+            | SymbolKind::Module => {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!("`{name}` is not callable"),
+                    callee_span,
+                );
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Error
+            }
+        }
+    }
+
+    fn infer_builtin_call(&mut self, name: &str, args: &[Expr], span: SourceSpan) -> Type {
+        // Builtins borrow their arguments read-only (except `buffer_push`,
+        // which is checked separately below); explicit `mut`/`move`
+        // argument modifiers are never accepted here (P3.01). Only
+        // arguments within the builtin's arity are mode-checked, so an
+        // extra modified argument reports the arity `E2010` alone.
+        let expected_arity = match name {
+            "__write_stdout" | "__write_stderr" => 1,
+            "__decode_utf8" | "__encode_utf8" => 1,
+            "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
+            | "discard_result" => 1,
+            "buffer_push" | "buffer_get" | "__byte_at" => 2,
+            "__slice" => 3,
+            _ => 0,
+        };
+        for arg in args.iter().take(expected_arity) {
+            let mode = argument_mode(arg);
+            if mode != ParamMode::Read {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{name}` does not accept a `{}` argument; builtin arguments are plain reads",
+                        argument_spelling(mode)
+                    ),
+                    arg.span,
+                );
+            }
+        }
+        let check_arity = |this: &mut Self, expected: usize| {
+            if args.len() != expected {
+                this.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{name}` expects {expected} argument(s), found {}",
+                        args.len()
+                    ),
+                    span,
+                );
+            }
+        };
+        match name {
+            "print" => {
+                check_arity(self, 1);
+                for arg in args {
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !arg_ty.is_printable() {
+                        let arg_display = self.display_type(arg_ty);
+                        self.error(
+                            DiagnosticCode::INVALID_CALL,
+                            format!("`print` cannot print a value of type `{arg_display}`"),
+                            arg.span,
+                        );
+                    }
+                }
+                Type::void()
+            }
+            "clone" => {
+                check_arity(self, 1);
+                let Some(arg) = args.first() else {
+                    return Type::Error;
+                };
+                let arg_ty = self.infer_expr(arg, None);
+                if self.is_resource_ty(arg_ty) {
+                    // ADR-021: a resource is move-only even with only
+                    // scalar fields; builtin `clone` would duplicate
+                    // the owner identity. A user-defined `clone`
+                    // shadows this builtin and stays an ordinary call.
+                    let arg_display = self.display_type(arg_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_RESOURCE,
+                        format!(
+                            "cannot clone resource `{arg_display}`; borrow the \
+                             value to read it or move it to transfer ownership \
+                             (never clone a resource)"
+                        ),
+                        span,
+                    );
+                    Type::Error
+                } else if arg_ty.is_void() {
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        "cannot clone a value of type `void`",
+                        arg.span,
+                    );
+                    Type::Error
+                } else if arg_ty.is_error() {
+                    Type::Error
+                } else {
+                    arg_ty
+                }
+            }
+            "buffer_new" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::Buffer)
+            }
+            "buffer_push" => {
+                check_arity(self, 2);
+                let mut buffer_ty = Type::Error;
+                if let Some(arg) = args.first() {
+                    buffer_ty = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::U8)));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                if args.len() == 2
+                    && buffer_ty == Type::Primitive(Primitive::Buffer)
+                    && let Some(arg) = args.first()
+                {
+                    // Protected traversal keeps E2018 precedence (P2.22);
+                    // the read-only borrow check applies only when no
+                    // protected step was reported for this same path.
+                    let protected = self.report_protected_mutation(arg);
+                    if !protected && let Some(root) = self.read_only_borrowed_root_name(arg) {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            format!("cannot mutate a buffer through read-only binding `{root}`"),
+                            arg.span,
+                        );
+                    }
+                }
+                Type::void()
+            }
+            "buffer_get" => {
+                check_arity(self, 2);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::U8)
+            }
+            "__decode_utf8" | "__encode_utf8" => {
+                check_arity(self, 1);
+                let (input, output) = if name == "__decode_utf8" {
+                    (Primitive::Buffer, Primitive::String)
+                } else {
+                    (Primitive::String, Primitive::Buffer)
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    let _ = self.infer_expr(arg, (i == 0).then_some(Type::Primitive(input)));
+                }
+                Type::Primitive(output)
+            }
+            "buffer_len" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::Buffer)));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "string_len" | "__write_stdout" | "__write_stderr" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "len" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    // The argument is an ordinary read evaluated once;
+                    // only its fixed array type matters here, and the
+                    // element count comes from that type (ADR-011).
+                    let arg_ty = self.infer_expr(arg, None);
+                    if !arg_ty.is_error() && !matches!(arg_ty, Type::Array { .. }) {
+                        let arg_display = self.display_type(arg_ty);
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            format!("`len` expects a fixed-size array, found `{arg_display}`"),
+                            arg.span,
+                        );
+                    }
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "to_string" => {
+                check_arity(self, 1);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::String)
+            }
+            "discard_result" => {
+                // Explicit opt-out for an intentional discard (ADR-019,
+                // P3.30): one plain direct `Result[T, E]` argument
+                // (including `void` success), evaluated once as a read.
+                // Arity/mode failures are `E2010` above; every other
+                // type (including `Option` and lookalike enums found by
+                // the compiler-specialization check) is `E2005`. The
+                // result is `void`, so binding it or propagating it
+                // with `?` is the ordinary `E2005` void misuse. No
+                // constructor context is inferred for the argument.
+                check_arity(self, 1);
+                let Some(arg) = args.first() else {
+                    return Type::Error;
+                };
+                let arg_ty = self.infer_expr(arg, None);
+                if !arg_ty.is_error() && self.result_spec_pair(arg_ty).is_none() {
+                    let arg_display = self.display_type(arg_ty);
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "`discard_result` expects a `Result[T, E]` value, found `{arg_display}`"
+                        ),
+                        arg.span,
+                    );
+                }
+                for arg in args.iter().skip(1) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::void()
+            }
+            // Trusted private operations (ADR-020): resolved by
+            // identity only inside their own bundled modules (the
+            // resolver capability), dispatched here by the builtin
+            // symbol's name. Arity/mode failures are `E2010` above
+            // and argument type failures `E2005` through the ordinary
+            // expected-type path; like every call they stay impure in
+            // predicates (`E2013`/`E2020`/`E2019`).
+            "__monotonic_ns" | "__unix_ns" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            "__read_line" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                let success_ty = Type::Primitive(Primitive::String);
+                let error_ty = self.intern_input_error(span);
+                self.intern_result(success_ty, error_ty, span)
+            }
+            "__byte_at" => {
+                check_arity(self, 2);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(2) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            // Trusted private operation (ADR-027, P3.40): checked
+            // UTF-8 byte-range slice returning freshly owned text;
+            // range and scalar-boundary failures trap at runtime in
+            // both backends like an out-of-bounds index.
+            "__slice" => {
+                check_arity(self, 3);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                if let Some(arg) = args.get(2) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(3) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::String)
+            }
+            "alloc_count" | "free_count" | "live_allocations" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
+            _ => {
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!("unknown builtin `{name}`"),
+                    span,
+                );
+                Type::Error
+            }
         }
     }
 }
 
-fn collect_contract_calls(expr: &Expr, spans: &mut Vec<SourceSpan>) {
-    match &expr.kind {
-        ExprKind::IntLit(_)
-        | ExprKind::FloatLit(_)
-        | ExprKind::BoolLit(_)
-        | ExprKind::StringLit(_)
-        | ExprKind::Name(_) => {}
-        ExprKind::Unary { operand, .. } => collect_contract_calls(operand, spans),
-        ExprKind::Binary { left, right, .. } => {
-            collect_contract_calls(left, spans);
-            collect_contract_calls(right, spans);
-        }
-        ExprKind::Call { callee, args } => {
-            spans.push(expr.span);
-            collect_contract_calls(callee, spans);
-            for arg in args {
-                collect_contract_calls(arg, spans);
+/// Computes the canonical form of `ty` against one module's checked
+/// enum metadata (see [`TypeInfo::canonical_type_of`]). Compiler-known
+/// enums are recognized by variant shape (names, tags and payload
+/// arity), not by symbol number; anything else has no canonical form.
+fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
+    match ty {
+        Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
+        Type::Array { element, length } => match element {
+            ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
+                Box::new(CanonicalType::Primitive(primitive)),
+                length,
+            )),
+            ArrayElement::Struct(_) => None,
+        },
+        Type::Enum(symbol) => {
+            let info = enums.iter().find(|info| info.symbol == symbol)?;
+            let variant = |name: &str| info.variants.iter().find(|v| v.name == name);
+            if info.name == "InputError"
+                && info.variants.len() == INPUT_ERROR_VARIANTS.len()
+                && info.variants.iter().enumerate().all(|(tag, actual)| {
+                    actual.name == INPUT_ERROR_VARIANTS[tag]
+                        && actual.discriminant as usize == tag
+                        && actual.payload.is_empty()
+                })
+            {
+                return Some(CanonicalType::InputError);
             }
+            if info.name.starts_with("Option[")
+                && info.variants.len() == 2
+                && let (Some(none_variant), Some(some_variant)) = (variant("None"), variant("Some"))
+                && none_variant.payload.is_empty()
+                && some_variant.payload.len() == 1
+                && none_variant.discriminant == 0
+                && some_variant.discriminant == 1
+            {
+                return Some(CanonicalType::Option(Box::new(canonical_type_of(
+                    some_variant.payload[0].ty,
+                    enums,
+                )?)));
+            }
+            if info.name.starts_with("Result[")
+                && info.variants.len() == 2
+                && let (Some(ok_variant), Some(err_variant)) = (variant("Ok"), variant("Err"))
+                && ok_variant.payload.len() <= 1
+                && err_variant.payload.len() == 1
+                && ok_variant.discriminant == 0
+                && err_variant.discriminant == 1
+            {
+                let success = match ok_variant.payload.first() {
+                    Some(field) => canonical_type_of(field.ty, enums)?,
+                    None => CanonicalType::Primitive(Primitive::Void),
+                };
+                return Some(CanonicalType::Result(
+                    Box::new(success),
+                    Box::new(canonical_type_of(err_variant.payload[0].ty, enums)?),
+                ));
+            }
+            None
         }
-        ExprKind::Member { object, .. } => collect_contract_calls(object, spans),
-        ExprKind::Index { object, index } => {
-            collect_contract_calls(object, spans);
-            collect_contract_calls(index, spans);
+        Type::Struct(_) | Type::Error => None,
+    }
+}
+
+/// The `InputError` variant names in tag order (ADR-020, P3.23).
+pub const INPUT_ERROR_VARIANTS: [&str; 6] = [
+    "EndOfInput",
+    "Io",
+    "InvalidText",
+    "LineTooLong",
+    "InvalidInteger",
+    "Overflow",
+];
+
+/// Spelling of a mode at a call argument (`mut` / `move`), as opposed
+/// to its declaration spelling (`mut` / `take`) — diagnostics about a
+/// written argument must say `move`, never `take` (review R3.2).
+fn argument_spelling(mode: ParamMode) -> &'static str {
+    match mode {
+        ParamMode::Mut | ParamMode::MutReceiver => "mut",
+        ParamMode::Take => "move",
+        ParamMode::Read => "",
+    }
+}
+
+/// Explicit mode written on a call argument (`mut x` / `move x`), or
+/// `Read` for a plain argument expression.
+fn argument_mode(expr: &Expr) -> ParamMode {
+    match &expr.kind {
+        ExprKind::MutArg(_) => ParamMode::Mut,
+        ExprKind::MoveArg(_) => ParamMode::Take,
+        _ => ParamMode::Read,
+    }
+}
+
+/// Returns whether a type annotation is exactly the bare spelling
+/// `void` (no array wrapper, no type application). Used by the
+/// `Option`/`Result` application checks, which diagnose a `void`
+/// payload themselves instead of cascading the ordinary
+/// "`void` is only valid as a function return type" error.
+fn is_bare_void_type(ty: &yom_ast::TypeExpr) -> bool {
+    ty.array.is_none() && ty.type_args.is_none() && ty.name.name == "void"
+}
+
+/// The operand expression under an explicit `mut`/`move` argument
+/// wrapper, or the expression itself for a plain argument.
+fn unwrap_argument(expr: &Expr) -> &Expr {
+    match &expr.kind {
+        ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => inner,
+        _ => expr,
+    }
+}
+
+fn is_old_capture_scalar(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(primitive)
+            if primitive == Primitive::Bool || primitive.is_numeric()
+    )
+}
+
+fn is_equality_comparable(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Primitive(primitive)
+            if primitive != Primitive::Void && primitive != Primitive::Buffer
+    )
+}
+
+/// Computes the physical enum layout (ADR-012) from per-variant payload
+/// types: a 4-byte tag at offset 0, then an aligned payload union whose
+/// fields use the shared physical slot rules starting at
+/// `payload_offset = align_up(4, max(1, maximum payload alignment))`.
+/// Returns the total layout, the payload offset, and per-variant absolute
+/// field offsets. Checked arithmetic; oversized results are layout
+/// errors, never wrapped sizes.
+fn enum_layout_from_payloads(
+    payloads: &[Vec<Type>],
+) -> Result<(Layout, usize, Vec<Vec<usize>>), LayoutCheckError> {
+    let slot_of = |ty: Type| -> Layout {
+        // `Error` payloads (already diagnosed as unknown types) fall
+        // back to a handle slot so layout stays total for recovery.
+        slot_layout(ty).unwrap_or(HANDLE_LAYOUT)
+    };
+    let mut max_align = 1usize;
+    for variant in payloads {
+        for field_ty in variant {
+            max_align = max_align.max(slot_of(*field_ty).align);
         }
+    }
+    let payload_offset = checked_align_up(4, max_align).map_err(|_| {
+        LayoutCheckError::Layout("enum payload offset overflows the target".to_owned())
+    })?;
+    let mut all_offsets = Vec::with_capacity(payloads.len());
+    let mut payload_size = 0usize;
+    for variant in payloads {
+        let mut cursor = payload_offset;
+        let mut offsets = Vec::with_capacity(variant.len());
+        for field_ty in variant {
+            let layout = slot_of(*field_ty);
+            let aligned = checked_align_up(cursor, layout.align.max(1)).map_err(|_| {
+                LayoutCheckError::Layout("enum payload offset overflows the target".to_owned())
+            })?;
+            offsets.push(aligned);
+            cursor = aligned.checked_add(layout.size).ok_or_else(|| {
+                LayoutCheckError::Layout("enum payload size overflows the target".to_owned())
+            })?;
+        }
+        payload_size = payload_size.max(cursor - payload_offset);
+        all_offsets.push(offsets);
+    }
+    let align = max_align.max(4);
+    let end = payload_offset
+        .checked_add(payload_size)
+        .ok_or_else(|| LayoutCheckError::Layout("enum size overflows the target".to_owned()))?;
+    let size = checked_align_up(end, align)
+        .map_err(|_| LayoutCheckError::Layout("enum size overflows the target".to_owned()))?;
+    if size > MAX_AGGREGATE_BYTES {
+        return Err(LayoutCheckError::Layout(format!(
+            "enum size {size} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes"
+        )));
+    }
+    Ok((Layout { size, align }, payload_offset, all_offsets))
+}
+
+fn type_layout_and_copy(
+    ty: Type,
+    field_types: &HashMap<SymbolId, Vec<Type>>,
+    enum_payloads: &HashMap<SymbolId, Vec<Vec<Type>>>,
+    nominal_names: &HashMap<SymbolId, String>,
+    resources: &HashSet<SymbolId>,
+    visiting: &mut Vec<SymbolId>,
+    cache: &mut HashMap<SymbolId, (Layout, bool)>,
+) -> Result<(Layout, bool), LayoutCheckError> {
+    match ty {
+        Type::Primitive(Primitive::Void) => Err(LayoutCheckError::Layout(
+            "`void` is not a valid field or array element type".to_owned(),
+        )),
+        Type::Primitive(Primitive::String | Primitive::Buffer) => {
+            Ok((Layout { size: 8, align: 8 }, false))
+        }
+        Type::Primitive(primitive) => Ok((primitive.layout(), true)),
+        Type::Struct(symbol) => {
+            if let Some(found) = cache.get(&symbol) {
+                return Ok(*found);
+            }
+            if let Some(position) = visiting.iter().position(|entry| *entry == symbol) {
+                let cycle_name = nominal_names
+                    .get(&visiting[position])
+                    .cloned()
+                    .unwrap_or_else(|| format!("struct#{symbol}"));
+                return Err(LayoutCheckError::Cycle { name: cycle_name });
+            }
+            visiting.push(symbol);
+            let types = field_types.get(&symbol).cloned().unwrap_or_default();
+            let mut offset = 0usize;
+            let mut align = 1usize;
+            // ADR-021: a resource is never Copy, whatever its fields.
+            let mut copyable = !resources.contains(&symbol);
+            for field_ty in types {
+                let (field_layout, field_copy) = type_layout_and_copy(
+                    field_ty,
+                    field_types,
+                    enum_payloads,
+                    nominal_names,
+                    resources,
+                    visiting,
+                    cache,
+                )?;
+                let aligned =
+                    checked_align_up(offset, field_layout.align.max(1)).map_err(|_| {
+                        LayoutCheckError::Layout("struct field offset overflows".to_owned())
+                    })?;
+                offset = aligned.checked_add(field_layout.size).ok_or_else(|| {
+                    LayoutCheckError::Layout("struct size overflows the target".to_owned())
+                })?;
+                align = align.max(field_layout.align.max(1));
+                copyable = copyable && field_copy;
+            }
+            visiting.pop();
+            let size = checked_align_up(offset, align).map_err(|_| {
+                LayoutCheckError::Layout("struct size overflows the target".to_owned())
+            })?;
+            if size > MAX_AGGREGATE_BYTES {
+                return Err(LayoutCheckError::Layout(format!(
+                    "struct size {size} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes"
+                )));
+            }
+            let layout = Layout { size, align };
+            cache.insert(symbol, (layout, copyable));
+            Ok((layout, copyable))
+        }
+        Type::Enum(symbol) => {
+            if let Some(found) = cache.get(&symbol) {
+                return Ok(*found);
+            }
+            if let Some(position) = visiting.iter().position(|entry| *entry == symbol) {
+                let cycle_name = nominal_names
+                    .get(&visiting[position])
+                    .cloned()
+                    .unwrap_or_else(|| format!("enum#{symbol}"));
+                return Err(LayoutCheckError::Cycle { name: cycle_name });
+            }
+            let payloads = enum_payloads.get(&symbol).cloned().unwrap_or_default();
+            let (layout, _, _) = enum_layout_from_payloads(&payloads)?;
+            visiting.push(symbol);
+            let mut copyable = true;
+            for variant in &payloads {
+                for field_ty in variant {
+                    let (_, field_copy) = type_layout_and_copy(
+                        *field_ty,
+                        field_types,
+                        enum_payloads,
+                        nominal_names,
+                        resources,
+                        visiting,
+                        cache,
+                    )?;
+                    copyable = copyable && field_copy;
+                }
+            }
+            visiting.pop();
+            cache.insert(symbol, (layout, copyable));
+            Ok((layout, copyable))
+        }
+        Type::Array { element, length } => {
+            if length > MAX_ARRAY_LENGTH {
+                return Err(LayoutCheckError::Layout(format!(
+                    "array length {length} exceeds the Phase 2 limit of {MAX_ARRAY_LENGTH} elements"
+                )));
+            }
+            let (element_layout, element_copy) = type_layout_and_copy(
+                element.to_type(),
+                field_types,
+                enum_payloads,
+                nominal_names,
+                resources,
+                visiting,
+                cache,
+            )?;
+            let layout = array_layout(element_layout, length).map_err(|_| {
+                LayoutCheckError::Layout("array layout overflows the target size".to_owned())
+            })?;
+            if layout.size > MAX_AGGREGATE_BYTES {
+                return Err(LayoutCheckError::Layout(format!(
+                    "array size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                    layout.size
+                )));
+            }
+            Ok((layout, element_copy))
+        }
+        Type::Error => Ok((Layout { size: 8, align: 8 }, true)),
     }
 }
 
@@ -961,6 +8232,16 @@ fn statement_always_returns(statement: &Stmt) -> bool {
             else_block: Some(else_block),
             ..
         } => block_always_returns(then_block) && block_always_returns(else_block),
+        // A `with` suite definitely returns when the suite does
+        // (P3.12, ADR-023): the scoped owner is cleaned up on the
+        // shared return path from inside the suite exactly as on
+        // fallthrough.
+        StmtKind::With { body, .. } => block_always_returns(body),
+        // A `match` definitely returns when every arm does (ADR-013);
+        // an empty arm list never counts.
+        StmtKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|arm| block_always_returns(&arm.body))
+        }
         _ => false,
     }
 }

@@ -1,0 +1,19 @@
+import std.math
+
+fn show(value: Result[int, int]) -> int:
+    match value:
+        case Result.Ok(n):
+            return n
+        case Result.Err(n):
+            return n
+
+fn exercise():
+    let found: Result[int, int] = Result.Ok(math.min(7, 3))
+    print(show(found))
+    let failed: Result[int, int] = Result.Err(math.max(2, 9))
+    print(show(failed))
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)

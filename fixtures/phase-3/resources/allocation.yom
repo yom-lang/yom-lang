@@ -1,0 +1,16 @@
+resource Probe:
+    label: string
+    baseline: int
+
+    fn close(mut self):
+        print(live_allocations() - self.baseline)
+        print(self.label)
+
+fn exercise():
+    let base = live_allocations()
+    let p = Probe { label: "live", baseline: base }
+
+fn main():
+    let before = live_allocations()
+    exercise()
+    print(live_allocations() - before)

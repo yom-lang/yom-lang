@@ -1,0 +1,49 @@
+struct Account:
+    balance: int
+
+enum TransferError:
+    InsufficientFunds
+
+fn fail() -> Result[void, TransferError]:
+    return Result.Err(TransferError.InsufficientFunds)
+
+fn succeed() -> Result[void, TransferError]:
+    return Result.Ok()
+
+fn attempt(
+    mut sender: Account,
+    mut receiver: Account,
+    faulty: bool
+) -> Result[void, TransferError]:
+    ensures Result.Err: sender.balance == old(sender.balance)
+    ensures Result.Err: receiver.balance == old(receiver.balance)
+
+    if faulty:
+        sender.balance -= 1
+        receiver.balance += 1
+        fail()?
+    else:
+        succeed()?
+    return Result.Ok()
+
+fn main():
+    var sender = Account { balance: 100 }
+    var receiver = Account { balance: 20 }
+    match attempt(mut sender, mut receiver, false):
+        case Result.Ok():
+            print("Ok")
+        case Result.Err(reason):
+            match reason:
+                case TransferError.InsufficientFunds:
+                    print("InsufficientFunds")
+    print(sender.balance)
+    print(receiver.balance)
+    match attempt(mut sender, mut receiver, true):
+        case Result.Ok():
+            print("Ok")
+        case Result.Err(reason):
+            match reason:
+                case TransferError.InsufficientFunds:
+                    print("InsufficientFunds")
+    print(sender.balance)
+    print(receiver.balance)

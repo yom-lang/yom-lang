@@ -3,28 +3,121 @@
 use std::collections::HashMap;
 
 use yom_ast::{
-    Block, ContractClause, ContractKind, Expr, ExprKind, Function, Ident, Module, Stmt, StmtKind,
-    Test,
+    Block, ContractClause, ContractKind, EnumDecl, Expr, ExprKind, Function, Ident, Module, Stmt,
+    StmtKind, StructDecl, Test,
 };
-use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic};
+use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_source::SourceSpan;
 
 use crate::scope::ScopeStack;
-use crate::symbol::{Resolution, SymbolId, SymbolKind};
+use crate::symbol::{
+    ExternalFunction, ImportedModule, ModuleExport, Resolution, ResolvedImport, SymbolId,
+    SymbolKind,
+};
+
+/// Built-in functions predeclared in the module scope.
+///
+/// These names are identifiers, not keywords (ADR-014): a module-level
+/// user declaration with one of these names replaces the built-in's
+/// entry and reports `W2001` instead of a duplicate-name error.
+const PREDECLARED_BUILTINS: [&str; 10] = [
+    "print",
+    "clone",
+    "buffer_new",
+    "buffer_push",
+    "buffer_get",
+    "buffer_len",
+    "string_len",
+    "alloc_count",
+    "free_count",
+    "live_allocations",
+];
+
+/// Built-in functions resolved only as fallbacks behind user
+/// declarations (ADR-011), never predeclared in any scope.
+/// `discard_result` joins them (ADR-019, P3.30): an ordinary user
+/// binding named `discard_result` wins and confers no special
+/// handling.
+const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
+
+/// One trusted private operation a bundled module may use (ADR-020,
+/// P3.23; `__slice` per ADR-027, P3.40). These are *not* fallback
+/// builtins: resolution binds one only when the driver passes the
+/// matching capability for that specific trusted bundled module,
+/// after ordinary lexical lookup, so entry code sees an ordinary
+/// undefined name (or its own user declaration) instead. None of
+/// the names is a `W2001` builtin name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrustedPrivateOp {
+    /// Write and flush UTF-8 text to the designated process stream.
+    WriteStdout,
+    /// Same operation, preserving stdout for program output.
+    WriteStderr,
+    /// Validate and copy a buffer into Yom text (std.bytes only).
+    DecodeUtf8,
+    /// Copy validated text into an independent byte buffer.
+    EncodeUtf8,
+    /// `__monotonic_ns() -> int`, bound only in the trusted
+    /// `std.time` bundled source: nanoseconds from a portable
+    /// monotonic origin that never decreases within a process.
+    MonotonicNs,
+    /// `__unix_ns() -> int`, bound only in the trusted `std.time`
+    /// bundled source: nanoseconds since the Unix epoch (negative
+    /// before it), from the wall clock.
+    UnixNs,
+    /// `__read_line() -> Result[string, InputError]`, bound only in
+    /// the trusted `std.io` bundled source.
+    ReadLine,
+    /// `__byte_at(text: string, index: int) -> int`, bound only in
+    /// the trusted `std.convert` and `std.string` bundled sources.
+    ByteAt,
+    /// `__slice(text: string, start: int, end: int) -> string`, bound
+    /// only in the trusted `std.string` bundled source.
+    Slice,
+}
+
+impl TrustedPrivateOp {
+    /// The source spelling bound in the trusted module.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DecodeUtf8 => "__decode_utf8",
+            Self::WriteStdout => "__write_stdout",
+            Self::WriteStderr => "__write_stderr",
+            Self::EncodeUtf8 => "__encode_utf8",
+            Self::MonotonicNs => "__monotonic_ns",
+            Self::UnixNs => "__unix_ns",
+            Self::ReadLine => "__read_line",
+            Self::ByteAt => "__byte_at",
+            Self::Slice => "__slice",
+        }
+    }
+}
+
+/// Returns whether `name` denotes a compiler-provided built-in
+/// function, in either the predeclared or the fallback set.
+fn is_builtin_name(name: &str) -> bool {
+    PREDECLARED_BUILTINS.contains(&name) || FALLBACK_BUILTINS.contains(&name)
+}
 
 /// The result of resolving one module.
 #[derive(Clone, Debug)]
 pub struct ResolveOutput {
     /// The symbol table and resolved name spans.
     pub resolution: Resolution,
-    /// Resolution diagnostics (`E2002`, `E2003`).
+    /// Resolution diagnostics: errors (`E2002`, `E2003`) and the
+    /// non-fatal shadow warnings (`W2001`, ADR-014).
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl ResolveOutput {
-    /// Returns whether any resolution error was reported.
+    /// Returns whether any resolution *error* was reported.
+    ///
+    /// Warnings (`W2001`) do not make resolution fail: the shadowing
+    /// declaration keeps its user meaning and later stages run.
     pub fn has_errors(&self) -> bool {
-        !self.diagnostics.is_empty()
+        self.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.severity == Severity::Error)
     }
 }
 
@@ -36,7 +129,12 @@ impl ResolveOutput {
 /// driver stops before type checking when [`ResolveOutput::has_errors`] is
 /// true.
 pub fn resolve_module(module: &Module) -> ResolveOutput {
-    let mut resolver = Resolver::new();
+    // Legacy single-module entry point: no import context is supplied,
+    // so `import` declarations are not bound or diagnosed here (their
+    // preserved HIR/AST shape is asserted by downstream tests). The
+    // driver always uses `resolve_module_with_imports`, which is
+    // fail-closed for unbound imports.
+    let mut resolver = Resolver::legacy();
     resolver.resolve_module(module);
     ResolveOutput {
         resolution: resolver.resolution,
@@ -44,18 +142,121 @@ pub fn resolve_module(module: &Module) -> ResolveOutput {
     }
 }
 
+/// Resolves `module` with the imported modules the driver made available
+/// (ADR-015): each `import` declaration binds its final path segment in
+/// module scope, and a qualified use `qualifier.export` records a
+/// placeholder [`ExternalFunction`] symbol for the exported declaration.
+/// An import with no matching [`ImportedModule`] is `E2024`; a missing or
+/// private export is `E2024` at the member span. Modules resolved this
+/// way keep their own symbol tables: placeholders are local identities,
+/// and the exporter-side symbol is carried on the placeholder record for
+/// the driver to bind after checking.
+pub fn resolve_module_with_imports(module: &Module, imports: &[ImportedModule]) -> ResolveOutput {
+    let mut resolver = Resolver::with_imports(imports);
+    resolver.resolve_module(module);
+    ResolveOutput {
+        resolution: resolver.resolution,
+        diagnostics: resolver.diagnostics,
+    }
+}
+
+/// Resolves a trusted bundled module with an explicit private-operation
+/// capability (ADR-020, P3.23).
+///
+/// Only the operations named in `trusted_ops` are bound, and only
+/// after ordinary lexical lookup fails, as dedicated builtin symbols
+/// dispatched later by resolved identity. This is the sole path that
+/// can bind `__read_line`/`__byte_at`/`__slice`: the driver passes it
+/// solely for the trusted `std.io`/`std.convert`/`std.string` catalog
+/// sources, keyed by catalog identity (never by a matching filesystem
+/// path), and entry modules always resolve without any capability.
+pub fn resolve_module_with_trusted_ops(
+    module: &Module,
+    trusted_ops: &[TrustedPrivateOp],
+) -> ResolveOutput {
+    let mut resolver = Resolver::with_trusted_ops(trusted_ops);
+    resolver.resolve_module(module);
+    ResolveOutput {
+        resolution: resolver.resolution,
+        diagnostics: resolver.diagnostics,
+    }
+}
+
+/// Runtime view of one [`ImportedModule`] binding while resolving.
+struct ImportBinding {
+    /// Dotted path segments.
+    path: Vec<String>,
+    /// Public exports by name.
+    exports: Vec<ModuleExport>,
+}
+
 struct Resolver {
     resolution: Resolution,
     scopes: ScopeStack,
     diagnostics: Vec<Diagnostic>,
+    /// Imported modules available to this module, in caller order.
+    import_bindings: Vec<ImportBinding>,
+    /// Whether an import context was supplied at all. Legacy
+    /// single-module resolution (`resolve_module`) supplies none and
+    /// leaves `import` declarations unbound, exactly as before
+    /// ADR-015; an explicitly supplied (even empty) context is
+    /// fail-closed with `E2024` per unbound import.
+    import_context: bool,
+    /// Module-scope symbol -> index into `import_bindings`, for the
+    /// imports this module actually declared (in declaration order).
+    declared_imports: Vec<(SymbolId, usize)>,
+    /// Placeholder cache keyed by (module symbol, exporter-local symbol):
+    /// repeated qualified uses of one export share one placeholder.
+    external_placeholders: HashMap<(SymbolId, SymbolId), SymbolId>,
+    /// Lazily created fallback builtin symbols for `len` and
+    /// `to_string` (ADR-011). Unlike the older reserved builtins these
+    /// names are not predeclared in the module scope: a use resolves
+    /// to the builtin only when no user declaration (module function,
+    /// struct, parameter or local) is visible, so existing programs
+    /// that named their own `len`/`to_string` keep their meaning.
+    fallback_builtins: HashMap<String, SymbolId>,
+    /// Trusted private operations this resolution may bind (ADR-020):
+    /// empty for entry and ordinary modules, one capability for a
+    /// trusted bundled source. Lazily created builtin symbols keyed
+    /// by operation, mirroring `fallback_builtins` but capability-gated.
+    trusted_ops: Vec<TrustedPrivateOp>,
+    trusted_op_symbols: HashMap<TrustedPrivateOp, SymbolId>,
 }
 
 impl Resolver {
-    fn new() -> Self {
+    fn legacy() -> Self {
+        Self::from_context(None)
+    }
+
+    fn with_imports(imports: &[ImportedModule]) -> Self {
+        Self::from_context(Some(imports))
+    }
+
+    fn with_trusted_ops(ops: &[TrustedPrivateOp]) -> Self {
+        let mut resolver = Self::from_context(None);
+        resolver.trusted_ops = ops.to_vec();
+        resolver
+    }
+
+    fn from_context(imports: Option<&[ImportedModule]>) -> Self {
         Self {
             resolution: Resolution::new(),
             scopes: ScopeStack::new(),
             diagnostics: Vec::new(),
+            import_context: imports.is_some(),
+            import_bindings: imports
+                .unwrap_or_default()
+                .iter()
+                .map(|import| ImportBinding {
+                    path: import.path.clone(),
+                    exports: import.exports.clone(),
+                })
+                .collect(),
+            declared_imports: Vec::new(),
+            external_placeholders: HashMap::new(),
+            fallback_builtins: HashMap::new(),
+            trusted_ops: Vec::new(),
+            trusted_op_symbols: HashMap::new(),
         }
     }
 
@@ -63,13 +264,42 @@ impl Resolver {
         // Module scope (depth 1) holds the builtin, all functions, and is the
         // outer scope seen from function/test scopes.
         self.scopes.push_scope();
-        let print_id =
-            self.resolution
-                .symbols_mut()
-                .insert("print", SymbolKind::Builtin, false, None, 1);
-        let _ = self.scopes.declare("print", print_id);
+        for name in PREDECLARED_BUILTINS {
+            let builtin =
+                self.resolution
+                    .symbols_mut()
+                    .insert(name, SymbolKind::Builtin, false, None, 1);
+            let _ = self.scopes.declare(name, builtin);
+        }
 
-        // Predeclare all functions so calls can refer forward and recurse.
+        // Imports occupy module-scope names (ADR-015) before any user
+        // declaration is predeclared, so a duplicate import or a
+        // top-level declaration colliding with a qualifier is `E2003`
+        // in either source order.
+        if self.import_context {
+            for import in &module.imports {
+                self.declare_import(import);
+            }
+        }
+
+        // Predeclare structs, their methods, and module functions so calls can
+        // refer forward and recurse.
+        for structure in &module.structs {
+            self.declare(&structure.name, SymbolKind::Struct, false, true);
+            for method in &structure.methods {
+                let symbol = self.resolution.symbols_mut().insert(
+                    format!("{}.{}", structure.name.name, method.name.name),
+                    SymbolKind::Method,
+                    false,
+                    Some(method.name.span),
+                    self.scopes.depth(),
+                );
+                self.resolution.record(method.name.span, symbol);
+            }
+        }
+        for enumeration in &module.enums {
+            self.declare(&enumeration.name, SymbolKind::Enum, false, true);
+        }
         for function in &module.functions {
             self.declare(&function.name, SymbolKind::Function, false, true);
         }
@@ -96,6 +326,12 @@ impl Resolver {
             }
         }
 
+        for enumeration in &module.enums {
+            self.resolve_enum(enumeration);
+        }
+        for structure in &module.structs {
+            self.resolve_struct(structure);
+        }
         for function in &module.functions {
             self.resolve_function(function);
         }
@@ -105,10 +341,244 @@ impl Resolver {
         self.scopes.pop_scope();
     }
 
+    /// Binds one `import path` declaration in module scope (ADR-015).
+    ///
+    /// The qualifier is the final path segment. An import whose path has
+    /// no [`ImportedModule`] binding is `E2024` (fail-closed for direct
+    /// callers; the driver reports unknown imports the same way before
+    /// resolution). A duplicate qualifier — a repeated import or a
+    /// predeclared built-in of the same name — is `E2003`; imports never
+    /// hide built-ins through the `W2001` path, because a module binding
+    /// is not a user declaration that could keep its own meaning there.
+    fn declare_import(&mut self, import: &yom_ast::Import) {
+        let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
+        let dotted = path.join(".");
+        let binding_index = self
+            .import_bindings
+            .iter()
+            .position(|binding| binding.path == path);
+        if binding_index.is_none() {
+            let available: Vec<String> = self
+                .import_bindings
+                .iter()
+                .map(|binding| binding.path.join("."))
+                .collect();
+            let guidance = if available.is_empty() {
+                "no bundled modules are available to this resolution".to_owned()
+            } else {
+                format!("available modules: {}", available.join(", "))
+            };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!("unknown module `{dotted}`; {guidance}"),
+                )
+                .with_span(import.span),
+            );
+        }
+        let Some(qualifier) = import.path.last() else {
+            return;
+        };
+        let symbol = self.resolution.symbols_mut().insert(
+            qualifier.name.clone(),
+            SymbolKind::Module,
+            false,
+            Some(qualifier.span),
+            self.scopes.depth(),
+        );
+        self.resolution.record(qualifier.span, symbol);
+        self.resolution.record_import(ResolvedImport {
+            path: path.clone(),
+            symbol,
+            span: import.span,
+            qualifier_span: qualifier.span,
+        });
+        match self.scopes.declare(qualifier.name.clone(), symbol) {
+            Ok(()) => {
+                if let Some(index) = binding_index {
+                    self.declared_imports.push((symbol, index));
+                }
+            }
+            Err(existing) => {
+                let mut diagnostic = Diagnostic::error(
+                    DiagnosticCode::DUPLICATE_NAME,
+                    format!(
+                        "duplicate declaration of `{}` in the same scope",
+                        qualifier.name
+                    ),
+                )
+                .with_span(qualifier.span);
+                if let Some(previous) = self
+                    .resolution
+                    .symbols()
+                    .get(existing)
+                    .and_then(|symbol| symbol.span)
+                {
+                    diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
+                        format!("previous declaration of `{}` here", qualifier.name),
+                        Some(previous),
+                    ));
+                }
+                self.diagnostics.push(diagnostic);
+            }
+        }
+    }
+
+    /// Resolves `object.field` when `object` is exactly a name that
+    /// resolves (innermost binding first, so ordinary lexical bindings
+    /// shadow it) to an import qualifier (ADR-015). Returns whether the
+    /// member was handled as a module export reference.
+    ///
+    /// A found public export records a placeholder external-function
+    /// symbol at the member span; a missing or private export is `E2024`
+    /// at the member span. The object name itself records the module
+    /// symbol, exactly like any other resolved use.
+    fn resolve_module_member(&mut self, object: &Expr, field: &Ident) -> bool {
+        let ExprKind::Name(ident) = &object.kind else {
+            return false;
+        };
+        let Some(symbol) = self.scopes.lookup(&ident.name) else {
+            return false;
+        };
+        let is_module = self
+            .resolution
+            .symbols()
+            .get(symbol)
+            .is_some_and(|entry| entry.kind == SymbolKind::Module);
+        if !is_module {
+            return false;
+        }
+        let Some(binding_index) = self
+            .declared_imports
+            .iter()
+            .find(|(declared, _)| *declared == symbol)
+            .map(|(_, index)| *index)
+        else {
+            // The qualifier was declared but had no binding (already
+            // reported `E2024` at the import); record the use without
+            // cascading a second diagnostic per member.
+            self.resolution.record(ident.span, symbol);
+            return true;
+        };
+        self.resolution.record(ident.span, symbol);
+        let binding = &self.import_bindings[binding_index];
+        let export = binding
+            .exports
+            .iter()
+            .find(|export| export.name == field.name)
+            .cloned();
+        let dotted = binding.path.join(".");
+        let module_path = binding.path.clone();
+        match export {
+            Some(export) => {
+                let placeholder = self.external_placeholder(symbol, &module_path, &export, field);
+                self.resolution.record(field.span, placeholder);
+            }
+            None => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "module `{dotted}` has no public export `{}`; \
+                             private helpers are visible only inside their own module",
+                            field.name
+                        ),
+                    )
+                    .with_span(field.span),
+                );
+            }
+        }
+        true
+    }
+
+    /// Returns the placeholder symbol for one export, creating and
+    /// recording it on first use.
+    fn external_placeholder(
+        &mut self,
+        module_symbol: SymbolId,
+        module_path: &[String],
+        export: &ModuleExport,
+        field: &Ident,
+    ) -> SymbolId {
+        let key = (module_symbol, export.symbol);
+        if let Some(symbol) = self.external_placeholders.get(&key) {
+            return *symbol;
+        }
+        let symbol = self.resolution.symbols_mut().insert(
+            export.name.clone(),
+            SymbolKind::Function,
+            false,
+            Some(field.span),
+            1,
+        );
+        self.external_placeholders.insert(key, symbol);
+        self.resolution.record_external_function(ExternalFunction {
+            symbol,
+            name: export.name.clone(),
+            module_path: module_path.to_vec(),
+            export_symbol: export.symbol,
+        });
+        symbol
+    }
+
+    fn resolve_enum(&mut self, _enumeration: &EnumDecl) {
+        // Variant names and payload type names carry no resolvable
+        // occurrences (payload types are checked by name in yom-types,
+        // like struct field types); the enum name itself was declared
+        // with the other module symbols above.
+    }
+
+    fn resolve_struct(&mut self, structure: &StructDecl) {
+        for field in &structure.fields {
+            if let Some(default) = &field.default {
+                self.resolve_expr(default);
+            }
+        }
+        if !structure.invariants.is_empty() {
+            self.scopes.push_scope();
+            let self_symbol = self.resolution.symbols_mut().insert(
+                "self",
+                SymbolKind::Parameter,
+                false,
+                Some(structure.name.span),
+                self.scopes.depth(),
+            );
+            let _ = self.scopes.declare("self", self_symbol);
+            for invariant in &structure.invariants {
+                self.resolution.record(invariant.span, self_symbol);
+                self.resolve_expr(&invariant.expr);
+            }
+            self.scopes.pop_scope();
+        }
+        for method in &structure.methods {
+            self.resolve_function(method);
+        }
+    }
+
     fn resolve_function(&mut self, function: &Function) {
         self.scopes.push_scope();
+        if let Some(receiver) = function.receiver {
+            let self_symbol = self.resolution.symbols_mut().insert(
+                "self",
+                SymbolKind::Parameter,
+                receiver.mode == yom_ast::ReceiverMode::Mut,
+                Some(receiver.span),
+                self.scopes.depth(),
+            );
+            self.resolution.record(receiver.span, self_symbol);
+            let _ = self.scopes.declare("self", self_symbol);
+        }
         for param in &function.params {
-            self.declare(&param.name, SymbolKind::Parameter, false, true);
+            // A `mut` parameter is a mutable binding inside the callee
+            // (like a `var` local / `mut self` receiver); read and `take`
+            // parameters keep the immutable parameter binding. Ownership
+            // of a `take` parameter is tracked by mode in later passes.
+            self.declare(
+                &param.name,
+                SymbolKind::Parameter,
+                param.mode == yom_ast::ParamMode::Mut,
+                true,
+            );
         }
         // Contract clauses see parameters plus the read-only `result`
         // pseudo-binding in ensures of non-void functions. Body locals are not
@@ -134,6 +604,12 @@ impl Resolver {
         allow_result: bool,
         result_symbol: &mut Option<SymbolId>,
     ) {
+        // An outcome selector (`Result.<tag>:` on `ensures`, P3.32,
+        // ADR-025) is contextual syntax, not a value lookup: `Result`
+        // and the tag are never resolved as names here (a user enum or
+        // binding named `Result` does not change the selector), and
+        // ordinary resolution below still applies inside the predicate
+        // of every clause, selected or not.
         self.resolve_contract_expr(&clause.expr, allow_result, result_symbol);
     }
 
@@ -194,12 +670,39 @@ impl Resolver {
                     self.resolve_contract_expr(arg, allow_result, result_symbol);
                 }
             }
-            ExprKind::Member { object, .. } => {
-                self.resolve_contract_expr(object, allow_result, result_symbol);
+            ExprKind::Member { object, field } => {
+                // A qualified module call in a contract resolves its
+                // export exactly like an ordinary one, so the purity
+                // check (not resolution) reports it: `E2013`.
+                if !self.resolve_module_member(object, field) {
+                    self.resolve_contract_expr(object, allow_result, result_symbol);
+                }
             }
             ExprKind::Index { object, index } => {
                 self.resolve_contract_expr(object, allow_result, result_symbol);
                 self.resolve_contract_expr(index, allow_result, result_symbol);
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.resolve_contract_expr(&field.value, allow_result, result_symbol);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.resolve_contract_expr(element, allow_result, result_symbol);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => {
+                self.resolve_contract_expr(value, allow_result, result_symbol);
+            }
+            ExprKind::Old(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
+            }
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
+            }
+            ExprKind::Propagate(inner) => {
+                self.resolve_contract_expr(inner, allow_result, result_symbol);
             }
         }
     }
@@ -232,12 +735,14 @@ impl Resolver {
             } => {
                 // The initializer is resolved before the new binding is in
                 // scope, so `let x = x` cannot refer to itself.
-                self.resolve_expr(value);
+                if let Some(value) = value {
+                    self.resolve_expr(value);
+                }
                 self.declare(name, SymbolKind::Local, *mutable, true);
             }
             StmtKind::Assign { target, value, .. } => {
                 self.resolve_expr(value);
-                self.resolve_name_use(target);
+                self.resolve_expr(target);
             }
             StmtKind::Expr(expr) => self.resolve_expr(expr),
             StmtKind::Return { value } => {
@@ -257,9 +762,50 @@ impl Resolver {
                     self.resolve_block(else_block, true);
                 }
             }
-            StmtKind::While { condition, body } => {
+            StmtKind::While {
+                condition,
+                invariants,
+                body,
+            } => {
                 self.resolve_expr(condition);
+                for invariant in invariants {
+                    self.resolve_expr(&invariant.expr);
+                }
                 self.resolve_block(body, true);
+            }
+            StmtKind::With { name, value, body } => {
+                // The initializer resolves in the enclosing scope
+                // before the binding exists (P3.12, ADR-023), exactly
+                // like a `let` initializer. The mutable binding then
+                // lives only in the suite scope: a same-scope
+                // redeclaration in the suite is the usual duplicate
+                // (`E2003`), nested blocks may shadow it under their
+                // own symbols, and the name is unbound again after
+                // the suite (or denotes the distinct outer binding
+                // of the same spelling).
+                self.resolve_expr(value);
+                self.scopes.push_scope();
+                self.declare(name, SymbolKind::Local, true, true);
+                self.resolve_block(body, false);
+                self.scopes.pop_scope();
+            }
+            StmtKind::Match { scrutinee, arms } => {
+                // The scrutinee is evaluated once before any arm scope
+                // opens (P3.07, ADR-013). Each arm then opens one scope
+                // holding its bindings and its body statements, so a
+                // body binding reusing a binding name is the usual
+                // same-scope duplicate (E2003), while nested blocks
+                // inside the arm may shadow the bindings.
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    self.resolve_name_use(&arm.enum_name);
+                    self.scopes.push_scope();
+                    for binding in &arm.bindings {
+                        self.declare(binding, SymbolKind::Local, false, true);
+                    }
+                    self.resolve_block(&arm.body, false);
+                    self.scopes.pop_scope();
+                }
             }
             StmtKind::Break | StmtKind::Continue => {}
         }
@@ -283,17 +829,115 @@ impl Resolver {
                     self.resolve_expr(arg);
                 }
             }
-            ExprKind::Member { object, .. } => self.resolve_expr(object),
+            ExprKind::Member { object, field } => {
+                // Resolve the receiver first: only an unshadowed import
+                // qualifier denotes a module (ADR-015); anything else is
+                // an ordinary member access on a value.
+                if !self.resolve_module_member(object, field) {
+                    self.resolve_expr(object);
+                }
+            }
             ExprKind::Index { object, index } => {
                 self.resolve_expr(object);
                 self.resolve_expr(index);
             }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.resolve_expr(&field.value);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.resolve_expr(element);
+                }
+            }
+            ExprKind::ArrayRepeat { value, .. } => self.resolve_expr(value),
+            ExprKind::Old(inner) => self.resolve_expr(inner),
+            ExprKind::MutArg(inner) | ExprKind::MoveArg(inner) => self.resolve_expr(inner),
+            ExprKind::Propagate(inner) => self.resolve_expr(inner),
         }
     }
 
     fn resolve_name_use(&mut self, ident: &Ident) {
         match self.scopes.lookup(&ident.name) {
             Some(symbol) => self.resolution.record(ident.span, symbol),
+            // Fallback only: no visible user declaration owns this
+            // name, so it denotes the compiler-provided builtin
+            // (dispatched later by this resolved identity, never by
+            // spelling). Module functions and structs are predeclared
+            // before any body resolves, so forward user declarations
+            // win over the fallback just like earlier ones.
+            // Compiler-known `Option` fallback (ADR-016, P3.08): with no
+            // visible user declaration named `Option`, the name denotes
+            // the concrete-specialization constructor in member and
+            // pattern positions. Record nothing here: the checker derives
+            // the interned specialization from the expected/inferred type
+            // (exactly one symbol per payload, which resolution cannot
+            // know yet). Any visible binding — a local or parameter named
+            // `Option`, or a module-level struct/enum/function named
+            // `Option` (predeclared before bodies resolve) — reaches the
+            // `Some(symbol)` arm above and keeps its ordinary meaning, so
+            // user members are never reinterpreted as options.
+            //
+            // Compiler-known `Result` fallback (ADR-016, P3.09): the
+            // same true-absence rule for the `Result[T, E]`
+            // constructor. A visible binding named `Result` (local,
+            // parameter, match binding or module declaration) shadows
+            // it identically, and lowercase contract `result` resolves
+            // to its own symbol kind above and is unaffected.
+            //
+            // Compiler-known `InputError` fallback (ADR-020, P3.23):
+            // the same rule for the unit-enum qualifier. A lexical
+            // binding wins first (including a module function named
+            // `InputError`), so only true absence reaches here and
+            // records nothing; the checker synthesizes the one
+            // nominal `InputError` enum on demand.
+            None if ident.name == "Option"
+                || ident.name == "Result"
+                || ident.name == "InputError" => {}
+            // Trusted private operation (ADR-020): only with the
+            // explicit capability for this module, and only after the
+            // lexical lookup above failed, so a user declaration of
+            // the same spelling in the trusted source itself would
+            // still win. Entry modules carry no capability and fall
+            // through to the ordinary undefined-name diagnostic.
+            None if self.trusted_op_for(&ident.name).is_some() => {
+                let operation = self
+                    .trusted_op_for(&ident.name)
+                    .expect("matched trusted operation");
+                let symbol = match self.trusted_op_symbols.get(&operation) {
+                    Some(symbol) => *symbol,
+                    None => {
+                        let symbol = self.resolution.symbols_mut().insert(
+                            ident.name.clone(),
+                            SymbolKind::Builtin,
+                            false,
+                            None,
+                            1,
+                        );
+                        self.trusted_op_symbols.insert(operation, symbol);
+                        symbol
+                    }
+                };
+                self.resolution.record(ident.span, symbol);
+            }
+            None if FALLBACK_BUILTINS.contains(&ident.name.as_str()) => {
+                let symbol = match self.fallback_builtins.get(&ident.name) {
+                    Some(symbol) => *symbol,
+                    None => {
+                        let symbol = self.resolution.symbols_mut().insert(
+                            ident.name.clone(),
+                            SymbolKind::Builtin,
+                            false,
+                            None,
+                            1,
+                        );
+                        self.fallback_builtins.insert(ident.name.clone(), symbol);
+                        symbol
+                    }
+                };
+                self.resolution.record(ident.span, symbol);
+            }
             None => {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -325,39 +969,88 @@ impl Resolver {
             self.resolution.record(ident.span, id);
         }
 
-        if ident.name == "print" && kind != SymbolKind::Builtin {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::DUPLICATE_NAME,
-                    "`print` is a builtin and cannot be redefined or shadowed",
-                )
-                .with_span(ident.span),
-            );
-            return id;
-        }
-
-        if let Err(existing) = self.scopes.declare(ident.name.clone(), id) {
-            let mut diagnostic = Diagnostic::error(
-                DiagnosticCode::DUPLICATE_NAME,
-                format!(
-                    "duplicate declaration of `{}` in the same scope",
-                    ident.name
-                ),
-            )
-            .with_span(ident.span);
-            if let Some(previous) = self
+        // ADR-014: an unqualified user declaration may hide a built-in
+        // function name. The declaration is accepted with its user
+        // meaning (later stages dispatch by the resolved symbol's
+        // identity, never by spelling) and warns once, at the
+        // declaration span, with rename guidance. Uses never warn.
+        // Qualified members (struct fields and methods) never reach
+        // this function as bare names, so they cannot hide a built-in
+        // and never warn. Duplicate *user* declarations are unaffected:
+        // they still fail with `E2003` below and do not warn again.
+        let hides_builtin = kind != SymbolKind::Builtin && is_builtin_name(&ident.name);
+        if hides_builtin
+            && let Some(existing) = self.scopes.lookup_current(&ident.name)
+            && self
                 .resolution
                 .symbols()
                 .get(existing)
-                .and_then(|symbol| symbol.span)
-            {
-                diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
-                    format!("previous declaration of `{}` here", ident.name),
-                    Some(previous),
-                ));
+                .is_some_and(|symbol| symbol.kind == SymbolKind::Builtin)
+        {
+            // Module scope holds the predeclared built-ins, so a
+            // module-level declaration takes over the built-in's entry
+            // instead of colliding with it as a same-scope duplicate.
+            // This only happens for the declaration currently being
+            // predeclared at module level, whose uses (including
+            // forward uses) then resolve to this user symbol.
+            self.scopes.replace(ident.name.clone(), id);
+            self.warn_shadows_builtin(ident);
+            return id;
+        }
+
+        match self.scopes.declare(ident.name.clone(), id) {
+            Ok(()) => {
+                if hides_builtin {
+                    self.warn_shadows_builtin(ident);
+                }
             }
-            self.diagnostics.push(diagnostic);
+            Err(existing) => {
+                let mut diagnostic = Diagnostic::error(
+                    DiagnosticCode::DUPLICATE_NAME,
+                    format!(
+                        "duplicate declaration of `{}` in the same scope",
+                        ident.name
+                    ),
+                )
+                .with_span(ident.span);
+                if let Some(previous) = self
+                    .resolution
+                    .symbols()
+                    .get(existing)
+                    .and_then(|symbol| symbol.span)
+                {
+                    diagnostic = diagnostic.with_related(RelatedDiagnostic::new(
+                        format!("previous declaration of `{}` here", ident.name),
+                        Some(previous),
+                    ));
+                }
+                self.diagnostics.push(diagnostic);
+            }
         }
         id
+    }
+
+    /// Returns the capability operation bound to `name`, if this
+    /// resolution carries one (ADR-020).
+    fn trusted_op_for(&self, name: &str) -> Option<TrustedPrivateOp> {
+        self.trusted_ops
+            .iter()
+            .copied()
+            .find(|operation| operation.name() == name)
+    }
+
+    /// Reports `W2001` for one accepted user declaration named like a
+    /// built-in function, at the declaration's name span.
+    fn warn_shadows_builtin(&mut self, ident: &Ident) {
+        self.diagnostics.push(
+            Diagnostic::warning(
+                DiagnosticCode::SHADOWED_BUILTIN,
+                format!(
+                    "`{}` hides the built-in `{}`; consider renaming this declaration",
+                    ident.name, ident.name
+                ),
+            )
+            .with_span(ident.span),
+        );
     }
 }

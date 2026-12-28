@@ -1,0 +1,179 @@
+# Bundled standard module `std.csv` (P3.40).
+#
+# Single-record CSV reading and field quoting implemented in Yom
+# itself over the two trusted private operations `__byte_at` and
+# `__slice`, which resolution binds only inside bundled modules
+# (never as user-callable functions). `__byte_at(text, index)`
+# returns the byte at a byte index as an integer in 0..255 against
+# the string's actual byte length, trapping like an out-of-bounds
+# index; `__slice(text, start, end)` returns freshly owned text
+# holding the bytes in `[start, end)`, trapping if either offset is
+# out of range or not a UTF-8 scalar boundary. The scanners below
+# call `__byte_at` only at guarded indexes and slice only at ASCII
+# delimiters/quotes or at the start/end of the text, so malformed
+# records are ordinary `None` results, never traps, and multibyte
+# text is never cut in the middle of a scalar. The cached lengths
+# only bound the loops; the primitives perform the real checks.
+#
+# Dialect (strict, comma delimiter only): a record is a sequence of
+# fields separated by single commas. A field whose first byte is a
+# double quote is quoted: inside it, commas and CR/LF bytes are
+# data (embedded newlines included, preserved exactly) and two
+# adjacent double quotes encode one literal quote. A quoted field
+# must end at a comma, at the end of the record, or at one optional
+# trailing LF/CRLF terminator; anything else after the closing
+# quote is invalid. An unquoted field runs to the next comma or to
+# the end of the record and must not contain a double quote or a
+# CR/LF byte. Spaces are ordinary data: nothing is trimmed. The
+# empty record is one empty field, and a trailing comma starts a
+# final empty field.
+
+pub fn quote_field(text: string) -> string:
+    let length = string_len(text)
+    var needed = false
+    var scan = 0
+    while scan < length:
+        let b = __byte_at(text, scan)
+        if b == 44 or b == 34 or b == 13 or b == 10:
+            needed = true
+            break
+        scan += 1
+    if needed == false:
+        return __slice(text, 0, length)
+    var result = "\""
+    var run_start = 0
+    var i = 0
+    while i < length:
+        let b = __byte_at(text, i)
+        if b == 34:
+            result = result + __slice(text, run_start, i)
+            result = result + "\"\""
+            i += 1
+            run_start = i
+        else:
+            i += 1
+    result = result + __slice(text, run_start, length)
+    result = result + "\""
+    return result
+
+pub fn field_at(record: string, index: int) -> Option[string]:
+    let length = string_len(record)
+    var captured: Option[string] = Option.None
+    var pos = 0
+    var field_index = 0
+    var field_text = ""
+    var run_start = 0
+    var closed = false
+    while true:
+        field_text = ""
+        run_start = pos
+        closed = false
+        if pos < length and __byte_at(record, pos) == 34:
+            pos += 1
+            run_start = pos
+            while pos < length:
+                let b = __byte_at(record, pos)
+                if b == 34:
+                    if pos + 1 < length and __byte_at(record, pos + 1) == 34:
+                        field_text = field_text + __slice(record, run_start, pos)
+                        field_text = field_text + "\""
+                        pos += 2
+                        run_start = pos
+                    else:
+                        field_text = field_text + __slice(record, run_start, pos)
+                        pos += 1
+                        run_start = pos
+                        closed = true
+                        break
+                else:
+                    pos += 1
+            if closed == false:
+                return Option.None
+        else:
+            while pos < length:
+                let b = __byte_at(record, pos)
+                if b == 44 or b == 13 or b == 10:
+                    break
+                if b == 34:
+                    return Option.None
+                pos += 1
+            field_text = __slice(record, run_start, pos)
+        if field_index == index:
+            captured = Option.Some(clone(field_text))
+        if pos >= length:
+            break
+        let delimiter = __byte_at(record, pos)
+        if delimiter == 44:
+            pos += 1
+            field_index += 1
+        else if delimiter == 13:
+            if pos + 1 >= length:
+                return Option.None
+            if __byte_at(record, pos + 1) != 10:
+                return Option.None
+            pos += 2
+            if pos != length:
+                return Option.None
+            break
+        else if delimiter == 10:
+            pos += 1
+            if pos != length:
+                return Option.None
+            break
+        else:
+            return Option.None
+    return captured
+
+pub fn field_count(record: string) -> Option[int]:
+    let length = string_len(record)
+    var pos = 0
+    var count = 0
+    var closed = false
+    while true:
+        count += 1
+        closed = false
+        if pos < length and __byte_at(record, pos) == 34:
+            pos += 1
+            while pos < length:
+                let b = __byte_at(record, pos)
+                if b == 34:
+                    if pos + 1 < length and __byte_at(record, pos + 1) == 34:
+                        pos += 2
+                    else:
+                        pos += 1
+                        closed = true
+                        break
+                else:
+                    pos += 1
+            if closed == false:
+                return Option.None
+        else:
+            while pos < length:
+                let b = __byte_at(record, pos)
+                if b == 44 or b == 13 or b == 10:
+                    break
+                if b == 34:
+                    return Option.None
+                pos += 1
+        if pos >= length:
+            break
+        let delimiter = __byte_at(record, pos)
+        if delimiter == 44:
+            pos += 1
+        else if delimiter == 13:
+            if pos + 1 >= length:
+                return Option.None
+            if __byte_at(record, pos + 1) != 10:
+                return Option.None
+            pos += 2
+            if pos != length:
+                return Option.None
+            break
+        else if delimiter == 10:
+            pos += 1
+            if pos != length:
+                return Option.None
+            break
+        else:
+            return Option.None
+    return Option.Some(count)

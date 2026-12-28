@@ -1,0 +1,7 @@
+struct Bad:
+    x: int
+    invariant self.x
+
+fn main():
+    let b = Bad { x: 1 }
+    print(b.x)
