@@ -13,7 +13,8 @@
 pub const BUILD_TARGET_TRIPLE: &str = env!("YOM_RUNTIME_TARGET_TRIPLE");
 
 /// Returns the target triple recorded at build time for the embedded
-/// runtime archive (for example `x86_64-unknown-linux-gnu` on Linux).
+/// runtime archive (for example `x86_64-unknown-linux-gnu` on Linux or
+/// `x86_64-pc-windows-msvc` on native Windows MSVC).
 pub fn build_target_triple() -> &'static str {
     BUILD_TARGET_TRIPLE
 }

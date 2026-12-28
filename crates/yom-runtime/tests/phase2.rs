@@ -22,21 +22,39 @@ fn temp_dir(label: &str) -> PathBuf {
 fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     let dir = temp_dir(label);
     let c_file = dir.join("probe.c");
-    let archive = dir.join("libyom_runtime.a");
-    let binary = dir.join("probe");
+    let archive_name = if cfg!(windows) {
+        "yom_runtime.lib"
+    } else {
+        "libyom_runtime.a"
+    };
+    let binary_name = if cfg!(windows) { "probe.exe" } else { "probe" };
+    let archive = dir.join(archive_name);
+    let binary = dir.join(binary_name);
     fs::write(&c_file, source).expect("C source writes");
     fs::write(&archive, runtime_archive()).expect("archive writes");
-    let output = Command::new("cc")
-        .arg("-std=c11")
-        .arg(&c_file)
-        .arg(&archive)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("cc spawns");
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cl.exe");
+        command
+            .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
+            .arg(&c_file)
+            .arg(&archive)
+            .arg(format!("/Fe{}", binary.display()))
+            .args(["/link", "/INCREMENTAL:NO"]);
+        command
+    } else {
+        let mut command = Command::new("cc");
+        command
+            .arg("-std=c11")
+            .arg(&c_file)
+            .arg(&archive)
+            .arg("-o")
+            .arg(&binary);
+        command
+    };
+    let output = command.output().expect("probe compiler spawns");
     assert!(
         output.status.success(),
-        "cc failed:\nstdout: {}\nstderr: {}",
+        "probe compile failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -80,7 +98,12 @@ static void *load_ptr(const unsigned char *at) {
     return value;
 }
 
+void yom_runtime_init(void);
+
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     /* Active string variant: clone deep-copies the string, drop frees
        the enum allocation and the active string only. */
     unsigned char *payload = (unsigned char *)yom_alloc(16, 8, 1, 1);
@@ -154,7 +177,12 @@ int64_t yom_free_count(void);
 int64_t yom_live_allocations(void);
 void yom_check_leaks(void);
 
+void yom_runtime_init(void);
+
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     char *a = yom_string_new("hello", 5, 1, 1);
     if (a == NULL || yom_string_len(a) != 5) return 1;
     char *b = yom_string_clone(a, 1, 1);
@@ -207,7 +235,12 @@ void *yom_buffer_new(int64_t line, int64_t column);
 void yom_buffer_push(void *buffer, uint64_t value, int64_t line, int64_t column);
 uint64_t yom_buffer_get(const void *buffer, int64_t index, int64_t line, int64_t column);
 
+void yom_runtime_init(void);
+
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     void *buf = yom_buffer_new(1, 1);
     yom_buffer_push(buf, 7, 1, 1);
     (void)yom_buffer_get(buf, 1, 4, 9);
@@ -233,7 +266,12 @@ fn buffer_capacity_overflow_traps_as_allocation_failure() {
 void *yom_buffer_new(int64_t line, int64_t column);
 void yom_buffer_reserve(void *buffer, uint64_t needed, int64_t line, int64_t column);
 
+void yom_runtime_init(void);
+
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     void *buf = yom_buffer_new(1, 1);
     yom_buffer_reserve(buf, UINT64_MAX, 6, 2);
     return 0;
@@ -258,7 +296,12 @@ fn check_leaks_aborts_on_live_allocations() {
 void *yom_alloc(uint64_t size, uint64_t align, int64_t line, int64_t column);
 void yom_check_leaks(void);
 
+void yom_runtime_init(void);
+
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     (void)yom_alloc(8, 8, 1, 1);
     yom_check_leaks();
     return 0;
@@ -272,5 +315,71 @@ int main(void) {
     assert!(
         stderr.contains("fatal error: memory leak: 1 allocation(s) still live"),
         "stderr was: {stderr}"
+    );
+}
+
+#[test]
+fn contract_trap_details_uses_full_c_abi_and_extrema() {
+    // ADR-025/ADR-026: the 12-argument entry point exercises stack
+    // arguments on Windows x64 (only the first four travel in
+    // registers) and System V argument passing on Linux. Values are
+    // already sign/zero-extended to 64 bits by the caller: left is a
+    // signed -5, right a signed 42, v0 the unsigned maximum (mask
+    // bit 2) and v1 the signed minimum bit pattern.
+    let source = r#"
+#include <stdint.h>
+#include <stdio.h>
+
+void yom_contract_trap_details(int64_t kind, const char *function,
+                               int64_t line, int64_t column,
+                               const char *labels, uint64_t unsigned_mask,
+                               uint64_t left, uint64_t right, uint64_t v0,
+                               uint64_t v1, uint64_t v2, uint64_t v3);
+void yom_runtime_init(void);
+
+int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
+    (void)fputs("before\n", stdout);
+    yom_contract_trap_details(0, "withdraw", 2, 5, "amount,balance", 4,
+                              (uint64_t)-5, 42, UINT64_MAX,
+                              UINT64_C(0x8000000000000000), 0, 0);
+    return 0;
+}
+"#;
+    let (dir, binary) = compile_probe("contract-details", source);
+    let text_run = Command::new(&binary)
+        .env("YOM_CONTRACT_DETAILS", "text")
+        .output()
+        .expect("text probe runs");
+    let json_run = Command::new(&binary)
+        .env("YOM_CONTRACT_DETAILS", "json")
+        .output()
+        .expect("json probe runs");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(!text_run.status.success(), "text trap must terminate");
+    assert!(!json_run.status.success(), "json trap must terminate");
+    assert_eq!(
+        text_run.stdout.as_slice(),
+        b"before\n".as_slice(),
+        "stdout was: {}",
+        String::from_utf8_lossy(&text_run.stdout)
+    );
+    let expected_text = "fatal error: precondition failed in function `withdraw` at line 2, column 5\n\
+        contract details: left=-5 right=42 amount=18446744073709551615 balance=-9223372036854775808\n";
+    assert_eq!(
+        String::from_utf8_lossy(&text_run.stderr),
+        expected_text,
+        "text stderr was: {}",
+        String::from_utf8_lossy(&text_run.stderr)
+    );
+    let expected_json = "fatal error: precondition failed in function `withdraw` at line 2, column 5\n\
+        {\"v\":1,\"kind\":\"precondition\",\"function\":\"withdraw\",\"line\":2,\"column\":5,\"left\":\"-5\",\"right\":\"42\",\"inputs\":[{\"label\":\"amount\",\"value\":\"18446744073709551615\"},{\"label\":\"balance\",\"value\":\"-9223372036854775808\"}]}\n";
+    assert_eq!(
+        String::from_utf8_lossy(&json_run.stderr),
+        expected_json,
+        "json stderr was: {}",
+        String::from_utf8_lossy(&json_run.stderr)
     );
 }

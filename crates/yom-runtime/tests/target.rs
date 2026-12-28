@@ -21,3 +21,12 @@ fn linux_gnu_build_reports_the_linux_target() {
         "x86_64-unknown-linux-gnu"
     );
 }
+
+#[test]
+fn windows_msvc_build_reports_the_windows_target() {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    assert_eq!(
+        yom_runtime::target::build_target_triple(),
+        "x86_64-pc-windows-msvc"
+    );
+}

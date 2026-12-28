@@ -15,7 +15,16 @@
  *     line, then at most one bounded detail line selected by the exact
  *     YOM_CONTRACT_DETAILS environment value, then aborts.
  *   - Printing flushes stdout so output before a fatal trap is observable.
- *   - Fatal traps print one line to stderr and call abort(); they never return.
+ *   - yom_runtime_init (ADR-026) is called first by every generated
+ *     Windows main/test wrapper and Windows C probe: on MSVC it sets
+ *     stdin/stdout/stderr to binary mode once, before any translated
+ *     I/O, so explicit LF bytes, CR/LF input and byte 0x1A reach the
+ *     CRT untranslated. Invalid streams or a failed mode change
+ *     terminate immediately instead of being silently ignored.
+ *   - Fatal traps print one line to stderr and terminate immediately
+ *     through the shared yom_fatal_terminate helper: abort() on Linux,
+ *     _exit(1) on MSVC (no UCRT abort dialog or status 3). They never
+ *     return, and no Yom cleanup runs on this path.
  */
 
 #include <errno.h>
@@ -24,6 +33,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER)
+#include <fcntl.h>
+#include <io.h>
+#include <malloc.h>
+#endif
 
 static uint64_t yom_allocation_count = 0;
 static uint64_t yom_deallocation_count = 0;
@@ -39,6 +53,65 @@ static int64_t yom_alloc_alignment(uint64_t align) {
 }
 
 void yom_trap(int64_t kind, int64_t line, int64_t column);
+
+/*
+ * Shared immediate termination for every fatal path, including leak
+ * failures (ADR-026): flush stdout/stderr, then abort() on Linux or
+ * _exit(1) on MSVC. Callers print their diagnostic first and keep
+ * their existing stdout flush before that print, preserving merged
+ * stdout/stderr ordering. _exit avoids the UCRT abort dialog, extra
+ * messages and status 3; a normal `return 3` from generated code
+ * still exits 3, so a fatal diagnostic stays distinguishable. No Yom
+ * cleanup runs after this point.
+ */
+static void yom_fatal_terminate(void) {
+    (void)fflush(stdout);
+    (void)fflush(stderr);
+#if defined(_MSC_VER)
+    _exit(1);
+#else
+    abort();
+#endif
+}
+
+/*
+ * Startup stream setup (ADR-026), called first in generated Windows
+ * main/test wrappers and in native Windows C probes, before generated
+ * code performs any I/O (including direct puts calls). On MSVC the
+ * three CRT streams are set to binary mode so ADR-020 byte semantics
+ * hold through the native CRT: an LF in input is exactly LF (CRLF
+ * handling stays in yom_read_line), a lone CR and byte 0x1A are data,
+ * and explicit LF output is never translated to CRLF. On Linux there
+ * is no text/binary distinction, so only the validity check applies.
+ * Invalid streams and failed mode changes are handled explicitly
+ * before any translated I/O: stderr is switched first so that, once
+ * it is known-valid binary output, a stdin/stdout failure can be
+ * reported on it untranslated; if stderr itself is invalid its mode
+ * change fails, termination is silent rather than writing translated
+ * output to an untrusted stream. Re-calling re-applies the check and
+ * modes to the current stream globals, so it is idempotent.
+ */
+void yom_runtime_init(void) {
+#if defined(_MSC_VER)
+    if (stderr == NULL || _fileno(stderr) < 0 ||
+        _setmode(_fileno(stderr), _O_BINARY) == -1) {
+        yom_fatal_terminate();
+    }
+    if (stdin == NULL || _fileno(stdin) < 0 ||
+        _setmode(_fileno(stdin), _O_BINARY) == -1 || stdout == NULL ||
+        _fileno(stdout) < 0 || _setmode(_fileno(stdout), _O_BINARY) == -1) {
+        fprintf(stderr, "fatal error: runtime initialization failed\n");
+        yom_fatal_terminate();
+    }
+#else
+    if (stdin == NULL || stdout == NULL || stderr == NULL) {
+        if (stderr != NULL) {
+            fprintf(stderr, "fatal error: runtime initialization failed\n");
+        }
+        yom_fatal_terminate();
+    }
+#endif
+}
 
 void yom_print_bool(int64_t value) {
     puts(value != 0 ? "true" : "false");
@@ -98,7 +171,7 @@ void yom_trap(int64_t kind, int64_t line, int64_t column) {
             "fatal error: %s at line %" PRId64 ", column %" PRId64 "\n",
             trap_name(kind), line, column);
     fflush(stderr);
-    abort();
+    yom_fatal_terminate();
 }
 
 /*
@@ -130,7 +203,7 @@ void yom_contract_trap(int64_t kind, const char *function, int64_t line,
                        int64_t column) {
     yom_print_contract_fatal(kind, function, line, column);
     fflush(stderr);
-    abort();
+    yom_fatal_terminate();
 }
 
 /*
@@ -378,15 +451,18 @@ void yom_contract_trap_details(int64_t kind, const char *function,
         }
     }
     fflush(stderr);
-    abort();
+    yom_fatal_terminate();
 }
 
 /*
  * Phase 2 allocator interface (P2.02). Allocation sizes/alignments are checked
- * before calling aligned_alloc; allocation failure aborts through the normal
- * trap path with the allocation-failure category and source position. Every
- * successful allocation increments the allocation counter and every non-null
- * yom_free increments the deallocation counter.
+ * before calling the platform aligned allocator (_aligned_malloc on MSVC,
+ * paired with _aligned_free; aligned_alloc elsewhere, paired with free) —
+ * the rounded size satisfies both allocators' multiple-of-alignment rule.
+ * Allocation failure aborts through the normal trap path with the
+ * allocation-failure category and source position. Every successful
+ * allocation increments the allocation counter and every non-null yom_free
+ * increments the deallocation counter.
  */
 void *yom_alloc(uint64_t size, uint64_t align, int64_t line, int64_t column) {
     int64_t checked_align = yom_alloc_alignment(align);
@@ -404,7 +480,11 @@ void *yom_alloc(uint64_t size, uint64_t align, int64_t line, int64_t column) {
     if (rounded == 0) {
         yom_trap(6, line, column);
     }
+#if defined(_MSC_VER)
+    void *pointer = _aligned_malloc((size_t)rounded, (size_t)alignment);
+#else
     void *pointer = aligned_alloc(alignment, (size_t)rounded);
+#endif
     if (pointer == NULL) {
         yom_trap(6, line, column);
     }
@@ -417,7 +497,11 @@ void yom_free(void *pointer) {
     if (pointer == NULL) {
         return;
     }
+#if defined(_MSC_VER)
+    _aligned_free(pointer);
+#else
     free(pointer);
+#endif
     yom_deallocation_count += 1;
 }
 
@@ -442,7 +526,7 @@ void yom_check_leaks(void) {
                 " allocation(s) still live\n",
                 live);
         fflush(stderr);
-        abort();
+        yom_fatal_terminate();
     }
 }
 
@@ -503,6 +587,9 @@ int64_t yom_string_len(const char *string) {
  * 3 LineTooLong) with `*out` NULL and never returns partial data.
  * Length is judged before encoding, and strict Unicode-scalar UTF-8
  * (plus an embedded-NUL check) is validated before any string exists.
+ * On MSVC this relies on yom_runtime_init having set stdin to binary
+ * mode first, so CRLF arrives as data for the rule above and byte
+ * 0x1A is not translated to EOF by the CRT.
  */
 static int yom_valid_utf8_payload(const unsigned char *data, uint64_t len) {
     uint64_t i = 0;

@@ -3,14 +3,19 @@
 //! `build.rs` compiles the small C ABI shim in `src/runtime.c` into a static
 //! archive and this crate embeds those bytes in [`RUNTIME_ARCHIVE`]; the
 //! driver materializes the archive and links it into native executables.
-//! The shim exports printing helpers (`yom_print_bool`, `yom_print_int`,
-//! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`), fatal helpers
-//! (`yom_trap`, `yom_contract_trap`, `yom_contract_trap_details`
-//! (ADR-025, P3.33)), the Phase 2 allocator and leak-check
-//! interface (`yom_alloc`, `yom_free`, `yom_alloc_count`, `yom_free_count`,
-//! `yom_live_allocations`, `yom_check_leaks`), owned string helpers, dynamic
-//! buffer helpers and descriptor-driven aggregate clone/drop helpers with a
-//! versioned internal C ABI.
+//! The shim exports startup stream setup (`yom_runtime_init`, ADR-026:
+//! generated Windows main/test wrappers and Windows C probes call
+//! `void yom_runtime_init(void)` first, before any I/O, so the CRT
+//! streams are binary on MSVC), printing helpers (`yom_print_bool`,
+//! `yom_print_int`, `yom_print_uint`, `yom_print_f32`, `yom_print_f64`),
+//! fatal helpers (`yom_trap`, `yom_contract_trap`,
+//! `yom_contract_trap_details` (ADR-025, P3.33)), the Phase 2 allocator
+//! and leak-check interface (`yom_alloc`, `yom_free`, `yom_alloc_count`,
+//! `yom_free_count`, `yom_live_allocations`, `yom_check_leaks`), owned
+//! string helpers, dynamic buffer helpers and descriptor-driven
+//! aggregate clone/drop helpers with a versioned internal C ABI. The
+//! MSVC build archives to `yom_runtime.lib` and links `/MT`
+//! consistently; the Linux build keeps `libyom_runtime.a`.
 //!
 //! The [`target`] module reports the triple this archive was built for so
 //! the driver can reject a mismatched selected target before linking.
@@ -18,7 +23,8 @@
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
 //! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
 //! function-name string pointer for contract diagnostics. Fatal helpers flush
-//! stdout/stderr and call `abort()`.
+//! stdout/stderr and terminate immediately through the one shared C
+//! helper: `abort()` on Linux, `_exit(1)` on MSVC (ADR-026).
 //!
 //! The pure-Rust helpers below are reference integer/boolean formatting and
 //! message builders used by host tests and diagnostics; the C shim mirrors
@@ -35,8 +41,15 @@ pub const RUNTIME_ABI_VERSION: &str = "0.1.0";
 
 /// The compiled static archive bytes for the Phase 1 runtime shim.
 ///
-/// `yom-driver` writes these bytes to a temporary `libyom_runtime.a` and passes
+/// `yom-driver` writes these bytes to a temporary runtime archive
+/// (`libyom_runtime.a` on Linux, `yom_runtime.lib` under MSVC) and passes
 /// it to the system linker. Embedding the archive avoids install-path lookups.
+#[cfg(all(windows, target_env = "msvc"))]
+pub const RUNTIME_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/yom_runtime.lib"));
+
+/// See the MSVC variant above; every other target embeds the `cc`/`ar`
+/// archive built by `build.rs`.
+#[cfg(not(all(windows, target_env = "msvc")))]
 pub const RUNTIME_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libyom_runtime.a"));
 
 /// Returns the compiled static runtime archive bytes.
@@ -240,6 +253,7 @@ mod tests {
         assert_eq!(archive, RUNTIME_ARCHIVE);
         assert!(archive.starts_with(b"!<arch>\n"), "ar archive magic");
         for symbol in [
+            b"yom_runtime_init".as_slice(),
             b"yom_print_bool".as_slice(),
             b"yom_print_int".as_slice(),
             b"yom_print_uint".as_slice(),

@@ -34,21 +34,39 @@ fn temp_dir(label: &str) -> PathBuf {
 fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     let dir = temp_dir(label);
     let c_file = dir.join("probe.c");
-    let archive = dir.join("libyom_runtime.a");
-    let binary = dir.join("probe");
+    let archive_name = if cfg!(windows) {
+        "yom_runtime.lib"
+    } else {
+        "libyom_runtime.a"
+    };
+    let binary_name = if cfg!(windows) { "probe.exe" } else { "probe" };
+    let archive = dir.join(archive_name);
+    let binary = dir.join(binary_name);
     fs::write(&c_file, source).expect("C source writes");
     fs::write(&archive, runtime_archive()).expect("archive writes");
-    let output = Command::new("cc")
-        .arg("-std=c11")
-        .arg(&c_file)
-        .arg(&archive)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("cc spawns");
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cl.exe");
+        command
+            .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
+            .arg(&c_file)
+            .arg(&archive)
+            .arg(format!("/Fe{}", binary.display()))
+            .args(["/link", "/INCREMENTAL:NO"]);
+        command
+    } else {
+        let mut command = Command::new("cc");
+        command
+            .arg("-std=c11")
+            .arg(&c_file)
+            .arg(&archive)
+            .arg("-o")
+            .arg(&binary);
+        command
+    };
+    let output = command.output().expect("probe compiler spawns");
     assert!(
         output.status.success(),
-        "cc failed:\nstdout: {}\nstderr: {}",
+        "probe compile failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -79,8 +97,10 @@ fn run_bounded(mut child: Child) -> Output {
     }
 }
 
-// The scripted stdin uses glibc fopencookie; other platforms get
-// the /dev/full regression below only until P3.21 ports this.
+// The scripted stdin uses glibc fopencookie, so the EINTR cases stay
+// Linux-only (ADR-026 retains them). Windows equivalents for raw
+// CRLF/lone-CR/Ctrl-Z bytes, failed reads and failed prompt flushes
+// are in tests/windows.rs; the /dev/full regression below stays Unix.
 #[cfg(target_os = "linux")]
 #[test]
 fn read_line_retries_interruption_then_clean_eof() {
@@ -94,6 +114,7 @@ fn read_line_retries_interruption_then_clean_eof() {
 
 int64_t yom_read_line(char **out, int64_t line, int64_t column);
 void yom_string_drop(char *string);
+void yom_runtime_init(void);
 
 typedef struct {
     int case_id;
@@ -171,6 +192,9 @@ static int expect_status(const char *label, int64_t actual, int64_t expected) {
 }
 
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     char *out = NULL;
     int64_t status;
     int failures = 0;
@@ -246,12 +270,16 @@ fn read_line_returns_io_on_sticky_stdout_failure_without_consuming() {
 #include <string.h>
 
 int64_t yom_read_line(char **out, int64_t line, int64_t column);
+void yom_runtime_init(void);
 
 /* stdout is /dev/full here: the prompt flush below fails and leaves
    the stdout error indicator sticky (the C print helpers ignore the
    flush result, exactly like a prior failed prompt print). The very
    next read must report Io immediately, without consuming stdin. */
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     fputs("Score:\n", stdout);
     (void)fflush(stdout);
     if (!ferror(stdout)) {

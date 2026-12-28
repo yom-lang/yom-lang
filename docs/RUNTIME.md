@@ -1,8 +1,8 @@
 # Runtime
 
-Small Rust runtime linked as static archive where possible. Expose versioned internal C ABI for allocation, RC, weak upgrade, strings, panic, IO and scheduler. Allocator uses platform allocator initially; alignment and overflow checked. No hidden tracing GC. Runtime metadata records payload layout and drop function. Panic prints span and aborts initially. Debug instrumentation tracks allocation counts and leaks; release checks retain memory safety. Async runtime may wrap proven Rust libraries rather than custom reactor; evaluate Tokio versus smaller executor at phase gate. Runtime ABI internal, compiler/runtime versions must match.
+Small Rust runtime linked as static archive where possible. Expose versioned internal C ABI for allocation, RC, weak upgrade, strings, panic, IO and scheduler. Allocator uses platform allocator initially; alignment and overflow checked. No hidden tracing GC. Runtime metadata records payload layout and drop function. Panic prints span and terminates immediately (Linux `abort()`, MSVC `_exit(1)`; see the abort-only section below). Debug instrumentation tracks allocation counts and leaks; release checks retain memory safety. Async runtime may wrap proven Rust libraries rather than custom reactor; evaluate Tokio versus smaller executor at phase gate. Runtime ABI internal, compiler/runtime versions must match.
 
-Contract failure reports clause metadata and aborts initially; no cleanup guarantee on abort. Structure and loop invariant failures use the `invariant failed` category with the invariant clause span.
+Contract failure reports clause metadata and terminates immediately; no cleanup guarantee on a fatal exit. Structure and loop invariant failures use the `invariant failed` category with the invariant clause span.
 
 ## Phase 2 runtime implementation
 
@@ -11,9 +11,27 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
 - Checked allocation (`yom_alloc`/`yom_free`) with zeroing, alignment/size
   validation, allocation-failure traps and allocation/deallocation/live
   counters (`yom_alloc_count`, `yom_free_count`, `yom_live_allocations`).
+  The aligned pair is `_aligned_malloc`/`_aligned_free` on MSVC and
+  `aligned_alloc`/`free` elsewhere; both use the size rounded up to a
+  multiple of the alignment, and every allocation path goes through the
+  pair, so deallocation always matches allocation.
+- `yom_runtime_init(void)` (P3.21, ADR-026): generated Windows
+  main/test wrappers and native Windows C probes call it first, before
+  any I/O. On MSVC it sets the three CRT streams (`stdin`, `stdout`,
+  `stderr`) to binary mode once at startup, so explicit LF output is
+  never translated to CRLF and input bytes (lone CR, byte 0x1A) reach
+  `yom_read_line` untranslated. Invalid streams and failed mode
+  changes are handled explicitly before any translated I/O: `stderr`
+  is switched first so a later stdin/stdout failure can be reported on
+  it as `fatal error: runtime initialization failed` and exit 1
+  through the shared fatal helper; if `stderr` itself is invalid or
+  its mode change fails, termination is silent with status 1 rather
+  than writing to an untrusted stream. On Linux the symbol exists and
+  performs only the non-NULL stream validation.
 - `yom_check_leaks`, invoked by generated `main`/test entry wrappers before a
   normal exit; any live allocation prints `fatal error: memory leak: N
-  allocation(s) still live` to stderr and aborts.
+  allocation(s) still live` to stderr and terminates through the shared
+  fatal helper (never a normal return).
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
   NUL-terminated heap allocations owned uniquely by one runtime handle.
@@ -38,8 +56,13 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   and byte rules over an injectable `Read` stream (deterministic
   empty EOF by default), allocating the result string only on
   validated success, so interpreter/native allocation counts agree.
-  Validated on Linux x86-64 now; P3.21 must reproduce the byte
-  semantics on Windows (CRLF handling, no text-mode EOF translation).
+  On Windows this relies on `yom_runtime_init` having set stdin to
+  binary mode first, so CRLF arrives as data for the rule above and
+  byte 0x1A is not translated to EOF by the CRT; the Windows C probes
+  in `crates/yom-runtime/tests/windows.rs` pin the raw byte cases
+  (CRLF, lone CR, 0x1A, malformed UTF-8, embedded NUL, unterminated
+  final line, clean EOF), a write-only stdin reported as `Io`, and a
+  failed prompt flush that reports `Io` without consuming stdin.
 - `yom_int_to_string(value, line, column)` for the `to_string(int)`
   fallback builtin (P3.22): formats the signed 64-bit value as minimal
   ASCII decimal into a stack buffer using unsigned magnitude arithmetic
@@ -133,9 +156,14 @@ Native code implements the boundary in the trap entry points above: the
 runtime flushes stdout, writes the single
 `fatal error: <category> at line <line>, column <column>` line to stderr
 (contract clause failures name the clause and function instead), and
-calls `abort()`. The resulting host termination status is therefore
-not part of conformance and is never compared; the differential
-contract is stdout, trap category and source position. The interpreter
+terminates immediately through the one shared fatal helper used by
+every fatal path including leak failures: `abort()` on Linux and
+`_exit(1)` on MSVC (ADR-026), which avoids UCRT abort dialogs, extra
+messages and status 3 while a normal `return 3` still exits 3. The
+Linux host termination (signal) is not part of conformance and is never
+compared; the differential contract is stdout, trap category and source
+position. The Windows probes pin the MSVC status as exactly 1 with the
+diagnostic on stderr and prior stdout flushed. The interpreter
 models the same boundary without aborting its host: it returns the trap
 kind and span together with the stdout prefix emitted before the check.
 Normal exits keep the existing guarantees: guarded drops and hooks run
@@ -154,8 +182,11 @@ failure that is not an eligible top-level integer equality in a
 additive C entry point
 `void yom_contract_trap_details(int64_t kind, const char *function, int64_t line, int64_t column, const char *labels, uint64_t unsigned_mask, uint64_t left, uint64_t right, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3)`
 declared by codegen through the selected target's C calling
-convention (SystemV today; the same signature applies on Windows
-x64 once P3.21 enables it, with native parity then required).
+convention (SystemV on Linux; the same signature on Windows x64,
+where the trailing arguments travel on the stack — pinned directly
+by `contract_trap_details_uses_full_c_abi_and_extrema` in
+`crates/yom-runtime/tests/phase2.rs`, which checks signed/unsigned
+extrema in exact text and JSON on both hosts).
 `kind` is the existing clause code (0 precondition, 1
 postcondition); `labels` is a static NUL-terminated
 comma-separated label list (empty for no inputs); bits 0–5 of
@@ -170,8 +201,8 @@ when the exact environment value `YOM_CONTRACT_DETAILS` is `text`
 or `json` — one detail line preformatted in a bounded stack
 buffer (complete line including LF at most 2048 bytes; on
 formatting failure or excess no second line), flushes stderr and
-aborts. Every other environment value means off, matching the
-default no-leak output byte for byte. The text encoding is
+terminates through the shared fatal helper. Every other environment
+value means off, matching the default no-leak output byte for byte. The text encoding is
 `contract details: left=L right=R` plus ` LABEL=VALUE` per input;
 the JSON encoding is the version-1 object specified in
 [CONTRACTS](CONTRACTS.md). The MIR interpreter mirrors the
@@ -191,6 +222,13 @@ driver parses that string through the shared codegen descriptors and compares
 it with the selected target through its single compatibility gate before
 emission or linking (production passes the real reported triple; tests inject
 triples through the same gate), so a wrong or unrecognised runtime archive is
-rejected with no object, executable or linker invocation. Descriptors also
-name the Windows archive suffix (`.lib`) as metadata only; no Windows runtime
-is built until P3.21 chooses a toolchain.
+rejected with no object, executable or linker invocation. The build script
+selects the toolchain from Cargo's `TARGET` (P3.21, ADR-026): Linux GNU
+keeps `cc -std=c11 -O2 -fPIC` plus `ar` (`libyom_runtime.a`); a native
+`x86_64-pc-windows-msvc` build uses `cl.exe /std:c11 /O2 /MT /W4` and
+`lib.exe` to produce `yom_runtime.lib`, embedded under the matching
+cfg-gated name in `src/lib.rs`. The MSVC branch therefore requires the
+x64 developer environment to be initialized in the step running Cargo
+(`cl.exe`/`lib.exe` on `PATH` with `INCLUDE`/`LIB` set, as the Windows
+validation workflow does); `/MT` is used consistently for the runtime
+archive, generated programs and C probes so one static CRT is linked.

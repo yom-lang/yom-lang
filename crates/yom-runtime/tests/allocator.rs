@@ -1,8 +1,9 @@
 //! Host-side tests for the Phase 2 C allocator interface (P2.02).
 //!
 //! The runtime archive is compiled by `build.rs`; these tests materialize it
-//! and link a tiny C probe with the system `cc`, matching the driver's native
-//! Linux x86-64 workflow.
+//! and link a tiny C probe with the system `cc` on Linux, or with MSVC
+//! `cl.exe` (`/MT`, matching the runtime archive) on native Windows
+//! (ADR-026). Windows probes call `yom_runtime_init()` first.
 
 use std::fs;
 use std::path::PathBuf;
@@ -26,21 +27,39 @@ fn temp_dir(label: &str) -> PathBuf {
 fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     let dir = temp_dir(label);
     let c_file = dir.join("probe.c");
-    let archive = dir.join("libyom_runtime.a");
-    let binary = dir.join("probe");
+    let archive_name = if cfg!(windows) {
+        "yom_runtime.lib"
+    } else {
+        "libyom_runtime.a"
+    };
+    let binary_name = if cfg!(windows) { "probe.exe" } else { "probe" };
+    let archive = dir.join(archive_name);
+    let binary = dir.join(binary_name);
     fs::write(&c_file, source).expect("C source writes");
     fs::write(&archive, runtime_archive()).expect("archive writes");
-    let output = Command::new("cc")
-        .arg("-std=c11")
-        .arg(&c_file)
-        .arg(&archive)
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .expect("cc spawns");
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cl.exe");
+        command
+            .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
+            .arg(&c_file)
+            .arg(&archive)
+            .arg(format!("/Fe{}", binary.display()))
+            .args(["/link", "/INCREMENTAL:NO"]);
+        command
+    } else {
+        let mut command = Command::new("cc");
+        command
+            .arg("-std=c11")
+            .arg(&c_file)
+            .arg(&archive)
+            .arg("-o")
+            .arg(&binary);
+        command
+    };
+    let output = command.output().expect("probe compiler spawns");
     assert!(
         output.status.success(),
-        "cc failed:\nstdout: {}\nstderr: {}",
+        "probe compile failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -58,8 +77,12 @@ void yom_free(void *pointer);
 int64_t yom_alloc_count(void);
 int64_t yom_free_count(void);
 int64_t yom_live_allocations(void);
+void yom_runtime_init(void);
 
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     void *a = yom_alloc(16, 8, 1, 1);
     void *b = yom_alloc(0, 64, 1, 1);
     if (a == NULL || b == NULL) return 1;
@@ -95,8 +118,12 @@ fn oversized_allocation_traps_with_allocation_failed_category_and_location() {
 #include <stdint.h>
 
 void *yom_alloc(uint64_t size, uint64_t align, int64_t line, int64_t column);
+void yom_runtime_init(void);
 
 int main(void) {
+#if defined(_MSC_VER)
+    yom_runtime_init();
+#endif
     (void)yom_alloc(UINT64_MAX - 15, 8, 7, 3);
     return 0;
 }
