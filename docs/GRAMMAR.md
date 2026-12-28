@@ -281,6 +281,43 @@ type form and cannot appear in a type annotation or as an assignment
 target on its own (an assignment target is still a name, field or
 element; `arr[check()?]` keeps `?` inside the index expression).
 
+## Phase 3 syntax additions (P3.31 multiline contract clauses, ADR-025)
+
+```ebnf
+requires = "requires" contract_predicate NEWLINE ;
+ensures = "ensures" contract_predicate NEWLINE ;
+invariant = "invariant" contract_predicate NEWLINE ;
+contract_predicate = expr ;   (* one logical line; see continuation rule *)
+```
+
+A contract predicate (`requires`, `ensures`, structure/loop
+`invariant`) is one logical line that may span physical lines after a
+trailing binary operator, at delimiter depth zero only. The logical
+newline is suppressed only after an infix arithmetic (`+`, `-`, `*`,
+`/`, `%`), comparison (`<`, `<=`, `>`, `>=`) or equality (`==`, `!=`)
+operator, or after `and`/`or`. A `-` continues the clause only when it
+is infix; a unary minus (and the prefix `not`, member access, `?`,
+assignment operators, or an operator leading the next line) never
+does. The operand line must be indented more deeply than the clause
+keyword's line by one or more four-space units, measured from that
+first line throughout the clause; it pushes no suite level and emits
+no `INDENT`. A completed expression ends the clause. Trailing
+comments and intervening blank/comment lines are ignored. Inside
+delimiters the existing suppression rule is unchanged, and ordinary
+statements gain no continuation.
+
+A continuation line at or left of the clause indent ends the clause
+at the suppressed newline, as does a new clause keyword at any
+indent: the operand is missing (parser `E1104` at the missing
+expression) and the following logical line is kept intact. A
+continuation indent that is not the clause indent plus a multiple of
+four spaces reports the lexical `E1003` at the leading whitespace,
+and tabs report `E1002`, exactly as elsewhere. The clause span runs
+from the keyword through the end of the predicate across every
+physical line; subexpression spans are unchanged, and the shared
+expression nesting/node budgets apply to the whole logical
+expression.
+
 `struct`, `mut`, and `self` are keywords in Phase 2 (`enum` becomes reserved
 in P3.06; `match`/`case` in P3.07; see the sections above). Structure invariants may
 appear inside struct bodies; loop invariants must precede loop body statements

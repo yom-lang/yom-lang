@@ -798,3 +798,42 @@ checking, calling a graded function out of range) stay abort-only
 traps, exactly as before. See the
 [interactive examples](../examples/interactive/README.md) for
 transcripts and the before/after readability comparison.
+
+## Multiline contract clauses (P3.31)
+
+A long contract clause no longer has to fit on one physical line (or
+be wrapped in parentheses edited around the pasted comparison).
+Split it right after an operator and put the rest of the expression
+on a more deeply indented line (ADR-025):
+
+```yom
+fn transfer(mut sender: Account, mut receiver: Account, amount: int) -> Result[void, TransferError]:
+    requires amount > 0
+    ensures sender.balance + receiver.balance ==
+            old(sender.balance) + old(receiver.balance)
+```
+
+This is the one-line clause with a line break after `==`: it runs
+identically on the interpreter and natively (transferring 30 from
+100 and 20 still prints `Ok`, `70`, `50`). The one new rule a
+beginner must learn is small: *contracts only* — `requires`,
+`ensures` and `invariant` — may continue after a trailing binary
+operator (`+`, `-`, `*`, `/`, `%`, `<`, `<=`, `>`, `>=`, `==`, `!=`,
+`and`, `or`), with the next line indented further than the keyword
+line by any number of four-space steps; every later continuation is
+measured from that first line, a completed expression ends the
+clause, and trailing comments and blank/comment lines between the
+parts are ignored. A unary minus does not continue a clause,
+ordinary statements (`let`, `if`, ...) never continue, and the
+parenthesized spelling keeps working exactly as before through the
+ordinary delimiter rule.
+
+Nothing about what a clause means changes: same checks, same order,
+same failures. A false clause still fails at its keyword line, and a
+trap in a part on a later line still points at that part, because
+each subexpression keeps its own span. If the operand is missing —
+the clause runs into the next clause, a dedent, or the end of the
+file — the compiler reports `E1104` where the operand was expected
+and leaves the following line alone; a continuation indented by the
+wrong amount reports `E1003` (tabs `E1002`) instead of silently
+joining. See GRAMMAR and CONTRACTS for the exact rule.

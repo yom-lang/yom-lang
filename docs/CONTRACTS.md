@@ -13,6 +13,30 @@ fn withdraw(balance: int, amount: int) -> int:
 ```
 Contracts form a contiguous prefix of the function body, requires before ensures. Each expression MUST have type bool; clauses are evaluated in source order, short-circuiting on failure. Preconditions execute once after argument binding and before body effects. Postconditions execute once on every normal return, including implicit void return, after evaluating the return value and before transferring it to the caller. `result` is a read-only pseudo-binding only in ensures of non-void functions. Return value evaluation must not be duplicated. Contract references cannot extend lifetimes. Initially only primitive expressions and explicitly permitted pure intrinsics are supported. Reject other calls until purity analysis is available. Assertions are ordinary statement-level checks, including in tests.
 
+## Multiline contract clauses (P3.31, ADR-025)
+
+A `requires`, `ensures` or `invariant` predicate may continue onto a
+more deeply indented physical line after a trailing infix binary
+operator (`+`, `-`, `*`, `/`, `%`, `<`, `<=`, `>`, `>=`, `==`, `!=`,
+`and`, `or`) at delimiter depth zero; a unary minus does not continue
+a clause. The continuation must be indented beyond the clause
+keyword's line by one or more four-space units (measured from that
+first line throughout) and pushes no suite level. Trailing comments
+and intervening blank/comment lines are ignored, a completed
+expression ends the clause, and lines inside delimiters keep the
+existing rules. Continuation is purely syntactic: evaluation,
+short-circuiting, purity and `old(...)` capture are unchanged, and
+the interpreter and native backends see the same clause. The clause
+span covers every physical line from the keyword through the
+predicate end, so a false clause still fails at the keyword line,
+while a trap keeps the trapping subexpression's own span on whichever
+line it starts. A missing operand at EOF, at a dedent, or before the
+next clause reports `E1104` at the missing expression and leaves the
+following logical line intact; a clause keyword is never absorbed as
+an operand. Misaligned continuation indentation reports `E1003` and
+tabs `E1002`, preserving the ordinary lexical diagnostics. Ordinary
+statements have no continuation. See GRAMMAR for the syntax rule.
+
 ## Purity and failure
 Contract expressions MUST NOT mutate observable state, perform IO, allocate externally visible resources, consume values, suspend, spawn, use unsafe operations or invoke unverified foreign code. P1 uses a conservative syntactic whitelist; P3 extends this to checked pure calls, rejecting unknown effects and recursive/nonterminating calls unless a termination rule is approved. Arithmetic and bounds checks remain active inside contracts. A trap during evaluation is a contract evaluation failure, not success. Violations are programming errors, not Result errors. Checks remain enabled in debug and release. Initial panic policy is abort-only: emit a diagnostic and terminate nonzero; no destructor guarantee on abort. If supported unwinding is introduced, it MUST use normal drop elaboration and never run a destructor twice. Normal return and `?` retain their existing cleanup guarantees. No option may silently disable checks. A verifier may remove a check only after proving equivalence including evaluation traps and observable behavior.
 
@@ -79,8 +103,9 @@ unambiguous. It refines, and does not weaken, the sections above.
   a `requires` after an `ensures`, or a clause in a test, nested block or
   module top level is rejected with `E1106`.
 - A clause is one logical line (`expr` may span physical lines inside `()` /
-  `[]`, as elsewhere). A clause without an expression is an ordinary syntax
-  error (`E1104`).
+  `[]`, as elsewhere, and under P3.31 also after a trailing binary operator
+  at delimiter depth zero; see "Multiline contract clauses" above). A clause
+  without an expression is an ordinary syntax error (`E1104`).
 - `invariant` and `old` are reserved for P2.17/P2.18. Any use in Phase 1 is
   rejected with `E1107`, including `old(...)` in a contract expression.
 

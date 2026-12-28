@@ -1,0 +1,41 @@
+struct Account:
+    balance: int
+
+enum TransferError:
+    InsufficientFunds
+    Overflow
+
+fn transfer(
+    mut sender: Account,
+    mut receiver: Account,
+    amount: int
+) -> Result[void, TransferError]:
+    requires amount > 0
+    ensures (sender.balance + receiver.balance ==
+            old(sender.balance) + old(receiver.balance))
+
+    if sender.balance < amount:
+        return Result.Err(TransferError.InsufficientFunds)
+
+    if receiver.balance > 1000000000 - amount:
+        return Result.Err(TransferError.Overflow)
+
+    sender.balance -= amount
+    receiver.balance += amount
+
+    return Result.Ok()
+
+fn main():
+    var sender = Account { balance: 100 }
+    var receiver = Account { balance: 20 }
+    match transfer(mut sender, mut receiver, 30):
+        case Result.Ok():
+            print("Ok")
+        case Result.Err(reason):
+            match reason:
+                case TransferError.InsufficientFunds:
+                    print("InsufficientFunds")
+                case TransferError.Overflow:
+                    print("Overflow")
+    print(sender.balance)
+    print(receiver.balance)

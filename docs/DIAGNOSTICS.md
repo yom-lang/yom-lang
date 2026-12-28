@@ -188,4 +188,22 @@ acquisition diagnostic is added, so `clone(owner)` and
 errors (no artifact); human and JSON rendering carry the same
 code, spans and advice, and neither is ever an internal `E9000`.
 
+Codes reused/extended by P3.31 (ADR-025; no new code allocated):
+`E1104` (expected expression) — a contract operand is missing after a
+trailing binary operator, at EOF, at a dedent, or before the next
+clause (a clause keyword is never absorbed as an operand); reported
+at the missing expression (the suppressed logical newline), and the
+following logical line is kept intact for the enclosing parser;
+`E1003` (invalid indentation) — a continuation line is not indented
+by the clause line's indent plus a multiple of four spaces, reported
+at the leading whitespace while the operand still joins the clause's
+logical line; `E1002` (tab character) — a tab anywhere in a
+continuation line's leading whitespace. Valid continuation lines
+emit no `NEWLINE`/`INDENT` tokens and push no suite level, so
+single-line and parenthesized clauses are unchanged; a false split
+clause still fails at its keyword line, a trap keeps its
+subexpression span, and the shared `E1108` nesting/node budgets
+apply across continuations. Rejected programs produce no artifact
+and both backends agree.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

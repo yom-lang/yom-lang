@@ -42,6 +42,27 @@ struct Lexer<'a> {
     indents: Vec<usize>,
     delimiters: Vec<(char, SourceSpan)>,
     line_open: bool,
+    /// Spaces before the first token of the physical line being lexed.
+    /// Lines inside delimiters do not pass through `process_line_start`,
+    /// so this is only consulted for depth-zero lines, where it is exact.
+    current_line_indent: usize,
+    /// Whether a content token has been emitted on the current logical
+    /// line (physical lines joined inside delimiters, or by a contract
+    /// continuation, still count as one logical line).
+    line_has_token: bool,
+    /// Indent of the first line of the contract clause (`requires`,
+    /// `ensures` or `invariant`) currently being lexed, if any. This is
+    /// the baseline every continuation line is measured against.
+    contract_indent: Option<usize>,
+    /// Whether the last content token at delimiter depth zero was a
+    /// trailing infix binary operator of the current contract clause.
+    contract_trailing_operator: bool,
+    /// Whether a newline after such an operator was suppressed and the
+    /// next non-blank physical line is a candidate continuation.
+    contract_awaiting_operand: bool,
+    /// Byte span of a suppressed newline, reused as the logical newline
+    /// if the clause ends without an operand (next clause, dedent, EOF).
+    contract_suppressed_newline: Option<(usize, usize)>,
 }
 
 impl<'a> Lexer<'a> {
@@ -56,6 +77,12 @@ impl<'a> Lexer<'a> {
             indents: vec![0],
             delimiters: Vec::new(),
             line_open: false,
+            current_line_indent: 0,
+            line_has_token: false,
+            contract_indent: None,
+            contract_trailing_operator: false,
+            contract_awaiting_operand: false,
+            contract_suppressed_newline: None,
         }
     }
 
@@ -223,7 +250,11 @@ impl<'a> Lexer<'a> {
     fn finish(&mut self, _at_line_start: bool) {
         let len = self.bytes.len();
         if self.line_open {
-            self.push_structural(TokenKind::Newline, len, len);
+            // A clause ending at EOF right after a suppressed newline
+            // keeps that newline's span, so the parser's missing-operand
+            // diagnostic points at the end of the clause's first line.
+            let (start, end) = self.contract_suppressed_newline.take().unwrap_or((len, len));
+            self.push_structural(TokenKind::Newline, start, end);
             self.line_open = false;
         }
         let open = std::mem::take(&mut self.delimiters);
@@ -300,6 +331,71 @@ impl<'a> Lexer<'a> {
             );
         }
 
+        // A contract clause whose last line ended after a trailing
+        // binary operator suppressed its newline (P3.31, ADR-025). This
+        // physical line is its candidate continuation: a more deeply
+        // indented operand line joins the clause's logical line without
+        // pushing a suite level, measured from the clause keyword's own
+        // line throughout. A line at or left of the clause indent, or a
+        // new clause keyword at any indent, instead ends the clause at
+        // the suppressed newline and is processed as its own logical
+        // line below, so the parser reports the missing operand without
+        // swallowing that line.
+        if self.contract_awaiting_operand {
+            match self.contract_indent {
+                Some(clause_indent) if spaces > clause_indent => {
+                    let suppressed = self
+                        .contract_suppressed_newline
+                        .take()
+                        .unwrap_or((line_start, line_start));
+                    if self.line_starts_clause_keyword(cursor) {
+                        self.push_structural(TokenKind::Newline, suppressed.0, suppressed.1);
+                        self.line_open = false;
+                        self.current_line_indent = clause_indent;
+                        self.pos = cursor;
+                        return false;
+                    }
+                    if spaces % 4 != 0 || (spaces - clause_indent) % 4 != 0 {
+                        let message = if spaces % 4 != 0 {
+                            format!(
+                                "indentation must be a multiple of four spaces; found {spaces} spaces"
+                            )
+                        } else {
+                            format!(
+                                "continuation indentation must be the contract clause \
+                                 indentation ({clause_indent}) plus a multiple of four \
+                                 spaces; found {spaces} spaces"
+                            )
+                        };
+                        self.diagnostic(
+                            DiagnosticCode::INVALID_INDENTATION,
+                            message,
+                            line_start,
+                            cursor,
+                        );
+                    }
+                    self.current_line_indent = spaces;
+                    self.contract_awaiting_operand = false;
+                    self.contract_trailing_operator = false;
+                    self.pos = cursor;
+                    return false;
+                }
+                Some(_) => {
+                    let suppressed = self
+                        .contract_suppressed_newline
+                        .take()
+                        .unwrap_or((line_start, line_start));
+                    self.push_structural(TokenKind::Newline, suppressed.0, suppressed.1);
+                    self.line_open = false;
+                }
+                None => {
+                    self.contract_awaiting_operand = false;
+                    self.contract_trailing_operator = false;
+                }
+            }
+        }
+
+        self.current_line_indent = spaces;
         let indent = spaces;
         let top = self.indents.last().copied().unwrap_or(0);
         if indent > top {
@@ -348,6 +444,19 @@ impl<'a> Lexer<'a> {
 
         self.pos = cursor;
         false
+    }
+
+    /// Returns whether the physical line whose first content byte is at
+    /// `start` begins with a contract clause keyword, which always ends
+    /// a pending clause instead of becoming its operand (P3.31).
+    fn line_starts_clause_keyword(&self, start: usize) -> bool {
+        let mut end = start;
+        while end < self.bytes.len()
+            && (self.bytes[end].is_ascii_alphanumeric() || self.bytes[end] == b'_')
+        {
+            end += 1;
+        }
+        matches!(&self.text[start..end], "requires" | "ensures" | "invariant")
     }
 
     fn lex_identifier(&mut self) {
@@ -638,6 +747,16 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         if self.delimiters.is_empty() {
+            // P3.31: inside a contract clause at delimiter depth zero, a
+            // trailing infix binary operator suppresses the logical
+            // newline; the operand may follow on a more deeply indented
+            // physical line. Trailing comments have already been skipped
+            // by the caller, so they never affect this decision.
+            if self.contract_indent.is_some() && self.contract_trailing_operator {
+                self.contract_awaiting_operand = true;
+                self.contract_suppressed_newline = Some((start, self.pos));
+                return;
+            }
             self.push_structural(TokenKind::Newline, start, self.pos);
             self.line_open = false;
         }
@@ -650,18 +769,49 @@ impl<'a> Lexer<'a> {
     }
 
     fn emit(&mut self, kind: TokenKind, start: usize, end: usize) {
+        let previous_operand_end = self
+            .tokens
+            .last()
+            .is_some_and(|token| token_ends_operand(&token.kind));
+        let trailing_operator = is_trailing_binary_operator(&kind, previous_operand_end);
+        let clause_start = !self.line_has_token
+            && self.delimiters.is_empty()
+            && matches!(
+                kind,
+                TokenKind::Keyword(Keyword::Requires | Keyword::Ensures | Keyword::Invariant)
+            );
         self.tokens.push(Token {
             kind,
             span: self.span(start, end),
         });
         self.line_open = true;
+        self.line_has_token = true;
+        if clause_start {
+            self.contract_indent = Some(self.current_line_indent);
+            self.contract_trailing_operator = false;
+            self.contract_awaiting_operand = false;
+            self.contract_suppressed_newline = None;
+        } else if self.contract_indent.is_some() {
+            // Inside delimiters the ordinary delimiter rule already
+            // suppresses newlines, so a trailing operator there never
+            // starts a contract continuation.
+            self.contract_trailing_operator = self.delimiters.is_empty() && trailing_operator;
+        }
     }
 
     fn push_structural(&mut self, kind: TokenKind, start: usize, end: usize) {
+        let is_newline = matches!(kind, TokenKind::Newline);
         self.tokens.push(Token {
             kind,
             span: self.span(start, end),
         });
+        if is_newline {
+            self.line_has_token = false;
+            self.contract_indent = None;
+            self.contract_trailing_operator = false;
+            self.contract_awaiting_operand = false;
+            self.contract_suppressed_newline = None;
+        }
     }
 
     fn span(&self, start: usize, end: usize) -> SourceSpan {
@@ -706,5 +856,47 @@ impl<'a> Lexer<'a> {
 
     fn peek_at(&self, position: usize, offset: usize) -> Option<u8> {
         self.bytes.get(position + offset).copied()
+    }
+}
+
+/// Returns whether a token can end an operand, so a following `-` is an
+/// infix subtraction rather than a unary minus (P3.31). Structural
+/// tokens and operators leave the next `-` unary.
+fn token_ends_operand(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Identifier(_)
+            | TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::String(_)
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::RBrace
+            | TokenKind::Question
+            | TokenKind::Keyword(Keyword::True | Keyword::False | Keyword::SelfParam)
+    )
+}
+
+/// Returns whether `kind` is a binary operator that may end a contract
+/// clause line awaiting its right operand (P3.31, ADR-025): infix
+/// arithmetic, comparison and equality operators and `and`/`or`. A `-`
+/// counts only when infix (`previous_operand_end`); a unary minus, the
+/// prefix `not`, member access and assignment operators never continue
+/// a clause.
+fn is_trailing_binary_operator(kind: &TokenKind, previous_operand_end: bool) -> bool {
+    match kind {
+        TokenKind::Plus
+        | TokenKind::Star
+        | TokenKind::Slash
+        | TokenKind::Percent
+        | TokenKind::EqEq
+        | TokenKind::BangEq
+        | TokenKind::Lt
+        | TokenKind::LtEq
+        | TokenKind::Gt
+        | TokenKind::GtEq
+        | TokenKind::Keyword(Keyword::And | Keyword::Or) => true,
+        TokenKind::Minus => previous_operand_end,
+        _ => false,
     }
 }
