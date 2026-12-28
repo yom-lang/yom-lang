@@ -44,9 +44,9 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
 
-**Independent review:** [P3.32 outcome guards](phase-03/P3.32.json) integrated at 3821aea. All 41 focused tests and Linux debug and release workspace gates passed.
+**Completed:** [P3.32 outcome guards](phase-03/P3.32.json) independently accepted at 7970559. All 41 focused tests and Linux debug and release workspace gates passed.
 
-**In progress:** [P3.33 failure details](phase-03/P3.33.json) in an isolated worktree. Validate the combined transfer example under [ADR-025](../docs/ADR-025.md) after integration.
+**Testing:** [P3.33 failure details](phase-03/P3.33.json) integrated with multiline guarded transfer regressions at 03d63cd under [ADR-025](../docs/ADR-025.md).
 
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
