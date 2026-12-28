@@ -40,7 +40,7 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.16 resource lifecycle fixtures](phase-03/P3.16.json) independently accepted at c2b79a2.
 
-**Testing:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) integrated at 1c7f357 for combined validation and review under [ADR-024](../docs/ADR-024.md).
+**Independent review:** [P3.17 resource invariants](phase-03/P3.17.json), [P3.18 error exits](phase-03/P3.18.json) and [P3.19 predicate helpers](phase-03/P3.19.json) passed all 11 Linux checks at 28f3d7a. [ADR-024](../docs/ADR-024.md) requires three task verdicts and one combined verdict before completion.
 
 **Completed:** [P3.31 multiline clauses](phase-03/P3.31.json) independently accepted at c2b79a2. All 38 focused tests and workspace gates passed.
 
