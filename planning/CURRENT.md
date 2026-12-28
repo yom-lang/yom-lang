@@ -7,7 +7,7 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 is ready for Windows implementation planning. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
-**Ready:** [External benchmark harness](phase-03/P3.34.json) alongside Windows work.
+**In progress:** [External benchmark harness](phase-03/P3.34.json) alongside Windows planning.
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
