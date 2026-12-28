@@ -336,12 +336,12 @@ fn cleanup_linker_artifacts(target: Target, temp_output: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::{LinkEnvironment, link_entry_inner};
     use super::{
         default_compiler_for, link_entry_for_target, linker_args, run_linker, sibling_temp_output,
         unique_suffix,
     };
-    #[cfg(unix)]
-    use super::{LinkEnvironment, link_entry_inner};
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::{Path, PathBuf};
