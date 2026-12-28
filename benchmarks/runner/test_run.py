@@ -199,6 +199,9 @@ class ManifestValidationTests(unittest.TestCase):
             "id-with-space": mutate(
                 lambda d: d["workloads"][1].update(id="a b")
             ),
+            "id-trailing-newline": mutate(
+                lambda d: d["workloads"][1].update(id="alpha\n")
+            ),
             "argv-shell-string": mutate(
                 lambda d: d["workloads"][1].update(argv="python -c pass")
             ),
@@ -234,6 +237,18 @@ class ManifestValidationTests(unittest.TestCase):
             ),
             "timeout-bool": mutate(
                 lambda d: d["workloads"][1].update(timeout_seconds=True)
+            ),
+            "timeout-huge-int": mutate(
+                lambda d: d["workloads"][1].update(timeout_seconds=10**400)
+            ),
+            "timeout-over-max": mutate(
+                lambda d: d["workloads"][1].update(timeout_seconds=86401)
+            ),
+            "stdin-lone-surrogate": mutate(
+                lambda d: d["workloads"][1].update(stdin="\ud800")
+            ),
+            "expected-lone-surrogate": mutate(
+                lambda d: d["workloads"][1].update(expected_stdout="\ud800")
             ),
             "warmups-negative": mutate(
                 lambda d: d["workloads"][1].update(warmups=-1)
@@ -287,7 +302,7 @@ class ExecuteOnceTests(unittest.TestCase):
     def test_fake_clock_duration_and_exact_stdout(self):
         ticks = iter([1000, 1250])
         execution = runner.execute_once(
-            [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
             "hello stdin",
             10,
             clock=lambda: next(ticks),
@@ -369,6 +384,34 @@ class BaselineFakeTests(unittest.TestCase):
         runner.validate_report(copy.deepcopy(report), source="fake")
 
 
+class EnvironmentTests(unittest.TestCase):
+    def test_cpu_model_from_linux_cpuinfo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cpuinfo = Path(tmp) / "cpuinfo"
+            cpuinfo.write_text(
+                "processor\t: 0\nmodel name\t: Fake CPU X\nflags\t\t: fpu\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                runner._cpu_model(cpuinfo_path=str(cpuinfo)),
+                "Fake CPU X",
+            )
+
+    def test_cpu_model_processor_fallback_and_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "no-cpuinfo-here")
+            self.assertEqual(
+                runner._cpu_model(
+                    cpuinfo_path=missing, _processor=lambda: "ProcessorY"
+                ),
+                "ProcessorY",
+            )
+            self.assertEqual(
+                runner._cpu_model(cpuinfo_path=missing, _processor=lambda: ""),
+                "unavailable",
+            )
+
+
 class RevisionTests(unittest.TestCase):
     def test_explicit_wins_without_git(self):
         def boom(*args, **kwargs):
@@ -427,14 +470,17 @@ class CliRealChildTests(unittest.TestCase):
                     "echo",
                     argv=[
                         sys.executable, "-c",
-                        "import sys; sys.stdout.write(sys.stdin.read()[::-1])",
+                        "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])",
                     ],
                     stdin="abc",
                     expected_stdout="cba",
                 ),
                 workload_dict(
                     "wrong",
-                    argv=[sys.executable, "-c", "print('no')"],
+                    argv=[
+                        sys.executable, "-c",
+                        "import sys; sys.stdout.buffer.write(b'no\\n')",
+                    ],
                     expected_stdout="yes\n",
                 ),
                 workload_dict(
@@ -479,7 +525,7 @@ class CliRealChildTests(unittest.TestCase):
                     "echo",
                     argv=[
                         sys.executable, "-c",
-                        "import sys; sys.stdout.write(sys.stdin.read()[::-1])",
+                        "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])",
                     ],
                     stdin="abc",
                     expected_stdout="cba",
@@ -526,7 +572,10 @@ class CliRealChildTests(unittest.TestCase):
                 workload_dict("control", role="control", repetitions=1),
                 workload_dict(
                     "wrong",
-                    argv=[sys.executable, "-c", "print('no')"],
+                    argv=[
+                        sys.executable, "-c",
+                        "import sys; sys.stdout.buffer.write(b'no\\n')",
+                    ],
                     expected_stdout="yes\n",
                     repetitions=2,
                 ),
@@ -556,7 +605,10 @@ class CliRealChildTests(unittest.TestCase):
                 workload_dict("control", role="control"),
                 workload_dict(
                     "built",
-                    argv=[sys.executable, "-c", "print('ran')"],
+                    argv=[
+                        sys.executable, "-c",
+                        "import sys; sys.stdout.buffer.write(b'ran\\n')",
+                    ],
                     expected_stdout="ran\n",
                     build_argv=[
                         sys.executable, "-c", "import sys; sys.exit(3)"
@@ -586,7 +638,11 @@ class CliRealChildTests(unittest.TestCase):
         spaced_dir = self.root / "dir with spaces"
         spaced_dir.mkdir()
         script = spaced_dir / "hello script.py"
-        script.write_text("print('spaces')\n", encoding="utf-8")
+        script.write_text(
+            "import sys; sys.stdout.buffer.write(b'spaces\\n')\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         path = self.manifest_path(
             [
                 workload_dict("control", role="control"),
@@ -622,6 +678,9 @@ class SummarizeTests(unittest.TestCase):
         summary = runner.summarize_path(self.root)
         self.assertEqual(summary["sources"], ["a.json", "b.json"])
         self.assertEqual(summary["report_count"], 2)
+        self.assertEqual(summary["revision"], "rev-test")
+        self.assertEqual(summary["revision_source"], "explicit")
+        self.assertIsNone(summary["revision_failure_reason"])
         alpha = summary["workloads"][0]
         self.assertEqual(alpha["id"], "alpha")
         self.assertEqual(alpha["samples_ns"],
@@ -660,6 +719,62 @@ class SummarizeTests(unittest.TestCase):
                 with self.assertRaises(runner.ReportError):
                     runner.summarize_reports([("a", base), ("b", other)])
 
+    def _report_with_revision(self, revision, source, reason):
+        report = make_fake_report()
+        report["revision"] = revision
+        report["revision_source"] = source
+        report["revision_failure_reason"] = reason
+        return report
+
+    def test_single_unknown_revision_is_preserved(self):
+        report = self._report_with_revision(
+            None, "unavailable", "git unavailable: FileNotFoundError"
+        )
+        summary = runner.summarize_reports([("only", report)])
+        self.assertIsNone(summary["revision"])
+        self.assertEqual(summary["revision_source"], "unavailable")
+        self.assertEqual(
+            summary["revision_failure_reason"],
+            "git unavailable: FileNotFoundError",
+        )
+        # The same report must also load and summarize through the CLI path.
+        path = self.root / "unknown-rev.json"
+        write_json(path, report)
+        summary = runner.summarize_path(path)
+        self.assertEqual(summary["revision_source"], "unavailable")
+
+    def test_pooling_rejects_unknown_and_mismatched_revisions(self):
+        explicit = self._report_with_revision("rev-test", "explicit", None)
+        unknown = self._report_with_revision(
+            None, "unavailable", "git unavailable: FileNotFoundError"
+        )
+        cases = {
+            # Same unknown triple twice: still cannot pool unknowns.
+            "multi-unknown": (unknown, unknown),
+            "explicit-vs-unavailable": (explicit, unknown),
+            "unavailable-vs-explicit": (unknown, explicit),
+            # Same revision string, different discovery source.
+            "explicit-vs-git": (
+                explicit,
+                self._report_with_revision("rev-test", "git", None),
+            ),
+            "differing-revision": (
+                explicit,
+                self._report_with_revision("other-rev", "explicit", None),
+            ),
+        }
+        for name, (first, second) in cases.items():
+            with self.subTest(case=name):
+                with self.assertRaises(runner.ReportError):
+                    runner.summarize_reports([("a", first), ("b", second)])
+
+        # Identical known triple pools fine (positive control).
+        same = self._report_with_revision("rev-test", "explicit", None)
+        summary = runner.summarize_reports([("a", explicit), ("b", same)])
+        self.assertEqual(summary["revision"], "rev-test")
+        self.assertEqual(summary["revision_source"], "explicit")
+        self.assertEqual(summary["report_count"], 2)
+
     def test_tampered_and_unsupported_reports_rejected(self):
         report = make_fake_report()
         report["workloads"][0]["statistics"]["median_ns"] += 1
@@ -684,6 +799,54 @@ class SummarizeTests(unittest.TestCase):
         with self.assertRaises(runner.ReportError):
             runner.load_report_file(path)
 
+        # Build record present without a build command (alpha has none).
+        report = make_fake_report()
+        report["workloads"][0]["build"] = {
+            "duration_ns": 5,
+            "exit_code": 0,
+            "status": "ok",
+        }
+        path = self.root / "build-without-command.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
+        # Build command present without a build record (beta has one).
+        report = make_fake_report()
+        report["workloads"][1]["build"] = None
+        path = self.root / "command-without-build.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
+        report = make_fake_report()
+        report["workloads"][0]["id"] = "alpha\n"
+        path = self.root / "newline-id.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
+        report = make_fake_report()
+        report["unavailable_metrics"][0]["reason"] = "invented reason"
+        path = self.root / "bad-unavailable.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
+        report = make_fake_report()
+        report["workloads"][0]["timeout_seconds"] = 10**400
+        path = self.root / "huge-timeout.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
+        report = make_fake_report()
+        report["workloads"][0]["stdin"] = "\ud800"
+        path = self.root / "surrogate-stdin.json"
+        write_json(path, report)
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+
     def test_summarize_executes_nothing(self):
         sentinel = self.root / "was-run.txt"
         report = make_fake_report()
@@ -696,6 +859,57 @@ class SummarizeTests(unittest.TestCase):
         summary = runner.summarize_path(path)
         self.assertEqual(summary["report_count"], 1)
         self.assertFalse(sentinel.exists())
+
+
+class MalformedInputTests(unittest.TestCase):
+    """Loaders must convert bad bytes/JSON into exit 2, never tracebacks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_manifest_invalid_utf8(self):
+        path = self.root / "manifest.json"
+        path.write_bytes(b"\xff\xfe{")
+        with self.assertRaises(runner.ManifestError):
+            runner.load_manifest(path)
+        code, _, err = run_cli(["--verify", "--manifest", str(path)])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_report_invalid_utf8(self):
+        path = self.root / "report.json"
+        path.write_bytes(b"\xff\xfe{")
+        with self.assertRaises(runner.ReportError):
+            runner.load_report_file(path)
+        code, _, err = run_cli(["--summarize", str(path)])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_manifest_huge_timeout_cli(self):
+        data = manifest_dict()
+        data["workloads"][1]["timeout_seconds"] = 10**400
+        path = self.root / "manifest.json"
+        write_json(path, data)
+        with self.assertRaises(runner.ManifestError):
+            runner.load_manifest(path)
+        code, _, err = run_cli(["--verify", "--manifest", str(path)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+
+    def test_manifest_lone_surrogate_cli(self):
+        data = manifest_dict()
+        data["workloads"][1]["stdin"] = "\ud800"
+        path = self.root / "manifest.json"
+        write_json(path, data)
+        with self.assertRaises(runner.ManifestError):
+            runner.load_manifest(path)
+        code, _, err = run_cli(["--verify", "--manifest", str(path)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
 
 
 class CliArgumentTests(unittest.TestCase):

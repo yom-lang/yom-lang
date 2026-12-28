@@ -44,7 +44,14 @@ REPORT_SCHEMA = 1
 SUMMARY_SCHEMA = 1
 DEFAULT_MANIFEST_PATH = "benchmarks/workloads/manifest.json"
 
-_WORKLOAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# Used with fullmatch() only: a trailing newline must never validate
+# (``$`` alone would match just before a final "\n").
+_WORKLOAD_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+# Shared sane bound for every per-execution timeout (manifest + report):
+# finite, > 0, <= 24h.  Integers are range-checked without converting to
+# float, so huge JSON integers (e.g. 10**400) reject instead of raising
+# OverflowError from math.isfinite.
+MAX_TIMEOUT_SECONDS = 86400
 _MANIFEST_KEYS = {
     "schema",
     "interleaving_seed",
@@ -196,6 +203,36 @@ def _is_int(value):
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_valid_timeout(value):
+    """Shared timeout check for manifest and report validation."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, int):
+        return 0 < value <= MAX_TIMEOUT_SECONDS
+    return math.isfinite(value) and 0 < value <= MAX_TIMEOUT_SECONDS
+
+
+def _contains_lone_surrogate(value):
+    """True if any string (key or value, any depth) holds a lone surrogate.
+
+    ``json.loads`` produces lone-surrogate code points for escapes like
+    ``\\ud800``; such text cannot be encoded as UTF-8 for a child or a
+    report, so both schemas reject it instead of crashing later.
+    """
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if any(0xD800 <= ord(ch) <= 0xDFFF for ch in item):
+                return True
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+    return False
+
+
 def _validate_argv(value, field):
     if not isinstance(value, list) or not value:
         raise ManifestError(f"{field} must be a non-empty argv array")
@@ -219,6 +256,11 @@ def validate_manifest(data):
     """Validate decoded JSON and return a :class:`Manifest`."""
     if not isinstance(data, dict):
         raise ManifestError("manifest must be a JSON object")
+    if _contains_lone_surrogate(data):
+        raise ManifestError(
+            "manifest contains lone-surrogate escapes; strings must be "
+            "encodable as UTF-8"
+        )
     unknown = sorted(set(data) - _MANIFEST_KEYS)
     if unknown:
         raise ManifestError(f"manifest has unknown fields: {', '.join(unknown)}")
@@ -265,7 +307,7 @@ def validate_manifest(data):
                 raise ManifestError(f"{where} is missing required field: {key}")
 
         wid = raw["id"]
-        if not isinstance(wid, str) or not _WORKLOAD_ID_RE.match(wid):
+        if not isinstance(wid, str) or not _WORKLOAD_ID_RE.fullmatch(wid):
             raise ManifestError(
                 f"{where}.id must match {_WORKLOAD_ID_RE.pattern!r}"
             )
@@ -301,14 +343,10 @@ def validate_manifest(data):
             raise ManifestError(f"{where}.expected_stdout must be a string")
 
         timeout = raw["timeout_seconds"]
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
+        if not _is_valid_timeout(timeout):
             raise ManifestError(
-                f"{where}.timeout_seconds must be a finite number > 0"
+                f"{where}.timeout_seconds must be a finite number in "
+                f"(0, {MAX_TIMEOUT_SECONDS}]"
             )
 
         warmups = raw["warmups"]
@@ -350,14 +388,19 @@ def validate_manifest(data):
 
 
 def load_manifest(path):
-    """Read and validate a manifest file."""
+    """Read and validate a manifest file.  Malformed input (including
+    invalid UTF-8 bytes) raises ManifestError, never a traceback."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
         raise ManifestError(f"cannot read manifest {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ManifestError(
+            f"manifest {path} is not valid UTF-8: {exc}"
+        ) from exc
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ManifestError(f"manifest {path} is not valid JSON: {exc}") from exc
     return validate_manifest(data)
 
@@ -645,12 +688,38 @@ def execute_verify(manifest, execute_fn):
 # ---------------------------------------------------------------------------
 
 
+def _cpu_model(*, cpuinfo_path="/proc/cpuinfo", _processor=platform.processor):
+    """Best-effort actual CPU model, or the literal ``"unavailable"``.
+
+    Linux: the first ``model name``/``Model`` value in ``/proc/cpuinfo``.
+    Elsewhere: ``platform.processor()``.  The runner cannot identify the
+    CPU reliably on every platform/VM, so it says so explicitly instead
+    of masquerading the architecture (``platform.machine()``) as a model;
+    operators must record the exact CPU manually in run evidence when it
+    matters for a comparison.
+    """
+    try:
+        cpuinfo = Path(cpuinfo_path).read_text(
+            encoding="utf-8", errors="ignore"
+        )
+    except OSError:
+        cpuinfo = ""
+    for line in cpuinfo.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip().lower() in ("model name", "model"):
+            model = value.strip()
+            if model:
+                return model
+    processor = (_processor() or "").strip()
+    return processor or "unavailable"
+
+
 def capture_environment():
     return {
         "system": platform.system(),
         "release": platform.release(),
         "machine": platform.machine(),
-        "cpu": platform.processor() or platform.machine(),
+        "cpu": _cpu_model(),
         "host_id": platform.node(),
         "python_version": platform.python_version(),
     }
@@ -695,6 +764,8 @@ def validate_report(data, source="report"):
 
     if not isinstance(data, dict):
         fail("report must be a JSON object")
+    if _contains_lone_surrogate(data):
+        fail("report contains lone-surrogate escapes")
     unknown = sorted(set(data) - _REPORT_KEYS)
     if unknown:
         fail(f"unknown fields: {', '.join(unknown)}")
@@ -745,15 +816,11 @@ def validate_report(data, source="report"):
     else:
         fail(f"unknown revision_source: {source_kind!r}")
 
-    unavailable = data["unavailable_metrics"]
-    if not isinstance(unavailable, list) or any(
-        not isinstance(m, dict)
-        or set(m) != {"metric", "reason"}
-        or not isinstance(m["metric"], str)
-        or not isinstance(m["reason"], str)
-        for m in unavailable
-    ):
-        fail("unavailable_metrics must be a list of {metric, reason} objects")
+    if data["unavailable_metrics"] != UNAVAILABLE_METRICS:
+        fail(
+            "unavailable_metrics must equal the schema-1 metric/reason "
+            "list exactly"
+        )
 
     seen_ids = set()
     for section, expected_role in (("controls", "control"), ("workloads", "workload")):
@@ -781,7 +848,7 @@ def _validate_report_entry(entry, section, expected_role, seen_ids, fail):
             f"{where} fields must be exactly {sorted(_WORKLOAD_REPORT_KEYS)}"
         )
     wid = entry["id"]
-    if not isinstance(wid, str) or not _WORKLOAD_ID_RE.match(wid):
+    if not isinstance(wid, str) or not _WORKLOAD_ID_RE.fullmatch(wid):
         fail(f"{where}.id is invalid")
     if wid in seen_ids:
         fail(f"duplicate workload id in reports: {wid}")
@@ -802,13 +869,11 @@ def _validate_report_entry(entry, section, expected_role, seen_ids, fail):
     if not isinstance(entry["expected_stdout"], str):
         fail(f"{where} {wid}.expected_stdout must be a string")
     timeout = entry["timeout_seconds"]
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not math.isfinite(timeout)
-        or timeout <= 0
-    ):
-        fail(f"{where} {wid}.timeout_seconds must be a finite number > 0")
+    if not _is_valid_timeout(timeout):
+        fail(
+            f"{where} {wid}.timeout_seconds must be a finite number in "
+            f"(0, {MAX_TIMEOUT_SECONDS}]"
+        )
     if not _is_int(entry["warmups"]) or entry["warmups"] < 0:
         fail(f"{where} {wid}.warmups must be an integer >= 0")
     if not _is_int(entry["warmup_observed"]) or entry["warmup_observed"] != entry["warmups"]:
@@ -828,6 +893,12 @@ def _validate_report_entry(entry, section, expected_role, seen_ids, fail):
             fail(f"{where} {wid}.build.duration_ns must be an integer >= 0")
         if not _is_int(build["exit_code"]) or build["exit_code"] != 0 or build["status"] != "ok":
             fail(f"{where} {wid}.build must be ok in an ok report")
+    # A build record exists iff the workload declared a build command.
+    if (entry["build_argv"] is None) != (build is None):
+        fail(
+            f"{where} {wid}.build must be present exactly when "
+            "build_argv is present"
+        )
 
     samples = entry["samples_ns"]
     if (
@@ -847,13 +918,17 @@ def _validate_report_entry(entry, section, expected_role, seen_ids, fail):
 
 
 def load_report_file(path):
+    """Read and validate a report file.  Malformed input (including
+    invalid UTF-8 bytes) raises ReportError, never a traceback."""
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
         raise ReportError(f"cannot read report {path}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ReportError(f"report {path} is not valid UTF-8: {exc}") from exc
     try:
         data = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ReportError(f"report {path} is not valid JSON: {exc}") from exc
     return validate_report(data, source=str(path))
 
@@ -876,13 +951,31 @@ _WORKLOAD_DEFINITION_KEYS = [
 ]
 
 
+def _revision_triple(report):
+    return (
+        report["revision"],
+        report["revision_source"],
+        report["revision_failure_reason"],
+    )
+
+
 def summarize_reports(sources_and_reports):
     """Aggregate validated reports.  Comparability is exact equality of
-    environment, toolchain_versions and cache_policy, plus identical
-    workload definitions; anything else is rejected as incomparable."""
+    environment, toolchain_versions, cache_policy and the revision triple
+    (revision, revision_source, revision_failure_reason), plus identical
+    workload definitions; anything else is rejected as incomparable.
+    Multiple reports may never be pooled when the revision is unknown
+    (source ``"unavailable"``), although a single such report summarizes
+    fine and its preserved triple is reported verbatim."""
     if not sources_and_reports:
         raise ReportError("no reports to summarize")
     first = sources_and_reports[0][1]
+    if len(sources_and_reports) > 1 and first["revision_source"] == "unavailable":
+        raise ReportError(
+            "cannot pool multiple reports with an unknown "
+            "(unavailable) revision"
+        )
+    first_revision = _revision_triple(first)
     comparability_key = _canonical(
         {
             "environment": first["environment"],
@@ -905,6 +998,11 @@ def summarize_reports(sources_and_reports):
             raise ReportError(
                 f"{source}: incomparable report (environment, "
                 "toolchain_versions or cache_policy differs)"
+            )
+        if _revision_triple(report) != first_revision:
+            raise ReportError(
+                f"{source}: incomparable report (revision, "
+                "revision_source or revision_failure_reason differs)"
             )
         current_ids = set()
         for section in ("controls", "workloads"):
@@ -970,6 +1068,9 @@ def summarize_reports(sources_and_reports):
         "environment": first["environment"],
         "toolchain_versions": first["toolchain_versions"],
         "cache_policy": first["cache_policy"],
+        "revision": first["revision"],
+        "revision_source": first["revision_source"],
+        "revision_failure_reason": first["revision_failure_reason"],
         "interleaving_seeds": [r["interleaving_seed"] for _, r in sources_and_reports],
         "controls": aggregate("control"),
         "workloads": aggregate("workload"),
@@ -1058,7 +1159,9 @@ def _run_self_test():
             failures.append(name)
             print(f"FAIL {name} {detail}".rstrip(), file=sys.stderr)
 
-    echo_code = "import sys; sys.stdout.write(sys.stdin.read()[::-1])"
+    # Byte-stable fixtures: write bytes via stdout.buffer so a Windows
+    # text-mode stdout cannot translate "\n" to "\r\n" (print/write would).
+    echo_code = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read()[::-1])"
     exact = _self_test_manifest(
         [
             _python_workload("control", "pass", "", role="control"),
@@ -1078,7 +1181,11 @@ def _run_self_test():
         wrong = _self_test_manifest(
             [
                 _python_workload("control", "pass", "", role="control"),
-                _python_workload("wrong", "print('no')", "yes\n"),
+                _python_workload(
+                    "wrong",
+                    "import sys; sys.stdout.buffer.write(b'no\\n')",
+                    "yes\n",
+                ),
             ]
         )
         failure = execute_verify(wrong, _execute_real)[1][1]
@@ -1147,7 +1254,7 @@ def _run_self_test():
                 _python_workload("control", "pass", "", role="control"),
                 _python_workload(
                     "needs-build",
-                    "print('built')",
+                    "import sys; sys.stdout.buffer.write(b'built\\n')",
                     "built\n",
                     build_argv=[
                         sys.executable,
@@ -1180,7 +1287,11 @@ def _run_self_test():
         spaces_dir = Path(tmp) / "dir with spaces"
         spaces_dir.mkdir()
         script = spaces_dir / "hello script.py"
-        script.write_text("print('spaces')\n", encoding="utf-8")
+        script.write_text(
+            "import sys; sys.stdout.buffer.write(b'spaces\\n')\n",
+            encoding="utf-8",
+            newline="\n",
+        )
         spaced = _self_test_manifest(
             [
                 _python_workload("control", "pass", "", role="control"),

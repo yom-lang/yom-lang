@@ -93,7 +93,7 @@ Each workload object:
 
 | Field | Required | Meaning |
 |---|---|---|
-| `id` | yes | Unique, matching `^[A-Za-z0-9][A-Za-z0-9._-]*$`. |
+| `id` | yes | Unique, matching `[A-Za-z0-9][A-Za-z0-9._-]*` in full (a trailing newline is rejected). |
 | `tool` | yes | Key into `toolchain_versions`; must be declared there. |
 | `role` | no (default `"workload"`) | `"workload"` or `"control"`. A control is a minimal program measured separately to characterise process startup (one per tool chain as needed); its samples are reported under `controls`, never pooled with workloads and never subtracted. |
 | `flags` | no (default `[]`) | Descriptive flag/safety-setting labels copied to the report. Informational only: `argv`/`build_argv` are authoritative. |
@@ -101,12 +101,15 @@ Each workload object:
 | `build_argv` | no (`null` default) | Optional argv array run once, timed separately, before warmups. Its stdin is empty and its stdout is not compared. |
 | `stdin` | no (`null` default) | Exact stdin text (UTF-8) for run executions, or `null` for immediate EOF. |
 | `expected_stdout` | yes | Exact expected stdout text (UTF-8) for every run/warmup execution. |
-| `timeout_seconds` | yes | Finite number `> 0`; applied per build and per run execution. |
+| `timeout_seconds` | yes | Finite number in `(0, 86400]` (shared sane bound for manifest and report; huge integers such as `10**400` are rejected, not overflowed). Applied per build and per run execution. |
 | `warmups` | yes | Integer `>= 0`; validated but unmeasured executions per workload. |
 | `repetitions` | yes | Integer `>= 1`; measured samples per workload. Predeclare counts before collecting results. |
 
 Unknown fields, booleans where integers/numbers are required, duplicate
-ids, undeclared tools and malformed argv arrays are all rejected.
+ids, undeclared tools, malformed argv arrays, out-of-range timeouts and
+strings containing lone-surrogate escapes (e.g. `"\ud800"`, which cannot
+be encoded as UTF-8) are all rejected. Invalid UTF-8 bytes in the file
+itself are likewise a clean error (exit 2), never a traceback.
 Example (illustrative; the real baseline manifest belongs to P3.35):
 
 ```json
@@ -129,7 +132,7 @@ Example (illustrative; the real baseline manifest belongs to P3.35):
     {
       "id": "echo-python3",
       "tool": "python3",
-      "argv": ["python3", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
+      "argv": ["python3", "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
       "stdin": "hello\n",
       "expected_stdout": "hello\n",
       "timeout_seconds": 10,
@@ -154,11 +157,17 @@ Example (illustrative; the real baseline manifest belongs to P3.35):
   reason instead of guessing.
 - `environment`: `system`, `release`, `machine`, `cpu`, `host_id`
   (`platform.node()`), `python_version` — captured from the runner host.
+  `cpu` is the actual CPU model where the platform exposes one (Linux:
+  first `model name` in `/proc/cpuinfo`; otherwise
+  `platform.processor()`), or the literal `"unavailable"` when it cannot
+  be determined — the architecture is never passed off as a model.
 - `toolchain_versions`: copied verbatim from the manifest.
 - `unavailable_metrics`: every metric the runner cannot measure
   comparably, each with its reason — currently `peak_memory`,
   `allocations`, `artifact_size` (the manifest names no artifact) and
-  `cpu_time` (only whole-process elapsed time is reported).
+  `cpu_time` (only whole-process elapsed time is reported). A schema-1
+  report must carry this list exactly; the summarizer rejects any other
+  `unavailable_metrics` value.
 - `controls` / `workloads`: per-workload entries in manifest order with
   `id`, `tool`, `role`, `flags`, `argv`, `build_argv`, `stdin`,
   `expected_stdout`, `timeout_seconds`, `warmups`, `repetitions`,
@@ -172,9 +181,12 @@ Example (illustrative; the real baseline manifest belongs to P3.35):
 
 Summarizing validates a report strictly before trusting it: schema
 version, `status: "ok"`, no recorded failures, sample counts equal to
-`repetitions`, `warmup_observed == warmups`, successful builds, and
-statistics that exactly recompute from `samples_ns`. Tampered or failed
-reports are rejected.
+`repetitions`, `warmup_observed == warmups`, a successful `build` record
+present **iff** `build_argv` is present (both tamper directions are
+rejected), the exact `unavailable_metrics` list, timeouts within the
+shared `(0, 86400]` bound, no lone-surrogate strings, full-match workload
+ids, and statistics that exactly recompute from `samples_ns`. Tampered
+or failed reports are rejected.
 
 ## Summaries and comparability
 
@@ -183,7 +195,13 @@ they are comparable, defined exactly as equality of:
 
 - the whole `environment` object,
 - `toolchain_versions`,
-- `cache_policy`, and
+- `cache_policy`,
+- the revision triple (`revision`, `revision_source`,
+  `revision_failure_reason`) — differing revision *or* differing source
+  (e.g. `explicit` vs `git` for the same string, or known vs
+  `unavailable`) is incomparable, and multiple reports may never be
+  pooled when the revision is unknown (`"unavailable"`); a single
+  unknown-revision report still summarizes, with its triple preserved, and
 - every workload/control definition (`tool`, `role`, `flags`, `argv`,
   `build_argv`, `stdin`, `expected_stdout`, `timeout_seconds`,
   `warmups`, `repetitions`) and the workload id set.
@@ -191,10 +209,12 @@ they are comparable, defined exactly as equality of:
 Anything else is rejected as incomparable (this includes runs from a
 different host). The summary (`summary_schema: 1`) prints the source
 labels, the shared environment/toolchain versions/cache policy, the
-per-report interleaving seeds, and per-workload pooled `samples_ns`
-with `per_report_median_ns` plus statistics recomputed over the pool.
-Different hosts' results must be reported side by side, never ranked
-against each other.
+preserved revision triple, the per-report interleaving seeds, and
+per-workload pooled `samples_ns` with `per_report_median_ns` plus
+statistics recomputed over the pool. The summary deliberately excludes
+raw build durations and the `unavailable_metrics` reasons — those live
+only in the raw reports it was built from. Different hosts' results must
+be reported side by side, never ranked against each other.
 
 ## Self-test and unit tests
 
@@ -204,8 +224,11 @@ build failure and a script path containing spaces (all via
 `sys.executable` children), plus a scripted fake executor and fake
 durations proving warmup exclusion, the seeded interleaving order,
 integer median/spread over known samples, schema rejection,
-incomparable-host rejection and sample pooling. It asserts nothing
-about real elapsed times.
+incomparable-host rejection and sample pooling. Child fixtures write
+bytes via `sys.stdout.buffer` (never text-mode `print`), so expected
+stdout comparisons stay byte-exact on any platform; native Windows
+validation of the harness is still pending (P3.21 / GitHub Actions) and
+has not been run yet. It asserts nothing about real elapsed times.
 
 Validation commands (run from the repository root through the remote
 builder, never locally):
@@ -228,7 +251,20 @@ rbuild python3 -B benchmarks/runner/run.py --self-test
 - Peak memory, allocations, artifact size and CPU time are unavailable
   (see `unavailable_metrics`); no values are estimated.
 - Expected stdout must be valid UTF-8 text; binary-output workloads are
-  out of scope for this harness.
+  out of scope for this harness. Comparisons are byte-exact after UTF-8
+  decoding, so a Windows child using text-mode stdout (which emits
+  `\r\n`) will not match an `\n` expectation unless the workload itself
+  writes bytes; the runner's own fixtures do. Native Windows validation
+  is pending, not yet run.
+- CPU identification is best-effort and platform-dependent: Linux reads
+  `/proc/cpuinfo`, other platforms fall back to `platform.processor()`,
+  and undeterminable models are recorded as the literal `"unavailable"`.
+  When `cpu` is `"unavailable"` (or the host is virtualised/shared), record
+  the exact CPU manually in the external run evidence before comparing
+  results across hosts — the runner cannot do it for you.
+- P3.35 must provide one minimal control workload **per tool** being
+  compared (e.g. separate Yom/C/Rust/Go/Python controls); a single
+  Python control does not characterise another tool chain's startup.
 - Cache policy and toolchain versions are operator declarations recorded
   verbatim — the runner cannot clear caches or verify versions without
   executing extra commands.
