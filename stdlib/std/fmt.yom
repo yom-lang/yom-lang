@@ -1,0 +1,128 @@
+# Bundled standard module `std.fmt` (P3.40).
+#
+# Text padding and integer formatting implemented in Yom itself over
+# the existing `string_len`, `to_string` and string concatenation
+# (`+`) operations. Widths count UTF-8 bytes (the `string_len`
+# result), not characters or terminal columns: "é" has byte length
+# 2, so padding it to width 5 adds 3 spaces even though it displays
+# as one character. There is no string indexing or slicing available
+# to a bundled module, so every formatter here builds its result
+# arithmetically, digit by digit, and never inspects the inside of
+# its input text. Padding counts are capped (see each function): a
+# width or count above 1,000,000 is a precondition failure rather
+# than an attempt to allocate an unbounded string.
+
+pub fn spaces(count: int) -> string:
+    requires count >= 0
+    requires count <= 1000000
+    return repeated(" ", count)
+
+pub fn pad_left(text: string, width: int) -> string:
+    requires width <= 1000000
+    let length = string_len(text)
+    if width <= length:
+        return text + ""
+    return repeated(" ", width - length) + text
+
+pub fn pad_right(text: string, width: int) -> string:
+    requires width <= 1000000
+    let length = string_len(text)
+    if width <= length:
+        return text + ""
+    return text + repeated(" ", width - length)
+
+pub fn pad_center(text: string, width: int) -> string:
+    requires width <= 1000000
+    let length = string_len(text)
+    if width <= length:
+        return text + ""
+    let needed = width - length
+    let left = needed / 2
+    return repeated(" ", left) + text + repeated(" ", needed - left)
+
+pub fn repeat(text: string, count: int) -> string:
+    requires count >= 0
+    requires count <= 1000000
+    return repeated(text, count)
+
+pub fn group_thousands(value: int) -> string:
+    var remaining = magnitude_of(value)
+    if remaining == 0:
+        return "0"
+    var result = ""
+    var digits_seen = 0
+    while remaining != 0:
+        let digit = -(remaining % 10)
+        if digits_seen > 0 and digits_seen % 3 == 0:
+            result = to_string(digit) + "," + result
+        else:
+            result = to_string(digit) + result
+        digits_seen += 1
+        remaining = remaining / 10
+    if value < 0:
+        return "-" + result
+    return result
+
+pub fn zero_pad_int(value: int, width: int) -> string:
+    requires width <= 1000000
+    let digits = abs_digits(magnitude_of(value))
+    var padding = 0
+    if width > string_len(digits):
+        padding = width - string_len(digits)
+    if value < 0:
+        return "-" + repeated("0", padding) + digits
+    return repeated("0", padding) + digits
+
+pub fn hex_lower(value: int) -> string:
+    requires value >= 0
+    var remaining = value
+    if remaining == 0:
+        return "0"
+    var result = ""
+    while remaining != 0:
+        result = hex_digit_text(remaining % 16) + result
+        remaining = remaining / 16
+    return result
+
+fn repeated(unit: string, count: int) -> string:
+    var result = ""
+    var chunk = unit + ""
+    var remaining = count
+    while remaining > 0:
+        if remaining % 2 == 1:
+            result = result + chunk
+        remaining = remaining / 2
+        if remaining > 0:
+            chunk = chunk + chunk
+    return result
+
+fn magnitude_of(value: int) -> int:
+    if value < 0:
+        return value
+    return -value
+
+fn abs_digits(magnitude: int) -> string:
+    var remaining = magnitude
+    if remaining == 0:
+        return "0"
+    var result = ""
+    while remaining != 0:
+        let digit = -(remaining % 10)
+        result = to_string(digit) + result
+        remaining = remaining / 10
+    return result
+
+fn hex_digit_text(digit: int) -> string:
+    if digit < 10:
+        return to_string(digit)
+    else if digit == 10:
+        return "a"
+    else if digit == 11:
+        return "b"
+    else if digit == 12:
+        return "c"
+    else if digit == 13:
+        return "d"
+    else if digit == 14:
+        return "e"
+    return "f"

@@ -1,0 +1,408 @@
+# Bundled standard module `std.decimal` (P3.40).
+#
+# Checked fixed-scale decimal arithmetic in Yom itself. A decimal
+# value is a pair of `int`s: minor units and a scale, where the
+# represented value is `minor / 10^scale`. For example 12345 at
+# scale 2 is 123.45, and -5 at scale 2 is -0.05. Bundled modules in
+# this slice declare no types, so the pair is a calling convention:
+# every function takes the minor units and scale(s) as separate
+# `int` arguments and returns minor units at the result scale stated
+# for that function. Callers keep the pair together.
+#
+# Valid scales are 0 through 9 (`max_scale`). The cap is deliberate:
+# the product of two scale-9 values has scale 18, and every power of
+# ten up to 10^18 fits in `int`, so exact rescaling divisors are
+# always representable. Wider scales are rejected, never approximated.
+#
+# Every fallible operation returns `Option[int]`: `None` for an
+# invalid scale, an exact intermediate result outside the `int`
+# range, or a zero divisor where the function divides. (The one
+# exception is `format`, whose invalid scale is a precondition
+# failure.) Nothing silently rounds: reducing the
+# scale happens only in the `rescale_*`, `mul_*` and `div_*`
+# functions, whose names state the rounding rule. `add`, `sub` and
+# `compare` only ever increase a scale, which is exact.
+#
+# Rounding modes, for a discarded fraction of exactly one half or
+# more: `_trunc` rounds toward zero (discards the fraction);
+# `_half_up` rounds ties (and anything above a tie) away from zero,
+# so -1.5 becomes -2 at the kept scale; `_half_even` rounds ties to
+# the even last kept digit. Non-tie fractions round to nearest under
+# both half rules.
+
+pub fn max_scale() -> int:
+    return 9
+
+pub fn is_valid_scale(scale: int) -> bool:
+    return scale_ok(scale)
+
+pub fn from_int(whole: int, scale: int) -> Option[int]:
+    if not scale_ok(scale):
+        return Option.None
+    let factor = pow10_small(scale)
+    if product_would_overflow(whole, factor):
+        return Option.None
+    return Option.Some(whole * factor)
+
+pub fn whole_part(minor: int, scale: int) -> Option[int]:
+    if not scale_ok(scale):
+        return Option.None
+    return Option.Some(rounded_divide(minor, pow10_small(scale), 0))
+
+pub fn rescale_trunc(minor: int, from_scale: int, to_scale: int) -> Option[int]:
+    if not scale_ok(from_scale):
+        return Option.None
+    if not scale_ok(to_scale):
+        return Option.None
+    if to_scale >= from_scale:
+        let factor = pow10_small(to_scale - from_scale)
+        if product_would_overflow(minor, factor):
+            return Option.None
+        return Option.Some(minor * factor)
+    return Option.Some(rounded_divide(minor, pow10_small(from_scale - to_scale), 0))
+
+pub fn rescale_half_up(minor: int, from_scale: int, to_scale: int) -> Option[int]:
+    if not scale_ok(from_scale):
+        return Option.None
+    if not scale_ok(to_scale):
+        return Option.None
+    if to_scale >= from_scale:
+        let factor = pow10_small(to_scale - from_scale)
+        if product_would_overflow(minor, factor):
+            return Option.None
+        return Option.Some(minor * factor)
+    return Option.Some(rounded_divide(minor, pow10_small(from_scale - to_scale), 1))
+
+pub fn rescale_half_even(minor: int, from_scale: int, to_scale: int) -> Option[int]:
+    if not scale_ok(from_scale):
+        return Option.None
+    if not scale_ok(to_scale):
+        return Option.None
+    if to_scale >= from_scale:
+        let factor = pow10_small(to_scale - from_scale)
+        if product_would_overflow(minor, factor):
+            return Option.None
+        return Option.Some(minor * factor)
+    return Option.Some(rounded_divide(minor, pow10_small(from_scale - to_scale), 2))
+
+pub fn add_same_scale(a: int, b: int) -> Option[int]:
+    if sum_would_overflow(a, b):
+        return Option.None
+    return Option.Some(a + b)
+
+pub fn sub_same_scale(a: int, b: int) -> Option[int]:
+    if difference_would_overflow(a, b):
+        return Option.None
+    return Option.Some(a - b)
+
+pub fn add(a: int, scale_a: int, b: int, scale_b: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    var target = scale_a
+    if scale_b > target:
+        target = scale_b
+    var scaled_a = a
+    if target > scale_a:
+        let factor_a = pow10_small(target - scale_a)
+        if product_would_overflow(a, factor_a):
+            return Option.None
+        scaled_a = a * factor_a
+    var scaled_b = b
+    if target > scale_b:
+        let factor_b = pow10_small(target - scale_b)
+        if product_would_overflow(b, factor_b):
+            return Option.None
+        scaled_b = b * factor_b
+    if sum_would_overflow(scaled_a, scaled_b):
+        return Option.None
+    return Option.Some(scaled_a + scaled_b)
+
+pub fn sub(a: int, scale_a: int, b: int, scale_b: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    var target = scale_a
+    if scale_b > target:
+        target = scale_b
+    var scaled_a = a
+    if target > scale_a:
+        let factor_a = pow10_small(target - scale_a)
+        if product_would_overflow(a, factor_a):
+            return Option.None
+        scaled_a = a * factor_a
+    var scaled_b = b
+    if target > scale_b:
+        let factor_b = pow10_small(target - scale_b)
+        if product_would_overflow(b, factor_b):
+            return Option.None
+        scaled_b = b * factor_b
+    if difference_would_overflow(scaled_a, scaled_b):
+        return Option.None
+    return Option.Some(scaled_a - scaled_b)
+
+pub fn mul_trunc(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if product_would_overflow(a, b):
+        return Option.None
+    let product = a * b
+    let product_scale = scale_a + scale_b
+    if result_scale >= product_scale:
+        let factor = pow10_small(result_scale - product_scale)
+        if product_would_overflow(product, factor):
+            return Option.None
+        return Option.Some(product * factor)
+    return Option.Some(rounded_divide(product, pow10_small(product_scale - result_scale), 0))
+
+pub fn mul_half_up(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if product_would_overflow(a, b):
+        return Option.None
+    let product = a * b
+    let product_scale = scale_a + scale_b
+    if result_scale >= product_scale:
+        let factor = pow10_small(result_scale - product_scale)
+        if product_would_overflow(product, factor):
+            return Option.None
+        return Option.Some(product * factor)
+    return Option.Some(rounded_divide(product, pow10_small(product_scale - result_scale), 1))
+
+pub fn mul_half_even(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if product_would_overflow(a, b):
+        return Option.None
+    let product = a * b
+    let product_scale = scale_a + scale_b
+    if result_scale >= product_scale:
+        let factor = pow10_small(result_scale - product_scale)
+        if product_would_overflow(product, factor):
+            return Option.None
+        return Option.Some(product * factor)
+    return Option.Some(rounded_divide(product, pow10_small(product_scale - result_scale), 2))
+
+pub fn div_trunc(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if b == 0:
+        return Option.None
+    var dividend = a
+    var divisor = b
+    let exponent = scale_b + result_scale - scale_a
+    if exponent >= 0:
+        let factor = pow10_small(exponent)
+        if product_would_overflow(a, factor):
+            return Option.None
+        dividend = a * factor
+    else:
+        let factor = pow10_small(-exponent)
+        if product_would_overflow(b, factor):
+            return Option.None
+        divisor = b * factor
+    if dividend == -9223372036854775808 and divisor == -1:
+        return Option.None
+    return Option.Some(rounded_divide(dividend, divisor, 0))
+
+pub fn div_half_up(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if b == 0:
+        return Option.None
+    var dividend = a
+    var divisor = b
+    let exponent = scale_b + result_scale - scale_a
+    if exponent >= 0:
+        let factor = pow10_small(exponent)
+        if product_would_overflow(a, factor):
+            return Option.None
+        dividend = a * factor
+    else:
+        let factor = pow10_small(-exponent)
+        if product_would_overflow(b, factor):
+            return Option.None
+        divisor = b * factor
+    if dividend == -9223372036854775808 and divisor == -1:
+        return Option.None
+    return Option.Some(rounded_divide(dividend, divisor, 1))
+
+pub fn div_half_even(a: int, scale_a: int, b: int, scale_b: int, result_scale: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    if not scale_ok(result_scale):
+        return Option.None
+    if b == 0:
+        return Option.None
+    var dividend = a
+    var divisor = b
+    let exponent = scale_b + result_scale - scale_a
+    if exponent >= 0:
+        let factor = pow10_small(exponent)
+        if product_would_overflow(a, factor):
+            return Option.None
+        dividend = a * factor
+    else:
+        let factor = pow10_small(-exponent)
+        if product_would_overflow(b, factor):
+            return Option.None
+        divisor = b * factor
+    if dividend == -9223372036854775808 and divisor == -1:
+        return Option.None
+    return Option.Some(rounded_divide(dividend, divisor, 2))
+
+pub fn compare(a: int, scale_a: int, b: int, scale_b: int) -> Option[int]:
+    if not scale_ok(scale_a):
+        return Option.None
+    if not scale_ok(scale_b):
+        return Option.None
+    var target = scale_a
+    if scale_b > target:
+        target = scale_b
+    var scaled_a = a
+    if target > scale_a:
+        let factor_a = pow10_small(target - scale_a)
+        if product_would_overflow(a, factor_a):
+            return Option.None
+        scaled_a = a * factor_a
+    var scaled_b = b
+    if target > scale_b:
+        let factor_b = pow10_small(target - scale_b)
+        if product_would_overflow(b, factor_b):
+            return Option.None
+        scaled_b = b * factor_b
+    if scaled_a < scaled_b:
+        return Option.Some(-1)
+    if scaled_a > scaled_b:
+        return Option.Some(1)
+    return Option.Some(0)
+
+pub fn format(minor: int, scale: int) -> string:
+    requires scale >= 0
+    requires scale <= 9
+    if scale == 0:
+        return to_string(minor)
+    let divisor = pow10_small(scale)
+    var whole = 0
+    var fraction = 0
+    if minor >= 0:
+        whole = minor / divisor
+        fraction = minor % divisor
+    else:
+        whole = -(minor / divisor)
+        fraction = -(minor % divisor)
+    var fraction_text = to_string(fraction)
+    while string_len(fraction_text) < scale:
+        fraction_text = "0" + fraction_text
+    if minor < 0:
+        return "-" + to_string(whole) + "." + fraction_text
+    return to_string(whole) + "." + fraction_text
+
+fn scale_ok(scale: int) -> bool:
+    return scale >= 0 and scale <= 9
+
+fn pow10_small(exponent: int) -> int:
+    var result = 1
+    var i = 0
+    while i < exponent:
+        result = result * 10
+        i += 1
+    return result
+
+fn sum_would_overflow(a: int, b: int) -> bool:
+    if b > 0:
+        return a > 9223372036854775807 - b
+    if b < 0:
+        return a < -9223372036854775808 - b
+    return false
+
+fn difference_would_overflow(a: int, b: int) -> bool:
+    if b < 0:
+        return a > 9223372036854775807 + b
+    if b > 0:
+        return a < -9223372036854775808 + b
+    return false
+
+fn product_would_overflow(a: int, b: int) -> bool:
+    if a == 0 or b == 0:
+        return false
+    if a == -1 and b == -9223372036854775808:
+        return true
+    if b == -1 and a == -9223372036854775808:
+        return true
+    if a > 0:
+        if b > 0:
+            return a > 9223372036854775807 / b
+        return b < -9223372036854775808 / a
+    if b > 0:
+        return a < -9223372036854775808 / b
+    return a < 9223372036854775807 / b
+
+fn rounded_divide(dividend: int, divisor: int, mode: int) -> int:
+    requires divisor != 0
+    let quotient = dividend / divisor
+    let remainder = dividend % divisor
+    if remainder == 0 or mode == 0:
+        return quotient
+    var abs_remainder = remainder
+    if abs_remainder < 0:
+        abs_remainder = -abs_remainder
+    var cmp = 0
+    if divisor == -9223372036854775808:
+        if abs_remainder > 4611686018427387904:
+            cmp = 1
+        else if abs_remainder == 4611686018427387904:
+            cmp = 0
+        else:
+            cmp = -1
+    else:
+        var abs_divisor = divisor
+        if abs_divisor < 0:
+            abs_divisor = -abs_divisor
+        let rest = abs_divisor - abs_remainder
+        if abs_remainder > rest:
+            cmp = 1
+        else if abs_remainder == rest:
+            cmp = 0
+        else:
+            cmp = -1
+    var round_away = false
+    if mode == 1:
+        if cmp >= 0:
+            round_away = true
+    else:
+        if cmp > 0:
+            round_away = true
+        else if cmp == 0 and quotient % 2 != 0:
+            round_away = true
+    if not round_away:
+        return quotient
+    if dividend < 0 and divisor > 0:
+        return quotient - 1
+    if dividend > 0 and divisor < 0:
+        return quotient - 1
+    return quotient + 1
