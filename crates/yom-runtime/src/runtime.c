@@ -773,6 +773,43 @@ uint64_t yom_string_byte_at(const char *string, int64_t index, int64_t line,
 }
 
 /*
+ * Checked UTF-8 byte-range slice (P3.40, ADR-027): a freshly owned
+ * copy of `string[start..end]`, or the ordinary bounds-check trap
+ * (kind 5) like `yom_string_byte_at`. Both offsets must satisfy
+ * `0 <= start <= end <= byte length` and lie on scalar boundaries:
+ * an offset is a boundary at the end of the text or at a byte that
+ * is not a UTF-8 continuation byte (0x80..0xBF), which is exact
+ * because every string payload was validated as UTF-8 at
+ * construction and never contains an embedded NUL (so `strlen` is
+ * the byte length).
+ */
+char *yom_string_slice(const char *string, int64_t start, int64_t end,
+                       int64_t line, int64_t column) {
+    if (string == NULL) {
+        yom_trap(5, line, column);
+    }
+    uint64_t length = (uint64_t)strlen(string);
+    if (start < 0 || end < start || (uint64_t)end > length) {
+        yom_trap(5, line, column);
+    }
+    const unsigned char *bytes = (const unsigned char *)string;
+    if ((uint64_t)start < length) {
+        unsigned char start_byte = bytes[start];
+        if (start_byte >= 0x80 && start_byte <= 0xBF) {
+            yom_trap(5, line, column);
+        }
+    }
+    if ((uint64_t)end < length) {
+        unsigned char end_byte = bytes[end];
+        if (end_byte >= 0x80 && end_byte <= 0xBF) {
+            yom_trap(5, line, column);
+        }
+    }
+    return yom_string_new(string + start, (uint64_t)(end - start), line,
+                          column);
+}
+
+/*
  * Decimal `to_string(int)` conversion (P3.22). Formats into a stack
  * buffer with unsigned magnitude arithmetic (so INT64_MIN formats
  * correctly without overflow) and returns an ordinary owned string

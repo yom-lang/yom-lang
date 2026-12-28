@@ -274,6 +274,7 @@ mod tests {
             b"yom_unix_ns".as_slice(),
             b"yom_read_line".as_slice(),
             b"yom_string_byte_at".as_slice(),
+            b"yom_string_slice".as_slice(),
             b"yom_string_concat".as_slice(),
             b"yom_buffer_new".as_slice(),
             b"yom_buffer_push".as_slice(),

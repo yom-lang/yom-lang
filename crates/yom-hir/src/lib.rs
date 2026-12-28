@@ -479,6 +479,11 @@ pub enum CallTarget {
     /// resolved identity only inside the bundled `std.convert`
     /// source; checked UTF-8 byte access returning `int` 0-255.
     StringByteAt,
+    /// Trusted private `__slice(text, start, end)` (ADR-027): bound
+    /// by resolved identity only inside the bundled `std.string`
+    /// source; checked UTF-8 byte-range slice returning freshly
+    /// owned `string` on scalar boundaries.
+    StringSlice,
 }
 
 /// Typed expression forms.

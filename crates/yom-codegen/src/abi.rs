@@ -65,6 +65,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) unix_ns: FuncId,
     pub(crate) read_line: FuncId,
     pub(crate) string_byte_at: FuncId,
+    pub(crate) string_slice: FuncId,
     pub(crate) buffer_new: FuncId,
     pub(crate) buffer_push: FuncId,
     pub(crate) buffer_get: FuncId,
@@ -238,6 +239,13 @@ impl RuntimeSymbols {
                 target,
                 "yom_string_byte_at",
                 &[types::I64, types::I64, types::I64, types::I64],
+                Some(types::I64),
+            )?,
+            string_slice: declare_import(
+                module,
+                target,
+                "yom_string_slice",
+                &[types::I64, types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
             buffer_new: declare_import(

@@ -1212,6 +1212,7 @@ impl Lowerer<'_> {
                 "__unix_ns" => Ok(CallTarget::UnixNs),
                 "__read_line" => Ok(CallTarget::ReadLine),
                 "__byte_at" => Ok(CallTarget::StringByteAt),
+                "__slice" => Ok(CallTarget::StringSlice),
                 _ => Err(self.internal(
                     callee.span,
                     format!("unknown builtin `{name}` in HIR lowering"),

@@ -1,0 +1,81 @@
+# `std.string` conformance fixture (P3.40, ADR-027).
+#
+# Prints deterministic results for byte/scalar lengths, slicing on
+# scalar boundaries, ASCII trimming, prefix/suffix/substring search
+# by byte offset, occurrence counting and non-overlapping
+# replacement, including empty-needle and multibyte cases. The
+# expected bytes are in `text.yom.stdout`; the final line checks
+# that no allocation outlives `exercise`.
+
+import std.string
+
+fn word(value: bool) -> string:
+    if value:
+        return "true"
+    return "false"
+
+fn show_offset(text: string, needle: string):
+    match string.find(text, needle):
+        case Option.Some(offset):
+            print("find:" + to_string(offset))
+        case Option.None:
+            print("find:none")
+
+fn exercise():
+    let text = "héllo"
+    print("byte_len:" + to_string(string.byte_len(text)))
+    print("scalar_len:" + to_string(string.scalar_len(text)))
+    print("byte_len_emoji:" + to_string(string.byte_len("héllo😀")))
+    print("scalar_len_emoji:" + to_string(string.scalar_len("héllo😀")))
+    print("is_empty:" + word(string.is_empty(text)))
+    print("empty_is_empty:" + word(string.is_empty("")))
+    print("concat:[" + string.concat(text, "!") + "]")
+    print("doubled:[" + string.concat(text, text) + "]")
+    print("slice_all:[" + string.slice(text, 0, string.byte_len(text)) + "]")
+    print("slice_e:[" + string.slice(text, 1, 3) + "]")
+    print("slice_tail:[" + string.slice(text, 3, 6) + "]")
+    print("slice_empty:[" + string.slice(text, 3, 3) + "]")
+    print("slice_end_empty:[" + string.slice(text, 6, 6) + "]")
+    print("trim:[" + string.trim("\t  héllo \n") + "]")
+    print("trim_start:[" + string.trim_start("  héllo ") + "]")
+    print("trim_end:[" + string.trim_end("  héllo ") + "]")
+    print("trim_blank:[" + string.trim(" \t\n") + "]")
+    print("trim_empty:[" + string.trim("") + "]")
+    print("starts_with:" + word(string.starts_with(text, "hé")))
+    print("starts_empty_prefix:" + word(string.starts_with(text, "")))
+    print("starts_longer:" + word(string.starts_with(text, "héllo!")))
+    print("starts_both_empty:" + word(string.starts_with("", "")))
+    print("ends_with:" + word(string.ends_with(text, "llo")))
+    print("ends_empty_suffix:" + word(string.ends_with(text, "")))
+    print("ends_emoji_suffix:" + word(string.ends_with(text, "😀")))
+    print("ends_multibyte:" + word(string.ends_with("héllo😀", "😀")))
+    print("contains:" + word(string.contains(text, "ll")))
+    print("contains_absent:" + word(string.contains(text, "z")))
+    print("contains_empty_needle:" + word(string.contains(text, "")))
+    print("contains_both_empty:" + word(string.contains("", "")))
+    print("contains_empty_text:" + word(string.contains("", "a")))
+    show_offset(text, "llo")
+    show_offset(text, "é")
+    show_offset(text, "")
+    show_offset("", "")
+    show_offset(text, "z")
+    show_offset(text, "héllo!")
+    show_offset("héllo😀", "😀")
+    print("count_multibyte:" + to_string(string.count("hé hé hé", "hé")))
+    print("count_overlap:" + to_string(string.count("aaa", "aa")))
+    print("count_empty_needle:" + to_string(string.count(text, "")))
+    print("count_empty_text:" + to_string(string.count("", "a")))
+    print("count_l:" + to_string(string.count(text, "l")))
+    print("replace_multibyte:[" + string.replace("héllo hé", "hé", "HE") + "]")
+    print("replace_overlap:[" + string.replace("aaa", "aa", "b") + "]")
+    print("replace_absent:[" + string.replace(text, "z", "!") + "]")
+    print("replace_empty_needle:[" + string.replace(text, "", "-") + "]")
+    print("replace_empty_text:[" + string.replace("", "a", "b") + "]")
+    print("replace_grow:[" + string.replace("a-a-a", "a", "é") + "]")
+    assert text == "héllo"
+    print("text_again:[" + text + "]")
+
+fn main():
+    let base = live_allocations()
+    exercise()
+    print("live_delta:" + to_string(live_allocations() - base))

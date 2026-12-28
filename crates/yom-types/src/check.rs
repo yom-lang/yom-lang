@@ -4972,6 +4972,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
                         | "discard_result" => 1,
                         "buffer_push" | "buffer_get" | "__byte_at" => 2,
+                        "__slice" => 3,
                         _ => 0,
                     }),
                     _ => None,
@@ -7573,6 +7574,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
             | "discard_result" => 1,
             "buffer_push" | "buffer_get" | "__byte_at" => 2,
+            "__slice" => 3,
             _ => 0,
         };
         for arg in args.iter().take(expected_arity) {
@@ -7829,6 +7831,26 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let _ = self.infer_expr(arg, None);
                 }
                 Type::int()
+            }
+            // Trusted private operation (ADR-027, P3.40): checked
+            // UTF-8 byte-range slice returning freshly owned text;
+            // range and scalar-boundary failures trap at runtime in
+            // both backends like an out-of-bounds index.
+            "__slice" => {
+                check_arity(self, 3);
+                if let Some(arg) = args.first() {
+                    let _ = self.infer_expr(arg, Some(Type::Primitive(Primitive::String)));
+                }
+                if let Some(arg) = args.get(1) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                if let Some(arg) = args.get(2) {
+                    let _ = self.infer_expr(arg, Some(Type::int()));
+                }
+                for arg in args.iter().skip(3) {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::Primitive(Primitive::String)
             }
             "alloc_count" | "free_count" | "live_allocations" => {
                 check_arity(self, 0);

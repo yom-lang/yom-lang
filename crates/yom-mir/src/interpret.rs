@@ -1932,6 +1932,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                     CallTarget::StringByteAt => {
                         self.exec_string_byte_at(&values, locals, *dest, span)?;
                     }
+                    CallTarget::StringSlice => {
+                        self.exec_string_slice(&values, locals, *dest, span)?;
+                    }
                     CallTarget::AllocCount => {
                         if let Some(dest) = dest {
                             Self::write_local(locals, *dest, Value::Int(self.allocations as i64))?;
@@ -2166,6 +2169,66 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         if let Some(dest) = dest {
             Self::write_local(locals, dest, Value::Int(i64::from(byte)))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_string_slice(
+        &mut self,
+        values: &[Value],
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-027): checked UTF-8
+        // byte-range slice against the string's actual byte length
+        // (never a caller-supplied length). Both offsets must be
+        // in range and on scalar boundaries (a boundary is the
+        // end of the text or a byte that is not a UTF-8
+        // continuation byte 0x80..=0xBF), trapping like
+        // `__byte_at` out of bounds otherwise.
+        let Some(Value::String(id)) = values.first() else {
+            return Err(RunError::Internal("__slice needs a string".to_owned()));
+        };
+        let id = *id;
+        let int_arg = |index: usize, what: &str| -> Result<i64, RunError> {
+            values
+                .get(index)
+                .and_then(|value| match value {
+                    Value::Int(value) => Some(*value),
+                    _ => None,
+                })
+                .ok_or_else(|| RunError::Internal(format!("__slice needs an int {what}")))
+        };
+        let start = int_arg(1, "start")?;
+        let end = int_arg(2, "end")?;
+        let sliced = match self.heap.get(&id) {
+            Some(HeapObject::String(text)) => {
+                let bytes = text.as_bytes();
+                let (Some(start), Some(end)) =
+                    (usize::try_from(start).ok(), usize::try_from(end).ok())
+                else {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                };
+                if start > end || end > bytes.len() {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                }
+                let on_boundary = |offset: usize| {
+                    offset == bytes.len() || !(0x80..=0xBF).contains(&bytes[offset])
+                };
+                if !on_boundary(start) || !on_boundary(end) {
+                    return Err(self.trap(TrapKind::BoundsCheck, span));
+                }
+                text[start..end].to_owned()
+            }
+            _ => {
+                return Err(RunError::Internal("invalid string handle".to_owned()));
+            }
+        };
+        let new_id = self.allocate(HeapObject::String(sliced));
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::String(new_id))?;
         }
         Ok(())
     }

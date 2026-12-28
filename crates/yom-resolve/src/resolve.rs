@@ -41,11 +41,12 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// One trusted private operation a bundled module may use (ADR-020,
-/// P3.23). These are *not* fallback builtins: resolution binds one
-/// only when the driver passes the matching capability for that
-/// specific trusted bundled module, after ordinary lexical lookup, so
-/// entry code sees an ordinary undefined name (or its own user
-/// declaration) instead. Neither name is a `W2001` builtin name.
+/// P3.23; `__slice` per ADR-027, P3.40). These are *not* fallback
+/// builtins: resolution binds one only when the driver passes the
+/// matching capability for that specific trusted bundled module,
+/// after ordinary lexical lookup, so entry code sees an ordinary
+/// undefined name (or its own user declaration) instead. None of
+/// the names is a `W2001` builtin name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrustedPrivateOp {
     /// Write and flush UTF-8 text to the designated process stream.
@@ -68,8 +69,11 @@ pub enum TrustedPrivateOp {
     /// the trusted `std.io` bundled source.
     ReadLine,
     /// `__byte_at(text: string, index: int) -> int`, bound only in
-    /// the trusted `std.convert` bundled source.
+    /// the trusted `std.convert` and `std.string` bundled sources.
     ByteAt,
+    /// `__slice(text: string, start: int, end: int) -> string`, bound
+    /// only in the trusted `std.string` bundled source.
+    Slice,
 }
 
 impl TrustedPrivateOp {
@@ -84,6 +88,7 @@ impl TrustedPrivateOp {
             Self::UnixNs => "__unix_ns",
             Self::ReadLine => "__read_line",
             Self::ByteAt => "__byte_at",
+            Self::Slice => "__slice",
         }
     }
 }
@@ -161,10 +166,10 @@ pub fn resolve_module_with_imports(module: &Module, imports: &[ImportedModule]) 
 /// Only the operations named in `trusted_ops` are bound, and only
 /// after ordinary lexical lookup fails, as dedicated builtin symbols
 /// dispatched later by resolved identity. This is the sole path that
-/// can bind `__read_line`/`__byte_at`: the driver passes it solely for
-/// the trusted `std.io`/`std.convert` catalog sources, keyed by
-/// catalog identity (never by a matching filesystem path), and entry
-/// modules always resolve without any capability.
+/// can bind `__read_line`/`__byte_at`/`__slice`: the driver passes it
+/// solely for the trusted `std.io`/`std.convert`/`std.string` catalog
+/// sources, keyed by catalog identity (never by a matching filesystem
+/// path), and entry modules always resolve without any capability.
 pub fn resolve_module_with_trusted_ops(
     module: &Module,
     trusted_ops: &[TrustedPrivateOp],

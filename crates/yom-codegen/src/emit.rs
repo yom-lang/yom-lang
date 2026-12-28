@@ -1898,6 +1898,41 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::StringSlice => {
+                if args.len() != 3 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__slice` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let string_ptr = self.emit_operand(
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let start = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let end = self.emit_operand(builder, &args[2], Type::int(), function, slots)?;
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let slice_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.string_slice, builder.func);
+                let call = builder.ins().call(
+                    slice_fn,
+                    &[string_ptr, start, end, line_value, column_value],
+                );
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_string_slice returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
             CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                 let func_id = match target {
                     CallTarget::AllocCount => self.runtime.alloc_count,

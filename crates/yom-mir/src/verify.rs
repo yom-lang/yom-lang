@@ -3077,6 +3077,55 @@ impl Verifier {
                         self.error(span, "`__byte_at` destination must be int");
                     }
                 }
+                CallTarget::StringSlice => {
+                    // Trusted private operation (ADR-027): checked
+                    // UTF-8 byte-range slice, like `__byte_at` with
+                    // string/int/int arguments and a `string`
+                    // destination. Range and scalar-boundary
+                    // failures trap at runtime in both backends.
+                    if args.len() != 3 {
+                        self.error(
+                            span,
+                            format!("`__slice` expects 3 arguments, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::primitive(Primitive::String),
+                            initialized,
+                            span,
+                            "__slice text",
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "__slice start",
+                        );
+                    }
+                    if let Some(arg) = args.get(2) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "__slice end",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::primitive(Primitive::String)
+                    {
+                        self.error(span, "`__slice` destination must be string");
+                    }
+                }
                 CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                     if !args.is_empty() {
                         self.error(span, "memory counter builtin takes no arguments");
