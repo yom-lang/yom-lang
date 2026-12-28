@@ -612,7 +612,7 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
             artifact: Some(output.to_path_buf()),
         },
         Err(diagnostic) => {
-            let internal = diagnostic.code != DiagnosticCode::OUTPUT_ALIASES_SOURCE;
+            let internal = diagnostic.code.is_internal();
             let mut diagnostics = analysis.diagnostics.clone();
             diagnostics.push(*diagnostic);
             BuildOutcome {
@@ -1099,12 +1099,13 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
             report: Some(report),
         },
         Err(diagnostic) => {
+            let internal = diagnostic.code.is_internal();
             let mut diagnostics = analysis.diagnostics.clone();
             diagnostics.push(*diagnostic);
             TestRunOutcome {
                 diagnostics,
                 sources: analysis.sources,
-                internal: true,
+                internal,
                 report: None,
             }
         }

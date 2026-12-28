@@ -227,17 +227,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'MSVC x64 tools missing' }
-          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
-          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
-            throw 'Incomplete x64 MSVC developer environment'
+          if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+            throw 'clean-install smoke test must start without cl.exe on PATH'
           }
-          $cl = (Get-Command cl.exe -CommandType Application | Select-Object -First 1).Source
-          if (!$cl -or !$cl.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Expected MSVC cl.exe, found: $cl"
+          if ($env:INCLUDE -or $env:LIB) {
+            throw 'clean-install smoke test must start without INCLUDE or LIB'
           }
           $archive = Get-ChildItem -Path downloaded -Recurse -File -Filter 'yom-v*-windows-x86_64.zip' | Select-Object -First 1
           if (!$archive) { throw 'Downloaded Windows archive is missing' }

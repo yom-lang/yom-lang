@@ -431,6 +431,74 @@ fn build_and_run_report_missing_main_as_e0103_user_error() {
 }
 
 #[test]
+fn missing_configured_linker_is_e0106_user_error_without_side_effects() {
+    let temp = TempDir::new("missing-linker");
+    let expected = "fn main():\n    print(1)\n\ntest \"addition\":\n    assert 2 + 3 == 5\n";
+    temp.write("main.yom", expected);
+    let missing = temp.join(if cfg!(windows) {
+        "missing-cl.exe"
+    } else {
+        "missing-cc"
+    });
+    let yom_with_missing_linker = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_yom"))
+            .current_dir(temp.path())
+            .env("YOM_CC", &missing)
+            .args(args)
+            .output()
+            .expect("failed to execute yom binary")
+    };
+
+    let build = yom_with_missing_linker(&["build", "-o", "built.bin", "main.yom"]);
+    assert_eq!(build.status.code(), Some(1), "{}", stderr(&build));
+    assert_eq!(stdout(&build), "");
+    let rendered = stderr(&build);
+    assert!(rendered.contains("error[E0106]"), "{rendered}");
+    assert!(rendered.contains("failed to run C linker"), "{rendered}");
+    assert!(rendered.contains("YOM_CC"), "{rendered}");
+    assert!(!rendered.contains("E9002"), "{rendered}");
+    assert!(!rendered.contains("internal compiler error"), "{rendered}");
+    assert!(!temp.join("built.bin").exists());
+
+    let json = yom_with_missing_linker(&["build", "--json", "-o", "built.bin", "main.yom"]);
+    assert_eq!(json.status.code(), Some(1), "{}", stderr(&json));
+    assert_eq!(stderr(&json), "");
+    let parsed = parse_json(&json);
+    assert_eq!(parsed["diagnostics"][0]["code"], "E0106");
+    assert!(!temp.join("built.bin").exists());
+    let message = parsed["diagnostics"][0]["message"]
+        .as_str()
+        .expect("message");
+    assert!(message.contains("failed to run C linker"), "{message}");
+    assert!(!message.contains("internal compiler error"), "{message}");
+
+    let run = yom_with_missing_linker(&["run", "main.yom"]);
+    assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+    let rendered = stderr(&run);
+    assert!(rendered.contains("error[E0106]"), "{rendered}");
+    assert!(!rendered.contains("internal compiler error"), "{rendered}");
+
+    let test = yom_with_missing_linker(&["test", "main.yom"]);
+    assert_eq!(test.status.code(), Some(1), "{}", stderr(&test));
+    assert_eq!(stdout(&test), "");
+    let rendered = stderr(&test);
+    assert!(rendered.contains("error[E0106]"), "{rendered}");
+    assert!(!rendered.contains("internal compiler error"), "{rendered}");
+
+    let mut entries: Vec<String> = fs::read_dir(temp.path())
+        .expect("temp dir lists")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["main.yom"]);
+    assert_eq!(
+        fs::read_to_string(temp.join("main.yom")).expect("source remains"),
+        expected
+    );
+}
+
+#[test]
 fn build_creates_and_runs_an_executable_with_custom_output() {
     let temp = TempDir::new("build-o");
     let output = temp.join(&format!("hello-bin{}", std::env::consts::EXE_SUFFIX));

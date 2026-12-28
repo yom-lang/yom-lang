@@ -61,7 +61,7 @@ and rejected with `E1107`); Phase 2 implements structure/loop invariants,
 | `crates/yom-ownership` | Path-sensitive move, initialization, aggregate-part and borrowed-escape validation over MIR CFGs (`E2001`/`E2015`/`E2016`) |
 | `crates/yom-codegen` | Cranelift x86-64 Linux object emission from `VerifiedMir` only |
 | `crates/yom-runtime` | Minimal runtime C shim embedded as a static archive (printing, traps, allocator/counters/leak check, strings, buffers, descriptor clone/drop) |
-| `crates/yom-driver` | Pipeline orchestration, linking with system `cc`, test subprocess runner |
+| `crates/yom-driver` | Pipeline orchestration, linking with the system `cc`/`cl.exe` driver, test subprocess runner |
 | `crates/yom-cli` | `yom` binary and testable `yom_cli::run` library entry point |
 | `crates/yom-test-support` | Internal (`publish = false`) snapshot assertion helper for tests |
 

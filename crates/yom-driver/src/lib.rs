@@ -13,6 +13,8 @@
 
 mod linker;
 pub(crate) mod modules;
+#[cfg(any(windows, test))]
+mod msvc;
 mod pipeline;
 pub mod target;
 mod test_runner;

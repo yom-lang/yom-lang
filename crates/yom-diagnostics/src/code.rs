@@ -16,9 +16,10 @@ use std::fmt;
 /// | `E0101` | [`SOURCE_READ_FAILED`](Self::SOURCE_READ_FAILED) | Source file could not be read |
 /// | `E0102` | [`SOURCE_INVALID_UTF8`](Self::SOURCE_INVALID_UTF8) | Source file is not valid UTF-8 |
 /// | `E0105` | [`PROJECT_CREATION_FAILED`](Self::PROJECT_CREATION_FAILED) | `yom new` could not create the project files |
+/// | `E0106` | [`HOST_LINKER_UNAVAILABLE`](Self::HOST_LINKER_UNAVAILABLE) | Host C linker/toolchain could not be found, initialized, or launched |
 ///
 /// Phase 1 adds the lexer/parser (`E1xxx`), name/type (`E2xxx`), driver
-/// (`E0103`-`E0104`) and internal (`E9xxx`) codes documented in
+/// (`E0103`-`E0106`) and internal (`E9xxx`) codes documented in
 /// `docs/ADR-004.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiagnosticCode(&'static str);
@@ -40,6 +41,8 @@ impl DiagnosticCode {
     pub const OUTPUT_ALIASES_SOURCE: Self = Self::new("E0104");
     /// `yom new` could not create the project directory or a starter file.
     pub const PROJECT_CREATION_FAILED: Self = Self::new("E0105");
+    /// Host C linker/toolchain could not be found, initialized, or launched.
+    pub const HOST_LINKER_UNAVAILABLE: Self = Self::new("E0106");
 
     /// Invalid character or raw NUL byte in source.
     pub const INVALID_CHARACTER: Self = Self::new("E1001");
@@ -164,6 +167,11 @@ impl DiagnosticCode {
     pub const fn as_str(self) -> &'static str {
         self.0
     }
+
+    /// Whether this code is in the internal compiler error range (`E9xxx`).
+    pub fn is_internal(self) -> bool {
+        self.0.starts_with("E9")
+    }
 }
 
 impl fmt::Display for DiagnosticCode {
@@ -205,10 +213,11 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 48] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 49] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::PROJECT_CREATION_FAILED,
+        DiagnosticCode::HOST_LINKER_UNAVAILABLE,
         DiagnosticCode::USE_AFTER_MOVE,
         DiagnosticCode::INVALID_CHARACTER,
         DiagnosticCode::TAB_CHARACTER,
@@ -305,6 +314,19 @@ mod tests {
             unique.contains("E2027"),
             "E2027 allocated for invalid Result outcome selectors"
         );
+        assert!(
+            unique.contains("E0106"),
+            "E0106 allocated for unavailable host linkers"
+        );
+    }
+
+    #[test]
+    fn only_e9_codes_are_internal() {
+        assert!(!DiagnosticCode::HOST_LINKER_UNAVAILABLE.is_internal());
+        assert!(!DiagnosticCode::PROJECT_CREATION_FAILED.is_internal());
+        assert!(DiagnosticCode::INVALID_MIR.is_internal());
+        assert!(DiagnosticCode::INTERNAL_ERROR.is_internal());
+        assert!(DiagnosticCode::CODEGEN_ERROR.is_internal());
     }
 
     #[test]

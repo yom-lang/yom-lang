@@ -26,30 +26,78 @@ fn codegen_diagnostic(message: impl Into<String>) -> Box<yom_diagnostics::Diagno
     Box::new(internal_diagnostic(message))
 }
 
-/// External inputs to linking: the runtime triple to check against, the C
-/// compiler/linker command, and the directory for temporary object/archive
-/// files. Production resolves all three from the real environment
-/// (`YOM_RUNTIME_TARGET_TRIPLE` via `yom-runtime`, `YOM_CC`/`cc`, and
-/// `std::env::temp_dir()`); tests inject isolated values through this one
-/// struct instead of mutating process-global environment variables.
+fn toolchain_diagnostic(message: impl Into<String>) -> Box<yom_diagnostics::Diagnostic> {
+    Box::new(yom_diagnostics::Diagnostic::error(
+        yom_diagnostics::DiagnosticCode::HOST_LINKER_UNAVAILABLE,
+        message,
+    ))
+}
+
+/// One resolved host C linker program and any captured child environment.
+struct LinkerCommand {
+    program: OsString,
+    environment: Vec<(OsString, OsString)>,
+}
+
+impl LinkerCommand {
+    fn inherited(program: OsString) -> Self {
+        Self {
+            program,
+            environment: Vec::new(),
+        }
+    }
+}
+
+/// How `link_entry_inner` obtains its host linker.
+enum LinkerChoice<'a> {
+    Production,
+    #[cfg_attr(not(all(test, unix)), allow(dead_code))]
+    Provided(&'a LinkerCommand),
+}
+
+/// External inputs to linking: the runtime triple to check against, the
+/// host linker choice, and the directory for temporary object/archive files.
+/// Production resolves the runtime triple and linker from the real
+/// environment (`YOM_RUNTIME_TARGET_TRIPLE` via `yom-runtime`, `YOM_CC` or
+/// platform discovery, and `std::env::temp_dir()`); tests inject isolated
+/// values through this one struct instead of mutating process-global
+/// environment variables.
 struct LinkEnvironment<'a> {
     runtime_triple: &'a str,
-    compiler: &'a OsStr,
+    linker: LinkerChoice<'a>,
     temp_dir: PathBuf,
 }
 
 impl<'a> LinkEnvironment<'a> {
-    fn production(compiler: &'a OsStr) -> Self {
+    fn production() -> Self {
         Self {
             runtime_triple: runtime_build_triple(),
-            compiler,
+            linker: LinkerChoice::Production,
             temp_dir: std::env::temp_dir(),
         }
     }
 }
 
-fn compiler_for_link(target: Target) -> OsString {
-    default_compiler_for(target, std::env::var_os("YOM_CC"))
+/// Resolves the host linker for production use. `YOM_CC` always wins as one
+/// exact executable path. Otherwise Windows uses an already-initialized x64
+/// MSVC developer environment or discovers the installed Build Tools; Linux
+/// keeps the `cc` default.
+fn resolve_production_linker(
+    target: Target,
+) -> Result<LinkerCommand, Box<yom_diagnostics::Diagnostic>> {
+    let configured = std::env::var_os("YOM_CC");
+    #[cfg(windows)]
+    if target == Target::WindowsX86_64 && configured.is_none() {
+        let toolchain = crate::msvc::resolve_default_linker()
+            .map_err(|error| toolchain_diagnostic(error.to_string()))?;
+        return Ok(LinkerCommand {
+            program: toolchain.compiler,
+            environment: toolchain.environment,
+        });
+    }
+    Ok(LinkerCommand::inherited(default_compiler_for(
+        target, configured,
+    )))
 }
 
 /// Resolves the host link driver for `target`: `YOM_CC` when set (one
@@ -71,7 +119,6 @@ pub(crate) fn link_entry_for_source(
     output: &Path,
     source: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    let compiler = compiler_for_link(DEFAULT_TARGET);
     link_entry_inner(
         sources,
         verified,
@@ -79,7 +126,7 @@ pub(crate) fn link_entry_for_source(
         output,
         DEFAULT_TARGET,
         Some(source),
-        LinkEnvironment::production(&compiler),
+        LinkEnvironment::production(),
     )
 }
 
@@ -90,7 +137,6 @@ pub(crate) fn link_entry_for_target(
     output: &Path,
     target: Target,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    let compiler = compiler_for_link(target);
     link_entry_inner(
         sources,
         verified,
@@ -98,7 +144,7 @@ pub(crate) fn link_entry_for_target(
         output,
         target,
         None,
-        LinkEnvironment::production(&compiler),
+        LinkEnvironment::production(),
     )
 }
 
@@ -116,6 +162,14 @@ fn link_entry_inner(
     // emission and before any output directory, temp file or linker run.
     ensure_native_emission_supported(target).map_err(codegen_diagnostic)?;
     check_runtime_matches(target, environment.runtime_triple).map_err(codegen_diagnostic)?;
+    let resolved_linker;
+    let linker = match &environment.linker {
+        LinkerChoice::Provided(linker) => *linker,
+        LinkerChoice::Production => {
+            resolved_linker = resolve_production_linker(target)?;
+            &resolved_linker
+        }
+    };
     let artifact = emit_object_for_target(verified, entry, sources, target)
         .map_err(|error| error.to_diagnostic())?;
     let suffix = unique_suffix();
@@ -159,18 +213,12 @@ fn link_entry_inner(
         )));
     }
 
-    let link_result = run_linker(
-        target,
-        environment.compiler,
-        &object_path,
-        &archive_path,
-        &temp_output,
-    );
+    let link_result = run_linker(target, linker, &object_path, &archive_path, &temp_output);
     cleanup(&[&object_path, &archive_path]);
     cleanup_linker_artifacts(target, &temp_output);
-    if let Err(message) = link_result {
+    if let Err(diagnostic) = link_result {
         cleanup(&[&temp_output]);
-        return Err(codegen_diagnostic(message));
+        return Err(diagnostic);
     }
     // Check the exact artifact the linker was asked for: a driver that
     // exits 0 without producing it (or producing a directory) must not
@@ -277,23 +325,27 @@ fn is_raw_linker_compiler(compiler: &OsStr) -> bool {
 
 fn run_linker(
     target: Target,
-    compiler: &OsStr,
+    linker: &LinkerCommand,
     object: &Path,
     archive: &Path,
     output: &Path,
-) -> Result<(), String> {
+) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    let compiler = linker.program.as_os_str();
     if target == Target::WindowsX86_64 && is_raw_linker_compiler(compiler) {
-        return Err(format!(
+        return Err(toolchain_diagnostic(format!(
             "refusing to use `{}` as the Windows link driver: YOM_CC must \
              name a cl.exe-compatible link driver, not raw link.exe; set \
-             YOM_CC to the path of cl.exe in the x64 MSVC developer \
-             environment",
+             YOM_CC to the path of cl.exe (or unset YOM_CC to auto-detect \
+             Visual Studio Build Tools)",
             compiler.to_string_lossy()
-        ));
+        )));
     }
-    let result = Command::new(compiler)
-        .args(linker_args(target, object, archive, output))
-        .output();
+    let mut command = Command::new(compiler);
+    command.args(linker_args(target, object, archive, output));
+    for (name, value) in &linker.environment {
+        command.env(name, value);
+    }
+    let result = command.output();
     match result {
         Ok(result) if result.status.success() => Ok(()),
         Ok(result) => {
@@ -306,12 +358,23 @@ fn run_linker(
             } else {
                 format!("linker exited with status {}", result.status)
             };
-            Err(format!("linking failed: {detail}"))
+            Err(codegen_diagnostic(format!("linking failed: {detail}")))
         }
-        Err(error) => Err(format!(
-            "failed to run C linker `{}`: {error}",
-            compiler.to_string_lossy()
-        )),
+        Err(error) => {
+            let guidance = if target == Target::WindowsX86_64 {
+                "install Visual Studio Build Tools with the 'Desktop \
+                 development with C++' workload (x64 MSVC tools and Windows \
+                 SDK), run yom from an x64 Native Tools Command Prompt, or \
+                 set YOM_CC to a cl.exe-compatible compiler"
+            } else {
+                "install a C compiler/linker such as `cc` or set YOM_CC to a \
+                 compatible compiler"
+            };
+            Err(toolchain_diagnostic(format!(
+                "failed to run C linker `{}`: {error}; {guidance}",
+                compiler.to_string_lossy()
+            )))
+        }
     }
 }
 
@@ -337,57 +400,78 @@ fn cleanup_linker_artifacts(target: Target, temp_output: &Path) {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
-    use super::{LinkEnvironment, link_entry_inner};
+    use super::{LinkEnvironment, LinkerChoice, link_entry_inner};
     use super::{
-        default_compiler_for, link_entry_for_target, linker_args, run_linker, sibling_temp_output,
-        unique_suffix,
+        LinkerCommand, default_compiler_for, link_entry_for_target, linker_args, run_linker,
+        sibling_temp_output, unique_suffix,
     };
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
 
     use yom_codegen::{EntryPoint, Target};
 
     #[test]
-    fn missing_linker_is_reported_as_internal_failure_text() {
-        let result = run_linker(
+    fn missing_linker_is_reported_as_toolchain_failure_text() {
+        let linker = LinkerCommand::inherited(OsString::from("yom-linker-that-does-not-exist"));
+        let diagnostic = run_linker(
             Target::LinuxX86_64,
-            OsStr::new("yom-linker-that-does-not-exist"),
+            &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
             Path::new("output"),
+        )
+        .expect_err("missing linker must fail");
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::HOST_LINKER_UNAVAILABLE
         );
-        let message = result.expect_err("missing linker must fail");
-        assert!(message.contains("failed to run C linker"));
+        assert!(diagnostic.message.contains("failed to run C linker"));
+        assert!(diagnostic.message.contains("YOM_CC"));
     }
 
     #[test]
-    fn missing_windows_linker_is_reported_as_internal_failure_text() {
-        let result = run_linker(
+    fn missing_windows_linker_is_reported_as_toolchain_failure_text() {
+        let linker = LinkerCommand::inherited(OsString::from("yom-cl-that-does-not-exist"));
+        let diagnostic = run_linker(
             Target::WindowsX86_64,
-            OsStr::new("yom-cl-that-does-not-exist"),
+            &linker,
             Path::new("object.obj"),
             Path::new("runtime.lib"),
             Path::new("output.exe"),
+        )
+        .expect_err("missing `cl` must fail");
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::HOST_LINKER_UNAVAILABLE
         );
-        let message = result.expect_err("missing `cl` must fail");
-        assert!(message.contains("failed to run C linker"), "{message}");
-        assert!(message.contains("yom-cl-that-does-not-exist"), "{message}");
+        assert!(diagnostic.message.contains("failed to run C linker"));
+        assert!(
+            diagnostic.message.contains("yom-cl-that-does-not-exist"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(diagnostic.message.contains("Visual Studio Build Tools"));
     }
 
     #[cfg(unix)]
     #[test]
     fn failing_linker_status_includes_output() {
         // `/bin/false` exists on Linux builders/CI and exits nonzero without output.
-        let result = run_linker(
+        let linker = LinkerCommand::inherited(OsString::from("/bin/false"));
+        let diagnostic = run_linker(
             Target::LinuxX86_64,
-            OsStr::new("/bin/false"),
+            &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
             Path::new("output"),
+        )
+        .expect_err("failing linker must fail");
+        assert_eq!(
+            diagnostic.code,
+            yom_diagnostics::DiagnosticCode::CODEGEN_ERROR
         );
-        let message = result.expect_err("failing linker must fail");
-        assert!(message.contains("linking failed"));
+        assert!(diagnostic.message.contains("linking failed"));
     }
 
     #[test]
@@ -463,14 +547,20 @@ mod tests {
     #[test]
     fn raw_link_exe_is_rejected_as_the_windows_link_driver() {
         for compiler in ["link", "link.exe", "/opt/msvc/LINK.EXE"] {
-            let message = run_linker(
+            let linker = LinkerCommand::inherited(OsString::from(compiler));
+            let diagnostic = run_linker(
                 Target::WindowsX86_64,
-                OsStr::new(compiler),
+                &linker,
                 Path::new("object.obj"),
                 Path::new("runtime.lib"),
                 Path::new("output.exe"),
             )
             .expect_err("raw link.exe must be rejected before invocation");
+            assert_eq!(
+                diagnostic.code,
+                yom_diagnostics::DiagnosticCode::HOST_LINKER_UNAVAILABLE
+            );
+            let message = &diagnostic.message;
             assert!(message.contains("YOM_CC"), "{compiler}: {message}");
             assert!(message.contains("cl.exe"), "{compiler}: {message}");
             assert!(message.contains("link.exe"), "{compiler}: {message}");
@@ -606,9 +696,10 @@ mod tests {
                 analysis.diagnostics
             );
             let verified = analysis.verified.as_ref().expect("verified MIR");
+            let linker = LinkerCommand::inherited(self.sentinel.as_os_str().to_os_string());
             let environment = LinkEnvironment {
                 runtime_triple,
-                compiler: self.sentinel.as_os_str(),
+                linker: LinkerChoice::Provided(&linker),
                 temp_dir: self.link_temp.clone(),
             };
             let error = link_entry_inner(
@@ -656,9 +747,10 @@ mod tests {
     fn sentinel_linker_positive_control_creates_marker_and_output() {
         let case = SentinelCase::new("control");
         let output = case.dir.join("linked-bin");
+        let linker = LinkerCommand::inherited(case.sentinel.as_os_str().to_os_string());
         run_linker(
             Target::LinuxX86_64,
-            case.sentinel.as_os_str(),
+            &linker,
             &case.dir.join("object.o"),
             &case.dir.join("runtime.a"),
             &output,

@@ -21,9 +21,12 @@ yom build src/main.yom -o hello
 
 (On Windows use `-o hello.exe` when you want to launch it directly.)
 
-Building and running need a host C linker: `cc` on Linux x86-64, or `cl.exe`
-from the x64 MSVC Build Tools environment on Windows. The Yom runtime and
-bundled standard library are already embedded in the `yom` executable.
+Building and running need a host C linker: `cc` on Linux x86-64, or
+Visual Studio Build Tools (Desktop development with C++) on Windows. Yom
+automatically locates and initializes an installed x64 MSVC toolchain when
+`YOM_CC` is unset, so a normal PowerShell or Command Prompt works. The Yom
+runtime and bundled standard library are already embedded in the `yom`
+executable.
 
 ## Documentation
 

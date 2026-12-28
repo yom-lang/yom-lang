@@ -64,12 +64,16 @@ C linker driver:
   The preview binary is built on Ubuntu 24.04; use a glibc-compatible x86-64
   GNU Linux host.
 - **Windows x86-64:** Visual Studio Build Tools with the **Desktop
-  development with C++** workload, x64 MSVC tools and the Windows SDK. Run
-  from an **x64 Native Tools Command Prompt** (or initialize the developer
-  environment) so `cl.exe` is on `PATH`. The preview uses `cl.exe` and the
-  static `/MT` CRT. `yom check` does not need the linker; `yom test`,
-  `yom run` and `yom build` do.
+  development with C++** workload, x64 MSVC tools and the Windows SDK. The
+  preview uses `cl.exe` and the static `/MT` CRT. When `YOM_CC` is unset,
+  `yom` automatically locates a standard Visual Studio or Build Tools
+  installation and initializes its x64 MSVC environment, so `yom test`,
+  `yom run` and `yom build` work from a normal PowerShell or Command Prompt.
+  If no suitable installation is found, `yom` exits 1 with `E0106` and
+  installation guidance; an already-initialized x64 developer environment is
+  also accepted. `yom check` does not need the linker.
 - `YOM_CC` may point to one compatible link driver path (`cc` or `cl.exe`).
+  Setting `YOM_CC` disables Windows auto-discovery and uses that exact path.
   Do not set it to raw `link.exe`.
 
 No Rust toolchain is needed to use the downloaded archive.
@@ -87,8 +91,8 @@ yom build examples/hello.yom -o hello
 ./hello
 ```
 
-On Windows (from an x64 Native Tools Command Prompt with the extracted
-`bin` directory on `PATH`):
+On Windows (from PowerShell or Command Prompt with the extracted `bin`
+directory on `PATH`):
 
 ```powershell
 yom check examples\hello.yom
@@ -182,6 +186,8 @@ only the extracted `bin` directory on `PATH`, and runs `yom new`, `yom check`,
 `yom test`, `yom run` and `yom build` on the packaged examples and a generated
 project. It also checks scripted stdin (CRLF, EOF, invalid integers,
 recoverable errors and overflow) and direct execution of built executables on
-both native Linux and Windows runners. See the release notes
+both native Linux and Windows runners. The Windows job intentionally starts
+without `cl.exe`, `INCLUDE` or `LIB` so automatic MSVC discovery is exercised
+from a normal PowerShell session. See the release notes
 (`RELEASE_NOTES.md`) and the release checklist `planning/releases/v0.1.0-alpha.1.md`
 in the source repository.

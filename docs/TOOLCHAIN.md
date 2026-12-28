@@ -18,11 +18,20 @@ selections and mismatched runtime archives fail before emission or linking.
 
 For Linux x86-64 install stable Rust, a C11 compiler (`cc`) and `ar`.
 For native Windows x64 install Visual Studio Build Tools with Desktop
-development with C++, x64 MSVC tools and the Windows SDK. Use an **x64
-Native Tools Command Prompt** and stable `x86_64-pc-windows-msvc` Rust.
-Keep the developer environment active when building or running Yom programs:
-the embedded runtime includes the library, not the system linker. `YOM_CC`
-can name a single compatible link driver (`cc` or `cl.exe` respectively).
+development with C++, x64 MSVC tools and the Windows SDK, plus stable
+`x86_64-pc-windows-msvc` Rust when building from source. Building or running
+Yom programs links with the system linker: the embedded runtime includes the
+library, not `cl.exe`. Released `yom` binaries automatically locate a
+standard Visual Studio/Build Tools installation through `vswhere.exe` and
+initialize its x64 `vcvars64.bat` environment when `YOM_CC` is unset; an
+already-active x64 developer environment is used directly, and a normal
+PowerShell or Command Prompt works without opening a developer shell.
+Building the compiler or runtime from a source checkout still requires the
+x64 developer environment for Cargo/build scripts. `YOM_CC` can name a single
+compatible link driver (`cc` or `cl.exe` respectively); setting it disables
+Windows auto-discovery. If no linker can be found or started, `yom` reports
+user-facing `E0106` (exit 1), while a linker failure after launch remains
+internal `E9002` (exit 3).
 
 From a checkout on a build host, run `cargo build --locked --release -p
 yom-cli` and `cargo test --workspace --locked`. Add the checkout's
