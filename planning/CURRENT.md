@@ -46,7 +46,7 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.32 outcome guards](phase-03/P3.32.json) independently accepted at 7970559. All 41 focused tests and Linux debug and release workspace gates passed.
 
-**Independent review:** [P3.33 failure details](phase-03/P3.33.json) and combined [ADR-025](../docs/ADR-025.md) transfer regressions passed Linux debug, release and C runtime sanitizer checks at ab42225.
+**Completed:** [P3.33 failure details](phase-03/P3.33.json) and combined [ADR-025](../docs/ADR-025.md) transfer regressions independently accepted at ab42225. The stronger non-Copy fixture at ca04466 passed in debug and release.
 
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
