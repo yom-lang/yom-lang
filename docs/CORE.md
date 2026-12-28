@@ -4,8 +4,8 @@ Yom is a readable native language for people and coding agents. The goal is
 to write a useful program without learning how the compiler manages memory.
 
 **This is the release target, not a claim that every feature is available.**
-See [current work](../planning/CURRENT.md) for status and the
-[working plan](WORKING_PLAN.md) for delivery priorities.
+See [current work](https://github.com/yom-lang/yom-lang/blob/main/planning/CURRENT.md)
+for status and the [working plan](WORKING_PLAN.md) for delivery priorities.
 
 ## Five principles
 
@@ -116,10 +116,11 @@ compatible `?`, return/transfer, aggregate storage, or the explicit
 ## Release scope
 
 **Linux x86-64 and native Windows x86-64 are both required for Core v0.1.**
-Today the compiler emits Linux executables only. For release, the same Yom
-source and `yom check`, `yom run`, `yom test` and `yom build` commands must
-work on both systems. A native Windows build produces an `.exe` and runs
-without WSL. Neither platform gets weaker ownership or contract checks.
+The current preview emits native executables on both systems. For Core v0.1
+release, the same Yom source and `yom check`, `yom run`, `yom test` and
+`yom build` commands must work on both systems. A native Windows build
+produces an `.exe` and runs without WSL. Neither platform gets weaker
+ownership or contract checks.
 
 | Area | Foundation being stabilized | Further v0.1 targets, subject to gates |
 |---|---|---|
