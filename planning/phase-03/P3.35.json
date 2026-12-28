@@ -2,7 +2,7 @@
   "id": "P3.35",
   "phase": 3,
   "title": "Equivalent cross-language workloads",
-  "status": "testing",
+  "status": "review",
   "implementation": "Integrated c41f567, ae7a793, 065cac2 and Lead oracle at cf48c38. Aligned Yom Fibonacci to a single fib(N), used Python tagged tuples. Linux release CLI 20261228T135428Z-073dbd6b8278, manifests 20261228T140205Z-90e0fe66d888, small 20261228T140213Z-443c584a389a and measured 20261228T140248Z-3780cec1aa07 passed all 45 cases each.",
   "exploratory_run": "Owner-requested Linux run cf48c387de688ab1522f8b86ba1ac706c1f6cecc 20261228T140321Z-fc465584a854; raw download 20261228T140413Z-52c5303349f4, summary 20261228T140432Z-3947b0e7e899, CPU and quotas 20261228T140453Z-128deb4844cf. See benchmarks/workloads/linux-early.md for noise and comparability limits. P3.36 remains pending.",
   "protocol": "benchmarks/workloads/README.md fixes algorithms, inputs and expected output formulas. Linux: release-built Yom 0.1.0 with checks, GCC 12.2.0 -O2, rustc 1.100.1 -O, Go 1.27.5 default build, Python 3.11.2 -B. One minimal startup control per tool. Lead owns manifest and independent answers. Owner requested early Linux run; formal dual-host P3.36 remains gated on P3.21 and P3.35.",
