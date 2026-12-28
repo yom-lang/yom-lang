@@ -2,7 +2,8 @@
   "id": "P3.16",
   "phase": 3,
   "title": "Resource test fixtures",
-  "status": "pending",
+  "status": "in_progress",
+  "design_review": "ADR-024 accepted round 2. P2 approved; P3.15 independently accepted at 4c3026f.",
   "dependencies": [
     "P3.15"
   ],

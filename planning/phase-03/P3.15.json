@@ -2,7 +2,10 @@
   "id": "P3.15",
   "phase": 3,
   "title": "Destructor validation",
-  "status": "in_progress",
+  "status": "completed",
+  "implementation_review": "ACCEPT: independent review c0a70b3..4c3026f confirmed source and malformed-MIR checks, hook behavior and all referenced coverage. Reviewer used recorded Linux results.",
+  "lead_validation": "Linux rbuild integrated 4c3026f: driver destructor_validation and resources 20261228T112419Z-f41fd7e86972, MIR resources 20261228T112450Z-039eda5a900a and workspace check 20261228T112545Z-f277626869fc passed.",
+  "implementation": "Isolated f168ecd integrated as 4c3026f. Source and MIR audit, new rejection and execution fixtures, destructor rules documented.",
   "design_review": "ADR-024 accepted round 2. P2 approved and P3.13/14 integration accepted.",
   "dependencies": [
     "P3.13",
