@@ -459,6 +459,14 @@ pub enum CallTarget {
     /// has no runtime effect; the ownership pass acknowledges the
     /// outcome group there.
     DiscardResult,
+    /// Trusted private `__monotonic_ns()` (P3.40): bound by resolved
+    /// identity only inside the bundled `std.time` source; returns
+    /// nanoseconds from a portable monotonic origin.
+    MonotonicNs,
+    /// Trusted private `__unix_ns()` (P3.40): bound by resolved
+    /// identity only inside the bundled `std.time` source; returns
+    /// nanoseconds since the Unix epoch from the wall clock.
+    UnixNs,
     /// Trusted private `__read_line()` (ADR-020): bound by resolved
     /// identity only inside the bundled `std.io` source; reads one
     /// stdin line as `Result[string, InputError]`.

@@ -270,6 +270,8 @@ mod tests {
             b"yom_check_leaks".as_slice(),
             b"yom_string_new".as_slice(),
             b"yom_int_to_string".as_slice(),
+            b"yom_monotonic_ns".as_slice(),
+            b"yom_unix_ns".as_slice(),
             b"yom_read_line".as_slice(),
             b"yom_string_byte_at".as_slice(),
             b"yom_string_concat".as_slice(),

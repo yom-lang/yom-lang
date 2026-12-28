@@ -7799,6 +7799,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             // and argument type failures `E2005` through the ordinary
             // expected-type path; like every call they stay impure in
             // predicates (`E2013`/`E2020`/`E2019`).
+            "__monotonic_ns" | "__unix_ns" => {
+                check_arity(self, 0);
+                for arg in args {
+                    let _ = self.infer_expr(arg, None);
+                }
+                Type::int()
+            }
             "__read_line" => {
                 check_arity(self, 0);
                 for arg in args {

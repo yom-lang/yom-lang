@@ -2971,6 +2971,35 @@ impl Verifier {
                         self.error(span, "`to_string` destination must be string");
                     }
                 }
+                CallTarget::MonotonicNs | CallTarget::UnixNs => {
+                    // Trusted private clock reads (P3.40): no
+                    // arguments, an `int` destination, like the
+                    // memory-counter builtins.
+                    if !args.is_empty() {
+                        self.error(
+                            span,
+                            format!(
+                                "clock operation takes no arguments, found {}",
+                                args.len()
+                            ),
+                        );
+                    }
+                    for arg in args {
+                        self.check_operand_exists(
+                            function,
+                            arg,
+                            initialized,
+                            span,
+                            "clock operation argument",
+                        );
+                    }
+                    if let Some(dest) = dest
+                        && let Some(dest_ty) = self.local_type(function, *dest, span)
+                        && dest_ty != Type::int()
+                    {
+                        self.error(span, "clock operation destination must be int");
+                    }
+                }
                 CallTarget::ReadLine => {
                     // Trusted private operation (ADR-020): no
                     // arguments, destination exactly the reviewed

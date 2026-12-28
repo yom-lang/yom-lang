@@ -52,6 +52,14 @@ pub enum TrustedPrivateOp {
     DecodeUtf8,
     /// Copy validated text into an independent byte buffer.
     EncodeUtf8,
+    /// `__monotonic_ns() -> int`, bound only in the trusted
+    /// `std.time` bundled source: nanoseconds from a portable
+    /// monotonic origin that never decreases within a process.
+    MonotonicNs,
+    /// `__unix_ns() -> int`, bound only in the trusted `std.time`
+    /// bundled source: nanoseconds since the Unix epoch (negative
+    /// before it), from the wall clock.
+    UnixNs,
     /// `__read_line() -> Result[string, InputError]`, bound only in
     /// the trusted `std.io` bundled source.
     ReadLine,
@@ -66,6 +74,8 @@ impl TrustedPrivateOp {
         match self {
             Self::DecodeUtf8 => "__decode_utf8",
             Self::EncodeUtf8 => "__encode_utf8",
+            Self::MonotonicNs => "__monotonic_ns",
+            Self::UnixNs => "__unix_ns",
             Self::ReadLine => "__read_line",
             Self::ByteAt => "__byte_at",
         }

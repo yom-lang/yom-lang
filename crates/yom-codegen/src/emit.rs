@@ -1651,6 +1651,60 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::MonotonicNs => {
+                // Trusted private clock read (P3.40):
+                // `yom_monotonic_ns(line, column)` returns int64
+                // nanoseconds from the portable monotonic origin
+                // and traps on range overflow or clock failure.
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__monotonic_ns` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let clock_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.monotonic_ns, builder.func);
+                let call = builder.ins().call(clock_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_monotonic_ns returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
+            CallTarget::UnixNs => {
+                // Trusted private clock read (P3.40):
+                // `yom_unix_ns(line, column)` returns int64
+                // nanoseconds since the Unix epoch and traps on
+                // range overflow or clock failure.
+                if !args.is_empty() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__unix_ns` call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let clock_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.unix_ns, builder.func);
+                let call = builder.ins().call(clock_fn, &[line_value, column_value]);
+                let result = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_unix_ns returned no value".to_owned())
+                })?;
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, result)?;
+                }
+                Ok(())
+            }
             CallTarget::ReadLine => {
                 // Trusted private operation (ADR-020): `yom_read_line`
                 // flushes stdout, then returns -1 with an owned string

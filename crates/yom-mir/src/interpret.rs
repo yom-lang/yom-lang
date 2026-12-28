@@ -1898,6 +1898,12 @@ impl<'a, 'i> Runner<'a, 'i> {
                             Self::write_local(locals, *dest, Value::String(id))?;
                         }
                     }
+                    CallTarget::MonotonicNs => {
+                        self.exec_monotonic_ns(locals, *dest, span)?;
+                    }
+                    CallTarget::UnixNs => {
+                        self.exec_unix_ns(locals, *dest, span)?;
+                    }
                     CallTarget::ReadLine => {
                         self.exec_read_line(function, locals, *dest)?;
                     }
@@ -1929,6 +1935,62 @@ impl<'a, 'i> Runner<'a, 'i> {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_monotonic_ns(
+        &mut self,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        // Trusted private clock read (P3.40): nanoseconds elapsed
+        // since the first monotonic read in this process, from the
+        // platform monotonic clock (`Instant`), so readings never
+        // decrease and a wall-clock adjustment cannot move them.
+        // The origin is arbitrary and process-local, exactly like
+        // the native backends; only differences are meaningful.
+        static MONOTONIC_EPOCH: std::sync::OnceLock<std::time::Instant> =
+            std::sync::OnceLock::new();
+        let epoch = MONOTONIC_EPOCH.get_or_init(std::time::Instant::now);
+        let elapsed = epoch.elapsed().as_nanos();
+        let value = i64::try_from(elapsed).map_err(|_| self.trap(TrapKind::Overflow, span))?;
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::Int(value))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_unix_ns(
+        &mut self,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        // Trusted private clock read (P3.40): nanoseconds since
+        // the Unix epoch from the wall clock, negative before the
+        // epoch. A wall-clock adjustment moves this reading; use
+        // the monotonic read for elapsed time.
+        let value = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            Ok(duration) => {
+                i64::try_from(duration.as_nanos()).map_err(|_| self.trap(TrapKind::Overflow, span))?
+            }
+            Err(error) => {
+                let nanos = error.duration().as_nanos();
+                if nanos == 9223372036854775808u128 {
+                    i64::MIN
+                } else {
+                    let magnitude = i64::try_from(nanos)
+                        .map_err(|_| self.trap(TrapKind::Overflow, span))?;
+                    -magnitude
+                }
+            }
+        };
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::Int(value))?;
         }
         Ok(())
     }

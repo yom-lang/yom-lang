@@ -1206,6 +1206,8 @@ impl Lowerer<'_> {
                 "free_count" => Ok(CallTarget::FreeCount),
                 "live_allocations" => Ok(CallTarget::LiveAllocations),
                 "discard_result" => Ok(CallTarget::DiscardResult),
+                "__monotonic_ns" => Ok(CallTarget::MonotonicNs),
+                "__unix_ns" => Ok(CallTarget::UnixNs),
                 "__read_line" => Ok(CallTarget::ReadLine),
                 "__byte_at" => Ok(CallTarget::StringByteAt),
                 _ => Err(self.internal(

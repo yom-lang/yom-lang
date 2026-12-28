@@ -27,6 +27,9 @@
  *     return, and no Yom cleanup runs on this path.
  */
 
+#if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <errno.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -1077,4 +1080,127 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
         return copy;
     }
     return NULL;
+}
+
+/*
+ * Trusted clock reads for `std.time` (P3.40). These are the only
+ * native clock operations: `yom_monotonic_ns` returns nanoseconds
+ * from a portable monotonic origin (never decreasing within a
+ * process, unaffected by wall-clock adjustments) and `yom_unix_ns`
+ * returns nanoseconds since the Unix epoch from the wall clock
+ * (negative before it). The origins are unrelated, so instants
+ * from the two clocks must never be subtracted from each other.
+ * A reading outside the signed 64-bit nanosecond range traps as
+ * integer overflow (kind 1) rather than wrapping; an operating
+ * system clock failure traps as unreachable (kind 4) rather than
+ * fabricating a reading such as 0. On Linux both use
+ * `clock_gettime`; on MSVC the monotonic read uses
+ * `GetTickCount64` (milliseconds since boot, scaled by 10^6 with
+ * the range check above) and the wall read uses
+ * `GetSystemTimeAsFileTime` (100-nanosecond intervals since 1601,
+ * rebased to 1970 and scaled by 100 with the same checks).
+ */
+#include <time.h>
+#if defined(_MSC_VER)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+int64_t yom_monotonic_ns(int64_t line, int64_t column) {
+#if defined(_MSC_VER)
+    uint64_t milliseconds = (uint64_t)GetTickCount64();
+    if (milliseconds > (uint64_t)INT64_MAX / 1000000ULL) {
+        yom_trap(1, line, column);
+    }
+    return (int64_t)(milliseconds * 1000000ULL);
+#else
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        yom_trap(4, line, column);
+    }
+    {
+        uint64_t seconds = (uint64_t)ts.tv_sec;
+        uint64_t nsec = (uint64_t)ts.tv_nsec;
+        if (ts.tv_sec < 0 ||
+            seconds > ((uint64_t)INT64_MAX - nsec) / 1000000000ULL) {
+            yom_trap(1, line, column);
+        }
+        return (int64_t)(seconds * 1000000000ULL + nsec);
+    }
+#endif
+}
+
+#if !defined(_MSC_VER)
+static int64_t yom_unix_timespec_ns(struct timespec ts, int64_t line,
+                                    int64_t column) {
+    uint64_t nsec = (uint64_t)ts.tv_nsec;
+    if (ts.tv_sec >= 0) {
+        uint64_t seconds = (uint64_t)ts.tv_sec;
+        if (seconds > ((uint64_t)INT64_MAX - nsec) / 1000000000ULL) {
+            yom_trap(1, line, column);
+        }
+        return (int64_t)(seconds * 1000000000ULL + nsec);
+    }
+    {
+        /* `ts` is before the epoch: magnitude is
+         * (whole seconds) * 10^9 + frac, where a nonzero `tv_nsec`
+         * part belongs to the second after `tv_sec`. */
+        uint64_t magnitude_seconds = (uint64_t)(-(ts.tv_sec + 1)) + 1ULL;
+        uint64_t whole_seconds =
+            ts.tv_nsec == 0 ? magnitude_seconds : magnitude_seconds - 1ULL;
+        uint64_t frac = ts.tv_nsec == 0 ? 0ULL : 1000000000ULL - nsec;
+        uint64_t limit = (uint64_t)INT64_MAX + 1ULL;
+        if (whole_seconds > limit / 1000000000ULL ||
+            (whole_seconds == limit / 1000000000ULL &&
+             frac > limit % 1000000000ULL)) {
+            yom_trap(1, line, column);
+        }
+        uint64_t magnitude = whole_seconds * 1000000000ULL + frac;
+        if (magnitude == limit) {
+            return INT64_MIN;
+        }
+        return -(int64_t)magnitude;
+    }
+}
+#endif
+
+int64_t yom_unix_ns(int64_t line, int64_t column) {
+#if defined(_MSC_VER)
+    FILETIME ft;
+    uint64_t ticks;
+    uint64_t epoch_ticks = 116444736000000000ULL;
+    GetSystemTimeAsFileTime(&ft);
+    ticks = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    if (ticks >= epoch_ticks) {
+        uint64_t unix_ticks = ticks - epoch_ticks;
+        if (unix_ticks > (uint64_t)INT64_MAX / 100ULL) {
+            yom_trap(1, line, column);
+        }
+        return (int64_t)(unix_ticks * 100ULL);
+    }
+    {
+        uint64_t magnitude_ticks = epoch_ticks - ticks;
+        uint64_t limit = (uint64_t)INT64_MAX + 1ULL;
+        if (magnitude_ticks > limit / 100ULL) {
+            yom_trap(1, line, column);
+        }
+        uint64_t magnitude = magnitude_ticks * 100ULL;
+        if (magnitude == limit) {
+            return INT64_MIN;
+        }
+        return -(int64_t)magnitude;
+    }
+#else
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+        yom_trap(4, line, column);
+    }
+    return yom_unix_timespec_ns(ts, line, column);
+#endif
 }
