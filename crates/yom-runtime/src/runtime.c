@@ -7,6 +7,13 @@
  *     function-name string emitted by yom-codegen.
  *   - yom_contract_trap receives a valid NUL-terminated string pointer owned
  *     by the generated object's read-only data.
+ *   - yom_contract_trap_details (ADR-025, P3.33) receives the same function
+ *     pointer plus a static NUL-terminated comma-separated labels list
+ *     (empty for no inputs) and scalar values already sign/zero-extended
+ *     to 64 bits by codegen; bit i of unsigned_mask marks slot i
+ *     (left, right, v0..v3) as unsigned. It prints the identical fatal
+ *     line, then at most one bounded detail line selected by the exact
+ *     YOM_CONTRACT_DETAILS environment value, then aborts.
  *   - Printing flushes stdout so output before a fatal trap is observable.
  *   - Fatal traps print one line to stderr and call abort(); they never return.
  */
@@ -94,8 +101,13 @@ void yom_trap(int64_t kind, int64_t line, int64_t column) {
     abort();
 }
 
-void yom_contract_trap(int64_t kind, const char *function, int64_t line,
-                       int64_t column) {
+/*
+ * The unchanged fatal contract line, shared byte for byte by
+ * yom_contract_trap and the P3.33 detail entry point below. It
+ * flushes stdout first so output before the failure is observable.
+ */
+static void yom_print_contract_fatal(int64_t kind, const char *function,
+                                     int64_t line, int64_t column) {
     const char *clause = kind == 0   ? "precondition"
                          : kind == 1 ? "postcondition"
                          : kind == 2 ? "invariant"
@@ -111,6 +123,259 @@ void yom_contract_trap(int64_t kind, const char *function, int64_t line,
                 "fatal error: %s failed at line %" PRId64 ", column %" PRId64
                 "\n",
                 clause, line, column);
+    }
+}
+
+void yom_contract_trap(int64_t kind, const char *function, int64_t line,
+                       int64_t column) {
+    yom_print_contract_fatal(kind, function, line, column);
+    fflush(stderr);
+    abort();
+}
+
+/*
+ * Opt-in bounded contract failure detail (ADR-025, P3.33). The
+ * detail is preformatted into a bounded stack buffer (the complete
+ * encoded line, including its trailing LF, is at most 2048 bytes);
+ * on any formatting failure or excess no second line is emitted and
+ * the original fatal line stands alone. Selection is the exact
+ * environment value: "text" or "json"; every other value is off, so
+ * default output never leaks values. Values arrive sign/zero-
+ * extended to 64 bits, so a signed slot prints as int64_t (signed
+ * minimum formats without overflow through the bit pattern) and an
+ * unsigned slot as uint64_t (lossless through 18446744073709551615).
+ */
+#define YOM_DETAIL_MAX_CONTENT 2047
+
+typedef struct {
+    char *buffer;
+    size_t capacity;
+    size_t length;
+    int failed;
+} YomDetailBuffer;
+
+static void yom_detail_append_mem(YomDetailBuffer *out, const char *text,
+                                  size_t length) {
+    if (out->failed) {
+        return;
+    }
+    if (out->length > out->capacity || length > out->capacity - out->length) {
+        out->failed = 1;
+        return;
+    }
+    if (length > 0) {
+        memcpy(out->buffer + out->length, text, length);
+        out->length += length;
+    }
+}
+
+static void yom_detail_append_str(YomDetailBuffer *out, const char *text) {
+    yom_detail_append_mem(out, text, strlen(text));
+}
+
+static void yom_detail_append_char(YomDetailBuffer *out, char character) {
+    yom_detail_append_mem(out, &character, 1);
+}
+
+/* Formats one 64-bit slot into `tmp` (at least 32 bytes). */
+static int yom_detail_format_value(char *tmp, size_t size, uint64_t bits,
+                                   int is_unsigned) {
+    int written;
+    if (is_unsigned) {
+        written = snprintf(tmp, size, "%" PRIu64, bits);
+    } else {
+        int64_t signed_value;
+        memcpy(&signed_value, &bits, sizeof(signed_value));
+        written = snprintf(tmp, size, "%" PRId64, signed_value);
+    }
+    return written >= 0 && (size_t)written < size;
+}
+
+static void yom_detail_append_value(YomDetailBuffer *out, uint64_t bits,
+                                    int is_unsigned) {
+    char tmp[32];
+    if (!yom_detail_format_value(tmp, sizeof(tmp), bits, is_unsigned)) {
+        out->failed = 1;
+        return;
+    }
+    yom_detail_append_str(out, tmp);
+}
+
+static void yom_detail_append_json_slice(YomDetailBuffer *out, const char *text,
+                                         size_t length) {
+    size_t index;
+    yom_detail_append_char(out, '"');
+    for (index = 0; index < length; index += 1) {
+        unsigned char character = (unsigned char)text[index];
+        if (character == '"' || character == '\\') {
+            char escaped[2];
+            escaped[0] = '\\';
+            escaped[1] = (char)character;
+            yom_detail_append_mem(out, escaped, sizeof(escaped));
+        } else if (character < 0x20) {
+            char escaped[8];
+            int written = snprintf(escaped, sizeof(escaped), "\\u%04x",
+                                   (unsigned int)character);
+            if (written < 0 || (size_t)written >= sizeof(escaped)) {
+                out->failed = 1;
+                return;
+            }
+            yom_detail_append_mem(out, escaped, (size_t)written);
+        } else {
+            yom_detail_append_char(out, (char)character);
+        }
+    }
+    yom_detail_append_char(out, '"');
+}
+
+static void yom_detail_append_i64(YomDetailBuffer *out, int64_t value) {
+    char tmp[32];
+    int written = snprintf(tmp, sizeof(tmp), "%" PRId64, value);
+    if (written < 0 || (size_t)written >= sizeof(tmp)) {
+        out->failed = 1;
+        return;
+    }
+    yom_detail_append_mem(out, tmp, (size_t)written);
+}
+
+static void yom_detail_append_json_value(YomDetailBuffer *out, uint64_t bits,
+                                         int is_unsigned) {
+    char tmp[32];
+    if (!yom_detail_format_value(tmp, sizeof(tmp), bits, is_unsigned)) {
+        out->failed = 1;
+        return;
+    }
+    yom_detail_append_json_slice(out, tmp, strlen(tmp));
+}
+
+void yom_contract_trap_details(int64_t kind, const char *function,
+                               int64_t line, int64_t column,
+                               const char *labels, uint64_t unsigned_mask,
+                               uint64_t left, uint64_t right, uint64_t v0,
+                               uint64_t v1, uint64_t v2, uint64_t v3) {
+    const char *mode_value;
+    int mode = 0;
+    char buffer[YOM_DETAIL_MAX_CONTENT + 2];
+    YomDetailBuffer out;
+    const char *label_starts[4] = {NULL, NULL, NULL, NULL};
+    size_t label_lengths[4] = {0, 0, 0, 0};
+    size_t label_count = 0;
+    int labels_ok = 1;
+    uint64_t values[4] = {0, 0, 0, 0};
+    size_t index;
+
+    yom_print_contract_fatal(kind, function, line, column);
+
+    mode_value = getenv("YOM_CONTRACT_DETAILS");
+    if (mode_value != NULL && strcmp(mode_value, "text") == 0) {
+        mode = 1;
+    } else if (mode_value != NULL && strcmp(mode_value, "json") == 0) {
+        mode = 2;
+    }
+
+    values[0] = v0;
+    values[1] = v1;
+    values[2] = v2;
+    values[3] = v3;
+
+    if (labels != NULL && labels[0] != '\0') {
+        const char *cursor = labels;
+        for (;;) {
+            const char *comma = strchr(cursor, ',');
+            size_t length =
+                comma != NULL ? (size_t)(comma - cursor) : strlen(cursor);
+            size_t offset;
+            if (label_count >= 4 || length == 0) {
+                labels_ok = 0;
+                break;
+            }
+            for (offset = 0; offset < length; offset += 1) {
+                unsigned char character = (unsigned char)cursor[offset];
+                int allowed = (character >= 'A' && character <= 'Z') ||
+                              (character >= 'a' && character <= 'z') ||
+                              (character >= '0' && character <= '9') ||
+                              character == '_' || character == '.' ||
+                              character == '(' || character == ')';
+                if (!allowed) {
+                    labels_ok = 0;
+                    break;
+                }
+            }
+            if (!labels_ok) {
+                break;
+            }
+            label_starts[label_count] = cursor;
+            label_lengths[label_count] = length;
+            label_count += 1;
+            if (comma == NULL) {
+                break;
+            }
+            cursor = comma + 1;
+            if (cursor[0] == '\0') {
+                labels_ok = 0;
+                break;
+            }
+        }
+    }
+
+    if ((kind == 0 || kind == 1) && mode != 0 && labels_ok) {
+        out.buffer = buffer;
+        out.capacity = YOM_DETAIL_MAX_CONTENT;
+        out.length = 0;
+        out.failed = 0;
+        if (mode == 1) {
+            yom_detail_append_str(&out, "contract details: left=");
+            yom_detail_append_value(&out, left, (unsigned_mask & 1u) != 0);
+            yom_detail_append_str(&out, " right=");
+            yom_detail_append_value(&out, right, (unsigned_mask & 2u) != 0);
+            for (index = 0; index < label_count; index += 1) {
+                yom_detail_append_char(&out, ' ');
+                yom_detail_append_mem(&out, label_starts[index],
+                                      label_lengths[index]);
+                yom_detail_append_char(&out, '=');
+                yom_detail_append_value(&out, values[index],
+                                        (unsigned_mask & (4u << index)) != 0);
+            }
+        } else {
+            yom_detail_append_str(&out, "{\"v\":1,\"kind\":\"");
+            yom_detail_append_str(&out, kind == 0 ? "precondition"
+                                                  : "postcondition");
+            yom_detail_append_str(&out, "\",\"function\":");
+            if (function != NULL) {
+                yom_detail_append_json_slice(&out, function, strlen(function));
+            } else {
+                yom_detail_append_json_slice(&out, "", 0);
+            }
+            yom_detail_append_str(&out, ",\"line\":");
+            yom_detail_append_i64(&out, line);
+            yom_detail_append_str(&out, ",\"column\":");
+            yom_detail_append_i64(&out, column);
+            yom_detail_append_str(&out, ",\"left\":");
+            yom_detail_append_json_value(&out, left,
+                                         (unsigned_mask & 1u) != 0);
+            yom_detail_append_str(&out, ",\"right\":");
+            yom_detail_append_json_value(&out, right,
+                                         (unsigned_mask & 2u) != 0);
+            yom_detail_append_str(&out, ",\"inputs\":[");
+            for (index = 0; index < label_count; index += 1) {
+                if (index > 0) {
+                    yom_detail_append_char(&out, ',');
+                }
+                yom_detail_append_str(&out, "{\"label\":");
+                yom_detail_append_json_slice(&out, label_starts[index],
+                                             label_lengths[index]);
+                yom_detail_append_str(&out, ",\"value\":");
+                yom_detail_append_json_value(
+                    &out, values[index], (unsigned_mask & (4u << index)) != 0);
+                yom_detail_append_char(&out, '}');
+            }
+            yom_detail_append_str(&out, "]}");
+        }
+        if (!out.failed) {
+            buffer[out.length] = '\n';
+            buffer[out.length + 1] = '\0';
+            fputs(buffer, stderr);
+        }
     }
     fflush(stderr);
     abort();

@@ -48,6 +48,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) print_f64: FuncId,
     pub(crate) trap: FuncId,
     pub(crate) contract_trap: FuncId,
+    pub(crate) contract_trap_details: FuncId,
     pub(crate) puts: FuncId,
     pub(crate) strcmp: FuncId,
     pub(crate) alloc: FuncId,
@@ -111,6 +112,20 @@ impl RuntimeSymbols {
                 target,
                 "yom_contract_trap",
                 &[types::I64, types::I64, types::I64, types::I64],
+                None,
+            )?,
+            // ADR-025 (P3.33): `void yom_contract_trap_details(
+            // int64_t kind, const char *function, int64_t line,
+            // int64_t column, const char *labels,
+            // uint64_t unsigned_mask, uint64_t left, uint64_t right,
+            // uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3)`,
+            // declared through the selected target's C calling
+            // convention like every other runtime import.
+            contract_trap_details: declare_import(
+                module,
+                target,
+                "yom_contract_trap_details",
+                &[types::I64; 12],
                 None,
             )?,
             puts: declare_import(module, target, "puts", &[types::I64], Some(types::I32))?,

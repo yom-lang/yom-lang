@@ -146,6 +146,38 @@ The boundary is pinned by `fixtures/phase-3/resource-abort/`
 tests in `crates/yom-driver/tests/resource_abort.rs`, in debug and
 release builds.
 
+## Opt-in contract failure details (P3.33, ADR-025)
+
+`yom_contract_trap` is retained unchanged for every contract
+failure that is not an eligible top-level integer equality in a
+`requires`/`ensures` clause. Eligible failures instead call the
+additive C entry point
+`void yom_contract_trap_details(int64_t kind, const char *function, int64_t line, int64_t column, const char *labels, uint64_t unsigned_mask, uint64_t left, uint64_t right, uint64_t v0, uint64_t v1, uint64_t v2, uint64_t v3)`
+declared by codegen through the selected target's C calling
+convention (SystemV today; the same signature applies on Windows
+x64 once P3.21 enables it, with native parity then required).
+`kind` is the existing clause code (0 precondition, 1
+postcondition); `labels` is a static NUL-terminated
+comma-separated label list (empty for no inputs); bits 0–5 of
+`unsigned_mask` mark the left, right and v0–v3 slots as unsigned;
+unused value slots are zero. Codegen sign/zero-extends each
+operand to 64 bits at its declared width, so signed bit patterns
+(including signed minimum) and unsigned maxima reach the runtime
+losslessly with no recomputation in generated code.
+
+The runtime prints the identical fatal line first, then — only
+when the exact environment value `YOM_CONTRACT_DETAILS` is `text`
+or `json` — one detail line preformatted in a bounded stack
+buffer (complete line including LF at most 2048 bytes; on
+formatting failure or excess no second line), flushes stderr and
+aborts. Every other environment value means off, matching the
+default no-leak output byte for byte. The text encoding is
+`contract details: left=L right=R` plus ` LABEL=VALUE` per input;
+the JSON encoding is the version-1 object specified in
+[CONTRACTS](CONTRACTS.md). The MIR interpreter mirrors the
+structured fields through `run_main_with_details` without
+changing any execution outcome.
+
 ## Target reporting (P3.20)
 
 The runtime reports the triple its embedded archive was built for:

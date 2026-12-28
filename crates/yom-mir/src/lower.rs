@@ -16,9 +16,10 @@ use yom_types::{
 
 use crate::borrow::borrow_marker;
 use crate::ir::{
-    BasicBlock, BinaryOp, BlockId, EnumEdge, Instruction, InstructionKind, LocalId, MirEnum,
-    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant,
-    Operand, Terminator, TerminatorKind, TrapKind,
+    BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
+    LocalId, MAX_CONTRACT_DETAIL_INPUTS, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
+    MirModule, MirStruct, MirTest, MirVariant, Operand, Terminator, TerminatorKind, TrapKind,
+    is_valid_contract_detail_label,
 };
 
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
@@ -359,6 +360,23 @@ fn collect_old_captures(expr: &HirExpr, output: &mut Vec<(SourceSpan, HirExpr)>)
         }
         HirExprKind::Propagate { operand, .. } => collect_old_captures(operand, output),
     }
+}
+
+/// A resolved P3.33 detail plan for one eligible contract clause:
+/// the shared integer comparison type plus the eligible input drafts
+/// in predicate use order, before their snapshot locals are created.
+struct ContractDetailPlan {
+    operand_ty: Type,
+    inputs: Vec<ContractDetailDraft>,
+}
+
+/// One eligible input before snapshotting: its label and declared
+/// type, and the already-live scalar source (the parameter local or
+/// the `old` capture local) whose value the snapshot preserves.
+struct ContractDetailDraft {
+    label: String,
+    ty: Type,
+    source: Operand,
 }
 
 struct OpenBlock {
@@ -765,6 +783,13 @@ impl<'a> FunctionLowerer<'a> {
         clause: &HirContractClause,
         trap_kind: TrapKind,
     ) -> Result<(), Box<Diagnostic>> {
+        // P3.33 (ADR-025): an eligible top-level integer equality in a
+        // `requires`/`ensures` clause takes the additive
+        // `ContractTrap` false edge with preserved scalar operands;
+        // every other check keeps the ordinary `Trap` edge below.
+        if let Some(plan) = self.contract_detail_plan(clause, trap_kind) {
+            return self.lower_contract_detail_check(clause, trap_kind, plan);
+        }
         self.ensure_open(clause.span);
         let mark = self.pending_temps.len();
         let Some(condition) = self.lower_expr(&clause.expr)? else {
@@ -875,6 +900,289 @@ impl<'a> FunctionLowerer<'a> {
         self.set_current(bypass_block);
         self.terminate(TerminatorKind::Goto { target: join_block }, clause.span);
         self.set_current(join_block);
+        Ok(())
+    }
+
+    /// Builds the P3.33 detail plan for an eligible clause, or `None`
+    /// when the clause is not a top-level integer equality in a
+    /// `requires`/`ensures` check (the ordinary path then applies,
+    /// byte for byte). Eligibility is purely structural on the
+    /// checked HIR predicate: `Binary(Eq)` with matching integer
+    /// operand types. Non-integer comparisons, inequalities, nested
+    /// equalities (inside `and`/`or` or arithmetic) and invariants
+    /// never qualify.
+    fn contract_detail_plan(
+        &self,
+        clause: &HirContractClause,
+        trap_kind: TrapKind,
+    ) -> Option<ContractDetailPlan> {
+        if !matches!(
+            trap_kind,
+            TrapKind::PreconditionFailed | TrapKind::PostconditionFailed
+        ) {
+            return None;
+        }
+        let HirExprKind::Binary {
+            op: HirBinaryOp::Eq,
+            left,
+            right,
+        } = &clause.expr.kind
+        else {
+            return None;
+        };
+        let operand_ty = left.ty;
+        if operand_ty != right.ty
+            || !operand_ty
+                .as_primitive()
+                .is_some_and(|primitive| primitive.is_integer())
+        {
+            return None;
+        }
+        let mut inputs = Vec::new();
+        self.collect_contract_detail_inputs(left, &mut inputs);
+        self.collect_contract_detail_inputs(right, &mut inputs);
+        Some(ContractDetailPlan { operand_ty, inputs })
+    }
+
+    /// Collects eligible contract-detail inputs from one predicate
+    /// operand in left-to-right use order: direct integer parameter
+    /// reads and uses of integer `old(...)` captures of parameters
+    /// or field paths. Current field projections, `result`, indexing
+    /// loads, constants and synthetic temporaries introduce no input
+    /// of their own (a direct integer parameter read that computes
+    /// an index is still a direct read). Reads inside an `old(...)`
+    /// are the capture use itself, never separate current inputs.
+    /// The first four distinct valid labels win.
+    fn collect_contract_detail_inputs(
+        &self,
+        expr: &HirExpr,
+        inputs: &mut Vec<ContractDetailDraft>,
+    ) {
+        fn push(
+            inputs: &mut Vec<ContractDetailDraft>,
+            label: String,
+            ty: Type,
+            source: Operand,
+        ) {
+            if inputs.len() >= MAX_CONTRACT_DETAIL_INPUTS
+                || !is_valid_contract_detail_label(&label)
+                || inputs.iter().any(|draft| draft.label == label)
+            {
+                return;
+            }
+            inputs.push(ContractDetailDraft { label, ty, source });
+        }
+        match &expr.kind {
+            HirExprKind::Local(symbol) => {
+                let Some(local) = self.symbols.get(symbol).copied() else {
+                    return;
+                };
+                let Some(entry) = self.locals.get(local.index()) else {
+                    return;
+                };
+                if entry.is_param && expr.ty.is_integer() {
+                    push(
+                        inputs,
+                        entry.name.clone(),
+                        expr.ty,
+                        Operand::Local(local),
+                    );
+                }
+            }
+            HirExprKind::Old(inner) => {
+                if let Some((label, ty, source)) = self.contract_old_input(expr, inner) {
+                    push(inputs, label, ty, source);
+                }
+            }
+            HirExprKind::Binary { left, right, .. } => {
+                self.collect_contract_detail_inputs(left, inputs);
+                self.collect_contract_detail_inputs(right, inputs);
+            }
+            HirExprKind::Unary { operand, .. } => {
+                self.collect_contract_detail_inputs(operand, inputs);
+            }
+            HirExprKind::Member { object, .. } => {
+                self.collect_contract_detail_inputs(object, inputs);
+            }
+            HirExprKind::Index { object, index } => {
+                self.collect_contract_detail_inputs(object, inputs);
+                self.collect_contract_detail_inputs(index, inputs);
+            }
+            HirExprKind::Call { args, .. } => {
+                for arg in args {
+                    self.collect_contract_detail_inputs(arg, inputs);
+                }
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                for (_, value) in fields {
+                    self.collect_contract_detail_inputs(value, inputs);
+                }
+            }
+            HirExprKind::EnumLit { args, .. } => {
+                for arg in args {
+                    self.collect_contract_detail_inputs(arg, inputs);
+                }
+            }
+            HirExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.collect_contract_detail_inputs(element, inputs);
+                }
+            }
+            HirExprKind::ArrayRepeat { value, .. } => {
+                self.collect_contract_detail_inputs(value, inputs);
+            }
+            HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+                self.collect_contract_detail_inputs(inner, inputs);
+            }
+            HirExprKind::Propagate { operand, .. } => {
+                self.collect_contract_detail_inputs(operand, inputs);
+            }
+            HirExprKind::Literal(_) | HirExprKind::FunctionRef(_) => {}
+        }
+    }
+
+    /// Resolves one `old(inner)` use to its detail label and preserved
+    /// capture local, when the capture is an integer parameter or a
+    /// dot-separated field path rooted at a parameter (for example
+    /// `old(sender.balance)`). Anything else (indexing, arithmetic,
+    /// `result`, a non-parameter root) is unsupported and omitted.
+    fn contract_old_input(
+        &self,
+        old_expr: &HirExpr,
+        inner: &HirExpr,
+    ) -> Option<(String, Type, Operand)> {
+        if !inner.ty.is_integer() {
+            return None;
+        }
+        let capture = self.old_locals.get(&old_expr.span).copied()?;
+        let path = self.contract_old_path(inner)?;
+        Some((
+            format!("old({path})"),
+            inner.ty,
+            Operand::Local(capture),
+        ))
+    }
+
+    fn contract_old_path(&self, expr: &HirExpr) -> Option<String> {
+        match &expr.kind {
+            HirExprKind::Local(symbol) => {
+                let local = self.symbols.get(symbol).copied()?;
+                let entry = self.locals.get(local.index())?;
+                entry.is_param.then(|| entry.name.clone())
+            }
+            HirExprKind::Member {
+                object, field, ..
+            } => Some(format!("{}.{}", self.contract_old_path(object)?, field)),
+            _ => None,
+        }
+    }
+
+    /// Lowers an eligible contract check (ADR-025, P3.33): eligible
+    /// inputs are snapshotted into fresh scalar locals immediately
+    /// before the predicate evaluates (contract predicates are pure,
+    /// so this is their original evaluation point and no later
+    /// cleanup, drop or move can change them), the comparison
+    /// operands evaluate exactly once through the ordinary operand
+    /// snapshot path and are copied into preserved scalar detail
+    /// locals before any predicate temporary drops, and the false
+    /// edge terminates in `ContractTrap` instead of `Trap`. The
+    /// predicate itself (operands, order, traps and spans) is
+    /// otherwise lowered exactly as the ordinary binary path.
+    fn lower_contract_detail_check(
+        &mut self,
+        clause: &HirContractClause,
+        trap_kind: TrapKind,
+        plan: ContractDetailPlan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let HirExprKind::Binary { left, right, .. } = &clause.expr.kind else {
+            return Err(self.internal(clause.span, "contract detail plan lost its equality"));
+        };
+        let (left, right) = (left.clone(), right.clone());
+        self.ensure_open(clause.span);
+        let mark = self.pending_temps.len();
+        let mut inputs = Vec::with_capacity(plan.inputs.len());
+        for draft in plan.inputs {
+            let detail_local = self.add_local(
+                draft.ty,
+                "$detail_input",
+                Some(clause.span),
+                LocalFlags::local(false),
+            );
+            self.emit(
+                InstructionKind::Copy {
+                    dest: detail_local,
+                    source: draft.source,
+                },
+                clause.span,
+            );
+            inputs.push(ContractTrapInput {
+                label: draft.label,
+                operand: Operand::Local(detail_local),
+                ty: draft.ty,
+            });
+        }
+        let lhs = self.lower_operand_snapshot(&left)?;
+        let rhs = self.lower_operand_snapshot(&right)?;
+        let condition_local = self.temp_local(Type::bool(), clause.expr.span, "binary");
+        self.emit(
+            InstructionKind::Binary {
+                dest: condition_local,
+                op: BinaryOp::Eq,
+                operand_ty: plan.operand_ty,
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+            },
+            clause.expr.span,
+        );
+        let left_local = self.add_local(
+            plan.operand_ty,
+            "$detail_left",
+            Some(clause.span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::Copy {
+                dest: left_local,
+                source: lhs,
+            },
+            clause.expr.span,
+        );
+        let right_local = self.add_local(
+            plan.operand_ty,
+            "$detail_right",
+            Some(clause.span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::Copy {
+                dest: right_local,
+                source: rhs,
+            },
+            clause.expr.span,
+        );
+        self.emit_drop_temps_since(mark, clause.span);
+        let ok_block = self.new_block(clause.span);
+        let fail_block = self.new_block(clause.span);
+        self.terminate(
+            TerminatorKind::Branch {
+                condition: Operand::Local(condition_local),
+                then_block: ok_block,
+                else_block: fail_block,
+            },
+            clause.span,
+        );
+        self.set_current(fail_block);
+        self.terminate(
+            TerminatorKind::ContractTrap {
+                kind: trap_kind,
+                left: Operand::Local(left_local),
+                right: Operand::Local(right_local),
+                operand_ty: plan.operand_ty,
+                inputs,
+            },
+            clause.span,
+        );
+        self.set_current(ok_block);
         Ok(())
     }
 

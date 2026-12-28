@@ -613,6 +613,42 @@ pub(super) fn check_terminator(
                 }
             }
         }
+        TerminatorKind::ContractTrap {
+            left,
+            right,
+            inputs,
+            ..
+        } => {
+            // P3.33 preserved comparison/input scalars are plain
+            // reads like a branch condition; only an already-expired
+            // projection operand is rejected on this edge.
+            let mut operands: Vec<(&Operand, &str)> = vec![
+                (left, "contract trap left operand"),
+                (right, "contract trap right operand"),
+            ];
+            operands.extend(
+                inputs
+                    .iter()
+                    .map(|input| (&input.operand, "contract trap input operand")),
+            );
+            for (operand, context) in operands {
+                for (local, context) in operand_uses(operand, context) {
+                    if state
+                        .expired
+                        .get(local.index())
+                        .is_some_and(|expired| *expired)
+                    {
+                        diagnostics.push(lifetime_error(
+                            terminator.span,
+                            format!(
+                                "use of expired borrowed projection {local} in {context}; \
+                                 its owner was dropped, moved or replaced"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         TerminatorKind::Goto { .. } | TerminatorKind::Trap { .. } => {}
     }
 }

@@ -11,11 +11,16 @@ mod ir;
 mod lower;
 mod verify;
 
-pub use interpret::{ExecutionOutcome, ExecutionResult, Interpreter};
+pub use interpret::{
+    ContractDetail, ContractDetailInput, ContractDetailKind, DetailMode, ExecutionOutcome,
+    ExecutionResult, Interpreter,
+};
 pub use ir::{
-    BasicBlock, BinaryOp, BlockId, EnumEdge, Instruction, InstructionKind, LocalId, MirEnum,
-    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant,
-    Operand, ParamMode, Terminator, TerminatorKind, TrapKind,
+    BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
+    LocalId, MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct,
+    MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind, TrapKind,
+    MAX_CONTRACT_DETAIL_INPUTS, MAX_CONTRACT_DETAIL_LABEL_BYTES, MAX_CONTRACT_DETAIL_LINE_BYTES,
+    is_valid_contract_detail_label,
 };
 pub use lower::lower_module;
 pub use verify::{VerifiedMir, verify_module};

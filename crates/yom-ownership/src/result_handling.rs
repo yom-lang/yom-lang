@@ -553,7 +553,9 @@ fn block_successors(terminator: &yom_mir::Terminator) -> Vec<usize> {
         TerminatorKind::EnumDispatch { edges, .. } => {
             edges.iter().map(|edge| edge.target.index()).collect()
         }
-        TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
+        TerminatorKind::Return { .. }
+        | TerminatorKind::Trap { .. }
+        | TerminatorKind::ContractTrap { .. } => Vec::new(),
     }
 }
 
@@ -827,7 +829,7 @@ impl<'a> Analyzer<'a> {
                         self.record_loss(origin, block.terminator.span, Some(trigger), &reps);
                     }
                 }
-                TerminatorKind::Trap { .. } => {}
+                TerminatorKind::Trap { .. } | TerminatorKind::ContractTrap { .. } => {}
             }
         }
         out
@@ -1815,7 +1817,7 @@ impl<'a> Analyzer<'a> {
                         });
                     }
                 }
-                TerminatorKind::Trap { .. } => {}
+                TerminatorKind::Trap { .. } | TerminatorKind::ContractTrap { .. } => {}
                 _ => {
                     for successor in block_successors(&block.terminator) {
                         out.push((successor, state.clone()));
@@ -2493,6 +2495,18 @@ fn collect_read_locals(function: &MirFunction) -> HashSet<LocalId> {
             TerminatorKind::Branch { condition, .. } => operand(&mut read, condition),
             TerminatorKind::EnumDispatch { object, .. } => operand(&mut read, object),
             TerminatorKind::Return { value: Some(value) } => operand(&mut read, value),
+            TerminatorKind::ContractTrap {
+                left,
+                right,
+                inputs,
+                ..
+            } => {
+                operand(&mut read, left);
+                operand(&mut read, right);
+                for input in inputs {
+                    operand(&mut read, &input.operand);
+                }
+            }
             TerminatorKind::Goto { .. }
             | TerminatorKind::Return { value: None }
             | TerminatorKind::Trap { .. } => {}

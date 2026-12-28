@@ -409,7 +409,9 @@ fn successors(
         TerminatorKind::EnumDispatch { edges, .. } => {
             edges.iter().map(|edge| edge.target.index()).collect()
         }
-        TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
+        TerminatorKind::Return { .. }
+        | TerminatorKind::Trap { .. }
+        | TerminatorKind::ContractTrap { .. } => Vec::new(),
     }
 }
 
@@ -1640,6 +1642,42 @@ fn check_terminator(
             }
         }
         TerminatorKind::Trap { .. } => {}
+        TerminatorKind::ContractTrap {
+            left,
+            right,
+            inputs,
+            ..
+        } => {
+            // P3.33: the preserved comparison/input scalars are
+            // plain reads on this terminal edge, exactly like a
+            // branch condition; they are never consumed or moved.
+            read_operand(
+                function,
+                state,
+                left,
+                Some(diagnostics),
+                span,
+                "contract trap left operand",
+            );
+            read_operand(
+                function,
+                state,
+                right,
+                Some(diagnostics),
+                span,
+                "contract trap right operand",
+            );
+            for input in inputs {
+                read_operand(
+                    function,
+                    state,
+                    &input.operand,
+                    Some(diagnostics),
+                    span,
+                    "contract trap input operand",
+                );
+            }
+        }
     }
 }
 

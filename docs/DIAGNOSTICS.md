@@ -228,4 +228,28 @@ only the callee's outgoing outcome, so an ignored guarded call or an
 unrelated pending local at the caller is still rejected with no
 artifact, in human and JSON rendering alike.
 
+Runtime contract-detail lines (P3.33, ADR-025; no new diagnostic
+code allocated) are not compiler diagnostics: they are emitted by
+the native runtime after the unchanged fatal contract line and
+abort, only when the exact `YOM_CONTRACT_DETAILS=text|json`
+environment value selects them, and only for a failed top-level
+integer equality in a `requires`/`ensures` clause. The text line
+is `contract details: left=L right=R` plus ` LABEL=VALUE` per
+input (at most four inputs, labelled by parameter identifier or
+`old(path)`, single spaces, one LF). The structured line is a
+version-1 JSON object with fields `v`, `kind`
+(`precondition`/`postcondition`), `function`, `line`, `column`
+(1-based clause start), decimal-string `left`/`right`, and
+`inputs` as `{label, value}` records in predicate use order;
+values are canonical base 10 at each operand's declared width and
+signedness. Either line, including LF, is limited to 2048 bytes
+and is omitted entirely on formatting failure or excess. Default
+output (unset, empty, unknown or differently-cased mode values)
+is the fatal line alone and leaks no values; raw source, string
+values and aggregate contents are never included. The
+interpreter returns the same fields structurally through
+`run_main_with_details` (explicit `DetailMode` per run, no
+environment access), and the Phase 1 native fatal-line shape,
+clause span and category above are preserved byte for byte.
+
 Add contracts query and versioned verification/enforcement fields per CONTRACTS.md. Never report a passing test as proof.

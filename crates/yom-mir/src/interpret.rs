@@ -13,7 +13,8 @@ use yom_types::{
 };
 
 use crate::ir::{
-    BinaryOp, Instruction, InstructionKind, MirFunction, MirModule, Operand, TrapKind,
+    BinaryOp, ContractTrapInput, Instruction, InstructionKind, MirFunction, MirModule,
+    MAX_CONTRACT_DETAIL_LINE_BYTES, Operand, TrapKind,
 };
 use crate::verify::VerifiedMir;
 
@@ -56,6 +57,22 @@ impl Interpreter {
         self.run_main_with_input(module, &mut std::io::empty())
     }
 
+    /// Executes `main` with explicit contract-detail opt-in
+    /// (ADR-025, P3.33), returning the usual execution result plus
+    /// the structured detail when an eligible contract equality
+    /// fails and `mode` enables it. Outcomes are identical to
+    /// [`Interpreter::run_main`] in every mode: the detail never
+    /// changes the trap kind, span, stdout or exit outcome, and no
+    /// process environment is read or mutated. The stdin stream is
+    /// deterministically empty, exactly as for `run_main`.
+    pub fn run_main_with_details(
+        &self,
+        module: &VerifiedMir,
+        mode: DetailMode,
+    ) -> (ExecutionResult, Option<ContractDetail>) {
+        self.run_main_with_input_and_details(module, &mut std::io::empty(), mode)
+    }
+
     /// Executes `main` with an injectable stdin byte stream
     /// (ADR-020, P3.23), returning the usual execution result.
     ///
@@ -67,6 +84,15 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
     ) -> ExecutionResult {
+        self.run_main_with_input_and_details(module, input, DetailMode::Off).0
+    }
+
+    fn run_main_with_input_and_details(
+        &self,
+        module: &VerifiedMir,
+        input: &mut dyn std::io::Read,
+        detail_mode: DetailMode,
+    ) -> (ExecutionResult, Option<ContractDetail>) {
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
 
@@ -82,18 +108,22 @@ impl Interpreter {
             .iter()
             .find(|function| function.name == "main")
         else {
-            return ExecutionResult {
-                stdout: String::new(),
-                outcome: ExecutionOutcome::InvalidEntry(
-                    "entry point `main` was not found".to_owned(),
-                ),
-            };
+            return (
+                ExecutionResult {
+                    stdout: String::new(),
+                    outcome: ExecutionOutcome::InvalidEntry(
+                        "entry point `main` was not found".to_owned(),
+                    ),
+                },
+                None,
+            );
         };
         let mut runner = Runner::with_input(
             module,
             self.step_limit,
             self.recursion_limit,
             Box::new(Borrowed(input)),
+            detail_mode,
         );
         let result = runner
             .exec_function(main, Vec::new())
@@ -114,10 +144,14 @@ impl Interpreter {
                 runner.allocations.saturating_sub(runner.deallocations)
             ));
         }
-        ExecutionResult {
-            stdout: runner.stdout,
-            outcome,
-        }
+        let detail = runner.contract_detail.take();
+        (
+            ExecutionResult {
+                stdout: runner.stdout,
+                outcome,
+            },
+            detail,
+        )
     }
 
     /// Executes the test body at `test_index` in source order on verified MIR.
@@ -197,6 +231,198 @@ pub enum ExecutionOutcome {
     /// The verified MIR was internally inconsistent, violating verifier
     /// assumptions.
     InternalError(String),
+}
+
+/// Explicit per-run contract-detail selection for the interpreter
+/// (ADR-025, P3.33). Native programs select the same modes through
+/// the exact `YOM_CONTRACT_DETAILS` environment values; interpreter
+/// callers pass the mode directly and no process environment is
+/// read or mutated. `Off` is the default for every existing entry
+/// point and never produces detail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DetailMode {
+    /// No detail is captured or returned.
+    Off,
+    /// Capture detail for the human-readable text encoding.
+    Text,
+    /// Capture detail for the structured JSON encoding.
+    Json,
+}
+
+impl DetailMode {
+    /// Returns whether this mode captures contract detail.
+    pub const fn is_enabled(self) -> bool {
+        matches!(self, Self::Text | Self::Json)
+    }
+
+    /// Maps a native runtime environment value to a mode: the exact
+    /// strings `text` and `json` enable the matching mode, and every
+    /// other value (including empty, differently-cased or padded
+    /// spellings) means `Off`. This is a pure string mapping; it
+    /// does not read the process environment.
+    pub fn from_env_value(value: &str) -> Self {
+        match value {
+            "text" => Self::Text,
+            "json" => Self::Json,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// The clause kind of a structured [`ContractDetail`], matching the
+/// native JSON `kind` field spellings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContractDetailKind {
+    /// A failed `requires` clause.
+    Precondition,
+    /// A failed `ensures` clause.
+    Postcondition,
+}
+
+impl ContractDetailKind {
+    /// Returns the stable `precondition`/`postcondition` spelling.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Precondition => "precondition",
+            Self::Postcondition => "postcondition",
+        }
+    }
+}
+
+/// One eligible scalar input of a [`ContractDetail`]: its label and
+/// its canonical base-10 value at its declared width and signedness.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractDetailInput {
+    /// The input label (`amount`, `old(sender.balance)`, ...).
+    pub label: String,
+    /// The decimal value string (no leading zeros or `+`; zero is `0`).
+    pub value: String,
+}
+
+/// Structured evidence for one failed eligible contract equality
+/// (ADR-025, P3.33), matching the native detail fields value for
+/// value. `left`/`right` and every input `value` are canonical
+/// base-10 strings at the operand's declared width and signedness
+/// (unsigned values encode losslessly through
+/// `18446744073709551615`). The clause position is the `span` (use
+/// the caller's source map for the 1-based line/column, exactly as
+/// for trap spans); the render helpers apply the same 2048-byte
+/// line bound as the native runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContractDetail {
+    /// Precondition or postcondition.
+    pub kind: ContractDetailKind,
+    /// The owning function's declared name.
+    pub function: String,
+    /// The clause span (keyword through expression).
+    pub span: SourceSpan,
+    /// The preserved left comparison operand, formatted.
+    pub left: String,
+    /// The preserved right comparison operand, formatted.
+    pub right: String,
+    /// Eligible inputs in predicate use order (at most four).
+    pub inputs: Vec<ContractDetailInput>,
+}
+
+impl ContractDetail {
+    /// Renders the exact text detail line (without its trailing LF):
+    /// `contract details: left=L right=R` followed by ` LABEL=VALUE`
+    /// per input. Returns `None` when the encoded line including LF
+    /// would exceed 2048 bytes, in which case no line is emitted.
+    pub fn render_text_line(&self) -> Option<String> {
+        let mut line = format!("contract details: left={} right={}", self.left, self.right);
+        for input in &self.inputs {
+            line.push(' ');
+            line.push_str(&input.label);
+            line.push('=');
+            line.push_str(&input.value);
+        }
+        (line.len() + 1 <= MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line)
+    }
+
+    /// Renders the exact JSON detail object (without its trailing
+    /// LF) for the 1-based clause `line`/`column`: version `v: 1`,
+    /// `kind`, `function`, `line`, `column`, decimal-string `left`
+    /// and `right`, and up to four `{label, value}` inputs. Returns
+    /// `None` when the encoded line including LF would exceed 2048
+    /// bytes, in which case no line is emitted.
+    pub fn render_json_line(&self, line: usize, column: usize) -> Option<String> {
+        let mut inputs = String::new();
+        for (index, input) in self.inputs.iter().enumerate() {
+            if index > 0 {
+                inputs.push(',');
+            }
+            inputs.push_str(&format!(
+                "{{\"label\":\"{}\",\"value\":\"{}\"}}",
+                json_escape(&input.label),
+                json_escape(&input.value)
+            ));
+        }
+        let line_text = format!(
+            "{{\"v\":1,\"kind\":\"{}\",\"function\":\"{}\",\"line\":{},\"column\":{},\"left\":\"{}\",\"right\":\"{}\",\"inputs\":[{}]}}",
+            self.kind.as_str(),
+            json_escape(&self.function),
+            line,
+            column,
+            json_escape(&self.left),
+            json_escape(&self.right),
+            inputs
+        );
+        (line_text.len() + 1 <= MAX_CONTRACT_DETAIL_LINE_BYTES).then_some(line_text)
+    }
+}
+
+/// Escapes a string for the JSON detail encoding: quotes, backslashes
+/// and control characters are escaped; everything else (including
+/// non-ASCII UTF-8) passes through unchanged.
+fn json_escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            character if (character as u32) < 0x20 => {
+                escaped.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+/// Formats one interpreter scalar at its declared integer width and
+/// signedness (ADR-025, P3.33): the low `width` bits are taken, then
+/// sign-extended for signed types or read unsigned otherwise, and
+/// rendered in canonical base 10. This mirrors the native path,
+/// where codegen sign/zero-extends the operand to 64 bits and the
+/// runtime prints the resulting `int64_t`/`uint64_t`.
+fn format_integer_detail(value: &Value, primitive: Primitive) -> Option<String> {
+    let raw = match value {
+        Value::Int(value) => *value as u64,
+        Value::Uint(value) => *value,
+        _ => return None,
+    };
+    let width = primitive.bit_width()?;
+    if primitive.is_signed_integer() {
+        if width == 64 {
+            Some((raw as i64).to_string())
+        } else {
+            let bits = raw & ((1u64 << width) - 1);
+            let signed = if bits & (1u64 << (width - 1)) != 0 {
+                i128::from(bits as i64) - (1i128 << width)
+            } else {
+                i128::from(bits as i64)
+            };
+            Some(signed.to_string())
+        }
+    } else {
+        let bits = if width == 64 {
+            raw
+        } else {
+            raw & ((1u64 << width) - 1)
+        };
+        Some(bits.to_string())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -486,6 +712,12 @@ struct Runner<'a, 'i> {
     /// run (ADR-020): empty for ordinary entry points, the caller's
     /// injected reader for `run_main_with_input`.
     input: Box<dyn std::io::Read + 'i>,
+    /// Explicit contract-detail selection for this run (ADR-025,
+    /// P3.33): `Off` for every ordinary entry point.
+    detail_mode: DetailMode,
+    /// The structured detail captured at a `ContractTrap`, when the
+    /// run opted in. A trap is terminal, so at most one is captured.
+    contract_detail: Option<ContractDetail>,
 }
 
 impl<'a, 'i> Runner<'a, 'i> {
@@ -495,6 +727,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             step_limit,
             recursion_limit,
             Box::new(std::io::empty()),
+            DetailMode::Off,
         )
     }
 
@@ -503,6 +736,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         step_limit: u64,
         recursion_limit: usize,
         input: Box<dyn std::io::Read + 'i>,
+        detail_mode: DetailMode,
     ) -> Self {
         Self {
             module,
@@ -516,6 +750,8 @@ impl<'a, 'i> Runner<'a, 'i> {
             allocations: 0,
             deallocations: 0,
             input,
+            detail_mode,
+            contract_detail: None,
         }
     }
 
@@ -822,6 +1058,36 @@ impl<'a, 'i> Runner<'a, 'i> {
                         .collect();
                     return Ok((result, final_params));
                 }
+                crate::ir::TerminatorKind::ContractTrap {
+                    kind,
+                    left,
+                    right,
+                    operand_ty,
+                    inputs,
+                } => {
+                    // P3.33: capture structured detail from the
+                    // preserved scalar operands when this run opted
+                    // in, then trap exactly as the corresponding
+                    // ordinary contract failure. Unavailable data
+                    // falls back to the original trap with no detail.
+                    if self.detail_mode.is_enabled() {
+                        let detail = self.build_contract_detail(
+                            function,
+                            &locals,
+                            *kind,
+                            left,
+                            right,
+                            *operand_ty,
+                            inputs,
+                            block.terminator.span,
+                        );
+                        self.contract_detail = detail;
+                    }
+                    return Err(RunError::Trap {
+                        kind: *kind,
+                        span: Some(block.terminator.span),
+                    });
+                }
                 crate::ir::TerminatorKind::Trap { kind } => {
                     return Err(RunError::Trap {
                         kind: *kind,
@@ -830,6 +1096,52 @@ impl<'a, 'i> Runner<'a, 'i> {
                 }
             }
         }
+    }
+
+    /// Builds the structured detail for one `ContractTrap` from its
+    /// preserved scalar operands (ADR-025, P3.33), or `None` when
+    /// any operand is unavailable or not an integer scalar — the
+    /// caller then falls back to the original trap diagnostic with
+    /// no detail. Nothing is re-evaluated and no owner is reread:
+    /// every value comes from the operand locals/constants the
+    /// terminator itself carries.
+    #[allow(clippy::too_many_arguments)]
+    fn build_contract_detail(
+        &self,
+        function: &MirFunction,
+        locals: &[Option<Value>],
+        kind: TrapKind,
+        left: &Operand,
+        right: &Operand,
+        operand_ty: Type,
+        inputs: &[ContractTrapInput],
+        span: SourceSpan,
+    ) -> Option<ContractDetail> {
+        let detail_kind = match kind {
+            TrapKind::PreconditionFailed => ContractDetailKind::Precondition,
+            TrapKind::PostconditionFailed => ContractDetailKind::Postcondition,
+            _ => return None,
+        };
+        let format_operand = |operand: &Operand, ty: Type| -> Option<String> {
+            let primitive = ty.as_primitive().filter(|p| p.is_integer())?;
+            let value = self.read_operand(locals, operand).ok()?;
+            format_integer_detail(&value, primitive)
+        };
+        let mut detail_inputs = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            detail_inputs.push(ContractDetailInput {
+                label: input.label.clone(),
+                value: format_operand(&input.operand, input.ty)?,
+            });
+        }
+        Some(ContractDetail {
+            kind: detail_kind,
+            function: function.name.clone(),
+            span,
+            left: format_operand(left, operand_ty)?,
+            right: format_operand(right, operand_ty)?,
+            inputs: detail_inputs,
+        })
     }
 
     fn read_operand(&self, locals: &[Option<Value>], operand: &Operand) -> Result<Value, RunError> {

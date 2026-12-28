@@ -472,6 +472,61 @@ pub struct Terminator {
     pub span: SourceSpan,
 }
 
+/// Maximum number of eligible scalar inputs carried by a
+/// [`TerminatorKind::ContractTrap`] (ADR-025, P3.33).
+pub const MAX_CONTRACT_DETAIL_INPUTS: usize = 4;
+
+/// Maximum byte length of one contract-detail input label.
+pub const MAX_CONTRACT_DETAIL_LABEL_BYTES: usize = 128;
+
+/// Maximum byte length of one encoded contract-detail line, including
+/// its trailing LF. Longer lines are not emitted at all.
+pub const MAX_CONTRACT_DETAIL_LINE_BYTES: usize = 2048;
+
+/// One eligible scalar input of a [`TerminatorKind::ContractTrap`]
+/// (ADR-025, P3.33): a direct integer parameter read or a use of an
+/// integer `old(...)` parameter/field-path capture, snapshotted as a
+/// scalar at the predicate's original evaluation. `label` is the
+/// parameter identifier or `old(path)` spelling; `ty` is the integer
+/// primitive the operand is formatted at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContractTrapInput {
+    /// The `input` label (`amount`, `old(sender.balance)`, ...).
+    pub label: String,
+    /// The preserved scalar operand holding the input's value.
+    pub operand: Operand,
+    /// The input's declared integer type.
+    pub ty: Type,
+}
+
+/// Whether `label` is a valid contract-detail input label: an ASCII
+/// identifier `[A-Za-z_][A-Za-z0-9_]*` of at most
+/// [`MAX_CONTRACT_DETAIL_LABEL_BYTES`] bytes, or `old(path)` with a
+/// dot-separated identifier path under the same total bound. Labels
+/// never contain commas, quotes, whitespace or other characters that
+/// could break the text/JSON encodings or the comma-separated C
+/// labels list.
+pub fn is_valid_contract_detail_label(label: &str) -> bool {
+    fn identifier(text: &str) -> bool {
+        let mut chars = text.chars();
+        match chars.next() {
+            Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+            _ => return false,
+        }
+        chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    }
+    if label.is_empty() || label.len() > MAX_CONTRACT_DETAIL_LABEL_BYTES {
+        return false;
+    }
+    if let Some(path) = label
+        .strip_prefix("old(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return path.split('.').all(identifier);
+    }
+    identifier(label)
+}
+
 /// One variant edge of an [`TerminatorKind::EnumDispatch`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnumEdge {
@@ -521,6 +576,34 @@ pub enum TerminatorKind {
     Trap {
         /// Trap category.
         kind: TrapKind,
+    },
+    /// Raise a contract failure with opt-in scalar comparison detail
+    /// (ADR-025, P3.33). This is the additive false-edge terminator
+    /// for an eligible `requires`/`ensures` check: a top-level integer
+    /// equality whose already-evaluated operands are preserved as
+    /// scalars at their original evaluation. All other contract
+    /// failures keep [`TerminatorKind::Trap`]. The terminator is
+    /// terminal like `Trap` (no successors): on the detail-enabled
+    /// path the native runtime prints the unchanged fatal line plus
+    /// one bounded detail line before aborting, and the interpreter
+    /// reports the same structured detail without aborting its host.
+    /// The verifier requires `kind` to be
+    /// [`TrapKind::PreconditionFailed`] or
+    /// [`TrapKind::PostconditionFailed`], `left`/`right` to match the
+    /// integer `operand_ty`, and at most
+    /// [`MAX_CONTRACT_DETAIL_INPUTS`] inputs with valid unique labels
+    /// and matching integer operand types, all live on this edge.
+    ContractTrap {
+        /// Contract failure category (precondition or postcondition).
+        kind: TrapKind,
+        /// Preserved left comparison operand, at `operand_ty`.
+        left: Operand,
+        /// Preserved right comparison operand, at `operand_ty`.
+        right: Operand,
+        /// The declared comparison operand type (an integer primitive).
+        operand_ty: Type,
+        /// Eligible scalar inputs in predicate use order (at most four).
+        inputs: Vec<ContractTrapInput>,
     },
 }
 

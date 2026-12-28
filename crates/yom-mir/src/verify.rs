@@ -13,8 +13,9 @@ use yom_types::{
 
 use crate::borrow::{BorrowMarker, expected_borrows};
 use crate::ir::{
-    BasicBlock, BinaryOp, Instruction, InstructionKind, LocalId, MirFunction, MirModule, Operand,
-    ParamMode, Terminator, TerminatorKind, UnaryOp,
+    BasicBlock, BinaryOp, Instruction, InstructionKind, LocalId, MAX_CONTRACT_DETAIL_INPUTS,
+    MirFunction, MirModule, Operand, ParamMode, Terminator, TerminatorKind, UnaryOp,
+    is_valid_contract_detail_label,
 };
 
 mod borrow_lifetimes;
@@ -3409,6 +3410,134 @@ impl Verifier {
                 }
             }
             TerminatorKind::Trap { .. } => {}
+            TerminatorKind::ContractTrap {
+                kind,
+                left,
+                right,
+                operand_ty,
+                inputs,
+            } => {
+                // P3.33 (ADR-025): only a `requires`/`ensures`
+                // failure may carry detail, its comparison operands
+                // must match one integer type, and its inputs are at
+                // most four unique, validly labelled integer scalars.
+                // Operand availability is the ordinary live check on
+                // this edge (`initialized` is the fail block's flow
+                // state), so a moved/uninitialized preserved operand
+                // is rejected exactly like any other terminator read.
+                if !matches!(
+                    kind,
+                    crate::ir::TrapKind::PreconditionFailed
+                        | crate::ir::TrapKind::PostconditionFailed
+                ) {
+                    self.error(
+                        span,
+                        format!(
+                            "contract trap kind {kind:?} is invalid; only precondition or postcondition failures may carry detail"
+                        ),
+                    );
+                }
+                if operand_ty
+                    .as_primitive()
+                    .is_some_and(|primitive| primitive.is_integer())
+                {
+                    self.check_operand(
+                        function,
+                        left,
+                        *operand_ty,
+                        initialized,
+                        span,
+                        "contract trap left operand",
+                    );
+                    self.check_operand(
+                        function,
+                        right,
+                        *operand_ty,
+                        initialized,
+                        span,
+                        "contract trap right operand",
+                    );
+                } else {
+                    self.error(
+                        span,
+                        format!(
+                            "contract trap comparison type `{operand_ty}` is not an integer type"
+                        ),
+                    );
+                    self.check_operand_exists(
+                        function,
+                        left,
+                        initialized,
+                        span,
+                        "contract trap left operand",
+                    );
+                    self.check_operand_exists(
+                        function,
+                        right,
+                        initialized,
+                        span,
+                        "contract trap right operand",
+                    );
+                }
+                if inputs.len() > MAX_CONTRACT_DETAIL_INPUTS {
+                    self.error(
+                        span,
+                        format!(
+                            "contract trap has {} inputs; at most {MAX_CONTRACT_DETAIL_INPUTS} are allowed",
+                            inputs.len()
+                        ),
+                    );
+                }
+                let mut seen_labels: HashSet<&str> = HashSet::new();
+                for input in inputs {
+                    if !is_valid_contract_detail_label(&input.label) {
+                        self.error(
+                            span,
+                            format!(
+                                "contract trap input label `{}` is invalid",
+                                input.label
+                            ),
+                        );
+                    } else if !seen_labels.insert(input.label.as_str()) {
+                        self.error(
+                            span,
+                            format!(
+                                "contract trap has a duplicate input label `{}`",
+                                input.label
+                            ),
+                        );
+                    }
+                    if input
+                        .ty
+                        .as_primitive()
+                        .is_some_and(|primitive| primitive.is_integer())
+                    {
+                        self.check_operand(
+                            function,
+                            &input.operand,
+                            input.ty,
+                            initialized,
+                            span,
+                            "contract trap input operand",
+                        );
+                    } else {
+                        self.error(
+                            span,
+                            format!(
+                                "contract trap input `{}` type `{}` is not an integer type",
+                                input.label, input.ty
+                            ),
+                        );
+                        self.check_operand_exists(
+                            function,
+                            &input.operand,
+                            initialized,
+                            span,
+                            "contract trap input operand",
+                        );
+                    }
+                }
+            }
         }
     }
 }
@@ -3511,7 +3640,9 @@ fn terminator_successors(terminator: &Terminator) -> Vec<usize> {
         TerminatorKind::EnumDispatch { edges, .. } => {
             edges.iter().map(|edge| edge.target.index()).collect()
         }
-        TerminatorKind::Return { .. } | TerminatorKind::Trap { .. } => Vec::new(),
+        TerminatorKind::Return { .. }
+        | TerminatorKind::Trap { .. }
+        | TerminatorKind::ContractTrap { .. } => Vec::new(),
     }
 }
 

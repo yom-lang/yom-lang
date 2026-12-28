@@ -40,6 +40,7 @@ pub(crate) struct CodegenContext<'a> {
     sources: &'a SourceMap,
     runtime: RuntimeSymbols,
     strings: HashMap<String, DataId>,
+    contract_detail_labels: HashMap<String, DataId>,
     function_names: Vec<DataId>,
     descriptors: HashMap<Type, DataId>,
     function_ids: Vec<FuncId>,
@@ -122,6 +123,31 @@ impl<'a> CodegenContext<'a> {
             function_names.push(data_id);
         }
 
+        // ADR-025 (P3.33): one static comma-separated label list per
+        // distinct `ContractTrap` input-label set (the empty string
+        // for a detail with no inputs), passed to
+        // `yom_contract_trap_details` as a NUL-terminated string.
+        let mut contract_detail_labels = HashMap::new();
+        for (index, labels) in collect_contract_detail_label_sets(mir).into_iter().enumerate() {
+            let data_id = module
+                .declare_data(
+                    &format!("yom_detail_labels_{index}"),
+                    Linkage::Local,
+                    false,
+                    false,
+                )
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            let mut description = DataDescription::new();
+            let mut bytes = labels.as_bytes().to_vec();
+            bytes.push(0);
+            description.define(bytes.into_boxed_slice());
+            description.set_align(1);
+            module
+                .define_data(data_id, &description)
+                .map_err(|error| CodegenError::Module(error.to_string()))?;
+            contract_detail_labels.insert(labels, data_id);
+        }
+
         let mut descriptors = HashMap::new();
         let mut descriptor_types = Vec::new();
         collect_heap_types(mir, &mut descriptor_types);
@@ -148,6 +174,7 @@ impl<'a> CodegenContext<'a> {
             sources,
             runtime,
             strings,
+            contract_detail_labels,
             function_names,
             descriptors,
             function_ids,
@@ -946,6 +973,24 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            TerminatorKind::ContractTrap {
+                kind,
+                left,
+                right,
+                operand_ty,
+                inputs,
+            } => self.emit_contract_trap_details(
+                builder,
+                terminator.span,
+                *kind,
+                function_name_data,
+                function,
+                slots,
+                left,
+                right,
+                *operand_ty,
+                inputs,
+            ),
             TerminatorKind::Trap { kind } => {
                 if contract_clause_code(*kind).is_some()
                     && !(matches!(kind, TrapKind::InvariantFailed) && function_name_data.is_none())
@@ -1923,6 +1968,136 @@ impl<'a> CodegenContext<'a> {
         Ok(())
     }
 
+    /// Emits one `ContractTrap` (ADR-025, P3.33): the unchanged
+    /// fatal contract line is printed by
+    /// `yom_contract_trap_details`, followed by the bounded opt-in
+    /// detail line when the runtime environment selects it, and the
+    /// process aborts in the runtime. Every scalar operand is
+    /// sign/zero-extended to 64 bits at its declared width, so its
+    /// signed bit pattern reaches the runtime losslessly for every
+    /// integer type (including signed minimum and unsigned maximum);
+    /// `unsigned_mask` bits 0-5 record which of the six value slots
+    /// (left, right, the up-to-four inputs) are unsigned. Unused
+    /// input slots are zero and the labels list is empty.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_contract_trap_details(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        span: SourceSpan,
+        kind: TrapKind,
+        function_name_data: Option<DataId>,
+        function: &MirFunction,
+        slots: &[StackSlot],
+        left: &Operand,
+        right: &Operand,
+        operand_ty: Type,
+        inputs: &[yom_mir::ContractTrapInput],
+    ) -> Result<(), CodegenError> {
+        if !matches!(
+            kind,
+            TrapKind::PreconditionFailed | TrapKind::PostconditionFailed
+        ) {
+            return Err(CodegenError::Unsupported(format!(
+                "contract trap kind {kind:?} may not carry detail"
+            )));
+        }
+        let clause_code = contract_clause_code(kind).ok_or_else(|| {
+            CodegenError::Unsupported(format!("trap kind {kind:?} is not a contract trap"))
+        })?;
+        let Some(name_data) = function_name_data else {
+            return Err(CodegenError::Unsupported(
+                "contract trap emitted outside a named module function".to_owned(),
+            ));
+        };
+        let labels = inputs
+            .iter()
+            .map(|input| input.label.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        let Some(&labels_data) = self.contract_detail_labels.get(&labels) else {
+            return Err(CodegenError::Unsupported(
+                "contract detail labels were not interned".to_owned(),
+            ));
+        };
+        let (line, column) = trap_location(self.sources, span);
+        let name_global = self.module.declare_data_in_func(name_data, builder.func);
+        let name_pointer = builder.ins().symbol_value(types::I64, name_global);
+        let labels_global = self.module.declare_data_in_func(labels_data, builder.func);
+        let labels_pointer = builder.ins().symbol_value(types::I64, labels_global);
+        let left_value =
+            self.emit_contract_detail_value(builder, left, operand_ty, function, slots)?;
+        let right_value =
+            self.emit_contract_detail_value(builder, right, operand_ty, function, slots)?;
+        let mut unsigned_mask: u64 = 0;
+        if operand_ty
+            .as_primitive()
+            .is_some_and(|primitive| primitive.is_unsigned_integer())
+        {
+            unsigned_mask |= 0b11;
+        }
+        let mut input_values = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            if input
+                .ty
+                .as_primitive()
+                .is_some_and(|primitive| primitive.is_unsigned_integer())
+            {
+                unsigned_mask |= 1u64 << (index + 2);
+            }
+            input_values.push(self.emit_contract_detail_value(
+                builder,
+                &input.operand,
+                input.ty,
+                function,
+                slots,
+            )?);
+        }
+        while input_values.len() < 4 {
+            input_values.push(builder.ins().iconst(types::I64, 0));
+        }
+        let trap_ref = self
+            .module
+            .declare_func_in_func(self.runtime.contract_trap_details, builder.func);
+        builder.ins().call(
+            trap_ref,
+            &[
+                builder.ins().iconst(types::I64, clause_code),
+                name_pointer,
+                builder.ins().iconst(types::I64, line),
+                builder.ins().iconst(types::I64, column),
+                labels_pointer,
+                builder.ins().iconst(types::I64, unsigned_mask as i64),
+                left_value,
+                right_value,
+                input_values[0],
+                input_values[1],
+                input_values[2],
+                input_values[3],
+            ],
+        );
+        builder
+            .ins()
+            .trap(TrapCode::unwrap_user(trap_user_code(kind)));
+        Ok(())
+    }
+
+    fn emit_contract_detail_value(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        operand: &Operand,
+        ty: Type,
+        function: &MirFunction,
+        slots: &[StackSlot],
+    ) -> Result<CraneliftValue, CodegenError> {
+        let primitive = ty.as_primitive().ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "contract detail operand type `{ty}` is not an integer primitive"
+            ))
+        })?;
+        let raw = self.emit_operand(builder, operand, ty, function, slots)?;
+        Ok(to_i64(builder, raw, primitive.is_signed_integer()))
+    }
+
     fn emit_runtime_trap(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -2266,6 +2441,33 @@ fn min_value(primitive: Primitive) -> i64 {
         Primitive::Int | Primitive::I64 => i64::MIN,
         _ => 0,
     }
+}
+
+/// Every distinct comma-separated `ContractTrap` label list in the
+/// module, in first-encounter order (including the empty list used
+/// by a detail with no inputs).
+fn collect_contract_detail_label_sets(mir: &MirModule) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut sets = Vec::new();
+    let functions = mir
+        .functions
+        .iter()
+        .chain(mir.tests.iter().map(|test| &test.function));
+    for function in functions {
+        for block in &function.blocks {
+            if let TerminatorKind::ContractTrap { inputs, .. } = &block.terminator.kind {
+                let labels = inputs
+                    .iter()
+                    .map(|input| input.label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if seen.insert(labels.clone()) {
+                    sets.push(labels);
+                }
+            }
+        }
+    }
+    sets
 }
 
 fn collect_string_literals(mir: &MirModule) -> Vec<String> {

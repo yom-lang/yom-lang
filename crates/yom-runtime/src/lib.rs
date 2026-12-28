@@ -5,7 +5,8 @@
 //! driver materializes the archive and links it into native executables.
 //! The shim exports printing helpers (`yom_print_bool`, `yom_print_int`,
 //! `yom_print_uint`, `yom_print_f32`, `yom_print_f64`), fatal helpers
-//! (`yom_trap`, `yom_contract_trap`), the Phase 2 allocator and leak-check
+//! (`yom_trap`, `yom_contract_trap`, `yom_contract_trap_details`
+//! (ADR-025, P3.33)), the Phase 2 allocator and leak-check
 //! interface (`yom_alloc`, `yom_free`, `yom_alloc_count`, `yom_free_count`,
 //! `yom_live_allocations`, `yom_check_leaks`), owned string helpers, dynamic
 //! buffer helpers and descriptor-driven aggregate clone/drop helpers with a
@@ -246,6 +247,7 @@ mod tests {
             b"yom_print_f64".as_slice(),
             b"yom_trap".as_slice(),
             b"yom_contract_trap".as_slice(),
+            b"yom_contract_trap_details".as_slice(),
             b"yom_alloc".as_slice(),
             b"yom_free".as_slice(),
             b"yom_alloc_count".as_slice(),
