@@ -105,8 +105,9 @@ and its [transcripts](../../examples/interactive/README.md).
   programs read real stdin on Linux GNU and Windows MSVC x86-64.
   Windows uses binary streams so CRLF and byte `0x1a` reach the
   same line reader without CRT text-mode translation (ADR-026).
-- The implementation is bundled Yom (`stdlib/std/io.yom`) over one
-  trusted private operation bound by resolved identity only inside
-  that module; there is no user-callable hidden function. Success
-  allocates one tracked string; errors allocate no tracked string.
-  The returned Result and error enum shells still have ordinary ownership.
+- The implementation is bundled Yom (`stdlib/std/io.yom`) over two
+  trusted private operations (`__read_line` and `__write_stdout`) bound
+  by resolved identity only inside that module; there are no
+  user-callable hidden functions. A successful `read_line` allocates one
+  tracked string; read errors allocate no tracked string. The returned
+  Result and error enum shells still have ordinary ownership.

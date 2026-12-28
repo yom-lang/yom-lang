@@ -188,9 +188,8 @@ fn failing_helpers_report_the_caller_location_and_values() {
         assert_eq!(report.tests[0].name, test_name, "{name}");
         assert!(!report.tests[0].passed, "{name}");
         let message = report.tests[0].message.as_deref().expect("message");
-        let expected = format!(
-            "fatal error: assertion failed at line {line}, column {column}: {detail}"
-        );
+        let expected =
+            format!("fatal error: assertion failed at line {line}, column {column}: {detail}");
         assert_eq!(message, expected, "{name}");
     }
 }
@@ -200,10 +199,13 @@ fn failing_helper_native_run_prints_detail_then_traps_at_the_caller() {
     // Direct native run (no test runner): the detail line goes to
     // stdout exactly as the interpreter emits it, and the fatal
     // stderr line carries the caller line/column without the detail
-    // suffix the test runner appends.
-    let path = fixture("failing_eq.yom");
-    let source = fs::read_to_string(&path).expect("fixture source");
-    let (line, column) = call_position(&source, "testing.assert_eq_int(3, 4)");
+    // suffix the test runner appends. A direct executable needs an
+    // entry point, so write a tiny main that makes the failing call.
+    let temp = TempDir::new("failing-main");
+    let source = "import std.testing\n\nfn main():\n    testing.assert_eq_int(3, 4)\n";
+    let path = temp.join("failing_main.yom");
+    fs::write(&path, source).expect("source writes");
+    let (line, column) = call_position(source, "testing.assert_eq_int(3, 4)");
     let output = build_native_output("failing-eq", &path);
     assert!(!output.status.success(), "native run must fail");
     assert_eq!(

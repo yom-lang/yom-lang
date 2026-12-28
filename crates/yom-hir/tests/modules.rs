@@ -185,10 +185,8 @@ fn lower_entry_with(
     entry_source: &str,
 ) -> (HirModule, yom_resolve::SymbolId) {
     let mut module_sources = SourceMap::new();
-    let module_id = module_sources.add_file(
-        format!("{}.yom", module_path.join("/")),
-        module_source,
-    );
+    let module_id =
+        module_sources.add_file(format!("{}.yom", module_path.join("/")), module_source);
     let module_file = module_sources.file(module_id).expect("file").clone();
     let module_lexed = lex(&module_file);
     let module_parsed = parse(&module_lexed.tokens);
@@ -275,7 +273,9 @@ fn testing_assertions_dispatch_by_catalog_identity() {
         "assert_ne_int must dispatch by identity: {calls:?}"
     );
     assert!(
-        !calls.iter().any(|(target, _)| matches!(target, CallTarget::Function(_))),
+        !calls
+            .iter()
+            .any(|(target, _)| matches!(target, CallTarget::Function(_))),
         "no testing call may keep function dispatch: {calls:?}"
     );
 

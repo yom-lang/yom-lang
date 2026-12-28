@@ -168,13 +168,7 @@ impl RuntimeSymbols {
             // before trapping as an assertion failure at the caller's
             // line/column. Declared through the selected target's C
             // calling convention like every other runtime import.
-            assert_int: declare_import(
-                module,
-                target,
-                "yom_assert_int",
-                &[types::I64; 5],
-                None,
-            )?,
+            assert_int: declare_import(module, target, "yom_assert_int", &[types::I64; 5], None)?,
             puts: declare_import(module, target, "puts", &[types::I64], Some(types::I32))?,
             strcmp: declare_import(
                 module,

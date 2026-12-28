@@ -141,15 +141,16 @@ checks that the owned text is released after the function returns.
 Both operations share the compiler-provided `InputError` unit enum
 (`EndOfInput`, `Io`, `InvalidText`, `LineTooLong`, `InvalidInteger`,
 `Overflow`, tags 0–5, `Copy`; see [io](stdlib/io.md) for the full
-reading/parsing rules). They are the first bundled signatures beyond
-primitives: only the two reviewed `Result[_, InputError]` shapes are
-allowed, imported by semantic (canonical) identity and interned once
-in the merged program. Decimal validation/accumulation and the
-public wrappers are ordinary bundled Yom; only two narrow trusted
-private operations (`__read_line`, `__byte_at`) are bound by resolved
-identity inside their own modules, never as user-callable functions.
-See [interactive examples](../examples/interactive/README.md) for
-transcripts and the before/after readability comparison.
+reading/parsing rules). These were the first bundled signatures beyond
+primitives; the pre-release catalog above later adds checked writes
+returning `Result[int, InputError]`, concrete `Option` helpers and
+reviewed option-style returns under ADR-027. All are imported by
+semantic (canonical) identity and interned once in the merged program.
+Decimal validation/accumulation and the public wrappers are ordinary
+bundled Yom over narrow trusted private operations bound by resolved
+identity only inside their own catalog modules, never as user-callable
+functions. See [interactive examples](../examples/interactive/README.md)
+for transcripts and the before/after readability comparison.
 
 ## Common rules
 

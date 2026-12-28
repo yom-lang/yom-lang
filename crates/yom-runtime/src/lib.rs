@@ -149,9 +149,7 @@ pub fn trap_message(kind: i64, line: i64, column: i64) -> String {
 /// plain decimal conversion without negation.
 pub fn testing_assertion_detail(actual: i64, expected: i64, invert: bool) -> String {
     if invert {
-        format!(
-            "testing assertion failed: actual {actual}, expected different from {expected}"
-        )
+        format!("testing assertion failed: actual {actual}, expected different from {expected}")
     } else {
         format!("testing assertion failed: actual {actual}, expected {expected}")
     }

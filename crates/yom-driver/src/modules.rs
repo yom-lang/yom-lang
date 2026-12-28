@@ -1588,7 +1588,10 @@ mod tests {
         let entry_file = analysis.sources.files()[0].clone();
         let verified = analysis.verified.expect("verified MIR");
         let failed = Interpreter::new().run_test(&verified, 0);
-        assert_eq!(failed.stdout, "testing assertion failed: actual 3, expected 4\n");
+        assert_eq!(
+            failed.stdout,
+            "testing assertion failed: actual 3, expected 4\n"
+        );
         match failed.outcome {
             ExecutionOutcome::Trapped {
                 kind: TrapKind::AssertionFailed,

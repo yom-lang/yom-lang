@@ -1722,46 +1722,8 @@ impl<'a, 'i> Runner<'a, 'i> {
                         // its normal drop.
                     }
                     CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
-                        // Bundled `std.testing` assertions (ADR-027,
-                        // P3.40): both arguments were evaluated once
-                        // into `values` above in source order. A
-                        // mismatch first emits the actual/expected
-                        // detail on stdout (the native backend prints
-                        // the identical line from `yom_assert_int`),
-                        // then traps as an ordinary assertion failure
-                        // at this call instruction's span — the
-                        // caller's site, not the bundled helper body.
-                        let Some(Value::Int(actual)) = values.first() else {
-                            return Err(RunError::Internal(
-                                "testing assertion needs an int actual value".to_owned(),
-                            ));
-                        };
-                        let Some(Value::Int(expected)) = values.get(1) else {
-                            return Err(RunError::Internal(
-                                "testing assertion needs an int expected value".to_owned(),
-                            ));
-                        };
-                        let (actual, expected) = (*actual, *expected);
                         let not_equal = matches!(*target, CallTarget::AssertNeInt);
-                        let failed = if not_equal {
-                            actual == expected
-                        } else {
-                            actual != expected
-                        };
-                        if failed {
-                            if not_equal {
-                                self.stdout.push_str(&format!(
-                                    "testing assertion failed: actual {actual}, \
-                                     expected different from {expected}\n"
-                                ));
-                            } else {
-                                self.stdout.push_str(&format!(
-                                    "testing assertion failed: actual {actual}, \
-                                     expected {expected}\n"
-                                ));
-                            }
-                            return Err(self.trap(TrapKind::AssertionFailed, span));
-                        }
+                        self.exec_testing_assertion(&values, span, not_equal)?;
                     }
                     CallTarget::Clone => {
                         // Clone is emitted as InstructionKind::Clone by the
@@ -1866,44 +1828,10 @@ impl<'a, 'i> Runner<'a, 'i> {
                         }
                     }
                     CallTarget::DecodeUtf8 => {
-                        let Some(Value::Buffer(id)) = values.first() else {
-                            return Err(RunError::Internal("expected byte buffer".to_owned()));
-                        };
-                        let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
-                            return Err(RunError::Internal("invalid buffer handle".to_owned()));
-                        };
-                        let text = std::str::from_utf8(bytes)
-                            .ok()
-                            .filter(|s| !s.contains('\0'))
-                            .unwrap_or_default()
-                            .to_owned();
-                        let id = self.allocate(HeapObject::String(text));
-                        if let Some(dest) = dest {
-                            Self::write_local(locals, *dest, Value::String(id))?;
-                        }
+                        self.exec_decode_utf8(&values, locals, *dest)?;
                     }
                     CallTarget::EncodeUtf8 => {
-                        let Some(Value::String(id)) = values.first() else {
-                            return Err(RunError::Internal("expected UTF-8 string".to_owned()));
-                        };
-                        let bytes = self.text_of(*id)?.into_bytes();
-                        let capacity = if bytes.is_empty() {
-                            0
-                        } else {
-                            bytes
-                                .len()
-                                .max(8)
-                                .checked_next_power_of_two()
-                                .filter(|size| *size <= 1_000_000_000)
-                                .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
-                        };
-                        if capacity != 0 {
-                            self.allocations += 1;
-                        }
-                        let id = self.allocate(HeapObject::Buffer { bytes, capacity });
-                        if let Some(dest) = dest {
-                            Self::write_local(locals, *dest, Value::Buffer(id))?;
-                        }
+                        self.exec_encode_utf8(&values, locals, *dest, span)?;
                     }
                     CallTarget::BufferLen => {
                         let Some(Value::Buffer(id)) = values.first() else {
@@ -1920,18 +1848,8 @@ impl<'a, 'i> Runner<'a, 'i> {
                         }
                     }
                     CallTarget::WriteStdout | CallTarget::WriteStderr => {
-                        let Some(Value::String(id)) = values.first() else {
-                            return Err(RunError::Internal("write needs a string".to_owned()));
-                        };
-                        let text = self.text_of(*id)?;
-                        if matches!(target, CallTarget::WriteStderr) {
-                            self.stderr.push_str(&text);
-                        } else {
-                            self.stdout.push_str(&text);
-                        }
-                        if let Some(dest) = dest {
-                            Self::write_local(locals, *dest, Value::Int(text.len() as i64))?;
-                        }
+                        let diagnostic = matches!(target, CallTarget::WriteStderr);
+                        self.exec_write_stream(&values, locals, *dest, diagnostic)?;
                     }
                     CallTarget::StringLen => {
                         let Some(Value::String(id)) = values.first() else {
@@ -2213,6 +2131,135 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         if let Some(dest) = dest {
             Self::write_local(locals, dest, Value::Int(i64::from(byte)))?;
+        }
+        Ok(())
+    }
+
+    // The newer builtin operations live in separate `#[inline(never)]`
+    // helpers so their locals do not enlarge the recursive instruction
+    // frame: deep ordinary function calls must keep their stack budget.
+
+    #[inline(never)]
+    fn exec_testing_assertion(
+        &mut self,
+        values: &[Value],
+        span: SourceSpan,
+        not_equal: bool,
+    ) -> Result<(), RunError> {
+        // Bundled `std.testing` assertions (ADR-027, P3.40): both
+        // arguments were evaluated once into `values` in source order.
+        // A mismatch first emits the actual/expected detail on stdout
+        // (the native backend prints the identical line from
+        // `yom_assert_int`), then traps as an ordinary assertion
+        // failure at this call instruction's span — the caller's site.
+        let Some(Value::Int(actual)) = values.first() else {
+            return Err(RunError::Internal(
+                "testing assertion needs an int actual value".to_owned(),
+            ));
+        };
+        let Some(Value::Int(expected)) = values.get(1) else {
+            return Err(RunError::Internal(
+                "testing assertion needs an int expected value".to_owned(),
+            ));
+        };
+        let (actual, expected) = (*actual, *expected);
+        let failed = if not_equal {
+            actual == expected
+        } else {
+            actual != expected
+        };
+        if failed {
+            if not_equal {
+                self.stdout.push_str(&format!(
+                    "testing assertion failed: actual {actual}, \
+                     expected different from {expected}\n"
+                ));
+            } else {
+                self.stdout.push_str(&format!(
+                    "testing assertion failed: actual {actual}, expected {expected}\n"
+                ));
+            }
+            return Err(self.trap(TrapKind::AssertionFailed, span));
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_write_stream(
+        &mut self,
+        values: &[Value],
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        diagnostic: bool,
+    ) -> Result<(), RunError> {
+        let Some(Value::String(id)) = values.first() else {
+            return Err(RunError::Internal("write needs a string".to_owned()));
+        };
+        let text = self.text_of(*id)?;
+        if diagnostic {
+            self.stderr.push_str(&text);
+        } else {
+            self.stdout.push_str(&text);
+        }
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::Int(text.len() as i64))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_decode_utf8(
+        &mut self,
+        values: &[Value],
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+    ) -> Result<(), RunError> {
+        let Some(Value::Buffer(id)) = values.first() else {
+            return Err(RunError::Internal("expected byte buffer".to_owned()));
+        };
+        let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
+            return Err(RunError::Internal("invalid buffer handle".to_owned()));
+        };
+        let text = std::str::from_utf8(bytes)
+            .ok()
+            .filter(|s| !s.contains('\0'))
+            .unwrap_or_default()
+            .to_owned();
+        let id = self.allocate(HeapObject::String(text));
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::String(id))?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_encode_utf8(
+        &mut self,
+        values: &[Value],
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        span: SourceSpan,
+    ) -> Result<(), RunError> {
+        let Some(Value::String(id)) = values.first() else {
+            return Err(RunError::Internal("expected UTF-8 string".to_owned()));
+        };
+        let bytes = self.text_of(*id)?.into_bytes();
+        let capacity = if bytes.is_empty() {
+            0
+        } else {
+            bytes
+                .len()
+                .max(8)
+                .checked_next_power_of_two()
+                .filter(|size| *size <= 1_000_000_000)
+                .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
+        };
+        if capacity != 0 {
+            self.allocations += 1;
+        }
+        let id = self.allocate(HeapObject::Buffer { bytes, capacity });
+        if let Some(dest) = dest {
+            Self::write_local(locals, dest, Value::Buffer(id))?;
         }
         Ok(())
     }

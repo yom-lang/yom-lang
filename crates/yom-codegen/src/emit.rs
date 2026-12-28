@@ -1464,7 +1464,8 @@ impl<'a> CodegenContext<'a> {
                     ));
                 }
                 let actual = self.emit_operand(builder, &args[0], Type::int(), function, slots)?;
-                let expected = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let expected =
+                    self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
                 let invert = builder.ins().iconst(
                     types::I64,
                     i64::from(matches!(target, CallTarget::AssertNeInt)),

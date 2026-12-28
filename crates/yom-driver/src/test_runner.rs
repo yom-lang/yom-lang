@@ -85,7 +85,11 @@ pub(crate) fn run_tests(
         let message = if test_passed {
             None
         } else {
-            Some(describe_failure(&output.status, &output.stderr, &output.stdout))
+            Some(describe_failure(
+                &output.status,
+                &output.stderr,
+                &output.stdout,
+            ))
         };
         if test_passed {
             passed += 1;

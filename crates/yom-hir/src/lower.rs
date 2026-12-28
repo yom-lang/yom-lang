@@ -1254,7 +1254,9 @@ impl Lowerer<'_> {
                 // a placeholder symbol can only be recorded for a
                 // qualified use, but dispatching by the same resolved
                 // identity here keeps both spellings on one rule.
-                Ok(self.testing_assert_target(symbol).unwrap_or(CallTarget::Function(symbol)))
+                Ok(self
+                    .testing_assert_target(symbol)
+                    .unwrap_or(CallTarget::Function(symbol)))
             }
             _ => Err(self.internal(
                 callee.span,
