@@ -1,9 +1,11 @@
 # Ir
 
 **Alpha 1 lowering update (P3.39).** The P3.07 and P3.10 descriptions
-below give the original Copy lowering. For `match` and `?`, a direct enum
-literal or enum-returning function call now supplies the owned shell via
-`Move` even for a Copy enum. Returns and aggregate stores likewise consume
+below give the original Copy lowering. For `match` and `?`, a direct
+enum-returning function call now supplies the owned shell via `Move` even
+for a Copy enum. `match` also transfers direct typed enum literals; `?`
+does not infer missing Result type arguments for a bare constructor.
+Returns and aggregate stores likewise consume
 these fresh temporaries directly. Each transfer retires the source drop
 flag. A named Copy value or borrowed projection still requires `Copy`.
 Allocation counters reflect actual operations on both backends, so elided
