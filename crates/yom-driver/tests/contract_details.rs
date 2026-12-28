@@ -216,7 +216,10 @@ fn assert_native_matches_interpreter(
 #[test]
 fn multiline_guards_explain_wrong_amount_and_propagated_error() {
     let transfer = fixture_source("../result-contracts/transfer.yom")
-        .replace("== old(sender.balance)", "==\n            old(sender.balance)")
+        .replace(
+            "== old(sender.balance)",
+            "==\n            old(sender.balance)",
+        )
         .replace("-= amount", "-= amount + 1")
         .replace("+= amount", "+= amount + 1");
     let debit = assert_native_matches_interpreter(
@@ -229,8 +232,10 @@ fn multiline_guards_explain_wrong_amount_and_propagated_error() {
         "ensures Result.Ok: sender.balance ==\n            old(sender.balance) - amount"
     );
 
-    let propagated = fixture_source("../result-contracts/propagated.yom")
-        .replace("== old(sender.balance)", "==\n            old(sender.balance)");
+    let propagated = fixture_source("../result-contracts/propagated.yom").replace(
+        "== old(sender.balance)",
+        "==\n            old(sender.balance)",
+    );
     let error = assert_native_matches_interpreter(
         &propagated,
         "guarded-propagation",
