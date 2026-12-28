@@ -17,9 +17,17 @@ use yom_types::check_module;
 fn check_diagnostics(source: &str) -> Vec<Diagnostic> {
     let file = SourceFile::new(SourceId::from_index(0), "test.yom", source);
     let lexed = lex(&file);
-    assert!(lexed.diagnostics.is_empty(), "{:?}\n{source}", lexed.diagnostics);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "{:?}\n{source}",
+        lexed.diagnostics
+    );
     let parsed = parse(&lexed.tokens);
-    assert!(parsed.diagnostics.is_empty(), "{:?}\n{source}", parsed.diagnostics);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{source}",
+        parsed.diagnostics
+    );
     let resolved = resolve_module(&parsed.module);
     assert!(
         resolved.diagnostics.is_empty(),
@@ -38,7 +46,10 @@ fn codes(source: &str) -> Vec<String> {
 
 fn expect_clean(source: &str) {
     let diagnostics = check_diagnostics(source);
-    assert!(diagnostics.is_empty(), "expected clean, got {diagnostics:?}\n{source}");
+    assert!(
+        diagnostics.is_empty(),
+        "expected clean, got {diagnostics:?}\n{source}"
+    );
 }
 
 fn span_text(source: &str, diagnostic: &Diagnostic) -> String {
@@ -49,7 +60,11 @@ fn span_text(source: &str, diagnostic: &Diagnostic) -> String {
 /// Asserts exactly one diagnostic with `code` whose span is `text`.
 fn expect_single(source: &str, code: &str, text: &str) {
     let diagnostics = check_diagnostics(source);
-    assert_eq!(diagnostics.len(), 1, "expected one diagnostic, got {diagnostics:?}\n{source}");
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected one diagnostic, got {diagnostics:?}\n{source}"
+    );
     assert_eq!(diagnostics[0].code.as_str(), code, "{diagnostics:?}");
     assert_eq!(span_text(source, &diagnostics[0]), text, "{diagnostics:?}");
 }
@@ -174,6 +189,9 @@ fn eligible_helpers_apply_in_struct_resource_and_loop_invariants() {
     ));
     // Loop invariants admit them too.
     expect_clean(concat!(
+        "fn positive(x: int) -> bool:\n",
+        "    return x > 0\n",
+        "\n",
         "fn main():\n",
         "    var i = 0\n",
         "    while i < 1:\n",
@@ -350,12 +368,19 @@ fn ineligible_helpers_are_rejected_at_the_use_site() {
         let source = format!("{helper}\n{caller}\nfn main():\n    print(1)\n");
         let diagnostics = check_diagnostics(&source);
         assert_eq!(diagnostics.len(), 1, "{label}: {diagnostics:?}\n{source}");
-        assert_eq!(diagnostics[0].code.as_str(), "E2013", "{label}: {diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].code.as_str(),
+            "E2013",
+            "{label}: {diagnostics:?}"
+        );
         assert_eq!(span_text(&source, &diagnostics[0]), call, "{label}");
         assert!(
             diagnostics[0].message.contains("calls are not allowed")
-                && diagnostics[0].message.contains("only checked predicate helpers"),
-            "{label}: {}", diagnostics[0].message
+                && diagnostics[0]
+                    .message
+                    .contains("only checked predicate helpers"),
+            "{label}: {}",
+            diagnostics[0].message
         );
     }
 }

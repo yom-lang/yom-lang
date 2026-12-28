@@ -21,7 +21,8 @@ use yom_driver::{build_file, check_file};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{
-    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module, verify_module,
+    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module,
+    verify_module,
 };
 use yom_ownership::{validate_module, validate_result_handling};
 use yom_parser::parse;
@@ -167,7 +168,10 @@ fn assert_trap(
 ) {
     let (sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    assert_eq!(interpreted.stdout, expected_stdout, "{label}: interpreter stdout");
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
     match interpreted.outcome {
         ExecutionOutcome::Trapped { kind, span } => {
             assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
@@ -182,7 +186,9 @@ fn assert_trap(
         other => panic!("{label}: expected interpreter trap, got {other:?}"),
     }
 
-    let offset = source.find(expected_span_text).expect("trap site present in source");
+    let offset = source
+        .find(expected_span_text)
+        .expect("trap site present in source");
     let (line, column) = line_column_at(source, offset);
     let (_interpreted, native) = {
         let (result, output) = run_both(label, source);
@@ -208,8 +214,16 @@ fn assert_codes_span(label: &str, source: &str, code: &str, span_text: &str) {
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
     let outcome = check_file(&path);
-    assert!(!outcome.internal, "{label}: diagnostic must not be internal");
-    assert_eq!(outcome.diagnostics.len(), 1, "{label}: {:?}", outcome.diagnostics);
+    assert!(
+        !outcome.internal,
+        "{label}: diagnostic must not be internal"
+    );
+    assert_eq!(
+        outcome.diagnostics.len(),
+        1,
+        "{label}: {:?}",
+        outcome.diagnostics
+    );
     let diagnostic = &outcome.diagnostics[0];
     assert_eq!(diagnostic.code.as_str(), code, "{label}: {diagnostic:?}");
     let span = diagnostic.span.expect("diagnostic span");
@@ -431,10 +445,7 @@ fn propagate_before_the_final_initializer_runs_no_invariant_or_hook() {
     // The shell is never allocated: no invariant and no hook line.
     assert_stdout("propagate-before-initializer", err_source, "9\n");
 
-    let ok_source = err_source.replace(
-        "return Result.Err(\"no\")",
-        "return Result.Ok(5)",
-    );
+    let ok_source = err_source.replace("return Result.Err(\"no\")", "return Result.Ok(5)");
     assert_ne!(ok_source, err_source);
     // Passing control: construction checks the invariant, the
     // returned value is read, the drop closes once, caller prints.
@@ -443,14 +454,12 @@ fn propagate_before_the_final_initializer_runs_no_invariant_or_hook() {
 
 #[test]
 fn external_direct_and_nested_writes_are_e2018() {
-    let direct = format!(
-        "{TICKET}fn main():\n    var ticket = Ticket {{ id: 7 }}\n    ticket.id = 8\n"
-    );
+    let direct =
+        format!("{TICKET}fn main():\n    var ticket = Ticket {{ id: 7 }}\n    ticket.id = 8\n");
     assert_codes_span("external-direct", &direct, "E2018", "ticket.id");
 
-    let compound = format!(
-        "{TICKET}fn main():\n    var ticket = Ticket {{ id: 7 }}\n    ticket.id += 1\n"
-    );
+    let compound =
+        format!("{TICKET}fn main():\n    var ticket = Ticket {{ id: 7 }}\n    ticket.id += 1\n");
     assert_codes_span("external-compound", &compound, "E2018", "ticket.id");
 
     let outer = concat!(
@@ -523,7 +532,12 @@ fn invalid_invariant_shapes_keep_e2020_and_e2019() {
         "fn main():\n",
         "    print(1)\n",
     );
-    assert_codes_span("invariant-resource-literal", constructed, "E2020", "Ticket { id: 1 }");
+    assert_codes_span(
+        "invariant-resource-literal",
+        constructed,
+        "E2020",
+        "Ticket { id: 1 }",
+    );
 
     // A whole-resource `old(...)` capture remains E2019.
     let whole_old = concat!(
@@ -543,7 +557,11 @@ fn invalid_invariant_shapes_keep_e2020_and_e2019() {
     let temp = TempDir::new("invariant-whole-old");
     let path = temp.write("program.yom", whole_old);
     let outcome = check_file(&path);
-    let found: Vec<&str> = outcome.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    let found: Vec<&str> = outcome
+        .diagnostics
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
     assert_eq!(found, ["E2019"], "{found:?}");
 }
 

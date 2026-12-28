@@ -27,7 +27,11 @@ fn trap_blocks(function: &MirFunction, kind: TrapKind) -> Vec<usize> {
         .iter()
         .enumerate()
         .filter(|(_, block)| {
-            matches!(block.terminator.kind, TerminatorKind::Trap { kind: found } if found == kind)
+            matches!(
+                block.terminator.kind,
+                TerminatorKind::Trap { kind: found }
+                    | TerminatorKind::ContractTrap { kind: found, .. } if found == kind
+            )
         })
         .map(|(index, _)| index)
         .collect()
@@ -114,7 +118,7 @@ fn construction_check_branches_after_the_contiguous_stores() {
     // The verified hook carries no invariant (or contract) checks:
     // destruction is excluded by identity, not by the `close` name.
     let close = find_function(&module, "Ticket.close");
-    assert_eq!(close.destruction_hook_for.is_some(), true);
+    assert!(close.destruction_hook_for.is_some());
     assert!(trap_blocks(close, TrapKind::InvariantFailed).is_empty());
     assert!(trap_blocks(close, TrapKind::PreconditionFailed).is_empty());
     assert!(trap_blocks(close, TrapKind::PostconditionFailed).is_empty());
@@ -141,16 +145,15 @@ fn zero_field_construction_checks_immediately_after_allocation() {
     let main = find_function(&module, "main");
     assert_eq!(trap_blocks(main, TrapKind::InvariantFailed).len(), 1);
 
-    let block = main
-        .blocks
-        .iter()
-        .find(|block| {
-            block
-                .instructions
-                .iter()
-                .any(|instruction| matches!(instruction.kind, InstructionKind::StructAlloc { .. }))
-        })
-        .expect("main allocates an Empty");
+    let block =
+        main.blocks
+            .iter()
+            .find(|block| {
+                block.instructions.iter().any(|instruction| {
+                    matches!(instruction.kind, InstructionKind::StructAlloc { .. })
+                })
+            })
+            .expect("main allocates an Empty");
     assert!(
         !block
             .instructions

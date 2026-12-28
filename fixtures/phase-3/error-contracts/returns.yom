@@ -19,7 +19,8 @@ fn run(take ticket: Ticket, mode: int) -> Result[int, string]:
         return Result.Ok(value)
 
 fn main():
-    match run(Ticket { id: 1 }, 0):
+    let ticket = Ticket { id: 1 }
+    match run(move ticket, 0):
         case Result.Ok(n):
             print(n)
         case Result.Err(e):

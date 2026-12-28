@@ -2072,8 +2072,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             let diagnostic_count = self.diagnostics.len();
             let actual = self.infer_expr(expr, Some(Type::bool()));
-            let well_typed =
-                self.diagnostics.len() == diagnostic_count && actual == Type::bool();
+            let well_typed = self.diagnostics.len() == diagnostic_count && actual == Type::bool();
             self.diagnostics.truncate(diagnostic_count);
             if well_typed {
                 self.predicate_helpers.insert(symbol);
@@ -2100,19 +2099,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 op: UnaryOp::Not,
                 operand,
             } => self.predicate_helper_expr_ok(operand, param_symbols),
-            ExprKind::Binary { op, left, right }
-                if matches!(
-                    op,
+            ExprKind::Binary {
+                op:
                     BinaryOp::Eq
-                        | BinaryOp::Ne
-                        | BinaryOp::Lt
-                        | BinaryOp::Le
-                        | BinaryOp::Gt
-                        | BinaryOp::Ge
-                        | BinaryOp::And
-                        | BinaryOp::Or
-                ) =>
-            {
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge
+                    | BinaryOp::And
+                    | BinaryOp::Or,
+                left,
+                right,
+            } => {
                 self.predicate_helper_expr_ok(left, param_symbols)
                     && self.predicate_helper_expr_ok(right, param_symbols)
             }

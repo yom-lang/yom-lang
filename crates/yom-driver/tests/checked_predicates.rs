@@ -19,7 +19,8 @@ use yom_driver::{build_file, check_file};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{
-    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module, verify_module,
+    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module,
+    verify_module,
 };
 use yom_ownership::{validate_module, validate_result_handling};
 use yom_parser::parse;
@@ -160,7 +161,10 @@ fn assert_trap(
 ) {
     let (sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    assert_eq!(interpreted.stdout, expected_stdout, "{label}: interpreter stdout");
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
     match interpreted.outcome {
         ExecutionOutcome::Trapped { kind, span } => {
             assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
@@ -175,7 +179,9 @@ fn assert_trap(
         other => panic!("{label}: expected interpreter trap, got {other:?}"),
     }
 
-    let offset = source.find(expected_span_text).expect("trap site present in source");
+    let offset = source
+        .find(expected_span_text)
+        .expect("trap site present in source");
     let (line, column) = line_column_at(source, offset);
     let (_interpreted, native) = run_both(label, source);
     assert!(!native.status.success(), "{label}: native should abort");
@@ -364,9 +370,15 @@ fn ineligible_helper_control_keeps_e2013_and_names_the_exception() {
     assert_eq!(outcome.diagnostics.len(), 1, "{:?}", outcome.diagnostics);
     let diagnostic = &outcome.diagnostics[0];
     assert_eq!(diagnostic.code.as_str(), "E2013");
-    assert!(diagnostic.message.contains("calls are not allowed"), "{}", diagnostic.message);
     assert!(
-        diagnostic.message.contains("only checked predicate helpers"),
+        diagnostic.message.contains("calls are not allowed"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic
+            .message
+            .contains("only checked predicate helpers"),
         "{}",
         diagnostic.message
     );
@@ -393,7 +405,11 @@ fn imported_calls_stay_rejected_in_predicates() {
     let path = temp.write("program.yom", source);
     let outcome = check_file(&path);
     assert!(!outcome.internal, "diagnostic must not be internal");
-    let found: Vec<&str> = outcome.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    let found: Vec<&str> = outcome
+        .diagnostics
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
     assert_eq!(found, ["E2013"], "{found:?}");
     let span = outcome.diagnostics[0].span.expect("diagnostic span");
     assert_eq!(&source[span.start()..span.end()], "math.min(x, 0)");

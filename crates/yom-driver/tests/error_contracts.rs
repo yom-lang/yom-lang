@@ -21,7 +21,8 @@ use yom_driver::{build_file, check_file};
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{
-    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module, verify_module,
+    ExecutionOutcome, ExecutionResult, Interpreter, TrapKind, VerifiedMir, lower_module,
+    verify_module,
 };
 use yom_ownership::{validate_module, validate_result_handling};
 use yom_parser::parse;
@@ -167,7 +168,10 @@ fn assert_trap(
 ) {
     let (sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    assert_eq!(interpreted.stdout, expected_stdout, "{label}: interpreter stdout");
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
     match interpreted.outcome {
         ExecutionOutcome::Trapped { kind, span } => {
             assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
@@ -182,7 +186,9 @@ fn assert_trap(
         other => panic!("{label}: expected interpreter trap, got {other:?}"),
     }
 
-    let offset = source.find(expected_span_text).expect("trap site present in source");
+    let offset = source
+        .find(expected_span_text)
+        .expect("trap site present in source");
     let (line, column) = line_column_at(source, offset);
     let (_interpreted, native) = run_both(label, source);
     assert!(!native.status.success(), "{label}: native should abort");
@@ -278,13 +284,13 @@ fn returns_fixture_ok_path_exact_lines() {
 
 #[test]
 fn returns_fixture_explicit_err_exact_lines() {
-    let source = returns_fixture().replace("run(Ticket { id: 1 }, 0)", "run(Ticket { id: 1 }, 1)");
+    let source = returns_fixture().replace("run(move ticket, 0)", "run(move ticket, 1)");
     assert_stdout("returns-explicit-err", &source, "3\n2\n1\n8\n");
 }
 
 #[test]
 fn returns_fixture_propagated_err_exact_lines() {
-    let source = returns_fixture().replace("run(Ticket { id: 1 }, 0)", "run(Ticket { id: 1 }, 2)");
+    let source = returns_fixture().replace("run(move ticket, 0)", "run(move ticket, 2)");
     assert_stdout("returns-propagated-err", &source, "3\n2\n1\n8\n");
 }
 
@@ -297,10 +303,7 @@ fn returns_fixture_failing_ensures_aborts_after_the_scoped_close_on_every_path()
     ] {
         let source = returns_fixture()
             .replace("ensures ticket.id == 1", "ensures ticket.id == 999")
-            .replace(
-                "run(Ticket { id: 1 }, 0)",
-                &format!("run(Ticket {{ id: 1 }}, {mode})"),
-            );
+            .replace("run(move ticket, 0)", &format!("run(move ticket, {mode})"));
         // Only 3 and 2 close before the postcondition aborts: the
         // still-owned `take` ticket (1) and the caller never run.
         assert_trap(
@@ -375,7 +378,7 @@ fn receiver_invariant_traps_on_err_after_passing_ensures() {
     );
     assert_trap(
         "err-exit-invariant",
-        &source,
+        source,
         TrapKind::InvariantFailed,
         "1\n",
         "invariant self.x >= 0",
@@ -500,7 +503,11 @@ fn moved_take_read_in_ensures_is_e2001() {
     let path = temp.write("program.yom", source);
     let outcome = check_file(&path);
     assert!(!outcome.internal, "diagnostic must not be internal");
-    let found: Vec<&str> = outcome.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    let found: Vec<&str> = outcome
+        .diagnostics
+        .iter()
+        .map(|d| d.code.as_str())
+        .collect();
     assert!(
         found.contains(&"E2001"),
         "expected E2001 for the moved `take` read, got {found:?}"
