@@ -1,0 +1,62 @@
+name: Windows builder readiness
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/windows-readiness.yml
+
+permissions: {}
+
+jobs:
+  preflight:
+    name: Native Windows x64 toolchain
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - name: Verify Windows, MSVC and SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $platform = [System.Runtime.InteropServices.RuntimeInformation]
+          if (!$IsWindows -or $platform::OSArchitecture -ne 'X64' -or $platform::ProcessArchitecture -ne 'X64') {
+            throw 'Expected a native Windows x64 host and process'
+          }
+          $platform::OSDescription
+          "Image: $env:ImageOS $env:ImageVersion"
+          "Commit: $env:GITHUB_SHA; run: $env:GITHUB_RUN_ID; attempt: $env:GITHUB_RUN_ATTEMPT"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64' -or !$env:VCToolsVersion -or !$env:WindowsSDKVersion) {
+            throw 'Incomplete x64 developer environment'
+          }
+          foreach ($name in 'cl.exe', 'link.exe', 'lib.exe', 'dumpbin.exe') {
+            $tool = (Get-Command $name -CommandType Application | Select-Object -First 1).Source
+            if (!$tool -or !$tool.StartsWith($env:VCToolsInstallDir, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected MSVC $name, found: $tool"
+            }
+            $tool
+          }
+          $sdk = $env:WindowsSDKVersion.TrimEnd('\')
+          Get-Item "$env:WindowsSdkDir\Include\$sdk\um\Windows.h", "$env:WindowsSdkDir\Lib\$sdk\um\x64\kernel32.lib"
+          "MSVC $env:VCToolsVersion; Windows SDK $sdk" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Verify stable Rust host and components
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $target = 'x86_64-pc-windows-msvc'
+          rustup toolchain install "stable-$target" --profile minimal --component clippy,rustfmt
+          $env:RUSTUP_TOOLCHAIN = "stable-$target"
+          $version = rustc -vV
+          $version
+          if ($version -notcontains "host: $target") { throw 'Expected native MSVC Rust host' }
+          cargo -V
+          cargo fmt --version
+          cargo clippy --version
+          "$($version[0]) on $target; commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY

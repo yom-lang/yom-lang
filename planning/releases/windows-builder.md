@@ -1,40 +1,21 @@
 # Windows x86-64 builder readiness
 
-**Unconfirmed, 2026-12-28.** `rbuild --print-config` resolves to a Linux
-container (`rbuild-rust:1`); `rbuild --help` (2.4.0) lists no native
-Windows selector. Neither the editor profile nor the Ubuntu CI job runs
-on Windows. This was a configuration inspection, not a remote build.
+**Owner-approved route, 2026-12-28; first successful run pending.**
+Use a standard GitHub-hosted `windows-2025` x64 runner. The public
+`yom-lang/yom-lang` repository qualifies for free standard hosted runner
+compute. Keep everyday Linux validation on rbuild (`rbuild-rust:1`).
 
 ## Before dispatching P3.21
 
-The owner needs to provide a native Windows x64 host or VM reachable by
-rbuild and its invocation. Keep connection credentials outside the repo.
-Use stable Rust for `x86_64-pc-windows-msvc`, rustfmt, Clippy, Visual Studio
-x64 C++ Build Tools and a Windows SDK. Prepare a writable build directory,
-access to locked Cargo dependencies and a separate clean installation path.
-
-Run these metadata checks **inside the remote Windows rbuild job only**
-in an x64 developer environment. Attach the job ID and log to P3.21.
-
-```powershell
-[System.Environment]::OSVersion.VersionString
-[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
-[System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
-rustc -vV
-cargo -V
-rustup component list --installed
-where.exe cl
-where.exe link
-where.exe lib
-where.exe dumpbin
-$env:VCToolsVersion
-$env:WindowsSDKVersion
-```
-
-Require Windows, X64 host and process, MSVC host triple, native tool paths,
-SDK and toolset versions. Record the source commit from the submitting
-checkout and verify the synced lockfile. Write down the confirmed rbuild
-invocation before dispatch. P3.19 must also be accepted.
+The [preflight workflow](../../.github/workflows/windows-readiness.yml)
+runs on pull requests changing that workflow. After it reaches `main`, use
+Actions → Windows builder readiness → Run workflow, or
+`gh workflow run windows-readiness.yml --ref main`.
+Record the run URL, job ID, SHA, image and tool versions in P3.21.
+The preflight checks the host, MSVC tools, SDK and stable Rust with rustfmt
+and Clippy without checking out or building Yom. P3.19 must also be accepted.
+Initialize the x64 developer environment again in the actual build step;
+PowerShell process environment changes do not persist between steps.
 
 ## Handoff for implementation and validation
 
