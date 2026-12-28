@@ -625,23 +625,79 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
     }
 }
 
-/// Returns an `E0104` diagnostic when `output` identifies `source`, either by
-/// resolved path spelling or by filesystem identity (including symlinks and
-/// hard links), even if `output`'s parent does not exist yet.
-pub(crate) fn output_alias_diagnostic(source: &Path, output: &Path) -> Option<Diagnostic> {
-    if !output_identifies_source(source, output) {
-        return None;
+/// Checks whether `output` identifies `source`, either by resolved path
+/// spelling or by filesystem identity (including symlinks and hard
+/// links), even if `output`'s parent does not exist yet.
+///
+/// Returns `Ok(Some(diagnostic))` for a confirmed alias (`E0104`),
+/// `Ok(None)` when `output` is confirmed distinct from `source` (or
+/// confirmed absent after prospective resolution), and `Err(diagnostic)`
+/// with `E9002` when identity cannot be established. Only the confirmed
+/// cases may proceed to a build: a failed identity lookup — on Windows
+/// a locked existing output, a source handle error, or indeterminate
+/// prospective resolution — is never permission to overwrite (ADR-026).
+/// Unix keeps its established resolution semantics, which report only
+/// confirmed aliases here and leave other failures to later stages.
+pub(crate) fn output_alias_diagnostic(
+    source: &Path,
+    output: &Path,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    #[cfg(unix)]
+    {
+        return Ok(output_identifies_source(source, output)
+            .then(|| confirmed_alias_diagnostic(source, output)));
     }
-    Some(Diagnostic::error(
+    #[cfg(windows)]
+    {
+        return windows_output_alias_diagnostic(source, output);
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (source, output);
+        Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no file-identity support on this platform",
+            ),
+        ))
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn confirmed_alias_diagnostic(source: &Path, output: &Path) -> Diagnostic {
+    Diagnostic::error(
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         format!(
             "output path `{}` refers to the source file `{}`; refusing to overwrite source",
             output.display(),
             source.display()
         ),
-    ))
+    )
 }
 
+/// Builds the fail-closed `E9002` diagnostic for an identity error: it
+/// names both paths, carries the OS error, and states the corrective
+/// action, so the caller can refuse the build before any directory,
+/// temp file, or linker invocation (exit 3 through the usual
+/// internal-error mapping in `build_file`).
+#[cfg(not(unix))]
+fn identity_error_diagnostic(source: &Path, output: &Path, error: &std::io::Error) -> Diagnostic {
+    Diagnostic::error(
+        DiagnosticCode::CODEGEN_ERROR,
+        format!(
+            "cannot verify that output path `{}` is distinct from source \
+             file `{}`: {error}; refusing to risk overwriting the source \
+             — close any program holding these files open (for example \
+             if the output is locked), check the paths, and retry",
+            output.display(),
+            source.display()
+        ),
+    )
+}
+
+#[cfg(unix)]
 fn output_identifies_source(source: &Path, output: &Path) -> bool {
     let Ok(source_metadata) = fs::metadata(source) else {
         return false;
@@ -669,9 +725,120 @@ fn same_file_identity(first: &fs::Metadata, second: &fs::Metadata) -> bool {
     first.dev() == second.dev() && first.ino() == second.ino()
 }
 
-#[cfg(not(unix))]
-fn same_file_identity(_first: &fs::Metadata, _second: &fs::Metadata) -> bool {
-    false
+#[cfg(windows)]
+fn windows_output_alias_diagnostic(
+    source: &Path,
+    output: &Path,
+) -> Result<Option<Diagnostic>, Diagnostic> {
+    windows_output_alias_diagnostic_with(source, output, |path| {
+        same_file::Handle::from_path(path)
+    })
+}
+
+/// Windows identity check with an injectable handle lookup, so tests can
+/// inject a source (or output) identity error directly instead of
+/// depending on lock timing. Handle identity is the NTFS file identity,
+/// so case variants, dot components, hard links, and symlinks to the
+/// source all compare equal; canonical path spelling alone is never
+/// trusted. Only a confirmed distinct handle, or confirmed absence
+/// after prospective resolution of a missing parent, permits a build.
+#[cfg(windows)]
+fn windows_output_alias_diagnostic_with<F>(
+    source: &Path,
+    output: &Path,
+    handle_for: F,
+) -> Result<Option<Diagnostic>, Diagnostic>
+where
+    F: Fn(&Path) -> std::io::Result<same_file::Handle>,
+{
+    let source_handle =
+        handle_for(source).map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    match handle_for(output) {
+        Ok(output_handle) => Ok((output_handle == source_handle)
+            .then(|| confirmed_alias_diagnostic(source, output))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            windows_prospective_alias_diagnostic(source, output, &source_handle, &handle_for)
+        }
+        Err(error) => Err(identity_error_diagnostic(source, output, &error)),
+    }
+}
+
+#[cfg(windows)]
+fn windows_prospective_alias_diagnostic<F>(
+    source: &Path,
+    output: &Path,
+    source_handle: &same_file::Handle,
+    handle_for: &F,
+) -> Result<Option<Diagnostic>, Diagnostic>
+where
+    F: Fn(&Path) -> std::io::Result<same_file::Handle>,
+{
+    if let Some(resolved_output) = simulate_output_resolution(output) {
+        return match handle_for(&resolved_output) {
+            Ok(resolved_handle) => Ok((resolved_handle == *source_handle)
+                .then(|| confirmed_alias_diagnostic(source, output))),
+            // Prospective resolution named a path whose missing
+            // ancestors will be created fresh: confirmed absence.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(identity_error_diagnostic(source, &resolved_output, &error)),
+        };
+    }
+    // Prospective resolution was indeterminate for a path whose parent
+    // already exists (the common confirmed-absence case): fall back to
+    // the canonical parent directory plus the final component.
+    let Some(file_name) = output.file_name() else {
+        return Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "output path has no file name and its prospective resolution is indeterminate",
+            ),
+        ));
+    };
+    let parent = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let canonical_parent = fs::canonicalize(parent)
+        .map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    let parent_metadata = fs::metadata(&canonical_parent)
+        .map_err(|error| identity_error_diagnostic(source, output, &error))?;
+    if !parent_metadata.is_dir() {
+        return Err(identity_error_diagnostic(
+            source,
+            output,
+            &std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "output parent is not a directory",
+            ),
+        ));
+    }
+    let candidate = canonical_parent.join(file_name);
+    match fs::symlink_metadata(&candidate) {
+        // The canonical parent exists and has no such entry: confirmed
+        // absence of the output itself.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(identity_error_diagnostic(source, &candidate, &error)),
+        // A dangling or looping symlink: a directory entry exists but
+        // handle identity could not be established for it, so absence
+        // is not confirmed and overwriting is refused.
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(identity_error_diagnostic(
+                source,
+                &candidate,
+                &std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "existing output is a link whose target identity could not be verified",
+                ),
+            ))
+        }
+        Ok(_) => match handle_for(&candidate) {
+            Ok(candidate_handle) => Ok((candidate_handle == *source_handle)
+                .then(|| confirmed_alias_diagnostic(source, output))),
+            Err(error) => Err(identity_error_diagnostic(source, &candidate, &error)),
+        },
+    }
 }
 
 const MAX_SYMLINK_EXPANSIONS: usize = 40;
@@ -993,4 +1160,114 @@ pub(crate) fn internal_diagnostic(message: impl Into<String>) -> Diagnostic {
         DiagnosticCode::CODEGEN_ERROR,
         format!("internal compiler error: {}", message.into()),
     )
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::windows_output_alias_diagnostic_with;
+    use std::cell::Cell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_file(label: &str) -> PathBuf {
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "yom-pipeline-identity-{label}-{}-{counter}",
+            std::process::id()
+        ));
+        fs::write(&path, "identity fixture").expect("fixture writes");
+        path
+    }
+
+    #[test]
+    fn injected_source_identity_error_is_e9002_before_any_output_lookup() {
+        let source = temp_file("source-error");
+        let output = temp_file("source-error-target");
+        let output_queried = Cell::new(false);
+        let result = windows_output_alias_diagnostic_with(&source, &output, |path| {
+            if path == output {
+                output_queried.set(true);
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected source lock",
+            ))
+        });
+        let diagnostic = result.expect_err("a source identity error must be fail-closed");
+        assert_eq!(diagnostic.code, yom_diagnostics::DiagnosticCode::CODEGEN_ERROR);
+        assert!(
+            diagnostic.message.contains(&source.display().to_string()),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("injected source lock"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(diagnostic.message.contains("retry"), "{}", diagnostic.message);
+        assert!(
+            !output_queried.get(),
+            "the output handle must not be consulted after a source error"
+        );
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&output);
+    }
+
+    #[test]
+    fn injected_output_identity_error_is_e9002_not_permission_to_overwrite() {
+        let source = temp_file("output-error");
+        let output = temp_file("output-error-target");
+        let result = windows_output_alias_diagnostic_with(&source, &output, |path| {
+            if path == Path::new(&output) {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected output lock",
+                ))
+            } else {
+                same_file::Handle::from_path(path)
+            }
+        });
+        let diagnostic = result.expect_err("an output identity error must be fail-closed");
+        assert_eq!(diagnostic.code, yom_diagnostics::DiagnosticCode::CODEGEN_ERROR);
+        assert!(
+            diagnostic.message.contains(&output.display().to_string()),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.message.contains("injected output lock"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(diagnostic.message.contains("retry"), "{}", diagnostic.message);
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&output);
+    }
+
+    #[test]
+    fn real_handles_distinguish_aliases_from_distinct_files() {
+        let source = temp_file("real");
+        let alias = windows_output_alias_diagnostic_with(&source, &source, |path| {
+            same_file::Handle::from_path(path)
+        })
+        .expect("same path resolves")
+        .expect("same path is a confirmed alias");
+        assert_eq!(
+            alias.code,
+            yom_diagnostics::DiagnosticCode::OUTPUT_ALIASES_SOURCE
+        );
+
+        let distinct = temp_file("distinct");
+        let result = windows_output_alias_diagnostic_with(&source, &distinct, |path| {
+            same_file::Handle::from_path(path)
+        })
+        .expect("distinct files resolve");
+        assert!(result.is_none(), "distinct files are confirmed distinct");
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_file(&distinct);
+    }
 }

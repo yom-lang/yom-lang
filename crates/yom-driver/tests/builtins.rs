@@ -41,6 +41,16 @@ fn fixture_text(name: &str) -> String {
     fs::read_to_string(fixture(name)).expect("fixture readable")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -114,7 +124,7 @@ fn run_both_backends(label: &str, source: &str, expected_stdout: &str) {
         "{label}: interpreter stdout"
     );
 
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -184,7 +194,7 @@ fn main():
 }
 
 fn assert_no_artifact(label: &str, path: &std::path::Path, temp: &TempDir) {
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(path, &executable);
     assert!(outcome.has_errors(), "{label}: build must fail");
     assert!(outcome.artifact.is_none(), "{label}: no artifact on error");
@@ -362,7 +372,7 @@ fn shadowed_print_still_fails_contract_purity_without_artifact() {
 #[test]
 fn warning_only_build_keeps_the_warning_and_produces_an_artifact() {
     let temp = TempDir::new("warning-artifact");
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&fixture("valid_shadow_print.yom"), &executable);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     assert_eq!(outcome.diagnostics.len(), 1);

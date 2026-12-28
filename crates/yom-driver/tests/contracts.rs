@@ -38,6 +38,16 @@ fn fixture_source(relative: &str) -> String {
     fs::read_to_string(fixture(relative)).expect("fixture readable")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -114,7 +124,7 @@ fn build_and_run(source: &str, label: &str) -> (Output, TempDir) {
     let temp = TempDir::new(label);
     let source_path = temp.join("program.yom");
     fs::write(&source_path, source).expect("source writes");
-    let executable = temp.join("program");
+    let executable = temp.join(executable_name("program"));
     let outcome = build_file(&source_path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -312,7 +322,7 @@ fn valid_contract_fixtures_run_natively_with_expected_output() {
             "7\neval\n5\n0\n10\n4\n",
         ),
     ] {
-        let executable = temp.join(&relative.replace('/', "-"));
+        let executable = temp.join(&executable_name(&relative.replace('/', "-")));
         let outcome = build_file(&fixture(relative), &executable);
         assert!(
             !outcome.has_errors(),

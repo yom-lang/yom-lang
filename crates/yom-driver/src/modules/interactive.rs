@@ -50,6 +50,16 @@ fn examples_dir() -> PathBuf {
         .join("interactive")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -114,7 +124,7 @@ struct NativeProgram {
 
 fn build_native_program(label: &str, source: &Path) -> NativeProgram {
     let temp = TempDir::new(label);
-    let exe = temp.join("program");
+    let exe = temp.join(executable_name("program"));
     let outcome = build_file(source, &exe);
     assert!(
         !outcome.has_errors(),
@@ -440,6 +450,33 @@ fn native_directory_stdin_is_io() {
     let directory = fs::File::open(&temp.path).expect("directory opens");
     let output = Command::new(&native.exe)
         .stdin(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("native program runs");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Err:Io\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+}
+
+#[cfg(windows)]
+#[test]
+fn native_write_only_stdin_is_io() {
+    // The Windows failed-stdin control (ADR-020/ADR-026): a directory
+    // cannot be opened as a file handle this way on Windows, so the
+    // child inherits a write-only file as stdin instead. Reading it
+    // fails in the CRT, which must surface as `Io` — never a partial
+    // line, clean EOF, or a substituted interpreter result.
+    let path = fixtures_dir().join("lines.yom");
+    let native = build_native_program("lines-write-only", &path);
+    let temp = TempDir::new("write-only-stdin");
+    let write_only = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .open(temp.join("stdin.txt"))
+        .expect("write-only stdin file opens");
+    let output = Command::new(&native.exe)
+        .stdin(write_only)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()

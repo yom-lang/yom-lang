@@ -42,6 +42,16 @@ fn fixtures_dir() -> PathBuf {
         .join("cleanup-edges")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -115,7 +125,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -181,7 +191,7 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
         !outcome.internal,
         "{label}: diagnostic must not be internal"
     );
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),

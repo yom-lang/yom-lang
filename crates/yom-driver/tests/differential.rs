@@ -25,6 +25,16 @@ fn fixtures_dir() -> PathBuf {
         .join("phase-1")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -89,7 +99,7 @@ fn compare_path(label: &str, path: &Path, source: &str, temp: &TempDir) -> Strin
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
 
-    let executable = temp.join(&format!("{label}-bin"));
+    let executable = temp.join(&executable_name(&format!("{label}-bin")));
     let build = build_file(path, &executable);
     assert!(
         !build.has_errors(),

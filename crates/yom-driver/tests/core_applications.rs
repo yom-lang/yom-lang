@@ -28,6 +28,16 @@ fn examples_dir() -> PathBuf {
         .join("core")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -105,7 +115,7 @@ fn assert_core_application(label: &str, file_name: &str, expected: &str) {
     assert_eq!(interpreted.stdout, expected, "{label}: interpreter stdout");
 
     let temp = TempDir::new(label);
-    let executable = temp.join(&format!("{label}-bin"));
+    let executable = temp.join(&executable_name(&format!("{label}-bin")));
     let build = build_file(&path, &executable);
     assert!(
         !build.has_errors(),

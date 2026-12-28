@@ -30,6 +30,16 @@ fn fixtures_dir() -> PathBuf {
         .join("enums")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -127,7 +137,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -414,7 +424,7 @@ fn enum_construction_negatives_are_user_errors_without_artifact() {
         "program.yom",
         &format!("{PRELUDE}fn main():\n    var c = Color.Purple\n"),
     );
-    let executable: PathBuf = temp.join("program-bin");
+    let executable: PathBuf = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(outcome.has_errors());
     assert!(outcome.artifact.is_none());
@@ -450,7 +460,7 @@ fn enum_payload_mode_wrappers_are_e2010_without_artifact() {
         "program.yom",
         &format!("{PRELUDE}fn main():\n    var x = 1.5\n    var s = Shape.Circle(mut x)\n"),
     );
-    let executable: PathBuf = temp.join("program-bin");
+    let executable: PathBuf = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(outcome.has_errors());
     assert!(outcome.artifact.is_none());

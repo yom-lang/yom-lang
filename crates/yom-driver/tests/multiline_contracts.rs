@@ -37,6 +37,16 @@ fn fixture_source(name: &str) -> String {
     fs::read_to_string(fixtures_dir().join(name)).expect("fixture readable")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -125,7 +135,7 @@ fn trapped(source: &str) -> (TrapKind, yom_source::SourceSpan, String) {
 fn build_and_run(source: &str, label: &str) -> (Output, TempDir) {
     let temp = TempDir::new(label);
     let source_path = temp.write("program.yom", source);
-    let executable = temp.join("program");
+    let executable = temp.join(executable_name("program"));
     let outcome = build_file(&source_path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -241,7 +251,7 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
     let expected: Vec<String> = expected.iter().map(|code| code.to_string()).collect();
     assert_eq!(codes, expected, "{label}: {messages:?}");
     assert!(!internal, "{label}: diagnostic must not be internal");
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),

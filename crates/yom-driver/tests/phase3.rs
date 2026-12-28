@@ -32,6 +32,16 @@ fn fixtures_dir() -> PathBuf {
         .join("parameters")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -112,7 +122,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -374,7 +384,7 @@ fn invalid_calls_produce_no_artifact() {
             "    increment(n)\n",
         ),
     );
-    let executable: PathBuf = temp.join("program-bin");
+    let executable: PathBuf = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),

@@ -114,6 +114,8 @@ fn describe_failure(status: &std::process::ExitStatus, stderr: &[u8]) -> String 
     }
     match status.code() {
         Some(code) => format!("test exited with status {code}"),
-        None => "test terminated by signal".to_owned(),
+        // Unix signal termination has no exit code; Windows processes
+        // report an exit code instead, so keep the wording neutral.
+        None => "test terminated abnormally (no exit code)".to_owned(),
     }
 }

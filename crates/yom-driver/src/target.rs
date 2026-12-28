@@ -5,15 +5,21 @@
 //! naming derived from a target, and the checks that reject an unsupported
 //! requested target or a runtime archive built for a different target
 //! *before* anything is emitted or linked. There is no target flag or config
-//! at the CLI yet — the pipeline keeps selecting [`DEFAULT_TARGET`] exactly
-//! as before, and Windows x86-64 remains described-but-not-enabled metadata
-//! for P3.21.
+//! at the CLI yet — the pipeline keeps selecting [`DEFAULT_TARGET`], which
+//! `yom-codegen` derives from the actual compile-time host (ADR-026):
+//! Linux x86-64 GNU on that host, Windows x86-64 MSVC on that host. A
+//! foreign or unsupported descriptor is rejected by the shared native
+//! emission predicate in `yom-codegen`, never by a fallback descriptor, so
+//! a matching injected runtime triple alone cannot authorize emission.
 
 use std::path::{Path, PathBuf};
 
 pub use yom_codegen::{CallingConvention, Endianness, ObjectFormat, Target, TargetError};
 
-/// The target used when none is selected: Linux x86-64, unchanged.
+/// The target used when none is selected: the host target derived by
+/// `yom-codegen` from the compiler's own `target_arch`/`target_os`/
+/// `target_env` (Linux x86-64 on a Linux GNU host, Windows x86-64 on a
+/// Windows MSVC host, per ADR-026).
 pub const DEFAULT_TARGET: Target = Target::DEFAULT;
 
 /// Parses an exact target triple into a described [`Target`].
@@ -57,16 +63,22 @@ pub fn check_runtime_matches(selected: Target, runtime_triple: &str) -> Result<(
     }
 }
 
-/// Checks that native emission for `target` is enabled in this build.
+/// Checks that native emission for `target` is enabled on this host.
 ///
-/// Windows x86-64 is described but rejected here (and again in codegen)
-/// until P3.21, so selecting it can never reach the linker.
+/// This delegates to the shared `yom-codegen` predicate, which requires
+/// the selected target to be the actual host target (ADR-026): a foreign
+/// descriptor (for example Windows x86-64 selected on a Linux host, or
+/// the reverse) and every target on an unsupported host are rejected
+/// here, before emission and before any linker invocation, even when an
+/// injected runtime triple happens to match the foreign selection.
 pub fn ensure_native_emission_supported(target: Target) -> Result<(), String> {
     if target.native_emission_supported() {
         Ok(())
     } else {
         Err(format!(
-            "target `{}` is described but native emission is not enabled",
+            "target `{}` is described but native emission is not enabled \
+             for this host; a foreign or unsupported target requires a \
+             matching native host",
             target.triple()
         ))
     }
@@ -98,8 +110,10 @@ pub fn default_output_path_for_target(target: Target, source: &Path) -> PathBuf 
 }
 
 /// Returns the default output path for building `source` with the default
-/// target: `target/x86_64-unknown-linux-gnu/debug/<stem>`, exactly as before
-/// target selection existed.
+/// (host) target: `target/<host-triple>/debug/<stem><suffix>` — on Linux
+/// `target/x86_64-unknown-linux-gnu/debug/<stem>` exactly as before target
+/// selection existed, and on Windows the same layout under
+/// `x86_64-pc-windows-msvc` with an `.exe` suffix.
 pub fn default_output_path(source: &Path) -> PathBuf {
     default_output_path_for_target(DEFAULT_TARGET, source)
 }

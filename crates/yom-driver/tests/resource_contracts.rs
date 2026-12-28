@@ -41,6 +41,16 @@ fn fixtures_dir() -> PathBuf {
         .join("resource-contracts")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -123,7 +133,7 @@ fn run_both(label: &str, source: &str) -> (ExecutionResult, std::process::Output
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -228,7 +238,7 @@ fn assert_codes_span(label: &str, source: &str, code: &str, span_text: &str) {
     assert_eq!(diagnostic.code.as_str(), code, "{label}: {diagnostic:?}");
     let span = diagnostic.span.expect("diagnostic span");
     assert_eq!(&source[span.start()..span.end()], span_text, "{label}");
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let built = build_file(&path, &executable);
     assert!(built.has_errors(), "{label}: build unexpectedly succeeded");
     assert!(built.artifact.is_none(), "{label}: artifact produced");

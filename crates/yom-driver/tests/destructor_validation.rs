@@ -42,6 +42,16 @@ use yom_types::check_module;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -115,7 +125,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -176,7 +186,7 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
         !outcome.internal,
         "{label}: diagnostic must not be internal"
     );
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),
@@ -215,7 +225,7 @@ fn assert_source_e2026_span(
         source[..span.start()].ends_with(expected_prefix),
         "{label}: span site prefix"
     );
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let build = build_file(&path, &executable);
     assert!(build.has_errors(), "{label}: build unexpectedly succeeded");
     assert!(build.artifact.is_none(), "{label}: artifact produced");
@@ -303,7 +313,7 @@ fn duplicate_hook_first_invalid_is_validated_and_second_is_e2017() {
         assert_eq!(span.start(), expected_start, "span start");
         assert_eq!(&source[span.start()..span.end()], "close", "span slice");
     }
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let build = build_file(&path, &executable);
     assert!(build.has_errors(), "build unexpectedly succeeded");
     assert!(build.artifact.is_none(), "artifact produced");

@@ -35,6 +35,16 @@ fn fixtures_dir() -> PathBuf {
         .join("propagation")
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -96,7 +106,7 @@ fn run_source(label: &str, source: &str) -> ExecutionResult {
     let path = temp.write("program.yom", source);
     let (_sources, verified) = verified_module(source);
     let interpreted = Interpreter::new().run_main(&verified);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -165,7 +175,7 @@ fn assert_postcondition_failure(
 ) {
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         !outcome.has_errors(),
@@ -240,7 +250,7 @@ fn assert_fixture_codes(fixture: &str, expected: &[&str]) {
     assert!(!internal, "{fixture}: diagnostic must not be internal");
     // A rejected program produces no artifact on either backend path.
     let temp = TempDir::new(fixture.trim_end_matches(".yom"));
-    let executable = temp.join("program-bin");
+    let executable = temp.join(executable_name("program-bin"));
     let outcome = build_file(&path, &executable);
     assert!(
         outcome.has_errors(),

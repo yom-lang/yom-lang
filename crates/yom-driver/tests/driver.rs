@@ -48,6 +48,17 @@ impl Drop for TempDir {
     }
 }
 
+/// Names a built executable for spawning in tests: Windows
+/// `CreateProcess` requires an `.exe` extension, so spawned outputs
+/// always carry the host executable suffix.
+fn executable_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
 fn write_source(dir: &TempDir, name: &str, source: &str) -> PathBuf {
     let path = dir.join(name);
     fs::write(&path, source).expect("source writes");
@@ -386,7 +397,7 @@ fn syntax_errors_stop_before_semantic_stages() {
 #[test]
 fn builds_and_executes_hello_with_runtime_output() {
     let temp = TempDir::new("hello");
-    let output = temp.join("nested").join("hello-bin");
+    let output = temp.join("nested").join(executable_name("hello-bin"));
     let outcome = build_file(&fixture("valid/hello.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -406,7 +417,7 @@ fn builds_and_executes_hello_with_runtime_output() {
 #[test]
 fn builds_and_executes_factorial_and_print_builtins() {
     let temp = TempDir::new("factorial");
-    let output = temp.join("factorial");
+    let output = temp.join(executable_name("factorial"));
     let outcome = build_file(&fixture("valid/factorial.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -417,7 +428,7 @@ fn builds_and_executes_factorial_and_print_builtins() {
     assert!(run.status.success());
     assert_eq!(String::from_utf8_lossy(&run.stdout), "120\n");
 
-    let output = temp.join("print-builtins");
+    let output = temp.join(executable_name("print-builtins"));
     let outcome = build_file(&fixture("valid/print_builtins.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -435,7 +446,7 @@ fn builds_and_executes_factorial_and_print_builtins() {
 #[test]
 fn builds_and_runs_control_flow_program() {
     let temp = TempDir::new("control");
-    let output = temp.join("control");
+    let output = temp.join(executable_name("control"));
     let outcome = build_file(&fixture("valid/arith_control.yom"), &output);
     assert!(
         !outcome.has_errors(),
@@ -451,7 +462,7 @@ fn builds_and_runs_control_flow_program() {
 fn native_main_exit_code_is_preserved() {
     let temp = TempDir::new("exit");
     let source = write_source(&temp, "exit.yom", "fn main() -> int:\n    return 7\n");
-    let output = temp.join("exit");
+    let output = temp.join(executable_name("exit"));
     let outcome = build_file(&source, &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let status = Command::new(&output).status().expect("run exit binary");
@@ -1027,7 +1038,7 @@ fn build_allows_distinct_outputs_with_same_basename() {
     fs::create_dir_all(&output_dir).expect("output dir creates");
     let source = source_dir.join("sample.yom");
     fs::write(&source, expected).expect("source writes");
-    let existing_output = output_dir.join("sample.yom");
+    let existing_output = output_dir.join(executable_name("sample.yom"));
     fs::write(&existing_output, "stale artifact").expect("existing output writes");
 
     let outcome = build_file(&source, &existing_output);
@@ -1042,7 +1053,7 @@ fn build_allows_distinct_outputs_with_same_basename() {
         expected
     );
 
-    let nested_output = temp.join("new-parent").join("sample.yom");
+    let nested_output = temp.join("new-parent").join(executable_name("sample.yom"));
     let outcome = build_file(&source, &nested_output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     assert!(!outcome.internal);
@@ -1074,7 +1085,7 @@ fn missing_source_error_precedes_output_alias_check() {
 #[test]
 fn runtime_traps_abort_with_diagnostics_and_flush_output() {
     let temp = TempDir::new("traps");
-    let output = temp.join("div-zero");
+    let output = temp.join(executable_name("div-zero"));
     let outcome = build_file(&fixture("invalid/div_zero.yom"), &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run div-zero binary");
@@ -1082,7 +1093,7 @@ fn runtime_traps_abort_with_diagnostics_and_flush_output() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("fatal error: division by zero"), "{stderr}");
 
-    let output = temp.join("overflow");
+    let output = temp.join(executable_name("overflow"));
     let outcome = build_file(&fixture("invalid/overflow_runtime.yom"), &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run overflow binary");
@@ -1095,7 +1106,7 @@ fn runtime_traps_abort_with_diagnostics_and_flush_output() {
         "assert.yom",
         "fn main():\n    print(\"before\")\n    assert false\n    print(\"after\")\n",
     );
-    let output = temp.join("assert");
+    let output = temp.join(executable_name("assert"));
     let outcome = build_file(&source, &output);
     assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
     let run = Command::new(&output).output().expect("run assert binary");
@@ -1183,4 +1194,172 @@ fn runner_continues_after_a_failing_trap_test() {
     assert_eq!(report.failed, 2);
     let states: Vec<bool> = report.tests.iter().map(|test| test.passed).collect();
     assert_eq!(states, vec![false, true, false]);
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_case_dot_and_missing_parent_aliases_are_e0104() {
+    let temp = TempDir::new("windows-aliases");
+    let expected = "fn main():\n    print(1)\n";
+    let source = write_source(&temp, "sample.yom", expected);
+
+    // Case-insensitive NTFS spelling of the source file.
+    let outcome = build_file(&source, &temp.path.join("SAMPLE.YOM"));
+    assert_output_alias_rejected(&outcome);
+
+    // Dot components still identify the source.
+    let dot_alias = PathBuf::from(format!("{}/./sample.yom", temp.path.display()));
+    let outcome = build_file(&source, &dot_alias);
+    assert_output_alias_rejected(&outcome);
+
+    // The same alias through a missing parent must be confirmed
+    // prospectively, without creating the missing directory.
+    let missing_alias = temp.path.join("missing").join("..").join("SAMPLE.YOM");
+    let outcome = build_file(&source, &missing_alias);
+    assert_output_alias_rejected(&outcome);
+    assert!(!temp.path.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_symlink_aliases_are_e0104() {
+    let temp = TempDir::new("windows-symlink-alias");
+    let expected = "fn main():\n    print(1)\n";
+    let source = write_source(&temp, "sample.yom", expected);
+
+    // Creating a Windows symlink needs a privilege or developer mode;
+    // when the host refuses, this control is skipped rather than failed.
+    let link = temp.path.join("link.yom");
+    if std::os::windows::fs::symlink_file(&source, &link).is_err() {
+        eprintln!("skipping symlink alias control: symlink creation refused");
+        return;
+    }
+    let outcome = build_file(&source, &link);
+    assert_output_alias_rejected(&outcome);
+
+    // A dangling prospective symlink whose target resolves to the
+    // source only once its missing parent exists is still an alias.
+    let prospective = temp.path.join("prospective.yom");
+    let target = Path::new("missing").join("..").join("sample.yom");
+    if std::os::windows::fs::symlink_file(&target, &prospective).is_err() {
+        eprintln!("skipping prospective symlink control: creation refused");
+        return;
+    }
+    let output = temp.path.join("missing").join("..").join("prospective.yom");
+    let outcome = build_file(&source, &output);
+    assert_output_alias_rejected(&outcome);
+    assert!(!temp.path.join("missing").exists());
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+    assert_eq!(
+        fs::read_link(&prospective).expect("symlink target remains"),
+        target
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_locked_existing_output_is_e9002_and_preserves_everything() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let temp = TempDir::new("windows-locked-output");
+    let expected = "fn main():\n    print(1)\n";
+    let source = write_source(&temp, "sample.yom", expected);
+    let output = temp.path.join(executable_name("locked-bin"));
+    fs::write(&output, "stale artifact").expect("existing output writes");
+    // Hold the output with no sharing at all, so the handle-identity
+    // lookup itself fails with a sharing violation.
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(0)
+        .open(&output)
+        .expect("output locks");
+
+    let outcome = build_file(&source, &output);
+    assert!(outcome.has_errors(), "{:?}", outcome.diagnostics);
+    assert!(outcome.internal, "E9002 must map to exit 3: {:?}", outcome.diagnostics);
+    assert!(outcome.artifact.is_none());
+    assert_eq!(outcome.diagnostics.len(), 1);
+    assert_eq!(outcome.diagnostics[0].code, DiagnosticCode::CODEGEN_ERROR);
+    let message = &outcome.diagnostics[0].message;
+    assert!(message.contains("locked-bin"), "{message}");
+    assert!(message.contains("retry"), "{message}");
+    assert!(!message.contains("refers to the source file"), "{message}");
+    drop(locked);
+
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+    assert_eq!(
+        fs::read_to_string(&output).expect("locked output remains"),
+        "stale artifact"
+    );
+    let mut names: Vec<String> = fs::read_dir(&temp.path)
+        .expect("temp dir lists")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![executable_name("locked-bin"), "sample.yom".to_owned()],
+        "no directories, temp files, or linker artifacts may be created"
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_missing_parent_distinct_output_builds_and_runs() {
+    let temp = TempDir::new("windows-missing-parent-distinct");
+    let expected = "fn main():\n    print(1)\n";
+    let source = write_source(&temp, "sample.yom", expected);
+    let output = temp
+        .path
+        .join("missing")
+        .join("new-parent")
+        .join(executable_name("sample.yom"));
+    let outcome = build_file(&source, &output);
+    assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
+    assert!(!outcome.internal);
+    assert!(output.is_file());
+    let run = Command::new(&output).output().expect("run binary");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n");
+    assert_eq!(
+        fs::read_to_string(&source).expect("source remains"),
+        expected
+    );
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_extensionless_exact_output_is_a_pe_artifact() {
+    // The exact `-o` spelling stays extensionless; the sibling
+    // temporary carries `.exe` for the linker and is renamed onto it.
+    // Launching the extensionless result is a host restriction
+    // (`CreateProcess` appends `.exe`), so this asserts the PE header
+    // instead of spawning it.
+    let temp = TempDir::new("windows-extensionless");
+    let source = write_source(&temp, "sample.yom", "fn main():\n    print(1)\n");
+    let output = temp.path.join("exact-output");
+    let outcome = build_file(&source, &output);
+    assert!(!outcome.has_errors(), "{:?}", outcome.diagnostics);
+    assert_eq!(outcome.artifact.as_deref(), Some(output.as_path()));
+    let bytes = fs::read(&output).expect("artifact reads");
+    assert_eq!(&bytes[..2], b"MZ", "extensionless output must be a PE image");
+    let names: Vec<String> = fs::read_dir(&temp.path)
+        .expect("temp dir lists")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-") || name.ends_with(".pdb") || name.ends_with(".ilk"))
+        .collect();
+    assert!(names.is_empty(), "no linker temp artifacts may remain: {names:?}");
 }
