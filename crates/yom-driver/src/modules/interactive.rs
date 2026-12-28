@@ -473,6 +473,7 @@ fn native_write_only_stdin_is_io() {
     let write_only = fs::OpenOptions::new()
         .write(true)
         .create(true)
+        .truncate(true)
         .open(temp.join("stdin.txt"))
         .expect("write-only stdin file opens");
     let output = Command::new(&native.exe)

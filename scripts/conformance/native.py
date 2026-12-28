@@ -463,7 +463,7 @@ class Collector:
         pairs.append((repo_posix, "<repo>"))
         if sys.platform == "win32":
             # A canonicalized Windows path may carry the verbatim prefix.
-            pairs.append((r"\\?\", ""))
+            pairs.append(("\\\\?\\", ""))
         return pairs
 
     @staticmethod
