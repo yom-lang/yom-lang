@@ -44,9 +44,9 @@ enum with `std.io` (`InvalidInteger` tag 4 and `Overflow` tag 5 are
 the parse variants; see [io](io.md) for the full list). Because the
 error type is identical, `io.read_line()?` and `convert.parse_int`
 compose under `?` with no translation; use `match` to recover or to
-translate explicitly. Losing the result is `E2025` (ADR-019) —
-including losing a `Copy` alias — and ending users branch on
-variants, never on message text.
+translate explicitly. Losing the last outstanding copy of an unhandled
+result is `E2025` (ADR-019). Handling one representative is sufficient;
+branch on variants, never on message text.
 
 ## Example
 

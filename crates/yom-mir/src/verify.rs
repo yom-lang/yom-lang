@@ -2885,11 +2885,11 @@ impl Verifier {
                         self.error(span, "`buffer_len` destination must be int");
                     }
                 }
-                CallTarget::StringLen => {
+                CallTarget::StringLen | CallTarget::WriteStdout | CallTarget::WriteStderr => {
                     if args.len() != 1 {
                         self.error(
                             span,
-                            format!("`string_len` expects 1 argument, found {}", args.len()),
+                            format!("{target:?} expects 1 argument, found {}", args.len()),
                         );
                     }
                     if let Some(arg) = args.first() {
@@ -2899,14 +2899,14 @@ impl Verifier {
                             Type::primitive(Primitive::String),
                             initialized,
                             span,
-                            "string_len string",
+                            "string input",
                         );
                     }
                     if let Some(dest) = dest
                         && let Some(dest_ty) = self.local_type(function, *dest, span)
                         && dest_ty != Type::int()
                     {
-                        self.error(span, "`string_len` destination must be int");
+                        self.error(span, format!("{target:?} destination must be int"));
                     }
                 }
                 CallTarget::ArrayLen => {

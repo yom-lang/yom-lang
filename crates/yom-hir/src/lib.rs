@@ -438,6 +438,10 @@ pub enum CallTarget {
     BufferGet,
     /// `buffer_len(buffer)`.
     BufferLen,
+    /// Checked, flushed stream output, returning byte count or -1.
+    WriteStdout,
+    /// Checked diagnostic stream output.
+    WriteStderr,
     /// Private std.bytes buffer to validated text conversion.
     DecodeUtf8,
     /// Private std.bytes text to owned buffer conversion.

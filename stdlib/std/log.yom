@@ -1,0 +1,14 @@
+fn emit(level: string, message: string) -> Result[int, InputError]:
+    let written = __write_stderr(level + ": " + message + "\n")
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)
+
+pub fn info(message: string) -> Result[int, InputError]:
+    return emit("INFO", message)
+
+pub fn warn(message: string) -> Result[int, InputError]:
+    return emit("WARN", message)
+
+pub fn error(message: string) -> Result[int, InputError]:
+    return emit("ERROR", message)

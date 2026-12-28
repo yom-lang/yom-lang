@@ -40,6 +40,8 @@
 #include <fcntl.h>
 #include <io.h>
 #include <malloc.h>
+#else
+#include <signal.h>
 #endif
 
 static uint64_t yom_allocation_count = 0;
@@ -154,6 +156,32 @@ void yom_print_f64(double value) {
     fflush(stdout);
 }
 
+int64_t yom_write_stream(const char *text, int64_t diagnostic) {
+    FILE *stream = diagnostic ? stderr : stdout;
+    size_t length = strlen(text);
+    if (ferror(stream)) {
+        return -1;
+    }
+#if !defined(_MSC_VER)
+    /* Single-threaded native entry points: a closed pipe is an Io
+     * outcome. Restore the inherited disposition before returning. */
+    struct sigaction previous, ignore = {0};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    if (sigaction(SIGPIPE, &ignore, &previous) != 0) {
+        return -1;
+    }
+#endif
+    size_t written = fwrite(text, 1, length, stream);
+    int failed = fflush(stream) != 0 || ferror(stream) || written != length;
+#if !defined(_MSC_VER)
+    if (sigaction(SIGPIPE, &previous, NULL) != 0) {
+        failed = 1;
+    }
+#endif
+    return failed ? -1 : (int64_t)length;
+}
+
 static const char *trap_name(int64_t kind) {
     switch (kind) {
     case 1:
@@ -170,6 +198,8 @@ static const char *trap_name(int64_t kind) {
         return "allocation failed";
     case 7:
         return "invariant failed";
+    case 8:
+        return "system clock unavailable";
     default:
         return "unknown trap";
     }
@@ -1092,7 +1122,7 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
  * from the two clocks must never be subtracted from each other.
  * A reading outside the signed 64-bit nanosecond range traps as
  * integer overflow (kind 1) rather than wrapping; an operating
- * system clock failure traps as unreachable (kind 4) rather than
+ * system clock failure traps as clock unavailable (kind 8) rather than
  * fabricating a reading such as 0. On Linux both use
  * `clock_gettime`; on MSVC the monotonic read uses
  * `GetTickCount64` (milliseconds since boot, scaled by 10^6 with
@@ -1120,7 +1150,7 @@ int64_t yom_monotonic_ns(int64_t line, int64_t column) {
     ts.tv_sec = 0;
     ts.tv_nsec = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-        yom_trap(4, line, column);
+        yom_trap(8, line, column);
     }
     {
         uint64_t seconds = (uint64_t)ts.tv_sec;
@@ -1199,7 +1229,7 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
     ts.tv_sec = 0;
     ts.tv_nsec = 0;
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
-        yom_trap(4, line, column);
+        yom_trap(8, line, column);
     }
     return yom_unix_timespec_ns(ts, line, column);
 #endif

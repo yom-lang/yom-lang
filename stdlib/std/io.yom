@@ -10,3 +10,12 @@
 
 pub fn read_line() -> Result[string, InputError]:
     return __read_line()
+
+pub fn write(text: string) -> Result[int, InputError]:
+    let written = __write_stdout(text)
+    if written < 0:
+        return Result.Err(InputError.Io)
+    return Result.Ok(written)
+
+pub fn write_line(text: string) -> Result[int, InputError]:
+    return write(text + "\n")

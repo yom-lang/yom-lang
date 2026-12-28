@@ -1580,6 +1580,19 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::WriteStdout | CallTarget::WriteStderr => {
+                let text = self.emit_operand(
+                    builder, &args[0], Type::primitive(Primitive::String), function, slots,
+                )?;
+                let diagnostic = i64::from(matches!(target, CallTarget::WriteStderr));
+                let stream = builder.ins().iconst(types::I64, diagnostic);
+                let write = self.module.declare_func_in_func(self.runtime.write_stream, builder.func);
+                let call = builder.ins().call(write, &[text, stream]);
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, builder.inst_results(call)[0])?;
+                }
+                Ok(())
+            }
             CallTarget::StringLen => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(

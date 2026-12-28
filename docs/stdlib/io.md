@@ -87,10 +87,11 @@ and its [transcripts](../../examples/interactive/README.md).
 - The interpreter reads from an injectable byte stream
   (`Interpreter::run_main_with_input`); ordinary entry points and
   automated `yom test` children see deterministic EOF. Native
-  programs read real stdin. Validated on Linux x86-64; Windows byte
-  semantics (including CRLF and no text-mode EOF translation) are
-  P3.21's to reproduce.
+  programs read real stdin on Linux GNU and Windows MSVC x86-64.
+  Windows uses binary streams so CRLF and byte `0x1a` reach the
+  same line reader without CRT text-mode translation (ADR-026).
 - The implementation is bundled Yom (`stdlib/std/io.yom`) over one
   trusted private operation bound by resolved identity only inside
   that module; there is no user-callable hidden function. Success
-  allocates exactly one tracked string; errors allocate none.
+  allocates one tracked string; errors allocate no tracked string.
+  The returned Result and error enum shells still have ordinary ownership.

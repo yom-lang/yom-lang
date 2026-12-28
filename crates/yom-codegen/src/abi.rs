@@ -69,6 +69,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) buffer_push: FuncId,
     pub(crate) buffer_get: FuncId,
     pub(crate) buffer_len: FuncId,
+    pub(crate) write_stream: FuncId,
     pub(crate) decode_utf8: FuncId,
     pub(crate) encode_utf8: FuncId,
     pub(crate) drop_value: FuncId,
@@ -272,6 +273,13 @@ impl RuntimeSymbols {
                 target,
                 "yom_encode_utf8",
                 &[types::I64; 3],
+                Some(types::I64),
+            )?,
+            write_stream: declare_import(
+                module,
+                target,
+                "yom_write_stream",
+                &[types::I64; 2],
                 Some(types::I64),
             )?,
             buffer_len: declare_import(

@@ -1197,6 +1197,8 @@ impl Lowerer<'_> {
                 "buffer_push" => Ok(CallTarget::BufferPush),
                 "buffer_get" => Ok(CallTarget::BufferGet),
                 "buffer_len" => Ok(CallTarget::BufferLen),
+                "__write_stdout" => Ok(CallTarget::WriteStdout),
+                "__write_stderr" => Ok(CallTarget::WriteStderr),
                 "__decode_utf8" => Ok(CallTarget::DecodeUtf8),
                 "__encode_utf8" => Ok(CallTarget::EncodeUtf8),
                 "string_len" => Ok(CallTarget::StringLen),

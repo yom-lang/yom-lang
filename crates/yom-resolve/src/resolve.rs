@@ -48,6 +48,10 @@ const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 /// declaration) instead. Neither name is a `W2001` builtin name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrustedPrivateOp {
+    /// Write and flush UTF-8 text to the designated process stream.
+    WriteStdout,
+    /// Same operation, preserving stdout for program output.
+    WriteStderr,
     /// Validate and copy a buffer into Yom text (std.bytes only).
     DecodeUtf8,
     /// Copy validated text into an independent byte buffer.
@@ -73,6 +77,8 @@ impl TrustedPrivateOp {
     pub const fn name(self) -> &'static str {
         match self {
             Self::DecodeUtf8 => "__decode_utf8",
+            Self::WriteStdout => "__write_stdout",
+            Self::WriteStderr => "__write_stderr",
             Self::EncodeUtf8 => "__encode_utf8",
             Self::MonotonicNs => "__monotonic_ns",
             Self::UnixNs => "__unix_ns",

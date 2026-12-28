@@ -204,6 +204,8 @@ fn library_score_imports_and_propagates_on_both_backends() {
     }
     let tests = crate::pipeline::test_file(&path, None);
     assert!(!tests.has_errors(), "{:?}", tests.diagnostics);
+    let report = tests.report.expect("score test report");
+    assert!(report.all_passed() && report.passed == 1);
 }
 
 #[test]

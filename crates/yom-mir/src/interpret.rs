@@ -112,6 +112,7 @@ impl Interpreter {
             return (
                 ExecutionResult {
                     stdout: String::new(),
+                    stderr: String::new(),
                     outcome: ExecutionOutcome::InvalidEntry(
                         "entry point `main` was not found".to_owned(),
                     ),
@@ -149,6 +150,7 @@ impl Interpreter {
         (
             ExecutionResult {
                 stdout: runner.stdout,
+                stderr: runner.stderr,
                 outcome,
             },
             detail,
@@ -161,6 +163,7 @@ impl Interpreter {
         let Some(test) = module.tests.get(test_index) else {
             return ExecutionResult {
                 stdout: String::new(),
+                stderr: String::new(),
                 outcome: ExecutionOutcome::InvalidEntry(format!(
                     "test index {test_index} does not exist"
                 )),
@@ -187,6 +190,7 @@ impl Interpreter {
         }
         ExecutionResult {
             stdout: runner.stdout,
+            stderr: runner.stderr,
             outcome,
         }
     }
@@ -197,6 +201,8 @@ impl Interpreter {
 pub struct ExecutionResult {
     /// Everything printed to stdout, in order.
     pub stdout: String,
+    /// Diagnostic stream output, separate from normal program output.
+    pub stderr: String,
     /// Normal exit, trap, limit or internal failure.
     pub outcome: ExecutionOutcome,
 }
@@ -701,6 +707,7 @@ impl RunError {
 struct Runner<'a, 'i> {
     module: &'a MirModule,
     stdout: String,
+    stderr: String,
     steps: u64,
     step_limit: u64,
     call_depth: usize,
@@ -742,6 +749,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         Self {
             module,
             stdout: String::new(),
+            stderr: String::new(),
             steps: 0,
             step_limit,
             call_depth: 0,
@@ -1864,6 +1872,20 @@ impl<'a, 'i> Runner<'a, 'i> {
                         };
                         if let Some(dest) = dest {
                             Self::write_local(locals, *dest, Value::Int(len))?;
+                        }
+                    }
+                    CallTarget::WriteStdout | CallTarget::WriteStderr => {
+                        let Some(Value::String(id)) = values.first() else {
+                            return Err(RunError::Internal("write needs a string".to_owned()));
+                        };
+                        let text = self.text_of(*id)?;
+                        if matches!(target, CallTarget::WriteStderr) {
+                            self.stderr.push_str(&text);
+                        } else {
+                            self.stdout.push_str(&text);
+                        }
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Int(text.len() as i64))?;
                         }
                     }
                     CallTarget::StringLen => {
