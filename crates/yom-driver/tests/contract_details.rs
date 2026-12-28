@@ -214,6 +214,35 @@ fn assert_native_matches_interpreter(
 }
 
 #[test]
+fn multiline_guards_explain_wrong_amount_and_propagated_error() {
+    let transfer = fixture_source("../result-contracts/transfer.yom")
+        .replace("== old(sender.balance)", "==\n            old(sender.balance)")
+        .replace("-= amount", "-= amount + 1")
+        .replace("+= amount", "+= amount + 1");
+    let debit = assert_native_matches_interpreter(
+        &transfer,
+        "guarded-debit",
+        "contract details: left=69 right=70 old(sender.balance)=100 amount=30",
+    );
+    assert_eq!(
+        &transfer[debit.span.start()..debit.span.end()],
+        "ensures Result.Ok: sender.balance ==\n            old(sender.balance) - amount"
+    );
+
+    let propagated = fixture_source("../result-contracts/propagated.yom")
+        .replace("== old(sender.balance)", "==\n            old(sender.balance)");
+    let error = assert_native_matches_interpreter(
+        &propagated,
+        "guarded-propagation",
+        "contract details: left=99 right=100 old(sender.balance)=100",
+    );
+    assert_eq!(
+        &propagated[error.span.start()..error.span.end()],
+        "ensures Result.Err: sender.balance ==\n            old(sender.balance)"
+    );
+}
+
+#[test]
 fn wrong_debit_fixture_exact_detail_in_both_modes() {
     let source = fixture_source("wrong-debit.yom");
     let expected_text = "contract details: left=69 right=70 old(sender.balance)=100 amount=30";
