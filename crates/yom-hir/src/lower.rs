@@ -12,8 +12,8 @@ use yom_types::{ConstValue, Primitive, Type, TypeInfo};
 use crate::{
     CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
     HirEnumField, HirEnumVariant, HirExpr, HirExprKind, HirField, HirFunction, HirImport,
-    HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt, HirStmtKind,
-    HirStruct, HirTest,
+    HirInvariant, HirLValue, HirModule, HirParam, HirResultTag, HirStmt, HirStmtKind, HirStruct,
+    HirTest,
 };
 
 /// Lowers a type-checked module into typed HIR.

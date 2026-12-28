@@ -806,10 +806,7 @@ impl<'a> FunctionLowerer<'a> {
     /// mandatory Result handling (ADR-019): the value is already
     /// committed to this return (or to a contract abort), and the
     /// caller receives a fresh obligation for the value it gets back.
-    fn lower_ensures_clause(
-        &mut self,
-        clause: &HirContractClause,
-    ) -> Result<(), Box<Diagnostic>> {
+    fn lower_ensures_clause(&mut self, clause: &HirContractClause) -> Result<(), Box<Diagnostic>> {
         let Some(selector) = clause.selector else {
             return self.lower_contract_check(clause, TrapKind::PostconditionFailed);
         };
@@ -874,19 +871,9 @@ impl<'a> FunctionLowerer<'a> {
         );
         self.set_current(matching_block);
         self.lower_contract_check(clause, TrapKind::PostconditionFailed)?;
-        self.terminate(
-            TerminatorKind::Goto {
-                target: join_block,
-            },
-            clause.span,
-        );
+        self.terminate(TerminatorKind::Goto { target: join_block }, clause.span);
         self.set_current(bypass_block);
-        self.terminate(
-            TerminatorKind::Goto {
-                target: join_block,
-            },
-            clause.span,
-        );
+        self.terminate(TerminatorKind::Goto { target: join_block }, clause.span);
         self.set_current(join_block);
         Ok(())
     }

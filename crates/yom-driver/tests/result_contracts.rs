@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use yom_ast::{BinaryOp, ExprKind};
 use yom_diagnostics::Severity;
 use yom_driver::{build_file, check_file};
 use yom_hir::{HirResultTag, lower_module as lower_hir};
@@ -160,7 +159,10 @@ fn first_line(bytes: &[u8]) -> String {
 
 fn assert_stdout(label: &str, source: &str, expected: &str) {
     let (native, _temp) = build_and_run(source, label);
-    assert!(native.status.success(), "{label}: native failed: {native:?}");
+    assert!(
+        native.status.success(),
+        "{label}: native failed: {native:?}"
+    );
     assert_eq!(
         String::from_utf8_lossy(&native.stdout),
         expected,
@@ -255,8 +257,16 @@ fn assert_single_code_span(source: &str, label: &str, code: &str, slice: &str) {
     let temp = TempDir::new(label);
     let path = temp.write("program.yom", source);
     let outcome = check_file(&path);
-    assert!(!outcome.internal, "{label}: diagnostic must not be internal");
-    assert_eq!(outcome.diagnostics.len(), 1, "{label}: {:?}", outcome.diagnostics);
+    assert!(
+        !outcome.internal,
+        "{label}: diagnostic must not be internal"
+    );
+    assert_eq!(
+        outcome.diagnostics.len(),
+        1,
+        "{label}: {:?}",
+        outcome.diagnostics
+    );
     let diagnostic = &outcome.diagnostics[0];
     assert_eq!(diagnostic.code.as_str(), code, "{label}");
     let span = diagnostic.span.expect("diagnostic carries a span");
@@ -275,7 +285,11 @@ fn guarded_transfer_fixture_matches_both_backends() {
     assert_fixture_stdout("transfer.yom", "Ok\n70\n50\n");
     // The recoverable `Err` path satisfies its own guards unchanged.
     let rejected = TRANSFER.replace("receiver, 30", "receiver, 101");
-    assert_stdout("transfer-rejected", &rejected, "InsufficientFunds\n100\n20\n");
+    assert_stdout(
+        "transfer-rejected",
+        &rejected,
+        "InsufficientFunds\n100\n20\n",
+    );
 }
 
 #[test]
@@ -293,16 +307,14 @@ fn balanced_mutation_fails_err_guard_on_explicit_err() {
     // A balanced one-unit mutation before the explicit `Err` return
     // passes conservation; the `Err` guards require unchanged
     // balances, so the first one (line 16) traps.
-    let changed = TRANSFER
-        .replace("receiver, 30", "receiver, 101")
-        .replace(
+    let changed = TRANSFER.replace("receiver, 30", "receiver, 101").replace(
+        "        return Result.Err(TransferError.InsufficientFunds)",
+        concat!(
+            "        sender.balance -= 1\n",
+            "        receiver.balance += 1\n",
             "        return Result.Err(TransferError.InsufficientFunds)",
-            concat!(
-                "        sender.balance -= 1\n",
-                "        receiver.balance += 1\n",
-                "        return Result.Err(TransferError.InsufficientFunds)",
-            ),
-        );
+        ),
+    );
     assert_postcondition_failure("changed-on-err", &changed, "", "transfer", 16);
 }
 
@@ -401,7 +413,10 @@ fn ast_and_hir_preserve_selector_metadata() {
         &source[ok_selector.span.start()..ok_selector.span.end()],
         "Result.Ok"
     );
-    let err_selector = clauses[1].selector.as_ref().expect("second clause selector");
+    let err_selector = clauses[1]
+        .selector
+        .as_ref()
+        .expect("second clause selector");
     assert_eq!(err_selector.tag.name, "Err");
     assert_eq!(
         &source[err_selector.span.start()..err_selector.span.end()],
@@ -427,10 +442,10 @@ fn ast_and_hir_preserve_selector_metadata() {
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let clause = &parsed.module.functions[0].contracts[0];
         assert!(clause.selector.is_none());
-        assert!(matches!(
-            &clause.expr.kind,
-            ExprKind::Binary { op: BinaryOp::Eq, .. }
-        ));
+        assert_eq!(
+            &ordinary[clause.expr.span.start()..clause.expr.span.end()],
+            "Result.Ok(1) == result"
+        );
     }
     let resolved = resolve_module(&parsed.module);
     assert!(
