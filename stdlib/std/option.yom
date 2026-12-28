@@ -1,0 +1,87 @@
+# Bundled standard module `std.option` (P3.40, ADR-027).
+#
+# Concrete `Option[int]` and `Option[string]` inspection helpers
+# implemented in Yom itself. Yom has no generics and no overloading,
+# so the integer and string shapes have distinct names and only
+# these two payloads exist here. There is no implicit unwrapping:
+# every helper matches the option explicitly, and the caller still
+# chooses what absence means (a fallback, zero, empty text, or a
+# branch of its own) — use a direct `match` when the fallback logic
+# is more than "use this value instead".
+#
+# Ownership follows the payload. `Option[int]` is Copy, so the
+# integer helpers take an ordinary read and the caller keeps the
+# value for reuse. `Option[string]` is not Copy: the string
+# inspection helpers `take` the option (pass it with `move`), as
+# matching a borrowed non-Copy option is an error; `some_string`
+# reads its text and stores a clone, so the caller's text stays
+# usable, and `unwrap_or_string` reads its fallback and clones it
+# only on the `None` path, so the fallback stays usable too.
+
+pub fn some_int(value: int) -> Option[int]:
+    return Option.Some(value)
+
+pub fn none_int() -> Option[int]:
+    return Option.None
+
+pub fn is_some_int(value: Option[int]) -> bool:
+    match value:
+        case Option.Some(n):
+            return true
+        case Option.None:
+            return false
+
+pub fn is_none_int(value: Option[int]) -> bool:
+    match value:
+        case Option.Some(n):
+            return false
+        case Option.None:
+            return true
+
+pub fn unwrap_or_int(value: Option[int], fallback: int) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return fallback
+
+pub fn unwrap_or_zero_int(value: Option[int]) -> int:
+    match value:
+        case Option.Some(n):
+            return n
+        case Option.None:
+            return 0
+
+pub fn some_string(text: string) -> Option[string]:
+    return Option.Some(clone(text))
+
+pub fn none_string() -> Option[string]:
+    return Option.None
+
+pub fn is_some_string(take value: Option[string]) -> bool:
+    match value:
+        case Option.Some(text):
+            return true
+        case Option.None:
+            return false
+
+pub fn is_none_string(take value: Option[string]) -> bool:
+    match value:
+        case Option.Some(text):
+            return false
+        case Option.None:
+            return true
+
+pub fn unwrap_or_string(take value: Option[string], fallback: string) -> string:
+    match value:
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return clone(fallback)
+
+pub fn unwrap_or_empty_string(take value: Option[string]) -> string:
+    match value:
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""

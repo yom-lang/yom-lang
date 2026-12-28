@@ -18,7 +18,7 @@ use yom_resolve::{
 };
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
-    CanonicalType, ExternalFunctionInfo, FunctionInfo, Type, TypeInfo, check_module,
+    CanonicalType, ExternalFunctionInfo, FunctionInfo, Primitive, Type, TypeInfo, check_module,
     check_module_with_external_canonical,
 };
 
@@ -1124,21 +1124,48 @@ fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
         .collect()
 }
 
-/// Extracts one exported signature in canonical form (ADR-020):
-/// primitive parameters plus a primitive or reviewed
-/// `Result[success, InputError]` return (success primitive). Any
-/// other shape returns `None`; bundled shape validation rejects such
-/// signatures with `E2024` before checking, so this is fail-closed
-/// defense for the trusted catalog only.
+/// Extracts one exported signature in canonical form (ADR-020,
+/// widened by P3.40/ADR-027): primitive parameters, `Option[int]` /
+/// `Option[string]` parameters, and `Result[int, InputError]`
+/// parameters; returns are primitive, `Option[int]` /
+/// `Option[string]`, or a reviewed `Result[success, InputError]`
+/// (success primitive). Any other shape returns `None`; bundled
+/// shape validation (catalog-identity keyed, in `modules.rs`)
+/// rejects such signatures with `E2024` before checking, so this is
+/// fail-closed defense for the trusted catalog only. Which module
+/// may use which shape is the validation layer's decision; this
+/// layer only guarantees the importer can materialize the shape
+/// with its own interners, keyed by semantic identity.
 fn canonical_external_signature(
     info: &FunctionInfo,
     exporter: &TypeInfo,
     span: SourceSpan,
 ) -> Option<ExternalFunctionInfo> {
+    fn is_option_int_or_string(canonical: &CanonicalType) -> bool {
+        matches!(
+            canonical,
+            CanonicalType::Option(payload)
+                if matches!(
+                    **payload,
+                    CanonicalType::Primitive(Primitive::Int | Primitive::String)
+                )
+        )
+    }
+    fn is_allowed_param(canonical: &CanonicalType) -> bool {
+        match canonical {
+            CanonicalType::Primitive(_) => true,
+            CanonicalType::Option(_) => is_option_int_or_string(canonical),
+            CanonicalType::Result(success, error) => {
+                matches!(**success, CanonicalType::Primitive(Primitive::Int))
+                    && matches!(**error, CanonicalType::InputError)
+            }
+            _ => false,
+        }
+    }
     let mut params = Vec::with_capacity(info.params.len());
     for param in &info.params {
         let canonical = exporter.canonical_type_of(*param)?;
-        if !matches!(canonical, CanonicalType::Primitive(_)) {
+        if !is_allowed_param(&canonical) {
             return None;
         }
         params.push(canonical);
@@ -1146,6 +1173,7 @@ fn canonical_external_signature(
     let return_type = exporter.canonical_type_of(info.return_type)?;
     let return_ok = match &return_type {
         CanonicalType::Primitive(_) => true,
+        CanonicalType::Option(_) => is_option_int_or_string(&return_type),
         CanonicalType::Result(success, error) => {
             matches!(**success, CanonicalType::Primitive(_))
                 && matches!(**error, CanonicalType::InputError)

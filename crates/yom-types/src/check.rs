@@ -107,10 +107,13 @@ impl CanonicalType {
     }
 }
 
-/// One imported function's signature in canonical form (ADR-020):
-/// primitive/`ResultOfInput` parameters and return, keyed by semantic
-/// identity rather than exporter-local symbols. The importer
-/// materializes it with its own interners before checking any use.
+/// One imported function's signature in canonical form (ADR-020,
+/// widened by P3.40): primitive, `Option[int]`/`Option[string]`, and
+/// `Result[int, InputError]` parameters, with primitive,
+/// `Option[int]`/`Option[string]`, or reviewed `ResultOfInput`
+/// returns, keyed by semantic identity rather than exporter-local
+/// symbols. The importer materializes it with its own interners
+/// before checking any use.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExternalFunctionInfo {
     /// Canonical parameter types in declaration order.

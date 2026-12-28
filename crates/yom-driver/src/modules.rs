@@ -183,6 +183,32 @@ const READ_LINE_SIGNATURE: &str = "pub fn read_line() -> Result[string, InputErr
 /// The one reviewed `std.convert` signature (ADR-020).
 const PARSE_INT_SIGNATURE: &str = "pub fn parse_int(text: string) -> Result[int, InputError]";
 
+/// Bundled modules that may return `Option[int]` or `Option[string]`
+/// (P3.40, ADR-027): an explicit opt-in allowlist, kept separate from
+/// the general primitive-only default so modules without a reviewed
+/// `Option` return keep the older rejection. `std.option` and
+/// `std.result` are members for their own inspection/conversion
+/// helpers; `std.convert` is a member for a future option-returning
+/// parse helper. Membership allows the *return* shape only:
+/// `Option` parameters stay reserved to `std.option` (below), which
+/// preserves the ADR-020 negative cases in `std.convert` (an
+/// `Option` parameter or a non-reviewed `Result` shape there is
+/// still rejected).
+const OPTION_RETURN_MODULES: &[&str] = &[
+    "std.string",
+    "std.bytes",
+    "std.option",
+    "std.result",
+    "std.fmt",
+    "std.time",
+    "std.decimal",
+    "std.random",
+    "std.sort",
+    "std.path",
+    "std.collections",
+    "std.convert",
+];
+
 /// One reviewed interactive signature keyed by catalog identity
 /// (ADR-020): function name, expected spelling, exact parameters
 /// (name, bare type spelling) and exact `Result` success spelling.
@@ -209,6 +235,26 @@ struct ReviewedSignature {
 /// parameters stay primitive-only (no `Result`/`Option`/array
 /// parameters) and returns stay primitive or the module's one reviewed
 /// `ResultOfInput` shape; for other modules returns stay primitive.
+///
+/// P3.40 (ADR-027) widens the shared shapes, still fail-closed and
+/// keyed by catalog identity, never by source spelling alone:
+///
+/// - `Option[int]` returns and `Option[string]` returns are allowed
+///   only in the `OPTION_RETURN_MODULES` opt-in allowlist.
+/// - `Option[int]` parameters (read mode: the value is Copy, so the
+///   caller keeps it) and `Option[string]` parameters (`take` mode:
+///   a non-Copy option is consumed by matching) are allowed only in
+///   `std.option`.
+/// - `Result[int, InputError]` parameters (read mode: the value is
+///   Copy, so a completed call discharges the caller's ADR-019
+///   obligation and the callee starts a fresh one it must handle
+///   explicitly — there is no implicit handling) are allowed only
+///   in `std.result`.
+///
+/// Everything else — other payloads (`Option[bool]`, nested
+/// `Option[Option[int]]`, `Result[string, InputError]` parameters,
+/// `Option` shape in a non-allowlisted module, arrays) — keeps the
+/// original `E2024` rejection, including in private helpers.
 pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec<Diagnostic> {
     let module = &parsed.module;
     let mut diagnostics = Vec::new();
@@ -329,18 +375,65 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             );
         }
         for param in &function.params {
-            // Inline primitive-spelling check (the driver does not name
-            // the AST crate): plain primitive name, no array wrapper.
-            // This rejects `Result`/`Option` parameters and arrays,
-            // including in private helpers (ADR-020).
-            if param.ty.array.is_some()
-                || param.ty.type_args.is_some()
-                || Primitive::from_name(&param.ty.name.name).is_none()
-            {
+            // Inline spelling checks (the driver does not name the AST
+            // crate): plain primitive name, no array wrapper; or one
+            // of the reviewed P3.40 applications below. This rejects
+            // arrays and every other `Result`/`Option` shape,
+            // including in private helpers (ADR-020, ADR-027).
+            let is_primitive = param.ty.array.is_none()
+                && param.ty.type_args.is_none()
+                && Primitive::from_name(&param.ty.name.name).is_some();
+            // `Option[int]` / `Option[string]`: one plain primitive
+            // payload argument, exactly `int` or `string`.
+            let is_option_int = param.ty.array.is_none()
+                && param.ty.name.name == "Option"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 1
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "int"
+                });
+            let is_option_string = param.ty.array.is_none()
+                && param.ty.name.name == "Option"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 1
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "string"
+                });
+            let is_result_int_input = param.ty.array.is_none()
+                && param.ty.name.name == "Result"
+                && param.ty.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 2
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && args[0].name.name == "int"
+                        && args[1].array.is_none()
+                        && args[1].type_args.is_none()
+                        && args[1].name.name == "InputError"
+                });
+            // Reviewed parameter shapes (P3.40): `Option` values are
+            // inspected only by `std.option` — read for the Copy
+            // `Option[int]`, `take` for the consuming
+            // `Option[string]` — and `Result[int, InputError]` values
+            // only by `std.result`, as an ordinary Copy read. Modes
+            // outside these spellings are rejected here; the checker
+            // and ownership analyses keep enforcing the underlying
+            // call rules (including E2025 inside the callee).
+            let is_option_param = dotted == "std.option"
+                && ((is_option_int && param.mode == yom_hir::ParamMode::Read)
+                    || (is_option_string && param.mode == yom_hir::ParamMode::Take));
+            let is_result_param = dotted == "std.result"
+                && is_result_int_input
+                && param.mode == yom_hir::ParamMode::Read;
+            let is_reviewed_param = is_option_param || is_result_param;
+            if !is_primitive && !is_reviewed_param {
                 reject(
                     &mut diagnostics,
                     param.ty.span,
-                    "bundled module functions take only primitive parameter types",
+                    "bundled module functions take only primitive parameter types, \
+                     Option[int] (read) or Option[string] (take) in std.option, \
+                     or Result[int, InputError] (read) in std.result",
                 );
             }
         }
@@ -359,7 +452,20 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                             && args[1].name.name == "InputError"
                     })
             });
+            // `Option[int]` / `Option[string]` returns (P3.40): one
+            // plain `int`/`string` payload, only in an opt-in
+            // allowlisted module (see `OPTION_RETURN_MODULES`).
+            let is_option_return = return_type.array.is_none()
+                && return_type.name.name == "Option"
+                && return_type.type_args.as_ref().is_some_and(|args| {
+                    args.len() == 1
+                        && args[0].array.is_none()
+                        && args[0].type_args.is_none()
+                        && (args[0].name.name == "int" || args[0].name.name == "string")
+                })
+                && OPTION_RETURN_MODULES.contains(&dotted);
             if !is_reviewed_shape
+                && !is_option_return
                 && (return_type.array.is_some()
                     || return_type.type_args.is_some()
                     || Primitive::from_name(&return_type.name.name).is_none())
@@ -367,7 +473,11 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 reject(
                     &mut diagnostics,
                     return_type.span,
-                    "bundled module functions return only primitive types",
+                    "bundled module functions return only primitive types, \
+                     the module's reviewed Result shape, or Option[int]/Option[string] \
+                     in an allowlisted module (std.string, std.bytes, std.option, \
+                     std.result, std.fmt, std.time, std.decimal, std.random, \
+                     std.sort, std.path, std.collections, std.convert)",
                 );
             }
         }
@@ -1903,3 +2013,6 @@ mod std_string;
 
 #[cfg(test)]
 mod interactive;
+
+#[cfg(test)]
+mod option_result;
