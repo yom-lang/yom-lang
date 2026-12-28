@@ -264,7 +264,7 @@ impl<'a> CodegenContext<'a> {
             // runtime helper runs, so the CRT streams are in binary mode
             // before any translated I/O. Declared lazily here so Linux
             // objects and Windows library objects (`EntryPoint::None`)
-            // carry no such import and Linux wrapper bytes are unchanged.
+            // carry no such import. Linux wrappers call the callee directly.
             if self.target == Target::WindowsX86_64 {
                 let target = self.target;
                 let init_id = declare_runtime_init(&mut self.module, target)?;

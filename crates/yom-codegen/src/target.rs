@@ -15,7 +15,8 @@
 //! rejected before emission; the `None`-host fallback value of
 //! [`Target::DEFAULT`] never authorizes emission by itself. There is no
 //! cross-compilation: each host emits only its own format (ELF on Linux,
-//! COFF on Windows), and Linux behaviour on a Linux host is unchanged.
+//! COFF on Windows). The shared `opt_level=speed` setting affects generated
+//! instructions independently of host selection and ABI.
 
 use std::fmt;
 use std::str::FromStr;

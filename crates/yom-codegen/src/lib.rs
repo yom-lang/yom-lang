@@ -103,9 +103,9 @@ impl std::error::Error for CodegenError {}
 
 /// Emits a host-native object from verified MIR.
 ///
-/// This is the original entry point: it emits for [`Target::DEFAULT`],
-/// which is the host target on a supported host (so on Linux it emits the
-/// same ELF objects as before, and on Windows x86-64 MSVC it emits COFF).
+/// [`Target::DEFAULT`] selects ELF with the System V ABI on Linux x86-64
+/// and COFF with the Windows x64 ABI on Windows x86-64 MSVC. Both use
+/// Cranelift `opt_level=speed`.
 /// On an unsupported host it fails with
 /// [`CodegenError::UnsupportedTarget`] and produces no artifact. `entry`
 /// selects the optional C-ABI `main` wrapper; `sources` is used only to
