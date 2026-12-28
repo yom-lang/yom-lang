@@ -1,5 +1,35 @@
 # Owner-requested P3 exploratory codegen comparison
 
+## Follow-up: fresh enum transfers (research only)
+
+`4dab84af4dfdea8a47b9192758cbd30961349f41` uses Alpha's speed setting
+throughout. `crates/yom-mir/src/lower.rs` transfers fresh enum literals
+and function results at `?` and `match` (dispatch), or at return and
+aggregate storage (produce). Named locals and borrowed projections retain
+their existing semantics. Local initialization and reassignment are outside
+the change. The measured store is the nested error payload, not a general
+test of arrays, struct fields, Option, or void payloads.
+
+[Run 52326405914](https://github.com/yom-lang/yom-lang/actions/runs/52326405914):
+Linux job 161833981494, Windows 161833982210. In order base, dispatch,
+produce, both: Result medians in ms were 18.514/12.393/12.698/5.364
+on Linux and 27.508/20.544/21.268/14.095 on Windows. Separate Linux
+`benchmarks/workloads/count_allocs.py` diagnostic 20261228T153451Z-a9844b7542fb
+reported 680015/440013/460011/220009 total allocations and matching frees.
+Combined debug workspace 20261228T153513Z-6763211f646b passed.
+Review accepted the investigation only. Dedicated MIR and driver tests
+for eligibility, reuse, cleanup, traps and contracts are needed before
+promotion. Earlier speed experiment below is historical.
+
+Follow-up rbuild: allocation assertions `20261228T154415Z-a2fbfa7d3ce7`
+passed for all four arms, including zero incremental clone allocations in
+the combined loop. With both transfers enabled, Linux release workspace
+`20261228T154433Z-4c64a9ba970f` and the C runtime aggregate sanitizer smoke
+`20261228T154640Z-7bec7e557927` passed. Generated instructions are not
+sanitizer-instrumented.
+
+## Original speed and parameter comparison
+
 Isolated from Alpha 1 and the formal P3.36/37 baseline. Use the P3.35
 inputs, answers, startup controls and runner per planning/benchmarks.md,
 ADR-002 and ADR-026. Scope: this note, yom-codegen src/{lib,emit}.rs,

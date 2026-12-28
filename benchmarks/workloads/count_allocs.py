@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["target/release/yom", "build", "benchmarks/workloads/yom/suite.yom",
                         "-o", exe], check=True, env=dict(
                             os.environ, YOM_CC=str(link), YOM_EXPERIMENT_TRANSFER=mode))
+        overhead = None
         for case, n, answer in [(1, 10, 55), (1, 32, 2178309), (8, 2, 5),
                                 (8, 10, 54), (8, 100000, 4139640)]:
             run = subprocess.run([exe], input=f"{case}\n{n}\n", text=True,
@@ -56,4 +57,19 @@ with tempfile.TemporaryDirectory() as tmp:
             alloc, free, *_ = run.stderr.split()
             if alloc != free or run.stdout != f"{answer}\n":
                 raise SystemExit(f"unexpected output: {run}")
+            clones = sum(int(item.split(":")[1]) for item in
+                         run.stderr.split("clone allocations:")[1].split())
+            if overhead is None:
+                overhead = int(alloc), clones
+            iterations = n if case == 8 else 0
+            errors = (iterations + 4) // 5
+            direct = 2 * iterations + errors
+            expected_clones = 0
+            if mode in ("base", "dispatch"):
+                expected_clones += direct  # return values and nested errors
+            if mode in ("base", "produce"):
+                expected_clones += 2 * (iterations + errors)  # ? and match
+            observed = int(alloc) - overhead[0], clones - overhead[1]
+            if observed != (direct + expected_clones, expected_clones):
+                raise SystemExit(f"{mode} case={case} n={n}: unexpected allocation deltas {observed}")
             print(mode, case, n, run.stderr.strip())
