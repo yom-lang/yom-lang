@@ -1,0 +1,69 @@
+# Bundled standard module `std.json` (P3.40).
+#
+# JSON serialization of strings and scalars implemented in Yom
+# itself over the two trusted private operations `__byte_at` and
+# `__slice`, which resolution binds only inside bundled modules
+# (never as user-callable functions). `__byte_at(text, index)`
+# returns the byte at a byte index as an integer in 0..255 against
+# the string's actual byte length, trapping like an out-of-bounds
+# index; `__slice(text, start, end)` returns freshly owned text
+# holding the bytes in `[start, end)`, trapping if either offset is
+# out of range or not a UTF-8 scalar boundary. `quote_string`
+# slices only at ASCII bytes that need an escape (or at the start
+# and end of the text), so multibyte text passes through byte for
+# byte and is never cut in the middle of a scalar.
+#
+# There is deliberately no parser here: turning JSON text back
+# into values needs a dynamic value type this bundled slice does
+# not have. Floats are likewise absent because the language has
+# no exact decimal spelling for them yet; `serialize_int` covers
+# the full signed 64-bit range through the existing `to_string`
+# builtin, which handles the minimum value correctly.
+
+pub fn quote_string(text: string) -> string:
+    let length = string_len(text)
+    var result = "\""
+    var run_start = 0
+    var i = 0
+    while i < length:
+        let b = __byte_at(text, i)
+        if b == 34 or b == 92 or b < 32:
+            result = result + __slice(text, run_start, i)
+            if b == 34:
+                result = result + "\\\""
+            else if b == 92:
+                result = result + "\\\\"
+            else if b == 10:
+                result = result + "\\n"
+            else if b == 13:
+                result = result + "\\r"
+            else if b == 9:
+                result = result + "\\t"
+            else if b == 8:
+                result = result + "\\b"
+            else if b == 12:
+                result = result + "\\f"
+            else:
+                result = result + "\\u00" + hex_pair(b)
+            i += 1
+            run_start = i
+        else:
+            i += 1
+    result = result + __slice(text, run_start, length)
+    result = result + "\""
+    return result
+
+pub fn serialize_int(value: int) -> string:
+    return to_string(value)
+
+pub fn serialize_bool(value: bool) -> string:
+    if value:
+        return "true"
+    return "false"
+
+pub fn serialize_null() -> string:
+    return "null"
+
+fn hex_pair(value: int) -> string:
+    let digits = "0123456789abcdef"
+    return __slice(digits, value / 16, value / 16 + 1) + __slice(digits, value % 16, value % 16 + 1)
