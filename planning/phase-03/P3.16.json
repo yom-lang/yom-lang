@@ -2,7 +2,9 @@
   "id": "P3.16",
   "phase": 3,
   "title": "Resource test fixtures",
-  "status": "in_progress",
+  "status": "review",
+  "lead_validation": "Linux focused 20261228T115051Z-5163392b03f4 passed. After format correction from 20261228T115106Z-e4aae7070509, workspace check 20261228T115137Z-e1e0397e2f21, release 20261228T115310Z-020bb910fc07 and aggregate sanitizer smoke 20261228T115451Z-9c1cd5500f10 passed (C runtime only, generated code uninstrumented).",
+  "implementation": "Isolated 33241c4 integrated as 9d2d655.",
   "design_review": "ADR-024 accepted round 2. P2 approved; P3.15 independently accepted at 4c3026f.",
   "dependencies": [
     "P3.15"

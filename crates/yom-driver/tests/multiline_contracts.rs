@@ -78,7 +78,11 @@ fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let resolved = resolve_module(&parsed.module);
-    assert!(resolved.diagnostics.is_empty(), "{:?}", resolved.diagnostics);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
@@ -145,7 +149,11 @@ fn first_line(bytes: &[u8]) -> String {
 fn assert_output(source: &str, label: &str, expected: &str) {
     let (native, _temp) = build_and_run(source, label);
     assert!(native.status.success(), "{label}: {native:?}");
-    assert_eq!(String::from_utf8_lossy(&native.stdout), expected, "{label}: native");
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        expected,
+        "{label}: native"
+    );
     assert!(native.stderr.is_empty(), "{label}: native stderr");
 
     let (interpreted, _) = interpret(source);
@@ -167,8 +175,7 @@ fn assert_clause_failure(
     category: &str,
     expected_kind: TrapKind,
     expected_function: &str,
-    expected_line: usize,
-    expected_column: usize,
+    (expected_line, expected_column): (usize, usize),
 ) {
     let (native, _temp) = build_and_run(source, label);
     assert!(!native.status.success(), "{label}: native should abort");
@@ -187,7 +194,10 @@ fn assert_clause_failure(
     );
 
     let (interpreted, (line, column)) = interpret(source);
-    assert_eq!(interpreted.stdout, expected_stdout, "{label}: interpreter stdout");
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
     match interpreted.outcome {
         ExecutionOutcome::Trapped { kind, span } => {
             assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
@@ -233,7 +243,10 @@ fn assert_source_codes(source: &str, label: &str, expected: &[&str]) {
     assert!(!internal, "{label}: diagnostic must not be internal");
     let executable = temp.join("program-bin");
     let outcome = build_file(&path, &executable);
-    assert!(outcome.has_errors(), "{label}: build unexpectedly succeeded");
+    assert!(
+        outcome.has_errors(),
+        "{label}: build unexpectedly succeeded"
+    );
     assert!(outcome.artifact.is_none(), "{label}: artifact produced");
 }
 
@@ -271,8 +284,7 @@ fn split_clause_failures_anchor_at_the_keyword_line() {
         "postcondition",
         TrapKind::PostconditionFailed,
         "transfer",
-        keyword_line(&broken, "ensures"),
-        5,
+        (keyword_line(&broken, "ensures"), 5),
     );
 
     // A split `requires` that fails reports its keyword line too.
@@ -286,8 +298,7 @@ fn split_clause_failures_anchor_at_the_keyword_line() {
         "precondition",
         TrapKind::PreconditionFailed,
         "adjusted",
-        keyword_line(&rejected, "requires"),
-        5,
+        (keyword_line(&rejected, "requires"), 5),
     );
 }
 
@@ -350,8 +361,7 @@ fn split_invariants_run_and_keep_their_clause_spans() {
         "invariant",
         TrapKind::InvariantFailed,
         "main",
-        keyword_line(loop_fail, "invariant"),
-        9,
+        (keyword_line(loop_fail, "invariant"), 9),
     );
 
     // A failing split structure invariant keeps the whole clause span

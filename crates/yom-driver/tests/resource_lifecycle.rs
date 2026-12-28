@@ -274,7 +274,10 @@ fn partial_success_control_runs_the_callee_then_drops_temporary_and_outer() {
     let source = fs::read_to_string(fixture_path("resource-lifecycle", "partial.yom"))
         .expect("fixture readable");
     let controlled = source.replace("return Result.Err(\"no second\")", "return Result.Ok(3)");
-    assert_ne!(controlled, source, "partial.yom: control changes the second argument");
+    assert_ne!(
+        controlled, source,
+        "partial.yom: control changes the second argument"
+    );
     assert_stdout("partial-success-control", &controlled, "2\n2\n1\n5\n");
 }
 
@@ -327,13 +330,21 @@ fn invalid_move_fixture_from_p311_corpus_is_e2001() {
     // `invalid_fixtures_have_stable_codes_and_no_artifact`.
     // Reading a ticket after it moved (`let last = first`) is
     // the stable `E2001` use-after-move, with no artifact.
-    assert_path_codes(&fixture_path("resources", "invalid_move.yom"), "invalid-move", &["E2001"]);
+    assert_path_codes(
+        &fixture_path("resources", "invalid_move.yom"),
+        "invalid-move",
+        &["E2001"],
+    );
 }
 
 #[test]
 fn coverage_index_names_existing_canonical_fixtures() {
     for &(group, fixture) in COVERAGE_FIXTURES {
         let path = fixture_path(group, fixture);
-        assert!(path.is_file(), "coverage index entry missing: {}", path.display());
+        assert!(
+            path.is_file(),
+            "coverage index entry missing: {}",
+            path.display()
+        );
     }
 }

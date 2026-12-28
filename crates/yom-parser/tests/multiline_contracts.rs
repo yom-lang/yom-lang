@@ -28,7 +28,7 @@ fn fixture_source(name: &str) -> String {
     fs::read_to_string(path).expect("fixture readable")
 }
 
-fn slice<'a>(source: &'a str, span: yom_source::SourceSpan) -> &'a str {
+fn slice(source: &str, span: yom_source::SourceSpan) -> &str {
     &source[span.start()..span.end()]
 }
 
@@ -58,8 +58,14 @@ fn transfer_split_matches_one_line_and_grouped_parse_trees() {
     let one_line_module = parse_ok(&one_line);
     let split_module = parse_ok(&split);
     let grouped_module = parse_ok(&grouped);
-    assert_eq!(render_module(&split_module), render_module(&one_line_module));
-    assert_eq!(render_module(&grouped_module), render_module(&one_line_module));
+    assert_eq!(
+        render_module(&split_module),
+        render_module(&one_line_module)
+    );
+    assert_eq!(
+        render_module(&grouped_module),
+        render_module(&one_line_module)
+    );
 
     let clause = &split_module.functions[0].contracts[1];
     assert_eq!(clause.kind, ContractKind::Ensures);
@@ -110,11 +116,26 @@ fn split_requires_keeps_whole_span_and_rendering() {
 #[test]
 fn every_trailing_binary_operator_class_continues() {
     let cases = [
-        ("x +\n            y > 0", "(Gt (Add Name(x) Name(y)) Int(0))"),
-        ("x -\n            y > 0", "(Gt (Sub Name(x) Name(y)) Int(0))"),
-        ("x *\n            y > 0", "(Gt (Mul Name(x) Name(y)) Int(0))"),
-        ("x /\n            y > 0", "(Gt (Div Name(x) Name(y)) Int(0))"),
-        ("x %\n            y > 0", "(Gt (Rem Name(x) Name(y)) Int(0))"),
+        (
+            "x +\n            y > 0",
+            "(Gt (Add Name(x) Name(y)) Int(0))",
+        ),
+        (
+            "x -\n            y > 0",
+            "(Gt (Sub Name(x) Name(y)) Int(0))",
+        ),
+        (
+            "x *\n            y > 0",
+            "(Gt (Mul Name(x) Name(y)) Int(0))",
+        ),
+        (
+            "x /\n            y > 0",
+            "(Gt (Div Name(x) Name(y)) Int(0))",
+        ),
+        (
+            "x %\n            y > 0",
+            "(Gt (Rem Name(x) Name(y)) Int(0))",
+        ),
         ("x <\n            y", "(Lt Name(x) Name(y))"),
         ("x <=\n            y", "(Le Name(x) Name(y))"),
         ("x >\n            y", "(Gt Name(x) Name(y))"),
@@ -131,9 +152,7 @@ fn every_trailing_binary_operator_class_continues() {
         ),
     ];
     for (predicate, expected_render) in cases {
-        let source = format!(
-            "fn f(x: int, y: int):\n    requires {predicate}\n    print(x)\n"
-        );
+        let source = format!("fn f(x: int, y: int):\n    requires {predicate}\n    print(x)\n");
         let module = parse_ok(&source);
         assert_eq!(
             render_expr(&module.functions[0].contracts[0].expr),
@@ -193,7 +212,10 @@ fn method_clause_baseline_is_its_own_indent() {
         "        ensures result == self.v\n",
         "        return self.v\n",
     );
-    assert_eq!(codes(source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     let (_, parsed) = parse_source(source);
     assert_eq!(parsed.module.structs[0].methods[0].contracts.len(), 2);
     assert_eq!(
@@ -286,7 +308,10 @@ fn missing_operand_next_clause_is_e1104_and_the_clause_survives() {
     let source = fixture_source("missing_operand_next_clause.yom");
     let (lexed, parsed) = parse_source(&source);
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
-    assert_eq!(codes(&source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(&source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     let function = &parsed.module.functions[0];
     assert_eq!(function.contracts.len(), 2);
     assert_eq!(function.contracts[0].kind, ContractKind::Requires);
@@ -301,7 +326,10 @@ fn missing_operand_next_clause_is_e1104_and_the_clause_survives() {
 #[test]
 fn missing_operand_same_indent_is_e1104_and_the_line_survives_as_a_statement() {
     let source = fixture_source("missing_operand_same_indent.yom");
-    assert_eq!(codes(&source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(&source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     let (_, parsed) = parse_source(&source);
     let function = &parsed.module.functions[0];
     assert_eq!(function.contracts.len(), 1);
@@ -315,7 +343,10 @@ fn missing_operand_same_indent_is_e1104_and_the_line_survives_as_a_statement() {
 #[test]
 fn missing_operand_at_dedent_is_e1104_and_the_next_function_survives() {
     let source = fixture_source("missing_operand_dedent.yom");
-    assert_eq!(codes(&source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(&source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     let (_, parsed) = parse_source(&source);
     assert_eq!(parsed.module.functions.len(), 2);
     assert_eq!(parsed.module.functions[1].name.name, "main");
@@ -325,7 +356,10 @@ fn missing_operand_at_dedent_is_e1104_and_the_next_function_survives() {
 #[test]
 fn missing_operand_at_eof_is_e1104_at_the_missing_expression() {
     let source = fixture_source("missing_operand_eof.yom");
-    assert_eq!(codes(&source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(&source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     let (_, parsed) = parse_source(&source);
     let span = parsed.diagnostics[0].span.expect("diagnostic span");
     assert_eq!(line_column(&source, span.start()), (2, 17));
@@ -350,7 +384,10 @@ fn deeper_next_clause_is_not_absorbed_as_an_operand() {
     );
     let (lexed, parsed) = parse_source(source);
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
-    assert_eq!(codes(source), vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]);
+    assert_eq!(
+        codes(source),
+        vec![expected(DiagnosticCode::EXPECTED_EXPRESSION)]
+    );
     assert_eq!(parsed.module.functions[0].contracts.len(), 2);
     assert_eq!(
         parsed.module.functions[0].contracts[1].kind,
@@ -457,7 +494,9 @@ fn expression_budgets_still_apply_across_continuations() {
         parsed.diagnostics
     );
     assert!(
-        parsed.diagnostics[0].message.contains("expression node count"),
+        parsed.diagnostics[0]
+            .message
+            .contains("expression node count"),
         "{}",
         parsed.diagnostics[0].message
     );

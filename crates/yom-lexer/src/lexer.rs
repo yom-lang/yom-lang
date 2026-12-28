@@ -253,7 +253,10 @@ impl<'a> Lexer<'a> {
             // A clause ending at EOF right after a suppressed newline
             // keeps that newline's span, so the parser's missing-operand
             // diagnostic points at the end of the clause's first line.
-            let (start, end) = self.contract_suppressed_newline.take().unwrap_or((len, len));
+            let (start, end) = self
+                .contract_suppressed_newline
+                .take()
+                .unwrap_or((len, len));
             self.push_structural(TokenKind::Newline, start, end);
             self.line_open = false;
         }
@@ -355,8 +358,8 @@ impl<'a> Lexer<'a> {
                         self.pos = cursor;
                         return false;
                     }
-                    if spaces % 4 != 0 || (spaces - clause_indent) % 4 != 0 {
-                        let message = if spaces % 4 != 0 {
+                    if !spaces.is_multiple_of(4) || !(spaces - clause_indent).is_multiple_of(4) {
+                        let message = if !spaces.is_multiple_of(4) {
                             format!(
                                 "indentation must be a multiple of four spaces; found {spaces} spaces"
                             )

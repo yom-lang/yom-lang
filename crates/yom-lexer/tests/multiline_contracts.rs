@@ -58,8 +58,16 @@ fn transfer_split_at_twelve_spaces_matches_one_line_token_stream() {
     let split = fixture_source("transfer_split.yom");
     let one_line_result = lex_text(&one_line);
     let split_result = lex_text(&split);
-    assert!(one_line_result.diagnostics.is_empty(), "{:?}", one_line_result.diagnostics);
-    assert!(split_result.diagnostics.is_empty(), "{:?}", split_result.diagnostics);
+    assert!(
+        one_line_result.diagnostics.is_empty(),
+        "{:?}",
+        one_line_result.diagnostics
+    );
+    assert!(
+        split_result.diagnostics.is_empty(),
+        "{:?}",
+        split_result.diagnostics
+    );
     // Only the whitespace changed: the split clause is the same logical
     // line, so the token-kind streams are identical.
     assert_eq!(kinds(&split_result.tokens), kinds(&one_line_result.tokens));
@@ -70,9 +78,12 @@ fn transfer_split_at_twelve_spaces_matches_one_line_token_stream() {
         TokenKind::Keyword(Keyword::Old),
         "no NEWLINE/INDENT may intervene after the trailing `==`"
     );
-    let between = &split[split_result.tokens[eqeq].span.end()
-        ..split_result.tokens[eqeq + 1].span.start()];
-    assert_eq!(between, "\n            ", "continuation is indented 12 spaces");
+    let between =
+        &split[split_result.tokens[eqeq].span.end()..split_result.tokens[eqeq + 1].span.start()];
+    assert_eq!(
+        between, "\n            ",
+        "continuation is indented 12 spaces"
+    );
 }
 
 #[test]
@@ -96,15 +107,26 @@ fn any_positive_four_space_unit_from_the_clause_line_continues() {
             " ".repeat(indent)
         );
         let result = lex_text(&source);
-        assert!(result.diagnostics.is_empty(), "indent {indent}: {:?}", result.diagnostics);
+        assert!(
+            result.diagnostics.is_empty(),
+            "indent {indent}: {:?}",
+            result.diagnostics
+        );
         assert_eq!(
             count_kind(&result.tokens, &TokenKind::Indent),
             1,
             "indent {indent}: continuation must not push a suite level"
         );
-        assert_eq!(count_kind(&result.tokens, &TokenKind::Dedent), 1, "indent {indent}");
+        assert_eq!(
+            count_kind(&result.tokens, &TokenKind::Dedent),
+            1,
+            "indent {indent}"
+        );
         let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
-        assert_eq!(result.tokens[eqeq + 1].kind, TokenKind::Keyword(Keyword::Old));
+        assert_eq!(
+            result.tokens[eqeq + 1].kind,
+            TokenKind::Keyword(Keyword::Old)
+        );
     }
 }
 
@@ -149,7 +171,11 @@ fn requires_struct_invariant_and_loop_invariant_all_continue() {
         "        y > 0\n",
         "    print(x)\n",
     ));
-    assert!(requires.diagnostics.is_empty(), "{:?}", requires.diagnostics);
+    assert!(
+        requires.diagnostics.is_empty(),
+        "{:?}",
+        requires.diagnostics
+    );
     let and = index_of(&requires.tokens, &TokenKind::Keyword(Keyword::And));
     assert_eq!(
         requires.tokens[and + 1].kind,
@@ -162,7 +188,11 @@ fn requires_struct_invariant_and_loop_invariant_all_continue() {
         "    invariant self.value >= 0 and\n",
         "            self.value < 1000\n",
     ));
-    assert!(invariant.diagnostics.is_empty(), "{:?}", invariant.diagnostics);
+    assert!(
+        invariant.diagnostics.is_empty(),
+        "{:?}",
+        invariant.diagnostics
+    );
     let and = index_of(&invariant.tokens, &TokenKind::Keyword(Keyword::And));
     assert_eq!(
         invariant.tokens[and + 1].kind,
@@ -177,7 +207,11 @@ fn requires_struct_invariant_and_loop_invariant_all_continue() {
         "                i < 100\n",
         "        i += 1\n",
     ));
-    assert!(loop_invariant.diagnostics.is_empty(), "{:?}", loop_invariant.diagnostics);
+    assert!(
+        loop_invariant.diagnostics.is_empty(),
+        "{:?}",
+        loop_invariant.diagnostics
+    );
     let and = index_of(&loop_invariant.tokens, &TokenKind::Keyword(Keyword::And));
     assert_eq!(
         loop_invariant.tokens[and + 1].kind,
@@ -198,7 +232,10 @@ fn trailing_comments_and_blank_or_comment_lines_do_not_end_a_continuation() {
     let result = lex_text(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
-    assert_eq!(result.tokens[eqeq + 1].kind, TokenKind::Keyword(Keyword::Old));
+    assert_eq!(
+        result.tokens[eqeq + 1].kind,
+        TokenKind::Keyword(Keyword::Old)
+    );
 }
 
 #[test]
@@ -212,7 +249,10 @@ fn crlf_continuation_is_one_logical_line() {
     let result = lex_text(source);
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
-    assert_eq!(result.tokens[eqeq + 1].kind, TokenKind::Keyword(Keyword::Old));
+    assert_eq!(
+        result.tokens[eqeq + 1].kind,
+        TokenKind::Keyword(Keyword::Old)
+    );
     let between = &source[result.tokens[eqeq].span.end()..result.tokens[eqeq + 1].span.start()];
     assert_eq!(between, "\r\n            ");
 }
@@ -268,7 +308,10 @@ fn missing_operand_at_dedent_and_eof_end_the_clause_cleanly() {
     let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
     assert_eq!(result.tokens[eqeq + 1].kind, TokenKind::Newline);
     assert_eq!(result.tokens[eqeq + 2].kind, TokenKind::Dedent);
-    assert_eq!(result.tokens[eqeq + 3].kind, TokenKind::Keyword(Keyword::Fn));
+    assert_eq!(
+        result.tokens[eqeq + 3].kind,
+        TokenKind::Keyword(Keyword::Fn)
+    );
 
     let eof = fixture_source("missing_operand_eof.yom");
     let result = lex_text(&eof);
@@ -300,7 +343,11 @@ fn misindented_and_tab_continuations_keep_their_lexical_diagnostics() {
         vec![DiagnosticCode::INVALID_INDENTATION.as_str().to_owned()]
     );
     let diagnostic = &result.diagnostics[0];
-    assert!(diagnostic.message.contains("four spaces"), "{}", diagnostic.message);
+    assert!(
+        diagnostic.message.contains("four spaces"),
+        "{}",
+        diagnostic.message
+    );
     let span = diagnostic.span.expect("diagnostic span");
     assert_eq!(&shallow[span.start()..span.end()], "      ");
     let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
@@ -319,7 +366,10 @@ fn misindented_and_tab_continuations_keep_their_lexical_diagnostics() {
     let span = result.diagnostics[0].span.expect("diagnostic span");
     assert_eq!(&tab[span.start()..span.end()], "\t");
     let eqeq = index_of(&result.tokens, &TokenKind::EqEq);
-    assert_eq!(result.tokens[eqeq + 1].kind, TokenKind::Keyword(Keyword::Old));
+    assert_eq!(
+        result.tokens[eqeq + 1].kind,
+        TokenKind::Keyword(Keyword::Old)
+    );
 }
 
 #[test]
@@ -345,7 +395,10 @@ fn unary_minus_does_not_continue_but_infix_minus_does() {
     ));
     assert!(infix.diagnostics.is_empty(), "{:?}", infix.diagnostics);
     let minus = index_of(&infix.tokens, &TokenKind::Minus);
-    assert_eq!(infix.tokens[minus + 1].kind, TokenKind::Keyword(Keyword::Old));
+    assert_eq!(
+        infix.tokens[minus + 1].kind,
+        TokenKind::Keyword(Keyword::Old)
+    );
 }
 
 #[test]
