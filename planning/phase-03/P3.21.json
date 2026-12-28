@@ -14,6 +14,11 @@
   ],
   "required_phase_gate": "P2",
   "specifications": [
+    "docs/ADR-026.md",
+    "docs/ADR-020.md",
+    "docs/ADR-025.md",
+    "docs/TOOLCHAIN.md",
+    "planning/releases/windows-builder.md",
     "docs/RUNTIME.md",
     "docs/COMPILER.md",
     "docs/TESTING.md",
@@ -41,7 +46,17 @@
   ],
   "validation_commands": [
     "rbuild --profile check",
-    "rbuild cargo test --workspace --release --locked"
+    "rbuild cargo test --workspace --release --locked",
+    "rbuild env RUSTDOCFLAGS=-Dwarnings cargo doc --workspace --no-deps --locked",
+    "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh",
+    "GitHub Actions ubuntu-24.04 and windows-2025 native: cargo fmt --all -- --check",
+    "GitHub Actions both hosts: cargo clippy --workspace --all-targets --locked -- -D warnings",
+    "GitHub Actions both hosts: cargo build --workspace --locked",
+    "GitHub Actions both hosts: cargo test --workspace --locked",
+    "GitHub Actions both hosts: cargo build --workspace --release --locked",
+    "GitHub Actions both hosts: cargo test --workspace --release --locked",
+    "GitHub Actions both hosts: python scripts/conformance/native.py --output observations.json",
+    "GitHub Actions comparison: python scripts/conformance/native.py --compare linux/observations.json windows/observations.json"
   ],
   "review_required": true
 }
