@@ -7,7 +7,7 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 is ready for Windows implementation planning. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
-**Independent re-review:** [External benchmark harness](phase-03/P3.34.json) passed 38 Linux unit tests and 12 self-test checks after six corrections at 0587a98. Go 1.27.5 installed and smoke-tested on the remote builder.
+**Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.
 
