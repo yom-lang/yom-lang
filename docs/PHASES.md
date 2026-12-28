@@ -156,6 +156,7 @@ unlock dependents of unaccepted work. Require both tracks before P2 approval.
 | P3.35 | Equivalent workloads | Check identical results across Yom, C, Rust, Go and Python |
 | P3.36 | Native performance baseline | Compare within each Linux and Windows x86-64 host after P3.21 |
 | P3.37 | Performance analysis | Prioritize measured bottlenecks and follow-up experiments |
+| P3.38 | Alpha 1 native optimization | Validate Cranelift `speed` on both hosts; investigate Result copies separately |
 
 After P2 approval, P3.20 can proceed independently of the borrowing work.
 P3.17–19 share one implementation and review after P3.16 under

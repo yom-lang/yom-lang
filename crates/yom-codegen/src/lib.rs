@@ -14,7 +14,8 @@
 //! and on an unsupported host for every descriptor. The finished ISA's
 //! facts (triple, pointer width, endianness, calling convention) and the
 //! emitted bytes' object format are both verified against the selected
-//! descriptor. On a Linux host the emitted ELF objects are unchanged.
+//! descriptor. Both hosts use `opt_level=speed`; this changes generated
+//! instructions without changing the host ABI or object format.
 
 mod abi;
 mod emit;
