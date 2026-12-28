@@ -1,0 +1,49 @@
+pub fn is_sorted(data: buffer) -> bool:
+    var i = 1
+    while i < buffer_len(data):
+        if buffer_get(data, i - 1) > buffer_get(data, i):
+            return false
+        i += 1
+    return true
+
+# First insertion point, including when there are duplicates.
+pub fn lower_bound(data: buffer, key: u8) -> int:
+    var low = 0
+    var high = buffer_len(data)
+    while low < high:
+        let mid = low + (high - low) / 2
+        if buffer_get(data, mid) < key:
+            low = mid + 1
+        else:
+            high = mid
+    return low
+
+pub fn binary_search(data: buffer, key: u8) -> Option[int]:
+    let index = lower_bound(data, key)
+    if index < buffer_len(data) and buffer_get(data, index) == key:
+        return Option.Some(index)
+    return Option.None
+
+pub fn sorted(data: buffer) -> buffer:
+    if is_sorted(data):
+        return clone(data)
+    return sort_range(data, 0, buffer_len(data))
+
+fn sort_range(data: buffer, start: int, end: int) -> buffer:
+    let output = buffer_new()
+    if end - start == 1:
+        buffer_push(output, buffer_get(data, start))
+        return output
+    let mid = start + (end - start) / 2
+    let left = sort_range(data, start, mid)
+    let right = sort_range(data, mid, end)
+    var i = 0
+    var j = 0
+    while i < buffer_len(left) or j < buffer_len(right):
+        if j == buffer_len(right) or (i < buffer_len(left) and buffer_get(left, i) <= buffer_get(right, j)):
+            buffer_push(output, buffer_get(left, i))
+            i += 1
+        else:
+            buffer_push(output, buffer_get(right, j))
+            j += 1
+    return output

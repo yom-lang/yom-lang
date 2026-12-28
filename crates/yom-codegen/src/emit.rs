@@ -1536,6 +1536,25 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::DecodeUtf8 | CallTarget::EncodeUtf8 => {
+                let (input, operation) = if matches!(target, CallTarget::DecodeUtf8) {
+                    (Primitive::Buffer, self.runtime.decode_utf8)
+                } else {
+                    (Primitive::String, self.runtime.encode_utf8)
+                };
+                let value = self.emit_operand(
+                    builder, &args[0], Type::primitive(input), function, slots,
+                )?;
+                let (line, column) = trap_location(self.sources, span);
+                let line = builder.ins().iconst(types::I64, line);
+                let column = builder.ins().iconst(types::I64, column);
+                let convert = self.module.declare_func_in_func(operation, builder.func);
+                let call = builder.ins().call(convert, &[value, line, column]);
+                if let Some(dest) = dest {
+                    store_local(builder, dest, slots, builder.inst_results(call)[0])?;
+                }
+                Ok(())
+            }
             CallTarget::BufferLen => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(

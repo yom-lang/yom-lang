@@ -1,0 +1,64 @@
+# Lexical paths: the spelling selects the grammar, not the host OS.
+fn separator(byte: int, windows: bool) -> bool:
+    return byte == 47 or (windows and byte == 92)
+
+fn drive(text: string) -> bool:
+    if string_len(text) < 2 or __byte_at(text, 1) != 58:
+        return false
+    let b = __byte_at(text, 0)
+    return (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+pub fn is_absolute_posix(text: string) -> bool:
+    return string_len(text) > 0 and __byte_at(text, 0) == 47
+
+pub fn is_absolute_windows(text: string) -> bool:
+    let size = string_len(text)
+    if drive(text):
+        return size > 2 and separator(__byte_at(text, 2), true)
+    # UNC requires both a server and a share. Device namespaces
+    # are outside this grammar.
+    if size < 5 or not separator(__byte_at(text, 0), true) or not separator(__byte_at(text, 1), true):
+        return false
+    var i = 2
+    while i < size and not separator(__byte_at(text, i), true):
+        i += 1
+    if i == 2 or i + 1 >= size or separator(__byte_at(text, i + 1), true):
+        return false
+    let server = __slice(text, 2, i)
+    return server != "." and server != "?"
+
+fn leaf(text: string, windows: bool) -> string:
+    var start = string_len(text)
+    while start > 0 and not separator(__byte_at(text, start - 1), windows):
+        start -= 1
+    if start == 0 and windows and drive(text):
+        start = 2
+    return __slice(text, start, string_len(text))
+
+pub fn filename_posix(text: string) -> string:
+    return leaf(text, false)
+
+pub fn filename_windows(text: string) -> string:
+    return leaf(text, true)
+
+pub fn join_posix(base: string, child: string) -> string:
+    if string_len(base) == 0 or is_absolute_posix(child):
+        return clone(child)
+    if string_len(child) == 0:
+        return clone(base)
+    if __byte_at(base, string_len(base) - 1) == 47:
+        return base + child
+    return base + "/" + child
+
+pub fn join_windows(base: string, child: string) -> string:
+    if string_len(base) == 0 or drive(child) or is_absolute_windows(child):
+        return clone(child)
+    if string_len(child) == 0:
+        return clone(base)
+    if separator(__byte_at(child, 0), true):
+        if drive(base):
+            return __slice(base, 0, 2) + child
+        return clone(child)
+    if separator(__byte_at(base, string_len(base) - 1), true) or (string_len(base) == 2 and drive(base)):
+        return base + child
+    return base + "\\" + child

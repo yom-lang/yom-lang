@@ -4967,6 +4967,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(&symbol)
                         .map(|signature| signature.params.len()),
                     SymbolKind::Builtin => Some(match info.name.as_str() {
+                        "__decode_utf8" | "__encode_utf8" => 1,
                         "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
                         | "discard_result" => 1,
                         "buffer_push" | "buffer_get" | "__byte_at" => 2,
@@ -7566,6 +7567,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // arguments within the builtin's arity are mode-checked, so an
         // extra modified argument reports the arity `E2010` alone.
         let expected_arity = match name {
+            "__decode_utf8" | "__encode_utf8" => 1,
             "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
             | "discard_result" => 1,
             "buffer_push" | "buffer_get" | "__byte_at" => 2,
@@ -7696,6 +7698,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let _ = self.infer_expr(arg, None);
                 }
                 Type::Primitive(Primitive::U8)
+            }
+            "__decode_utf8" | "__encode_utf8" => {
+                check_arity(self, 1);
+                let (input, output) = if name == "__decode_utf8" {
+                    (Primitive::Buffer, Primitive::String)
+                } else {
+                    (Primitive::String, Primitive::Buffer)
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    let _ = self.infer_expr(arg, (i == 0).then_some(Type::Primitive(input)));
+                }
+                Type::Primitive(output)
             }
             "buffer_len" => {
                 check_arity(self, 1);

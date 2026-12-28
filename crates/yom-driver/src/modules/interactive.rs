@@ -188,6 +188,72 @@ fn assert_both_backends(
 }
 
 #[test]
+fn library_score_imports_and_propagates_on_both_backends() {
+    let path = fixtures_dir().with_file_name("library").join("score.yom");
+    let (_, verified) = analyze_ok(&path);
+    let native = build_native_program("score", &path);
+    for (input, expected) in [
+        (" 120 \r\n", "score:100\n"),
+        ("-1", "score:0\n"),
+        ("42", "score:42\n"),
+        ("", "error\n"),
+        ("invalid", "error\n"),
+        ("9223372036854775808", "error\n"),
+    ] {
+        assert_both_backends("score", &verified, &native, input.as_bytes(), expected);
+    }
+    let tests = crate::pipeline::test_file(&path, None);
+    assert!(!tests.has_errors(), "{:?}", tests.diagnostics);
+}
+
+#[test]
+fn library_examples_agree_on_both_backends() {
+    let root = fixtures_dir().with_file_name("library");
+    for name in ["buffers", "paths", "numeric", "clock", "outcomes", "text", "data"] {
+        let path = root.join(format!("{name}.yom"));
+        let expected = fs::read_to_string(path.with_extension("yom.stdout"))
+            .expect("library transcript")
+            .replace("\r\n", "\n");
+        let (_, verified) = analyze_ok(&path);
+        let native = build_native_program(name, &path);
+        assert_both_backends(name, &verified, &native, b"", &expected);
+    }
+}
+
+#[test]
+fn library_private_operations_and_bad_arguments_are_rejected() {
+    for (module, call, code) in [
+        ("bytes", "__decode_utf8(buffer_new())", "E2002"),
+        ("bytes", "__encode_utf8(\"x\")", "E2002"),
+        ("string", "__slice(\"x\", 0, 1)", "E2002"),
+        ("bytes", "bytes.decode_utf8(1)", "E2005"),
+        ("sort", "sort.sorted(\"abc\")", "E2005"),
+        ("collections", "collections.unique(1)", "E2005"),
+        ("path", "path.filename_posix(1)", "E2005"),
+        ("csv", "csv.missing()", "E2024"),
+        ("json", "json.missing()", "E2024"),
+        ("time", "time.missing()", "E2024"),
+        ("random", "random.missing()", "E2024"),
+        ("decimal", "decimal.missing()", "E2024"),
+        ("option", "option.missing()", "E2024"),
+        ("result", "result.missing()", "E2024"),
+        ("fmt", "fmt.missing()", "E2024"),
+    ] {
+        let source = format!("import std.{module}\n\nfn main():\n    {call}\n");
+        let temp = TempDir::new(module);
+        let path = temp.write("bad.yom", &source);
+        let exe = temp.join(&executable_name("bad"));
+        let outcome = build_file(&path, &exe);
+        assert!(!outcome.internal && !exe.exists());
+        assert!(
+            outcome.diagnostics.iter().any(|d| d.code.as_str() == code),
+            "{call}: {:?}",
+            outcome.diagnostics
+        );
+    }
+}
+
+#[test]
 fn lines_table_matches_both_backends() {
     let path = fixtures_dir().join("lines.yom");
     let (_sources, verified) = analyze_ok(&path);

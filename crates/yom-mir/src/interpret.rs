@@ -1815,6 +1815,43 @@ impl<'a, 'i> Runner<'a, 'i> {
                             Self::write_local(locals, *dest, Value::Uint(u64::from(byte)))?;
                         }
                     }
+                    CallTarget::DecodeUtf8 => {
+                        let Some(Value::Buffer(id)) = values.first() else {
+                            return Err(RunError::Internal("expected byte buffer".to_owned()));
+                        };
+                        let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
+                            return Err(RunError::Internal("invalid buffer handle".to_owned()));
+                        };
+                        let text = std::str::from_utf8(bytes)
+                            .ok()
+                            .filter(|s| !s.contains('\0'))
+                            .unwrap_or_default()
+                            .to_owned();
+                        let id = self.allocate(HeapObject::String(text));
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::String(id))?;
+                        }
+                    }
+                    CallTarget::EncodeUtf8 => {
+                        let Some(Value::String(id)) = values.first() else {
+                            return Err(RunError::Internal("expected UTF-8 string".to_owned()));
+                        };
+                        let bytes = self.text_of(*id)?.into_bytes();
+                        let capacity = if bytes.is_empty() {
+                            0
+                        } else {
+                            bytes.len().max(8).checked_next_power_of_two()
+                                .filter(|size| *size <= 1_000_000_000)
+                                .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
+                        };
+                        if capacity != 0 {
+                            self.allocations += 1;
+                        }
+                        let id = self.allocate(HeapObject::Buffer { bytes, capacity });
+                        if let Some(dest) = dest {
+                            Self::write_local(locals, *dest, Value::Buffer(id))?;
+                        }
+                    }
                     CallTarget::BufferLen => {
                         let Some(Value::Buffer(id)) = values.first() else {
                             return Err(RunError::Internal("buffer_len needs a buffer".to_owned()));

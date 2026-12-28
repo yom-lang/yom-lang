@@ -2842,6 +2842,25 @@ impl Verifier {
                         self.error(span, "`buffer_get` destination must be u8");
                     }
                 }
+                CallTarget::DecodeUtf8 | CallTarget::EncodeUtf8 => {
+                    let (input, output) = if matches!(target, CallTarget::DecodeUtf8) {
+                        (Primitive::Buffer, Primitive::String)
+                    } else {
+                        (Primitive::String, Primitive::Buffer)
+                    };
+                    if let [arg] = args.as_slice() {
+                        self.check_operand(
+                            function, arg, Type::primitive(input), initialized, span, "UTF-8 input",
+                        );
+                    } else {
+                        self.error(span, "UTF-8 conversion expects one argument");
+                    }
+                    if dest.and_then(|id| self.local_type(function, id, span))
+                        != Some(Type::primitive(output))
+                    {
+                        self.error(span, "UTF-8 conversion needs a matching owned destination");
+                    }
+                }
                 CallTarget::BufferLen => {
                     if args.len() != 1 {
                         self.error(

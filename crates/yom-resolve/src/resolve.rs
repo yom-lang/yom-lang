@@ -48,6 +48,10 @@ const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 /// declaration) instead. Neither name is a `W2001` builtin name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrustedPrivateOp {
+    /// Validate and copy a buffer into Yom text (std.bytes only).
+    DecodeUtf8,
+    /// Copy validated text into an independent byte buffer.
+    EncodeUtf8,
     /// `__read_line() -> Result[string, InputError]`, bound only in
     /// the trusted `std.io` bundled source.
     ReadLine,
@@ -60,6 +64,8 @@ impl TrustedPrivateOp {
     /// The source spelling bound in the trusted module.
     pub const fn name(self) -> &'static str {
         match self {
+            Self::DecodeUtf8 => "__decode_utf8",
+            Self::EncodeUtf8 => "__encode_utf8",
             Self::ReadLine => "__read_line",
             Self::ByteAt => "__byte_at",
         }

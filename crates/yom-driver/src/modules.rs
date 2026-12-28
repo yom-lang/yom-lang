@@ -37,8 +37,7 @@ pub(crate) struct BundledModuleSource {
     /// UTF-8 Yom source bundled with the compiler.
     pub source: &'static str,
     /// Trusted private operations resolution may bind in this module
-    /// (ADR-020): empty except for `std.io` (`__read_line`) and
-    /// `std.convert` (`__byte_at`). Keyed by catalog identity here,
+    /// (ADR-020, ADR-027). Keyed by catalog identity here,
     /// never by a filesystem path.
     pub trusted_ops: &'static [TrustedPrivateOp],
 }
@@ -48,37 +47,26 @@ pub(crate) struct BundledModuleSource {
 /// This is the complete list for the current slice; later work orders add
 /// entries (and may widen the shape validation below) only through
 /// their own review.
+macro_rules! bundled {
+    ($name:literal $(, $operation:ident)*) => {
+        BundledModuleSource {
+            path: &["std", $name],
+            display_name: concat!("std/", $name, ".yom"),
+            source: include_str!(concat!("../../../stdlib/std/", $name, ".yom")),
+            trusted_ops: &[$(TrustedPrivateOp::$operation),*],
+        }
+    };
+}
+
 pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
-    BundledModuleSource {
-        path: &["std", "math"],
-        display_name: "std/math.yom",
-        source: include_str!("../../../stdlib/std/math.yom"),
-        trusted_ops: &[],
-    },
-    BundledModuleSource {
-        path: &["std", "testing"],
-        display_name: "std/testing.yom",
-        source: include_str!("../../../stdlib/std/testing.yom"),
-        trusted_ops: &[],
-    },
-    BundledModuleSource {
-        path: &["std", "string"],
-        display_name: "std/string.yom",
-        source: include_str!("../../../stdlib/std/string.yom"),
-        trusted_ops: &[],
-    },
-    BundledModuleSource {
-        path: &["std", "io"],
-        display_name: "std/io.yom",
-        source: include_str!("../../../stdlib/std/io.yom"),
-        trusted_ops: &[TrustedPrivateOp::ReadLine],
-    },
-    BundledModuleSource {
-        path: &["std", "convert"],
-        display_name: "std/convert.yom",
-        source: include_str!("../../../stdlib/std/convert.yom"),
-        trusted_ops: &[TrustedPrivateOp::ByteAt],
-    },
+    bundled!("math"),
+    bundled!("testing"),
+    bundled!("string"),
+    bundled!("io", ReadLine),
+    bundled!("convert", ByteAt),
+    bundled!("bytes", DecodeUtf8, EncodeUtf8),
+    bundled!("sort"),
+    bundled!("collections"),
 ];
 
 /// A bundled module loaded from the catalog into the shared source map.

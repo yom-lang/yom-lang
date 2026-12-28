@@ -1,0 +1,23 @@
+import std.convert
+import std.testing
+import std.io
+import std.string
+import std.math
+
+fn score() -> Result[int, InputError]:
+    let text = io.read_line()?
+    let value = convert.parse_int(string.trim(text))?
+    return Result.Ok(math.clamp(value, 0, 100))
+
+fn main():
+    match score():
+        case Result.Ok(value):
+            print(string.concat("score:", to_string(value)))
+        case Result.Err(error):
+            print("error")
+
+test "bounds":
+    testing.assert_eq_int(math.min(1, 2), 1)
+    testing.assert_ne_int(math.max(1, 2), 1)
+    testing.assert_eq_int(string.byte_len("é"), 2)
+    assert string.is_empty("")

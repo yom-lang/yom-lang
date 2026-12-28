@@ -1,0 +1,50 @@
+# Encoding and decoding always produce independent owned values.
+pub fn encode_utf8(text: string) -> buffer:
+    return __encode_utf8(text)
+
+pub fn decode_utf8(data: buffer) -> Option[string]:
+    let text = __decode_utf8(data)
+    if buffer_len(data) > 0 and string_len(text) == 0:
+        return Option.None
+    return Option.Some(text)
+
+pub fn get_or(data: buffer, index: int, fallback: u8) -> u8:
+    if index < 0 or index >= buffer_len(data):
+        return fallback
+    return buffer_get(data, index)
+
+pub fn find(data: buffer, value: u8) -> Option[int]:
+    var i = 0
+    while i < buffer_len(data):
+        if buffer_get(data, i) == value:
+            return Option.Some(i)
+        i += 1
+    return Option.None
+
+pub fn count(data: buffer, value: u8) -> int:
+    var matches = 0
+    var i = 0
+    while i < buffer_len(data):
+        if buffer_get(data, i) == value:
+            matches += 1
+        i += 1
+    return matches
+
+pub fn slice(data: buffer, start: int, end: int) -> buffer:
+    requires start >= 0
+    requires start <= end
+    assert end <= buffer_len(data)
+    let output = buffer_new()
+    var i = start
+    while i < end:
+        buffer_push(output, buffer_get(data, i))
+        i += 1
+    return output
+
+pub fn concat(left: buffer, right: buffer) -> buffer:
+    let output = clone(left)
+    var i = 0
+    while i < buffer_len(right):
+        buffer_push(output, buffer_get(right, i))
+        i += 1
+    return output

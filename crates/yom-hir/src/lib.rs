@@ -438,6 +438,10 @@ pub enum CallTarget {
     BufferGet,
     /// `buffer_len(buffer)`.
     BufferLen,
+    /// Private std.bytes buffer to validated text conversion.
+    DecodeUtf8,
+    /// Private std.bytes text to owned buffer conversion.
+    EncodeUtf8,
     /// `string_len(string)`.
     StringLen,
     /// `len(array)` fixed-array element count (fallback builtin).
