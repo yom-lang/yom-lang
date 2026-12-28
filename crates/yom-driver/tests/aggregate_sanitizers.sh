@@ -185,4 +185,12 @@ if [ -s "$workdir/stderr" ]; then
 fi
 
 diff -u "$workdir/expected" "$workdir/stdout"
+for name in buffers paths text data outcomes numeric numeric_edges clock; do
+    source="$repo_root/fixtures/phase-3/library/$name.yom"
+    YOM_RUNTIME_C="$runtime_c" YOM_CC="$wrapper" "$yom" build "$source" -o "$binary"
+    ASAN_OPTIONS="detect_leaks=1:abort_on_error=1" \
+        UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+        timeout -k 5s 30s "$binary" > "$workdir/stdout"
+    diff -u "$source.stdout" "$workdir/stdout"
+done
 echo "aggregate sanitizer smoke passed (C runtime instrumentation only; Cranelift code is uninstrumented)"

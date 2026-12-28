@@ -2850,7 +2850,12 @@ impl Verifier {
                     };
                     if let [arg] = args.as_slice() {
                         self.check_operand(
-                            function, arg, Type::primitive(input), initialized, span, "UTF-8 input",
+                            function,
+                            arg,
+                            Type::primitive(input),
+                            initialized,
+                            span,
+                            "UTF-8 input",
                         );
                     } else {
                         self.error(span, "UTF-8 conversion expects one argument");
@@ -2978,10 +2983,7 @@ impl Verifier {
                     if !args.is_empty() {
                         self.error(
                             span,
-                            format!(
-                                "clock operation takes no arguments, found {}",
-                                args.len()
-                            ),
+                            format!("clock operation takes no arguments, found {}", args.len()),
                         );
                     }
                     for arg in args {

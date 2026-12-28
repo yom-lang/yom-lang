@@ -1848,7 +1848,10 @@ impl<'a, 'i> Runner<'a, 'i> {
                         let capacity = if bytes.is_empty() {
                             0
                         } else {
-                            bytes.len().max(8).checked_next_power_of_two()
+                            bytes
+                                .len()
+                                .max(8)
+                                .checked_next_power_of_two()
                                 .filter(|size| *size <= 1_000_000_000)
                                 .ok_or_else(|| self.trap(TrapKind::AllocationFailed, span))?
                         };
@@ -2000,16 +2003,15 @@ impl<'a, 'i> Runner<'a, 'i> {
         // epoch. A wall-clock adjustment moves this reading; use
         // the monotonic read for elapsed time.
         let value = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            Ok(duration) => {
-                i64::try_from(duration.as_nanos()).map_err(|_| self.trap(TrapKind::Overflow, span))?
-            }
+            Ok(duration) => i64::try_from(duration.as_nanos())
+                .map_err(|_| self.trap(TrapKind::Overflow, span))?,
             Err(error) => {
                 let nanos = error.duration().as_nanos();
                 if nanos == 9223372036854775808u128 {
                     i64::MIN
                 } else {
-                    let magnitude = i64::try_from(nanos)
-                        .map_err(|_| self.trap(TrapKind::Overflow, span))?;
+                    let magnitude =
+                        i64::try_from(nanos).map_err(|_| self.trap(TrapKind::Overflow, span))?;
                     -magnitude
                 }
             }

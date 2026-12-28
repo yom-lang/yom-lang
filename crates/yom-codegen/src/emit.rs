@@ -1542,9 +1542,8 @@ impl<'a> CodegenContext<'a> {
                 } else {
                     (Primitive::String, self.runtime.encode_utf8)
                 };
-                let value = self.emit_operand(
-                    builder, &args[0], Type::primitive(input), function, slots,
-                )?;
+                let value =
+                    self.emit_operand(builder, &args[0], Type::primitive(input), function, slots)?;
                 let (line, column) = trap_location(self.sources, span);
                 let line = builder.ins().iconst(types::I64, line);
                 let column = builder.ins().iconst(types::I64, column);
@@ -1582,11 +1581,17 @@ impl<'a> CodegenContext<'a> {
             }
             CallTarget::WriteStdout | CallTarget::WriteStderr => {
                 let text = self.emit_operand(
-                    builder, &args[0], Type::primitive(Primitive::String), function, slots,
+                    builder,
+                    &args[0],
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
                 )?;
                 let diagnostic = i64::from(matches!(target, CallTarget::WriteStderr));
                 let stream = builder.ins().iconst(types::I64, diagnostic);
-                let write = self.module.declare_func_in_func(self.runtime.write_stream, builder.func);
+                let write = self
+                    .module
+                    .declare_func_in_func(self.runtime.write_stream, builder.func);
                 let call = builder.ins().call(write, &[text, stream]);
                 if let Some(dest) = dest {
                     store_local(builder, dest, slots, builder.inst_results(call)[0])?;

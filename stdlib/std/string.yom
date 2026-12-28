@@ -131,6 +131,24 @@ pub fn replace(text: string, needle: string, replacement: string) -> string:
     result = result + __slice(text, cursor, string_len(text))
     return result
 
+# Select a field without allocating a list of all fields.
+pub fn split_at(text: string, separator: string, index: int) -> Option[string]:
+    let width = string_len(separator)
+    if width == 0 or index < 0:
+        return Option.None
+    var start = 0
+    var field = 0
+    while field < index:
+        let next = find_from(text, separator, start)
+        if next < 0:
+            return Option.None
+        start = next + width
+        field += 1
+    let end = find_from(text, separator, start)
+    if end < 0:
+        return Option.Some(__slice(text, start, string_len(text)))
+    return Option.Some(__slice(text, start, end))
+
 fn is_ascii_whitespace(byte: int) -> bool:
     if byte == 32:
         return true

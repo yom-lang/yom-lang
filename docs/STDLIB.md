@@ -38,6 +38,47 @@ does not by itself satisfy the release requirement. Reuse language-level
 `Option`, `Result`, `test` and `assert`; avoid duplicate type identities
 or a second test runner. See the [early delivery plan](../planning/milestone-2/LIBRARY-01.md#early-delivery-plan).
 
+## Pre-release catalog (P3.40, undergoing validation)
+
+Use `import std.NAME` and call `NAME.function(...)`. All 18 modules
+below are embedded in the compiler. The links document the current
+subsets, not completion of the entire Core target.
+
+| Area | Modules |
+|---|---|
+| Text and data | [string](stdlib/string.md), [bytes](stdlib/bytes.md), [convert](stdlib/convert.md), [fmt](stdlib/fmt.md), [csv](stdlib/csv.md), [json](stdlib/json.md) |
+| Computation | [math](stdlib/math.md), [decimal](stdlib/decimal.md), [random](stdlib/random.md), [time](stdlib/time.md) |
+| Outcomes and tests | [option](stdlib/option.md), [result](stdlib/result.md), [testing](stdlib/testing.md) |
+| Byte collections | [collections](stdlib/collections.md), [sort](stdlib/sort.md) |
+| Streams and paths | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md) |
+
+Before, a space-padded score failed strict integer parsing:
+`let n = convert.parse_int(text)?`. Now choose trimming explicitly:
+
+```yom
+import std.io
+import std.string
+import std.convert
+import std.math
+
+fn read_score() -> Result[int, InputError]:
+    let line = io.read_line()?
+    let n = convert.parse_int(string.trim(line))?
+    return Result.Ok(math.clamp(n, 0, 100))
+```
+
+This reuses the ordinary qualified call and propagation rules. `trim`
+is ASCII-only. Search offsets are UTF-8 bytes. See the [runnable
+fixture](../fixtures/phase-3/library/score.yom).
+
+The remaining modules need explicit OS interfaces: `std.env` needs
+argument delivery and typed missing/invalid environment outcomes on
+both hosts; `std.fs` needs native path conversion, file errors and
+scoped handles; `std.process` needs owned argument lists and distinct
+launch and child-exit outcomes. General lists/maps, list-based split
+and join, arbitrary record sorting, nested JSON values and generic
+outcome helpers need richer exported types or collection storage.
+
 ## Early bundled slice (P3.26, ADR-015)
 
 The first importable module is `std.math`, delivered ahead of its
@@ -63,9 +104,9 @@ there is no current-directory, environment, network or package
 fallback, and a `std/math.yom` in the working directory is ignored.
 Only direct `import std.NAME` declarations resolve in this slice, and
 bundled sources may contain only top-level functions (no transitive
-imports, declared nominal types or tests); signatures are primitive
-except the two reviewed interactive `Result[_, InputError]` shapes
-(P3.23, below). Unsupported shapes, unknown modules and missing or
+imports, declared nominal types or tests); signatures use primitives
+and reviewed concrete `Option` and `Result` shapes (ADR-027).
+Unsupported shapes, unknown modules and missing or
 private exports are errors (`E2024`), never silent successes.
 
 ## Bundled helpers (P3.27–29, ADR-017)
@@ -73,7 +114,7 @@ private exports are errors (`E2024`), never silent successes.
 | Import | Reference | Notes |
 |---|---|---|
 | `import std.math` | [min, max, clamp](stdlib/math.md) | Integer bounds are inclusive. Reversed clamp bounds fail the precondition. |
-| `import std.testing` | [assert_eq_int, assert_ne_int](stdlib/testing.md) | Uses ordinary Yom assertions. Failure locations point into the helper. |
+| `import std.testing` | [assert_eq_int, assert_ne_int](stdlib/testing.md) | Integer assertions integrate with the native test runner. |
 | `import std.string` | [byte_len, is_empty, concat](stdlib/string.md) | Counts UTF-8 bytes. Concatenation returns owned text and preserves both inputs. |
 
 ```yom

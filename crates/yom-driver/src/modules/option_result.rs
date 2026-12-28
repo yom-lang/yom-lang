@@ -162,7 +162,10 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
     ];
     for (dotted, source) in allowed {
         let diagnostics = validate_bundled_module(dotted, &parse_source(source));
-        assert!(diagnostics.is_empty(), "{dotted} {source:?} -> {diagnostics:?}");
+        assert!(
+            diagnostics.is_empty(),
+            "{dotted} {source:?} -> {diagnostics:?}"
+        );
     }
 
     // Rejected spellings keep the original `E2024` fragments. The
@@ -171,7 +174,7 @@ fn reviewed_option_and_result_shapes_are_module_scoped() {
     // *returns*), as does a non-reviewed `Result` return shape.
     let rejected: &[(&str, &str, &str)] = &[
         (
-            "std.math",
+            "std.testing",
             "pub fn h(a: int) -> Option[int]:\n    return Option.None\n",
             "return only primitive types",
         ),
@@ -277,7 +280,11 @@ fn outcomes_fixture_exact_stdout_on_both_backends() {
         .iter()
         .map(|file| file.name().to_owned())
         .collect();
-    assert_eq!(names.len(), 4, "entry plus convert, option and result: {names:?}");
+    assert_eq!(
+        names.len(),
+        4,
+        "entry plus convert, option and result: {names:?}"
+    );
     assert!(names[0].ends_with("outcomes.yom"), "{names:?}");
     assert_eq!(names[1], "std/convert.yom");
     assert_eq!(names[2], "std/option.yom");

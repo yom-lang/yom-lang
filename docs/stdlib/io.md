@@ -1,4 +1,19 @@
-# `std.io` — console line input (P3.23, ADR-020)
+# `std.io` — console input and output
+
+`io.write(text: string)` and `io.write_line(text: string)` flush stdout
+and return `Result[int, InputError]`. The success count is in UTF-8 bytes
+including the LF appended by `write_line`. On failure `InputError.Io`
+does not imply the stream received zero bytes. Use `std.log` for stderr.
+
+```yom
+import std.io
+
+fn echo() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return io.write_line(text)
+```
+
+## Line input
 
 ```yom
 import std.io

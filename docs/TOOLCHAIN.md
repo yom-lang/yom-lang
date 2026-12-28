@@ -30,7 +30,12 @@ yom-cli` and `cargo test --workspace --locked`. Add the checkout's
 `yom run examples/hello.yom` and `yom test examples/hello.yom`. See
 [ADR-026](ADR-026.md) for the native conformance gates and failure behavior.
 
-Bundled standard modules (P3.26, ADR-015): `import std.NAME` resolves against the compiler's explicit bundled catalog only (`std.math`, `std.testing`, `std.string`, `std.io`, `std.convert` in this slice) — requested modules load once in first-appearance order, each as its own source-map entry with its own file identity, and no current-directory, environment, network or package fallback is ever consulted (a conflicting `std/math.yom` in the working directory is ignored). `check`, `run`, `build` and `test` all load the same catalog, so a bundled call behaves identically on every command and backend; an unknown module or export is `E2024` with no artifact.
+Bundled standard modules: `import std.NAME` resolves against the compiler's
+[explicit catalog](STDLIB.md) only. Modules load once in first-appearance
+order with distinct source identities. There is no current-directory,
+environment, network or package fallback. `check`, `run`, `build` and
+`test` use the same catalog. An unknown module or export is `E2024`
+with no artifact.
 
 Interactive stdin routing (P3.23, ADR-020): the real `yom run` passes inherited stdin/stdout/stderr to the built program and waits for its status, so a prompt printed before `read_line` is visible before input is needed (the native read flushes stdout first); warning/JSON diagnostic routing, exit mapping (0–255 from the program, 1 on signal death) and temporary-executable cleanup are unchanged, and library callers of `yom_cli::run` keep the previous capture behavior. `yom test` stays noninteractive: test children are launched with null stdin, so `read_line` in a test sees clean EOF (`EndOfInput`) regardless of the caller's terminal.
 

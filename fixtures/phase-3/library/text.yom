@@ -22,6 +22,21 @@ fn show_offset(text: string, needle: string):
             print("find:none")
 
 fn exercise():
+    match string.split_at("a😀é😀", "😀", 1):
+        case Option.Some(part):
+            assert part == "é"
+        case Option.None:
+            assert false
+    match string.split_at("a,", ",", 1):
+        case Option.Some(part):
+            assert part == ""
+        case Option.None:
+            assert false
+    match string.split_at("a", "", 0):
+        case Option.Some(part):
+            assert false
+        case Option.None:
+            assert true
     let text = "héllo"
     print("byte_len:" + to_string(string.byte_len(text)))
     print("scalar_len:" + to_string(string.scalar_len(text)))
@@ -78,4 +93,5 @@ fn exercise():
 fn main():
     let base = live_allocations()
     exercise()
-    print("live_delta:" + to_string(live_allocations() - base))
+    let delta = live_allocations() - base
+    print("live_delta:" + to_string(delta))

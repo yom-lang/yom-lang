@@ -211,7 +211,15 @@ fn library_score_imports_and_propagates_on_both_backends() {
 #[test]
 fn library_examples_agree_on_both_backends() {
     let root = fixtures_dir().with_file_name("library");
-    for name in ["buffers", "paths", "numeric", "clock", "outcomes", "text", "data"] {
+    for name in [
+        "buffers",
+        "paths",
+        "numeric",
+        "numeric_edges",
+        "clock",
+        "text",
+        "data",
+    ] {
         let path = root.join(format!("{name}.yom"));
         let expected = fs::read_to_string(path.with_extension("yom.stdout"))
             .expect("library transcript")
@@ -223,11 +231,102 @@ fn library_examples_agree_on_both_backends() {
 }
 
 #[test]
+fn library_bounds_and_clock_contracts_trap_on_both_backends() {
+    use yom_mir::TrapKind;
+    for (module, call, kind, message) in [
+        (
+            "string",
+            "string.slice(\"é\", 1, 2)",
+            TrapKind::BoundsCheck,
+            "index out of bounds",
+        ),
+        (
+            "string",
+            "string.slice(\"é\", 0, 1)",
+            TrapKind::BoundsCheck,
+            "index out of bounds",
+        ),
+        (
+            "string",
+            "string.slice(\"ab\", 0, 3)",
+            TrapKind::BoundsCheck,
+            "index out of bounds",
+        ),
+        (
+            "time",
+            "time.hours(2562048)",
+            TrapKind::PreconditionFailed,
+            "precondition failed",
+        ),
+        (
+            "time",
+            "time.elapsed_ns(9, 8)",
+            TrapKind::PreconditionFailed,
+            "precondition failed",
+        ),
+    ] {
+        let temp = TempDir::new(module);
+        let source = format!("import std.{module}\n\nfn main():\n    print({call})\n");
+        let path = temp.write("trap.yom", &source);
+        let (_, verified) = analyze_ok(&path);
+        let interpreted = interpret_bytes(&verified, b"");
+        assert!(
+            matches!(interpreted.outcome, ExecutionOutcome::Trapped { kind: k, .. } if k == kind),
+            "{call}: {:?}",
+            interpreted.outcome
+        );
+        let output = build_native_program(module, &path).run_with_input(b"");
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{call}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn library_streams_preserve_channels_and_report_write_failure() {
+    let path = fixtures_dir().with_file_name("library").join("streams.yom");
+    let (_, verified) = analyze_ok(&path);
+    let native = build_native_program("streams", &path);
+    let interpreted = interpret_bytes(&verified, b"");
+    assert_eq!(interpreted.outcome, ExecutionOutcome::Exited { code: 0 });
+    assert_eq!(interpreted.stdout, "é!\n42\n");
+    assert_eq!(
+        interpreted.stderr,
+        "INFO: start\nWARN: check\nERROR: failed\n"
+    );
+    let output = native.run_with_input(b"");
+    assert!(output.status.success());
+    assert_eq!(output.stdout, interpreted.stdout.as_bytes());
+    assert_eq!(output.stderr, interpreted.stderr.as_bytes());
+    #[cfg(target_os = "linux")]
+    for diagnostic in [true, false] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let mut command = Command::new(&native.exe);
+        if diagnostic {
+            command.stderr(full);
+        } else {
+            command.stdout(full);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(9));
+    }
+}
+
+#[test]
 fn library_private_operations_and_bad_arguments_are_rejected() {
     for (module, call, code) in [
         ("bytes", "__decode_utf8(buffer_new())", "E2002"),
         ("bytes", "__encode_utf8(\"x\")", "E2002"),
         ("string", "__slice(\"x\", 0, 1)", "E2002"),
+        ("io", "io.write(\"x\")", "E2025"),
+        ("log", "log.warn(\"x\")", "E2025"),
+        ("log", "__write_stderr(\"x\")", "E2002"),
+        ("time", "__monotonic_ns()", "E2002"),
         ("bytes", "bytes.decode_utf8(1)", "E2005"),
         ("sort", "sort.sorted(\"abc\")", "E2005"),
         ("collections", "collections.unique(1)", "E2005"),
@@ -899,31 +998,27 @@ fn parse_source(source: &str) -> ParseResult {
 
 #[test]
 fn trusted_capability_binds_only_with_the_capability() {
-    for (path_last, operation, name) in [
-        ("io", TrustedPrivateOp::ReadLine, "__read_line"),
-        ("convert", TrustedPrivateOp::ByteAt, "__byte_at"),
-    ] {
-        let catalog = BUNDLED_MODULES
-            .iter()
-            .find(|module| module.path.join(".") == format!("std.{path_last}"))
-            .expect("bundled module");
-        assert_eq!(catalog.trusted_ops, &[operation]);
+    for catalog in BUNDLED_MODULES.iter().filter(|m| !m.trusted_ops.is_empty()) {
+        let path_last = catalog.display_name;
         let parsed = parse_source(catalog.source);
-        let trusted = resolve_module_with_trusted_ops(&parsed.module, &[operation]);
+        let trusted = resolve_module_with_trusted_ops(&parsed.module, catalog.trusted_ops);
         assert!(
             trusted.diagnostics.is_empty(),
             "{path_last} with capability: {:?}",
             trusted.diagnostics
         );
-        assert!(
-            trusted
-                .resolution
-                .symbols()
-                .symbols()
-                .iter()
-                .any(|symbol| { symbol.kind == SymbolKind::Builtin && symbol.name == name }),
-            "{path_last}: {name} bound as a dedicated builtin"
-        );
+        for operation in catalog.trusted_ops {
+            let name = operation.name();
+            assert!(
+                trusted
+                    .resolution
+                    .symbols()
+                    .symbols()
+                    .iter()
+                    .any(|symbol| { symbol.kind == SymbolKind::Builtin && symbol.name == name }),
+                "{path_last}: {name} bound as a dedicated builtin"
+            );
+        }
         let untrusted = resolve_module(&parsed.module);
         assert!(
             untrusted

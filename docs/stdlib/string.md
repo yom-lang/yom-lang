@@ -97,10 +97,13 @@ unless a function says otherwise:
   boundaries (the end of the text, or a byte that does not continue
   a multi-byte character). Any other range — out of bounds, reversed,
   or splitting a character — traps like an out-of-bounds index;
-  the trap location names the `__slice` call inside `std.string`,
-  just as a failed assertion in `std.testing` names the helper.
+  the trap location names the `__slice` call inside `std.string`.
   `string.slice("héllo", 1, 3)` is `"é"`; `string.slice("héllo", 3, 3)`
   and `string.slice("héllo", 6, 6)` are `""`.
+- `split_at(text: string, separator: string, index: int) -> Option[string]`
+  selects a zero-based field without constructing a list. It preserves
+  empty fields, including the last one in `"a,"`. An empty separator
+  or an absent or negative index gives `None`.
 - `trim`, `trim_start` and `trim_end` remove **ASCII whitespace
   only**: byte 32 (space) and bytes 9–13 (tab, line feed, vertical
   tab, form feed, carriage return). They never remove Unicode

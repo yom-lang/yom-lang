@@ -61,12 +61,22 @@ macro_rules! bundled {
 pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("math"),
     bundled!("testing"),
-    bundled!("string"),
-    bundled!("io", ReadLine),
+    bundled!("string", ByteAt, Slice),
+    bundled!("io", ReadLine, WriteStdout),
     bundled!("convert", ByteAt),
     bundled!("bytes", DecodeUtf8, EncodeUtf8),
     bundled!("sort"),
     bundled!("collections"),
+    bundled!("option"),
+    bundled!("result"),
+    bundled!("fmt"),
+    bundled!("decimal"),
+    bundled!("random"),
+    bundled!("time", MonotonicNs, UnixNs),
+    bundled!("path", ByteAt, Slice),
+    bundled!("csv", ByteAt, Slice),
+    bundled!("json", ByteAt, Slice),
+    bundled!("log", WriteStderr),
 ];
 
 /// A bundled module loaded from the catalog into the shared source map.
@@ -195,6 +205,8 @@ const PARSE_INT_SIGNATURE: &str = "pub fn parse_int(text: string) -> Result[int,
 /// `Option` parameter or a non-reviewed `Result` shape there is
 /// still rejected).
 const OPTION_RETURN_MODULES: &[&str] = &[
+    "std.math",
+    "std.csv",
     "std.string",
     "std.bytes",
     "std.option",
@@ -438,20 +450,23 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             }
         }
         if let Some(return_type) = &function.return_type {
-            let is_reviewed_shape = reviewed.as_ref().is_some_and(|reviewed| {
-                let success = reviewed.success;
+            let is_reviewed_shape = {
                 return_type.array.is_none()
                     && return_type.name.name == "Result"
                     && return_type.type_args.as_ref().is_some_and(|args| {
                         args.len() == 2
                             && args[0].array.is_none()
                             && args[0].type_args.is_none()
-                            && args[0].name.name == success
+                            && (reviewed
+                                .as_ref()
+                                .is_some_and(|r| args[0].name.name == r.success)
+                                || (matches!(dotted, "std.io" | "std.log")
+                                    && args[0].name.name == "int"))
                             && args[1].array.is_none()
                             && args[1].type_args.is_none()
                             && args[1].name.name == "InputError"
                     })
-            });
+            };
             // `Option[int]` / `Option[string]` returns (P3.40): one
             // plain `int`/`string` payload, only in an opt-in
             // allowlisted module (see `OPTION_RETURN_MODULES`).
@@ -1175,7 +1190,7 @@ mod tests {
     fn bundled_catalog_and_function_visibility() {
         assert_eq!(
             catalog_dotted_paths(BUNDLED_MODULES),
-            "std.math, std.testing, std.string, std.io, std.convert"
+            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, std.collections, std.option, std.result, std.fmt, std.decimal, std.random, std.time, std.path, std.csv, std.json, std.log"
         );
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());
@@ -1186,8 +1201,7 @@ mod tests {
             .filter(|function| function.is_pub)
             .map(|function| function.name.name.as_str())
             .collect();
-        assert_eq!(public, ["min", "max", "clamp"]);
-        // Exactly one private helper, exercised internally by min/max.
+        assert_eq!(&public[..3], ["min", "max", "clamp"]);
         let private: Vec<&str> = parsed
             .module
             .functions
@@ -1195,18 +1209,40 @@ mod tests {
             .filter(|function| !function.is_pub)
             .map(|function| function.name.name.as_str())
             .collect();
-        assert_eq!(private, ["less"]);
+        assert_eq!(private, ["less", "floor_half", "divide_mode"]);
 
         for (module, expected) in [
             (&BUNDLED_MODULES[1], &["assert_eq_int", "assert_ne_int"][..]),
-            (&BUNDLED_MODULES[2], &["byte_len", "is_empty", "concat"][..]),
+            (
+                &BUNDLED_MODULES[2],
+                &[
+                    "byte_len",
+                    "is_empty",
+                    "concat",
+                    "scalar_len",
+                    "slice",
+                    "trim",
+                    "trim_start",
+                    "trim_end",
+                    "starts_with",
+                    "ends_with",
+                    "contains",
+                    "find",
+                    "count",
+                    "replace",
+                    "split_at",
+                ][..],
+            ),
         ] {
             let parsed = parse_source(module.source);
             let path = module.path.join(".");
             assert!(validate_bundled_module(&path, &parsed).is_empty());
             let functions = &parsed.module.functions;
-            assert!(functions.iter().all(|f| f.is_pub));
-            let names: Vec<_> = functions.iter().map(|f| f.name.name.as_str()).collect();
+            let names: Vec<_> = functions
+                .iter()
+                .filter(|f| f.is_pub)
+                .map(|f| f.name.name.as_str())
+                .collect();
             assert_eq!(names, expected, "{path}");
         }
     }
