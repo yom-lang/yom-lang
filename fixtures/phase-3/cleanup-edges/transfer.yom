@@ -1,0 +1,14 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn make() -> Ticket:
+    let ticket = Ticket { id: 5 }
+    with scoped = Ticket { id: 6 }:
+        return ticket
+
+fn main():
+    let returned = make()
+    print(9)
