@@ -135,11 +135,19 @@ def extract_archive(archive: Path, destination: Path) -> None:
         with tarfile.open(archive, "r:gz") as handle:
             for member in handle.getmembers():
                 check_member_name(member.name)
-            handle.extractall(destination)
+                if not (member.isfile() or member.isdir()):
+                    fail(f"unsupported tar member type: {member.name!r}")
+            try:
+                handle.extractall(destination, filter="data")
+            except TypeError:
+                handle.extractall(destination)
     elif archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as handle:
-            for name in handle.namelist():
-                check_member_name(name)
+            for info in handle.infolist():
+                check_member_name(info.filename)
+                file_type = (info.external_attr >> 16) & 0o170000
+                if file_type == 0o120000:
+                    fail(f"symlink member is not allowed: {info.filename!r}")
             handle.extractall(destination)
     else:
         fail(f"unsupported archive suffix: {archive.name}")
@@ -213,13 +221,23 @@ def main(argv: list[str] | None = None) -> int:
     docs_dir = package_root / "docs"
     if not (docs_dir / "AI_AGENTS.md").is_file():
         fail("installed docs are missing AI_AGENTS.md")
-    if not (package_root / "AGENTS.md").is_file():
-        fail("installed package is missing root AGENTS.md")
-    if not (package_root / "examples" / "hello.yom").is_file():
-        fail("installed package is missing examples/hello.yom")
+    for required in (
+        "AGENTS.md",
+        "README.md",
+        "GETTING_STARTED.md",
+        "RELEASE_NOTES.md",
+        "VERSION",
+        "examples/hello.yom",
+        "stdlib/std/math.yom",
+        "stdlib/std/string.yom",
+        "stdlib/std/time.yom",
+        "runtime/yom_runtime.c",
+    ):
+        if not (package_root / required).is_file():
+            fail(f"installed package is missing {required}")
+    if (package_root / "VERSION").read_text(encoding="utf-8") != args.expected_version + "\n":
+        fail("installed VERSION file does not match expected version")
     runtime_source = package_root / "runtime" / "yom_runtime.c"
-    if not runtime_source.is_file():
-        fail("installed package is missing runtime/yom_runtime.c")
 
     env = os.environ.copy()
     env.pop("YOM_CC", None)

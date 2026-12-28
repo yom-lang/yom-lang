@@ -2,15 +2,22 @@
 
 This guide is for AI coding agents and new contributors working with the Yom
 compiler and in Yom projects. It is bundled with the compiler as `AGENTS.md`
-at the package root and as `docs/AI_AGENTS.md`. The repository's own
-`AGENTS.md` and `docs/AGENTS.md` govern work on the compiler repository; this
-guide governs writing and running Yom programs.
+at the package root and as `docs/AI_AGENTS.md`. The compiler source
+repository's own contributor guides govern work on the compiler itself; this
+guide governs writing and running Yom programs with the installed toolchain.
+
+All documentation files named in this guide live inside the installed `docs/`
+directory (for example `docs/LANGUAGE.md` and `docs/stdlib/math.md`); the
+archive-root `AGENTS.md` is a copy of `docs/AI_AGENTS.md`, and only
+`GETTING_STARTED.md`, `RELEASE_NOTES.md` and `AGENTS.md` are duplicated at the
+archive root. New projects reference the absolute path of that installed
+`docs/` directory.
 
 ## Start every task with the installed docs
 
 New projects created with `yom new <directory>` include an `AGENTS.md` that
 points to the installed documentation directory. Read the relevant files
-before editing:
+(under the installed `docs/` directory) before editing:
 
 - `GETTING_STARTED.md` — installation, linker prerequisites, first commands
   and clean-install checks.
@@ -57,8 +64,9 @@ or schema-v1 JSON on stdout with `--json`; stdout/stderr routing is stable.
 
 ## Language rules to remember
 
-- Use four spaces per indentation level; tabs and inconsistent dedents are
-  rejected (`E1003`/`E1004`). Comments start with `#`.
+- Use four spaces per indentation level; tabs are `E1002`, indentation that is
+  not a multiple of four is `E1003`, and an inconsistent dedent is `E1004`.
+  Comments start with `#`.
 - Functions are `fn name(value: int) -> int:` with indented blocks and
   `return` on every non-void path. `main()` is the entry point and may return
   `int` for an exit code or be `void`.
@@ -107,16 +115,21 @@ mutable/read borrows and escapes.
   `fn close(mut self) -> void` cleanup hook; they cannot be copied, cloned or
   stored in aggregates. `with name = acquire():` runs the cleanup hook on
   every normal exit from the suite. Prefer `with` for scoped acquisitions.
-- Read `MEMORY_MODEL.md` and the ADR documents before changing ownership
-  behavior or working around `E2001`, `E2006`, `E2021` or `E2026`.
+- Read `docs/MEMORY_MODEL.md` and the ADR documents in your installed `docs/`
+  directory before changing ownership behavior or working around `E2001`,
+  `E2006`, `E2021` or `E2026`.
 
 ## Contracts and errors
 
 - `requires` and `ensures` are runtime checks that remain enabled in debug
   and release builds. `result` is available in `ensures`; `old(expr)`
   captures scalar values at entry; `invariant` appears on structs and loops.
-  Predicate expressions must be pure and `bool`-typed; calls and mutation in
-  contracts are rejected (`E2013`/`E2020`/`E2019`).
+  Predicate expressions must be pure and `bool`-typed; imported, builtin and
+  impure calls and mutation in contracts are rejected
+  (`E2013`/`E2020`/`E2019`). A same-module helper whose entire body is a
+  single `return` of a simple boolean expression over its scalar parameters
+  can be accepted as a checked predicate helper; see `docs/CONTRACTS.md` for
+  the exact eligibility rules.
 - Contract failures are fatal traps, not catchable exceptions. Keep
   contracts true and do not weaken them to hide a bug.
 - Recoverable failures use `Result[T, InputError]`, shared by `std.io` and
@@ -127,10 +140,10 @@ mutable/read borrows and escapes.
   (same error type), or explicitly acknowledge it with `discard_result(x)`.
   Losing an outcome is `E2025`. Do not use `discard_result` to hide an error
   the user needs to handle.
-- `Option[T]` is `Some(value)` or `None`; match it rather than using magic
-  sentinel values. `std.option` and `std.result` provide small concrete
-  helpers for `Option[int]`, `Option[string]` and
-  `Result[int, InputError]`.
+- `Option[T]` is constructed and matched as `Option.Some(value)` or
+  `Option.None`; match it rather than using magic sentinel values.
+  `std.option` and `std.result` provide small concrete helpers for
+  `Option[int]`, `Option[string]` and `Result[int, InputError]`.
 
 ## Bundled standard library
 

@@ -14,11 +14,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - README.md
-      - crates/yom-cli/templates/**
-      - docs/AI_AGENTS.md
-      - docs/GETTING_STARTED.md
-      - docs/releases/**
-      - docs/TOOLCHAIN.md
+      - crates/**
+      - docs/**
       - examples/**
       - scripts/release/**
       - stdlib/**
@@ -148,6 +145,13 @@ jobs:
             --platform "${{ matrix.label }}" \
             --version "${RELEASE_VERSION}" \
             --output dist
+          python -B scripts/release/package.py \
+            --repo . \
+            --binary "${{ matrix.binary }}" \
+            --platform "${{ matrix.label }}" \
+            --version "${RELEASE_VERSION}" \
+            --output dist-repro
+          python -B -c "import glob, pathlib, sys; left = glob.glob('dist/' + sys.argv[1]); right = glob.glob('dist-repro/' + sys.argv[1]); assert len(left) == 1 and len(right) == 1, (left, right); assert pathlib.Path(left[0]).read_bytes() == pathlib.Path(right[0]).read_bytes(), 'archive is not reproducible'" '${{ matrix.archive_glob }}'
           ls -l dist
 
       - name: Upload release archive
@@ -296,6 +300,7 @@ jobs:
             --dist dist \
             --version "${RELEASE_VERSION}" \
             --output dist/SHA256SUMS.txt
+          (cd dist && sha256sum -c SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload checksums

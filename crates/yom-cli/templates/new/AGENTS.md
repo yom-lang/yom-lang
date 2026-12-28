@@ -36,6 +36,10 @@ does not link; `yom test`, `yom run` and `yom build` do. Use `yom --help` or
 
 ## Language and ownership essentials
 
+In the rules below, documentation file names such as `LANGUAGE.md` or
+`ADR-021.md` refer to files inside the installed `docs/` directory described
+above.
+
 - Indentation uses four spaces per level; tabs are rejected. Function shape:
   `fn name(value: int) -> int:` with `return` on every non-void path.
   `let` is immutable, `var` is mutable, and `main()` is the program entry.

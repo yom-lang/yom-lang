@@ -13,19 +13,22 @@ Download the archive for your host from the release:
 | Windows x86-64 | `yom-v0.1.0-alpha.1-windows-x86_64.zip` |
 | Checksums | `SHA256SUMS.txt` |
 
-Verify the archive checksum before using it. On Linux:
+Verify the archive checksum before using it. `SHA256SUMS.txt` lists both host
+archives; when only one host archive is downloaded, check the matching entry
+only. On Linux:
 
-```text
-sha256sum -c SHA256SUMS.txt
+```bash
+sha256sum -c --ignore-missing SHA256SUMS.txt
 ```
 
-On Windows PowerShell:
+On Windows PowerShell the archive contents are `SHA256`-hashed:
 
 ```powershell
 Get-FileHash .\yom-v0.1.0-alpha.1-windows-x86_64.zip -Algorithm SHA256
 ```
 
-Compare the result with the matching line in `SHA256SUMS.txt`.
+Compare the result with the matching line in `SHA256SUMS.txt` (for example
+with `Select-String 'windows-x86_64.zip$' SHA256SUMS.txt`).
 
 Linux:
 

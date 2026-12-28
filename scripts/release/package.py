@@ -95,8 +95,7 @@ def build_staging(repo: Path, staging_root: Path, binary: Path, version: str, pl
     bin_dir = root / "bin"
     copy_file(binary, bin_dir / binary_name, 0o755)
 
-    for name in ("README.md",):
-        copy_file(repo / name, root / name)
+    copy_file(repo / "docs" / "RELEASE_README.md", root / "README.md")
     copy_file(repo / "docs" / "AI_AGENTS.md", root / "AGENTS.md")
     copy_file(repo / "docs" / "GETTING_STARTED.md", root / "GETTING_STARTED.md")
     release_notes = repo / "docs" / "releases" / f"v{version}.md"

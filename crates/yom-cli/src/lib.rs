@@ -521,11 +521,13 @@ fn project_docs_section() -> String {
                  `MEMORY_MODEL.md`, `CONTRACTS.md`, `DIAGNOSTICS.md`, `TOOLCHAIN.md` and `RUNTIME.md`\n"
             )
         }
-        None => "The Yom documentation is installed in the `docs/` directory next to\
-                 the `bin/` folder containing `yom`. Start with `docs/AI_AGENTS.md`,\
-                 `docs/GETTING_STARTED.md`, `docs/STDLIB.md`, `docs/LANGUAGE.md` and\
-                 `docs/CONTRACTS.md` before editing the project."
-            .to_owned(),
+        None => concat!(
+            "The Yom documentation is installed in the `docs/` directory next to ",
+            "the `bin/` folder containing `yom`. Start with `docs/AI_AGENTS.md`, ",
+            "`docs/GETTING_STARTED.md`, `docs/STDLIB.md`, `docs/LANGUAGE.md` and ",
+            "`docs/CONTRACTS.md` before editing the project."
+        )
+        .to_owned(),
     }
 }
 
@@ -571,7 +573,8 @@ fn run_new(directory: &Path, json: bool) -> Outcome {
         .replace("__PROJECT_NAME__", &project_name)
         .replace("__DOCS_SECTION__", &docs_section);
     let created = (|| -> std::io::Result<()> {
-        fs::create_dir_all(directory.join("src"))?;
+        fs::create_dir(directory)?;
+        fs::create_dir(directory.join("src"))?;
         fs::write(directory.join("src").join("main.yom"), NEW_MAIN_TEMPLATE)?;
         fs::write(directory.join("AGENTS.md"), agents)?;
         fs::write(directory.join("README.md"), readme)?;
@@ -584,9 +587,18 @@ fn run_new(directory: &Path, json: bool) -> Outcome {
             directory.display()
         ));
     }
-    Outcome::Stdout {
-        text: format!("created {}\n", directory.display()),
-        exit: ExitCode::Success.code(),
+    if json {
+        Outcome::Diagnostics {
+            diagnostics: Vec::new(),
+            sources: SourceMap::new(),
+            json: true,
+            exit: ExitCode::Success.code(),
+        }
+    } else {
+        Outcome::Stdout {
+            text: format!("created {}\n", directory.display()),
+            exit: ExitCode::Success.code(),
+        }
     }
 }
 

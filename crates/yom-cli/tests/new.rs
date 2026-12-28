@@ -177,6 +177,53 @@ fn new_creates_starter_project_and_agent_guide_with_docs_reference() {
     let ran = Command::new(&binary).output().expect("run built project");
     assert!(ran.status.success());
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "Hello from Yom! 5\n");
+
+    let json = yom_in(temp.path(), &["new", "--json", "json_project"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    assert_eq!(stderr(&json), "");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&stdout(&json)).expect("stdout is valid JSON");
+    assert_eq!(parsed["schema_version"], 1);
+    assert_eq!(parsed["diagnostics"], serde_json::Value::Array(Vec::new()));
+    assert!(temp.join("json_project").join("AGENTS.md").is_file());
+}
+
+#[test]
+fn new_fallback_docs_text_is_readable_when_docs_are_not_adjacent() {
+    let temp = TempDir::new("fallback");
+    let bin_dir = temp.join("isolated").join("bin");
+    fs::create_dir_all(&bin_dir).expect("isolated bin dir");
+    let binary_name = format!("yom{}", std::env::consts::EXE_SUFFIX);
+    let copied = bin_dir.join(&binary_name);
+    fs::copy(env!("CARGO_BIN_EXE_yom"), &copied).expect("copy yom binary");
+    let created = Command::new(&copied)
+        .current_dir(temp.path())
+        .args(["new", "offline_project"])
+        .output()
+        .expect("run isolated yom");
+    assert_eq!(
+        created.status.code(),
+        Some(0),
+        "stderr: {}",
+        stderr(&created)
+    );
+    assert_eq!(stdout(&created), "created offline_project\n");
+    assert_eq!(stderr(&created), "");
+    let project = temp.join("offline_project");
+    let agents = fs::read_to_string(project.join("AGENTS.md")).expect("AGENTS.md");
+    let readme = fs::read_to_string(project.join("README.md")).expect("README.md");
+    let expected = concat!(
+        "The Yom documentation is installed in the `docs/` directory next to ",
+        "the `bin/` folder containing `yom`. Start with `docs/AI_AGENTS.md`, ",
+        "`docs/GETTING_STARTED.md`, `docs/STDLIB.md`, `docs/LANGUAGE.md` and ",
+        "`docs/CONTRACTS.md` before editing the project."
+    );
+    for text in [&agents, &readme] {
+        assert!(text.contains(expected), "{text}");
+        assert!(!text.contains("next tothe"), "{text}");
+        assert!(!text.contains("AI_AGENTS.md,`docs"), "{text}");
+        assert!(!text.contains("__DOCS_SECTION__"), "{text}");
+    }
 }
 
 #[test]
