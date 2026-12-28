@@ -471,6 +471,21 @@ pub enum CallTarget {
     /// identity only inside the bundled `std.time` source; returns
     /// nanoseconds since the Unix epoch from the wall clock.
     UnixNs,
+    /// Bundled `std.testing.assert_eq_int(actual, expected)` direct
+    /// call (ADR-027, P3.40): HIR lowering dispatches a qualified
+    /// call by the resolved external identity (module path
+    /// `std.testing`, export `assert_eq_int`) before the merge, so
+    /// the trap carries the caller's span and both integer values
+    /// instead of the bundled helper body's `assert` line. The
+    /// bundled function keeps its reviewed signature (arity/type
+    /// checking is unchanged) and its body remains the reference
+    /// check; user functions of the same name stay ordinary calls.
+    AssertEqInt,
+    /// Bundled `std.testing.assert_ne_int(actual, expected)` direct
+    /// call (ADR-027, P3.40): the not-equal counterpart of
+    /// [`CallTarget::AssertEqInt`], dispatched by the same resolved
+    /// identity.
+    AssertNeInt,
     /// Trusted private `__read_line()` (ADR-020): bound by resolved
     /// identity only inside the bundled `std.io` source; reads one
     /// stdin line as `Result[string, InputError]`.

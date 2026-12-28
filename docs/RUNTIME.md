@@ -209,6 +209,15 @@ the JSON encoding is the version-1 object specified in
 structured fields through `run_main_with_details` without
 changing any execution outcome.
 
+Bundled `std.testing` integer assertions (ADR-027, P3.40) call
+`void yom_assert_int(int64_t actual, int64_t expected, int64_t invert, int64_t line, int64_t column)`
+at the caller's site: a passing check returns normally, and a
+failing check prints `testing assertion failed: actual A, expected
+E` (or `expected different from E` when inverted) to stdout, then
+traps through `yom_trap` kind 3 at the caller line/column. The
+interpreter prints the identical stdout line before trapping with
+the call span, so stdout and trap category agree across backends.
+
 ## Target reporting (P3.20)
 
 The runtime reports the triple its embedded archive was built for:

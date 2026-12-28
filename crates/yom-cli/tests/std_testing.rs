@@ -1,4 +1,5 @@
-//! Bundled `std.testing` CLI tests (ADR-017, P3.28): human and JSON
+//! Bundled `std.testing` CLI tests (ADR-017, P3.28; caller locations
+//! and actual/expected values under ADR-027, P3.40): human and JSON
 //! test reports for passing, multi-import and failing helpers, plus
 //! the `E2010` wrong-arity diagnostic with entry-file identity.
 
@@ -43,22 +44,16 @@ fn fixture(name: &str) -> String {
     fixtures_dir().join(name).to_string_lossy().into_owned()
 }
 
-/// 1-based line of `needle` inside the bundled `std/testing.yom`.
-fn testing_assert_line(needle: &str) -> usize {
-    let source = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("stdlib")
-            .join("std")
-            .join("testing.yom"),
-    )
-    .expect("bundled testing source");
-    source
-        .lines()
-        .position(|line| line.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} in bundled testing source"))
-        + 1
+/// 1-based line/column of `needle` (a qualified assertion call) in
+/// `source`. The fixtures are ASCII, so byte and character columns
+/// agree; the column is the call's first character.
+fn call_position(source: &str, needle: &str) -> (usize, usize) {
+    let start = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} in fixture source"));
+    let line = source[..start].matches('\n').count() + 1;
+    let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+    (line, start - line_start + 1)
 }
 
 struct TempDir {
@@ -129,24 +124,26 @@ fn test_command_reports_passing_and_multi_import_helpers() {
 }
 
 #[test]
-fn test_command_reports_failures_at_the_bundled_assertion_location() {
+fn test_command_reports_failures_at_the_caller_location_with_values() {
     let cases = [
         (
             "failing_eq.yom",
             "equal assertion fails",
-            "assert actual == expected",
+            "testing.assert_eq_int(3, 4)",
+            "actual 3, expected 4",
         ),
         (
             "failing_ne.yom",
             "not-equal assertion fails",
-            "assert actual != expected",
+            "testing.assert_ne_int(3, 3)",
+            "actual 3, expected different from 3",
         ),
     ];
-    for (name, test_name, needle) in cases {
-        let expected_location = format!(
-            "assertion failed at line {}, column 5",
-            testing_assert_line(needle)
-        );
+    for (name, test_name, needle, detail) in cases {
+        let source = fs::read_to_string(fixtures_dir().join(name)).expect("fixture source");
+        let (line, column) = call_position(&source, needle);
+        let expected_location =
+            format!("assertion failed at line {line}, column {column}: {detail}");
 
         let test = yom(&["test", &fixture(name)]);
         assert_eq!(test.status.code(), Some(1), "{name}");

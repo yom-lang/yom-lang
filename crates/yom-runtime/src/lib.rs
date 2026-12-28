@@ -9,7 +9,8 @@
 //! streams are binary on MSVC), printing helpers (`yom_print_bool`,
 //! `yom_print_int`, `yom_print_uint`, `yom_print_f32`, `yom_print_f64`),
 //! fatal helpers (`yom_trap`, `yom_contract_trap`,
-//! `yom_contract_trap_details` (ADR-025, P3.33)), the Phase 2 allocator
+//! `yom_contract_trap_details` (ADR-025, P3.33), `yom_assert_int`
+//! (ADR-027, P3.40)), the Phase 2 allocator
 //! and leak-check interface (`yom_alloc`, `yom_free`, `yom_alloc_count`,
 //! `yom_free_count`, `yom_live_allocations`, `yom_check_leaks`), owned
 //! string helpers, dynamic buffer helpers and descriptor-driven
@@ -138,6 +139,24 @@ pub fn trap_message(kind: i64, line: i64, column: i64) -> String {
     }
 }
 
+/// Builds the stdout detail line printed by a failing bundled
+/// `std.testing` integer assertion (ADR-027, P3.40) before the
+/// assertion trap fires at the caller's position. `invert` selects
+/// the not-equal helper: an equality failure reports
+/// `expected {expected}`, an inequality failure reports
+/// `expected different from {expected}`. The interpreter and the C
+/// shim format this same line; signed extrema print through the
+/// plain decimal conversion without negation.
+pub fn testing_assertion_detail(actual: i64, expected: i64, invert: bool) -> String {
+    if invert {
+        format!(
+            "testing assertion failed: actual {actual}, expected different from {expected}"
+        )
+    } else {
+        format!("testing assertion failed: actual {actual}, expected {expected}")
+    }
+}
+
 /// Builds the fatal-error line for a violated contract clause.
 ///
 /// `kind` is `0` for a precondition and `1` for a postcondition.
@@ -167,7 +186,7 @@ pub fn contract_message(kind: i64, function: &str, line: i64, column: i64) -> St
 mod tests {
     use super::{
         RUNTIME_ABI_VERSION, RUNTIME_ARCHIVE, TrapCategory, contract_message, format_bool,
-        format_int, format_uint, runtime_archive, trap_message,
+        format_int, format_uint, runtime_archive, testing_assertion_detail, trap_message,
     };
 
     #[test]
@@ -247,6 +266,27 @@ mod tests {
     }
 
     #[test]
+    fn formats_testing_assertion_details() {
+        assert_eq!(
+            testing_assertion_detail(3, 4, false),
+            "testing assertion failed: actual 3, expected 4"
+        );
+        assert_eq!(
+            testing_assertion_detail(3, 3, true),
+            "testing assertion failed: actual 3, expected different from 3"
+        );
+        assert_eq!(
+            testing_assertion_detail(i64::MIN, i64::MAX, false),
+            "testing assertion failed: actual -9223372036854775808, \
+             expected 9223372036854775807"
+        );
+        assert_eq!(
+            testing_assertion_detail(-7, -7, true),
+            "testing assertion failed: actual -7, expected different from -7"
+        );
+    }
+
+    #[test]
     fn embeds_a_static_archive_with_runtime_symbols() {
         assert_eq!(RUNTIME_ABI_VERSION, "0.1.0");
         let archive = runtime_archive();
@@ -260,6 +300,7 @@ mod tests {
             b"yom_print_f32".as_slice(),
             b"yom_print_f64".as_slice(),
             b"yom_trap".as_slice(),
+            b"yom_assert_int".as_slice(),
             b"yom_contract_trap".as_slice(),
             b"yom_contract_trap_details".as_slice(),
             b"yom_alloc".as_slice(),

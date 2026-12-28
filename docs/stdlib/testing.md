@@ -22,23 +22,40 @@ test "integer assertions pass":
 | `pub fn assert_eq_int(actual: int, expected: int)` | Succeeds (returns void) when `actual == expected`; otherwise the test fails. |
 | `pub fn assert_ne_int(actual: int, expected: int)` | Succeeds (returns void) when `actual != expected`; otherwise the test fails. |
 
-Both helpers are ordinary void functions over `int`. There are no
-custom failure messages, no return value to inspect, and no second
-test runner: each helper is a single native `assert` in the bundled
-Yom source, so a failure is the usual `assertion failed` trap and the
-built-in runner reports it as an ordinary test failure (`FAILED`,
-nonzero exit), in debug and release builds alike. The helpers may
-also be called from ordinary code; a failure there traps like any
-failed `assert`.
+Both helpers are ordinary void functions over `int` with no return
+value to inspect and no second test runner. Under ADR-027 (P3.40) a
+direct qualified call is dispatched by its resolved catalog identity
+to a caller-location assertion: each argument is evaluated once, in
+source order, as an ordinary read (the checking is unchanged), and a
+failure is the usual `assertion failed` trap, reported by the
+built-in runner as an ordinary test failure (`FAILED`, nonzero
+exit), in debug and release builds alike and on both backends. The
+helpers may also be called from ordinary code; a failure there
+traps like any failed `assert`.
 
-Failure location is the `assert` line inside the bundled
-`std/testing.yom` — for example the equal helper traps at
-`assert actual == expected`. The interpreter keeps that span's bundled
-file identity (`std/testing.yom`); the native trap line carries only
-`line`/`column` (an existing runtime limitation: it does not name the
-file), so read native failure lines against `stdlib/std/testing.yom`,
-not against your test file. The keys to tell the two helpers apart in
-a report are the test name plus that line.
+Failure location is your call site, not the bundled helper. The
+interpreter trap span is the qualified call in your file, and the
+native trap line carries that call's `line`/`column` (the runtime
+limitation that native trap lines do not name the file still
+applies, so read them against your file). A failure also prints the
+actual and expected values to stdout before trapping, for example:
+
+```text
+testing assertion failed: actual 3, expected 4
+```
+
+`assert_ne_int` words its detail `actual 3, expected different from
+3`. The built-in test runner surfaces the detail in its one-line
+failure message next to the location:
+
+```text
+fatal error: assertion failed at line 4, column 5: actual 3, expected 4
+```
+
+Ordinary `assert` statements are unchanged: they still trap at
+their own line with no values. The bundled helper bodies in
+`stdlib/std/testing.yom` remain the reference check each helper
+stands for; direct qualified calls never enter them.
 
 ## Combining modules
 
@@ -81,7 +98,7 @@ Passing a non-`int` argument is the ordinary type error (`E2005`).
 ## Scope
 
 Integer equality only. Float, string and boolean assertion helpers,
-assertion messages, soft (collect-and-continue) assertions and
-test-runner interception are deliberately out of scope for this first
+custom message parameters, soft (collect-and-continue) assertions
+and test-runner interception are deliberately out of scope for this
 slice; each needs its own reviewed work order. Conformance fixtures
 live in `fixtures/phase-3/std_testing/`.

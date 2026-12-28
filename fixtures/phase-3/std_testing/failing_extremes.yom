@@ -1,0 +1,4 @@
+import std.testing
+
+test "extreme assertion fails":
+    testing.assert_eq_int(-9223372036854775808, 9223372036854775807)

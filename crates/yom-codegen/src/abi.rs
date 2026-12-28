@@ -49,6 +49,7 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) trap: FuncId,
     pub(crate) contract_trap: FuncId,
     pub(crate) contract_trap_details: FuncId,
+    pub(crate) assert_int: FuncId,
     pub(crate) puts: FuncId,
     pub(crate) strcmp: FuncId,
     pub(crate) alloc: FuncId,
@@ -157,6 +158,21 @@ impl RuntimeSymbols {
                 target,
                 "yom_contract_trap_details",
                 &[types::I64; 12],
+                None,
+            )?,
+            // ADR-027 (P3.40): `void yom_assert_int(int64_t actual,
+            // int64_t expected, int64_t invert, int64_t line,
+            // int64_t column)` for bundled `std.testing` integer
+            // assertions; returns normally when the check passes and
+            // otherwise prints the actual/expected detail to stdout
+            // before trapping as an assertion failure at the caller's
+            // line/column. Declared through the selected target's C
+            // calling convention like every other runtime import.
+            assert_int: declare_import(
+                module,
+                target,
+                "yom_assert_int",
+                &[types::I64; 5],
                 None,
             )?,
             puts: declare_import(module, target, "puts", &[types::I64], Some(types::I32))?,

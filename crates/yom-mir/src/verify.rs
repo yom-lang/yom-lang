@@ -2726,6 +2726,51 @@ impl Verifier {
                         );
                     }
                 }
+                CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
+                    // Bundled `std.testing` assertions (ADR-027,
+                    // P3.40): exactly two `int` read operands and no
+                    // destination. The checker owns the call-site
+                    // signature (`E2010`/`E2005` against the bundled
+                    // declaration); the verifier only enforces the
+                    // MIR shape, like `discard_result` above.
+                    let helper = if matches!(*target, CallTarget::AssertEqInt) {
+                        "assert_eq_int"
+                    } else {
+                        "assert_ne_int"
+                    };
+                    if args.len() != 2 {
+                        self.error(
+                            span,
+                            format!("`{helper}` expects 2 arguments, found {}", args.len()),
+                        );
+                    }
+                    if let Some(arg) = args.first() {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "testing assertion actual",
+                        );
+                    }
+                    if let Some(arg) = args.get(1) {
+                        self.check_operand(
+                            function,
+                            arg,
+                            Type::int(),
+                            initialized,
+                            span,
+                            "testing assertion expected",
+                        );
+                    }
+                    if dest.is_some() {
+                        self.error(
+                            span,
+                            format!("`{helper}` returns void but call has a destination"),
+                        );
+                    }
+                }
                 CallTarget::Clone => {
                     if args.len() != 1 {
                         self.error(

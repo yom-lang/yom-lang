@@ -1,11 +1,22 @@
-# Bundled standard module `std.testing` (ADR-017, P3.28).
+# Bundled standard module `std.testing` (ADR-017, P3.28; caller
+# locations and values under ADR-027, P3.40).
 #
-# Integer assertion helpers implemented in Yom itself on top of the
-# native `assert` statement. A failed helper raises the ordinary
-# `assertion failed` trap at the `assert` line in this file, which the
-# built-in test runner reports as a normal test failure; a passing
-# helper simply returns void. There is no second test runner and no
-# interception of failures.
+# Integer assertion helpers. Direct qualified calls are recognized
+# by their resolved catalog identity (`std.testing` +
+# `assert_eq_int` / `assert_ne_int`) during HIR lowering and trap at
+# the call site in the caller's file, printing the actual and
+# expected values to stdout first; both arguments keep ordinary
+# read-parameter evaluation (evaluated once, in source order) and
+# the check itself is unchanged. A passing helper simply returns
+# void. There is no second test runner and no interception of
+# failures: a failure is the ordinary `assertion failed` trap,
+# reported by the built-in test runner with the caller location and
+# the actual/expected detail.
+#
+# The bodies below state the reference check for each helper. They
+# are type-checked and merged like every bundled function; direct
+# qualified calls never enter them, so an ordinary `assert` failure
+# here would name this file instead of the caller.
 
 pub fn assert_eq_int(actual: int, expected: int):
     assert actual == expected

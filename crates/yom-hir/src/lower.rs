@@ -495,6 +495,29 @@ impl Lowerer<'_> {
         })
     }
 
+    /// Returns the caller-location assertion target for a placeholder
+    /// symbol denoting a bundled `std.testing` assertion (ADR-027,
+    /// P3.40), keyed by the resolved external identity recorded at
+    /// resolution time (module path plus export name), never by the
+    /// written spelling or the placeholder's local symbol number.
+    /// Every other function — including a user function or another
+    /// module's export with the same name — returns `None` and keeps
+    /// ordinary function dispatch.
+    fn testing_assert_target(&self, symbol: SymbolId) -> Option<CallTarget> {
+        let external = self.resolution.external_function(symbol)?;
+        if external.module_path.len() != 2
+            || external.module_path[0] != "std"
+            || external.module_path[1] != "testing"
+        {
+            return None;
+        }
+        match external.name.as_str() {
+            "assert_eq_int" => Some(CallTarget::AssertEqInt),
+            "assert_ne_int" => Some(CallTarget::AssertNeInt),
+            _ => None,
+        }
+    }
+
     fn lower_function(
         &mut self,
         function: &Function,
@@ -934,13 +957,21 @@ impl Lowerer<'_> {
                     // call to the exported function (ADR-015): the module
                     // qualifier is not a receiver and contributes no
                     // argument, so evaluation order and ownership are
-                    // exactly those of the written arguments.
+                    // exactly those of the written arguments. The two
+                    // bundled `std.testing` assertions are the one
+                    // exception (ADR-027, P3.40): dispatched by the
+                    // resolved external identity, they lower to the
+                    // caller-location assertion targets below while
+                    // keeping the written arguments and call span.
+                    let target = self
+                        .testing_assert_target(target)
+                        .unwrap_or(CallTarget::Function(target));
                     let mut lowered_args = Vec::with_capacity(args.len());
                     for arg in args {
                         lowered_args.push(self.lower_expr(arg)?);
                     }
                     HirExprKind::Call {
-                        target: CallTarget::Function(target),
+                        target,
                         args: lowered_args,
                     }
                 } else if let ExprKind::Member { object, .. } = &callee.kind {
@@ -1219,7 +1250,11 @@ impl Lowerer<'_> {
                 )),
             },
             Some((SymbolKind::Function | SymbolKind::Method, _)) => {
-                Ok(CallTarget::Function(symbol))
+                // Defensive parity with the qualified-call branch:
+                // a placeholder symbol can only be recorded for a
+                // qualified use, but dispatching by the same resolved
+                // identity here keeps both spellings on one rule.
+                Ok(self.testing_assert_target(symbol).unwrap_or(CallTarget::Function(symbol)))
             }
             _ => Err(self.internal(
                 callee.span,

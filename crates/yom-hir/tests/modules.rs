@@ -1,7 +1,8 @@
 //! Qualified module calls in HIR (ADR-015, P3.26): an exported function
 //! call lowers to an ordinary direct `CallTarget::Function` with no
 //! receiver argument, while a shadowed local receiver keeps the
-//! ordinary method-call shape.
+//! ordinary method-call shape. The bundled `std.testing` assertions
+//! are the one identity-dispatched exception (ADR-027, P3.40).
 
 use std::collections::HashMap;
 
@@ -172,6 +173,130 @@ fn main_calls(hir: &HirModule) -> Vec<(CallTarget, usize)> {
         }
     }
     calls
+}
+
+/// Lowers an entry module against one synthetic imported module at
+/// `module_path` exporting every public function of `module_source`;
+/// returns the entry HIR and the first external placeholder symbol
+/// (in first-use order).
+fn lower_entry_with(
+    module_path: &[&str],
+    module_source: &str,
+    entry_source: &str,
+) -> (HirModule, yom_resolve::SymbolId) {
+    let mut module_sources = SourceMap::new();
+    let module_id = module_sources.add_file(
+        format!("{}.yom", module_path.join("/")),
+        module_source,
+    );
+    let module_file = module_sources.file(module_id).expect("file").clone();
+    let module_lexed = lex(&module_file);
+    let module_parsed = parse(&module_lexed.tokens);
+    let module_resolved = resolve_module(&module_parsed.module);
+    let module_checked = check_module(&module_parsed.module, &module_resolved.resolution);
+    let binding = ImportedModule {
+        path: module_path.iter().map(|part| (*part).to_owned()).collect(),
+        exports: module_parsed
+            .module
+            .functions
+            .iter()
+            .filter(|function| function.is_pub)
+            .map(|function| ModuleExport {
+                name: function.name.name.clone(),
+                symbol: module_resolved
+                    .resolution
+                    .symbol_at(function.name.span)
+                    .expect("export symbol"),
+                span: function.name.span,
+            })
+            .collect(),
+    };
+
+    let mut sources = SourceMap::new();
+    let id = sources.add_file("main.yom", entry_source);
+    let file = sources.file(id).expect("file").clone();
+    let lexed = lex(&file);
+    let parsed = parse(&lexed.tokens);
+    let resolved = resolve_module_with_imports(&parsed.module, &[binding]);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let mut external: HashMap<_, FunctionInfo> = HashMap::new();
+    for placeholder in resolved.resolution.external_functions() {
+        external.insert(
+            placeholder.symbol,
+            module_checked
+                .info
+                .function_info(placeholder.export_symbol)
+                .expect("export signature")
+                .clone(),
+        );
+    }
+    let checked = check_module_with_external(&parsed.module, &resolved.resolution, &external);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    // First-use order is source order for the entry programs below.
+    let placeholder = resolved
+        .resolution
+        .external_functions()
+        .first()
+        .expect("placeholder")
+        .symbol;
+    let hir =
+        lower_module(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    (hir, placeholder)
+}
+
+#[test]
+fn testing_assertions_dispatch_by_catalog_identity() {
+    // ADR-027/P3.40: direct qualified calls to the bundled
+    // `std.testing` assertions lower to the caller-location targets
+    // by resolved identity (module path + export name).
+    let testing_source = concat!(
+        "pub fn assert_eq_int(actual: int, expected: int):\n",
+        "    assert actual == expected\n\n",
+        "pub fn assert_ne_int(actual: int, expected: int):\n",
+        "    assert actual != expected\n",
+    );
+    let (hir, _placeholder) = lower_entry_with(
+        &["std", "testing"],
+        testing_source,
+        "import std.testing\n\nfn main():\n    \
+         testing.assert_eq_int(3, 4)\n    testing.assert_ne_int(3, 3)\n",
+    );
+    let calls = main_calls(&hir);
+    assert!(
+        calls.contains(&(CallTarget::AssertEqInt, 2)),
+        "assert_eq_int must dispatch by identity: {calls:?}"
+    );
+    assert!(
+        calls.contains(&(CallTarget::AssertNeInt, 2)),
+        "assert_ne_int must dispatch by identity: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|(target, _)| matches!(target, CallTarget::Function(_))),
+        "no testing call may keep function dispatch: {calls:?}"
+    );
+
+    // Negative control: the same export names under another module
+    // path are ordinary function calls, never assertion targets.
+    let (hir, placeholder) = lower_entry_with(
+        &["std", "calc"],
+        "pub fn assert_eq_int(actual: int, expected: int):\n    assert actual == expected\n",
+        "import std.calc\n\nfn main():\n    calc.assert_eq_int(1, 2)\n",
+    );
+    let calls = main_calls(&hir);
+    assert!(
+        calls.contains(&(CallTarget::Function(placeholder), 2)),
+        "same-named export elsewhere stays a function call: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|(target, _)| matches!(target, CallTarget::AssertEqInt)),
+        "{calls:?}"
+    );
 }
 
 #[test]

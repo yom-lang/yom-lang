@@ -85,7 +85,7 @@ pub(crate) fn run_tests(
         let message = if test_passed {
             None
         } else {
-            Some(describe_failure(&output.status, &output.stderr))
+            Some(describe_failure(&output.status, &output.stderr, &output.stdout))
         };
         if test_passed {
             passed += 1;
@@ -107,15 +107,38 @@ pub(crate) fn run_tests(
     })
 }
 
-fn describe_failure(status: &std::process::ExitStatus, stderr: &[u8]) -> String {
+/// The stdout detail prefix printed by a failing bundled
+/// `std.testing` assertion before its trap (ADR-027, P3.40). The
+/// native runtime and the interpreter emit the identical line; the
+/// runner recognizes the prefix here so the report message can
+/// carry the actual/expected values next to the fatal location line.
+const TESTING_ASSERTION_DETAIL_PREFIX: &str = "testing assertion failed: ";
+
+fn describe_failure(status: &std::process::ExitStatus, stderr: &[u8], stdout: &[u8]) -> String {
     let text = String::from_utf8_lossy(stderr);
-    if let Some(line) = text.lines().map(str::trim).find(|line| !line.is_empty()) {
-        return line.to_owned();
-    }
-    match status.code() {
-        Some(code) => format!("test exited with status {code}"),
-        // Unix signal termination has no exit code; Windows processes
-        // report an exit code instead, so keep the wording neutral.
-        None => "test terminated abnormally (no exit code)".to_owned(),
+    let fatal = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned);
+    // A bundled assertion failure prints its detail to stdout before
+    // trapping (both backends); surface the values in the one-line
+    // report message instead of discarding the child's stdout.
+    let stdout_text = String::from_utf8_lossy(stdout);
+    let detail = stdout_text
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix(TESTING_ASSERTION_DETAIL_PREFIX))
+        .map(str::to_owned);
+    match (fatal, detail) {
+        (Some(line), Some(detail)) => format!("{line}: {detail}"),
+        (Some(line), None) => line,
+        (None, Some(detail)) => format!("{TESTING_ASSERTION_DETAIL_PREFIX}{detail}"),
+        (None, None) => match status.code() {
+            Some(code) => format!("test exited with status {code}"),
+            // Unix signal termination has no exit code; Windows processes
+            // report an exit code instead, so keep the wording neutral.
+            None => "test terminated abnormally (no exit code)".to_owned(),
+        },
     }
 }

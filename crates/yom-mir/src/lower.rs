@@ -3116,6 +3116,24 @@ impl<'a> FunctionLowerer<'a> {
                 );
                 Ok(None)
             }
+            CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
+                // Bundled `std.testing` assertions (ADR-027, P3.40):
+                // both arguments were evaluated exactly once above, in
+                // source order, as ordinary reads (with scalar
+                // snapshots). The call instruction keeps the caller's
+                // span, so both backends trap at the call site with
+                // the actual/expected values instead of entering the
+                // bundled helper body.
+                self.emit(
+                    InstructionKind::Call {
+                        dest: None,
+                        target,
+                        args: operands,
+                    },
+                    span,
+                );
+                Ok(None)
+            }
             CallTarget::BufferNew => {
                 let dest = self.temp_local(result_ty, span, "buffer");
                 self.emit(

@@ -1721,6 +1721,48 @@ impl<'a, 'i> Runner<'a, 'i> {
                         // effect and the named owner stays live for
                         // its normal drop.
                     }
+                    CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
+                        // Bundled `std.testing` assertions (ADR-027,
+                        // P3.40): both arguments were evaluated once
+                        // into `values` above in source order. A
+                        // mismatch first emits the actual/expected
+                        // detail on stdout (the native backend prints
+                        // the identical line from `yom_assert_int`),
+                        // then traps as an ordinary assertion failure
+                        // at this call instruction's span — the
+                        // caller's site, not the bundled helper body.
+                        let Some(Value::Int(actual)) = values.first() else {
+                            return Err(RunError::Internal(
+                                "testing assertion needs an int actual value".to_owned(),
+                            ));
+                        };
+                        let Some(Value::Int(expected)) = values.get(1) else {
+                            return Err(RunError::Internal(
+                                "testing assertion needs an int expected value".to_owned(),
+                            ));
+                        };
+                        let (actual, expected) = (*actual, *expected);
+                        let not_equal = matches!(*target, CallTarget::AssertNeInt);
+                        let failed = if not_equal {
+                            actual == expected
+                        } else {
+                            actual != expected
+                        };
+                        if failed {
+                            if not_equal {
+                                self.stdout.push_str(&format!(
+                                    "testing assertion failed: actual {actual}, \
+                                     expected different from {expected}\n"
+                                ));
+                            } else {
+                                self.stdout.push_str(&format!(
+                                    "testing assertion failed: actual {actual}, \
+                                     expected {expected}\n"
+                                ));
+                            }
+                            return Err(self.trap(TrapKind::AssertionFailed, span));
+                        }
+                    }
                     CallTarget::Clone => {
                         // Clone is emitted as InstructionKind::Clone by the
                         // lowering pass; retain a defensive implementation.

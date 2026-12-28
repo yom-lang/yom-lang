@@ -1443,6 +1443,44 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::AssertEqInt | CallTarget::AssertNeInt => {
+                // Bundled `std.testing` assertions (ADR-027, P3.40):
+                // both arguments were evaluated exactly once by
+                // preceding MIR instructions as ordinary reads. The
+                // runtime helper compares them, prints the
+                // actual/expected detail to stdout and traps at the
+                // caller's line/column on mismatch, and returns
+                // normally when the check passes.
+                if args.len() != 2 {
+                    return Err(CodegenError::Unsupported(format!(
+                        "testing assertion call in `{}` has {} arguments",
+                        function.name,
+                        args.len()
+                    )));
+                }
+                if dest.is_some() {
+                    return Err(CodegenError::Unsupported(
+                        "testing assertion returns void but call has a destination".to_owned(),
+                    ));
+                }
+                let actual = self.emit_operand(builder, &args[0], Type::int(), function, slots)?;
+                let expected = self.emit_operand(builder, &args[1], Type::int(), function, slots)?;
+                let invert = builder.ins().iconst(
+                    types::I64,
+                    i64::from(matches!(target, CallTarget::AssertNeInt)),
+                );
+                let (line, column) = trap_location(self.sources, span);
+                let line_value = builder.ins().iconst(types::I64, line);
+                let column_value = builder.ins().iconst(types::I64, column);
+                let assert_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.assert_int, builder.func);
+                builder.ins().call(
+                    assert_fn,
+                    &[actual, expected, invert, line_value, column_value],
+                );
+                Ok(())
+            }
             CallTarget::Clone => {
                 let Some(arg) = args.first() else {
                     return Err(CodegenError::Unsupported(

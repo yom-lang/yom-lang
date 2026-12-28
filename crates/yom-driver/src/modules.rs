@@ -1567,8 +1567,10 @@ mod tests {
             };
             assert_eq!(function.span.file(), expected_file, "{expected}");
         }
-        // A failing helper traps at the bundled `assert` with that
-        // file's identity, not at the caller's spelling.
+        // A failing helper traps at the caller's site with the
+        // actual/expected detail on stdout (ADR-027, P3.40), not at
+        // the bundled `assert` line: the trap span is the qualified
+        // call in the entry file.
         let failing_path = dir.join("failing.yom");
         std::fs::write(
             &failing_path,
@@ -1583,17 +1585,18 @@ mod tests {
             "{:?}",
             analysis.diagnostics
         );
-        let testing_file = analysis.sources.files()[1].clone();
+        let entry_file = analysis.sources.files()[0].clone();
         let verified = analysis.verified.expect("verified MIR");
         let failed = Interpreter::new().run_test(&verified, 0);
+        assert_eq!(failed.stdout, "testing assertion failed: actual 3, expected 4\n");
         match failed.outcome {
             ExecutionOutcome::Trapped {
                 kind: TrapKind::AssertionFailed,
                 span: Some(span),
             } => {
-                assert_eq!(span.file(), testing_file.id());
-                let text = &testing_file.text()[span.start()..span.end()];
-                assert_eq!(text, "assert actual == expected");
+                assert_eq!(span.file(), entry_file.id());
+                let text = &entry_file.text()[span.start()..span.end()];
+                assert_eq!(text, "testing.assert_eq_int(3, 4)");
             }
             other => panic!("expected assertion trap, got {other:?}"),
         }

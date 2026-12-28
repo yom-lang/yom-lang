@@ -1,11 +1,14 @@
-//! Bundled `std.testing` driver tests (ADR-017, P3.28): both integer
-//! helpers pass in the native test runner and in `main`, fail as
-//! ordinary test failures at the bundled `assert` location, compose
-//! with `std.math` in one file, and reject wrong arity with `E2010`.
+//! Bundled `std.testing` driver tests (ADR-017, P3.28; caller
+//! locations and actual/expected values under ADR-027, P3.40): both
+//! integer helpers pass in the native test runner and in `main`,
+//! fail as ordinary test failures at the caller location with the
+//! actual/expected detail (native test report and direct native
+//! run), compose with `std.math` in one file, and reject wrong
+//! arity with `E2010`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use yom_diagnostics::{Diagnostic, Severity};
@@ -26,22 +29,16 @@ fn fixture(name: &str) -> PathBuf {
     fixtures_dir().join(name)
 }
 
-/// 1-based line of `needle` inside the bundled `std/testing.yom`.
-fn testing_assert_line(needle: &str) -> usize {
-    let source = fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("stdlib")
-            .join("std")
-            .join("testing.yom"),
-    )
-    .expect("bundled testing source");
-    source
-        .lines()
-        .position(|line| line.contains(needle))
-        .unwrap_or_else(|| panic!("{needle:?} in bundled testing source"))
-        + 1
+/// 1-based line/column of `needle` (a qualified assertion call) in
+/// `source`. The fixtures are ASCII, so byte and character columns
+/// agree; the column is the call's first character.
+fn call_position(source: &str, needle: &str) -> (usize, usize) {
+    let start = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} in fixture source"));
+    let line = source[..start].matches('\n').count() + 1;
+    let line_start = source[..start].rfind('\n').map_or(0, |index| index + 1);
+    (line, start - line_start + 1)
 }
 
 /// Names a built executable for spawning in tests: Windows
@@ -80,7 +77,7 @@ impl Drop for TempDir {
     }
 }
 
-fn run_native(label: &str, source: &Path) -> String {
+fn build_native_output(label: &str, source: &Path) -> Output {
     let temp = TempDir::new(label);
     let executable = temp.join(&executable_name("program"));
     let outcome = build_file(source, &executable);
@@ -91,9 +88,13 @@ fn run_native(label: &str, source: &Path) -> String {
     );
     assert!(!outcome.internal, "{label}: build must not be internal");
     assert_eq!(outcome.artifact.as_deref(), Some(executable.as_path()));
-    let output = Command::new(&executable)
+    Command::new(&executable)
         .output()
-        .unwrap_or_else(|error| panic!("{label}: run failed: {error}"));
+        .unwrap_or_else(|error| panic!("{label}: run failed: {error}"))
+}
+
+fn run_native(label: &str, source: &Path) -> String {
+    let output = build_native_output(label, source);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -154,20 +155,30 @@ fn multi_import_of_math_and_testing_passes_natively() {
 }
 
 #[test]
-fn failing_helpers_report_the_bundled_assertion_location() {
+fn failing_helpers_report_the_caller_location_and_values() {
     let cases = [
         (
             "failing_eq.yom",
             "equal assertion fails",
-            "assert actual == expected",
+            "testing.assert_eq_int(3, 4)",
+            "actual 3, expected 4",
         ),
         (
             "failing_ne.yom",
             "not-equal assertion fails",
-            "assert actual != expected",
+            "testing.assert_ne_int(3, 3)",
+            "actual 3, expected different from 3",
+        ),
+        (
+            "failing_extremes.yom",
+            "extreme assertion fails",
+            "testing.assert_eq_int(-9223372036854775808, 9223372036854775807)",
+            "actual -9223372036854775808, expected 9223372036854775807",
         ),
     ];
-    for (name, test_name, needle) in cases {
+    for (name, test_name, needle, detail) in cases {
+        let source = fs::read_to_string(fixture(name)).expect("fixture source");
+        let (line, column) = call_position(&source, needle);
         let outcome = test_file(&fixture(name), None);
         assert!(!outcome.has_errors(), "{name}: {:?}", outcome.diagnostics);
         let report = outcome.report.expect("report");
@@ -178,11 +189,30 @@ fn failing_helpers_report_the_bundled_assertion_location() {
         assert!(!report.tests[0].passed, "{name}");
         let message = report.tests[0].message.as_deref().expect("message");
         let expected = format!(
-            "fatal error: assertion failed at line {}, column 5",
-            testing_assert_line(needle)
+            "fatal error: assertion failed at line {line}, column {column}: {detail}"
         );
         assert_eq!(message, expected, "{name}");
     }
+}
+
+#[test]
+fn failing_helper_native_run_prints_detail_then_traps_at_the_caller() {
+    // Direct native run (no test runner): the detail line goes to
+    // stdout exactly as the interpreter emits it, and the fatal
+    // stderr line carries the caller line/column without the detail
+    // suffix the test runner appends.
+    let path = fixture("failing_eq.yom");
+    let source = fs::read_to_string(&path).expect("fixture source");
+    let (line, column) = call_position(&source, "testing.assert_eq_int(3, 4)");
+    let output = build_native_output("failing-eq", &path);
+    assert!(!output.status.success(), "native run must fail");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("utf8 stdout"),
+        "testing assertion failed: actual 3, expected 4\n"
+    );
+    let stderr = String::from_utf8(output.stderr).expect("utf8 stderr");
+    let expected = format!("fatal error: assertion failed at line {line}, column {column}");
+    assert_eq!(stderr.lines().next(), Some(expected.as_str()), "{stderr}");
 }
 
 #[test]

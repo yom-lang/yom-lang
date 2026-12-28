@@ -114,7 +114,7 @@ private exports are errors (`E2024`), never silent successes.
 | Import | Reference | Notes |
 |---|---|---|
 | `import std.math` | [min, max, clamp](stdlib/math.md) | Integer bounds are inclusive. Reversed clamp bounds fail the precondition. |
-| `import std.testing` | [assert_eq_int, assert_ne_int](stdlib/testing.md) | Integer assertions integrate with the native test runner. |
+| `import std.testing` | [assert_eq_int, assert_ne_int](stdlib/testing.md) | Failures trap at the caller's site with actual/expected values (ADR-027). |
 | `import std.string` | [byte_len, is_empty, concat](stdlib/string.md) | Counts UTF-8 bytes. Concatenation returns owned text and preserves both inputs. |
 
 ```yom

@@ -7,6 +7,12 @@
  *     function-name string emitted by yom-codegen.
  *   - yom_contract_trap receives a valid NUL-terminated string pointer owned
  *     by the generated object's read-only data.
+ *   - yom_assert_int (ADR-027, P3.40) receives the actual/expected
+ *     int64 pair, an invert flag (0 equality, nonzero inequality) and
+ *     the caller line/column for bundled `std.testing` assertions:
+ *     it returns normally when the check passes, otherwise prints
+ *     the actual/expected detail line to stdout and traps as an
+ *     assertion failure (kind 3) at that caller position.
  *   - yom_contract_trap_details (ADR-025, P3.33) receives the same function
  *     pointer plus a static NUL-terminated comma-separated labels list
  *     (empty for no inputs) and scalar values already sign/zero-extended
@@ -212,6 +218,38 @@ void yom_trap(int64_t kind, int64_t line, int64_t column) {
             trap_name(kind), line, column);
     fflush(stderr);
     yom_fatal_terminate();
+}
+
+/*
+ * Bundled `std.testing` integer assertions (ADR-027, P3.40). Codegen
+ * emits this call at the caller's site for direct qualified calls to
+ * `assert_eq_int` (invert 0) / `assert_ne_int` (invert nonzero), so
+ * `line`/`column` name the call in the caller's file. A passing
+ * check returns normally. A failing check prints the
+ * actual/expected detail line to stdout (flushed, like every print
+ * helper, so the test runner can surface it), then traps through
+ * the shared `yom_trap` assertion category at the caller position.
+ * The MIR interpreter prints the identical stdout line before
+ * trapping; the differential tests keep the two in sync, including
+ * signed extrema (plain PRId64 formatting never negates).
+ */
+void yom_assert_int(int64_t actual, int64_t expected, int64_t invert,
+                    int64_t line, int64_t column) {
+    int equal = actual == expected;
+    if (invert ? !equal : equal) {
+        return;
+    }
+    if (invert) {
+        printf("testing assertion failed: actual %" PRId64
+               ", expected different from %" PRId64 "\n",
+               actual, expected);
+    } else {
+        printf("testing assertion failed: actual %" PRId64 ", expected %" PRId64
+               "\n",
+               actual, expected);
+    }
+    fflush(stdout);
+    yom_trap(3, line, column);
 }
 
 /*
