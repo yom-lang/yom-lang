@@ -30,9 +30,11 @@ and `else if` accepted after all six validation gates and independent review.
 
 **Completed:** [P3.23 interactive applications](phase-03/P3.23.json) — `std.io.read_line` and `std.convert.parse_int` passed all six Linux gates and independent re-review under [ADR-020](../docs/ADR-020.md).
 
-**In progress:** [P3.13 cleanup control flow](phase-03/P3.13.json) and [P3.14 abort behavior](phase-03/P3.14.json) in isolated worktrees under [ADR-024](../docs/ADR-024.md). Both must pass review and integration before P3.15.
+**Completed:** [P3.13 cleanup control flow](phase-03/P3.13.json) and [P3.14 abort behavior](phase-03/P3.14.json) passed combined Linux validation and individual and integrated independent review under [ADR-024](../docs/ADR-024.md).
 
-**Pending follow-up:** [Transfer experiment and contract improvements](../docs/ADR-025.md) — [P3.31 multiline clauses](phase-03/P3.31.json), [P3.32 outcome guards](phase-03/P3.32.json), [P3.33 failure details](phase-03/P3.33.json). Design decisions remain open.
+**In progress:** [P3.15 destructor validation](phase-03/P3.15.json) and [P3.31 multiline clauses](phase-03/P3.31.json) in separate worktrees.
+
+**Design changes requested:** [P3.32 outcome guards](phase-03/P3.32.json) and [P3.33 failure details](phase-03/P3.33.json) under [ADR-025](../docs/ADR-025.md).
 
 **Completed:** [P3.12 scoped resource blocks](phase-03/P3.12.json) — independent review accepted the implementation under [ADR-023](../docs/ADR-023.md). All 27 focused tests and six Linux gates passed.
 
