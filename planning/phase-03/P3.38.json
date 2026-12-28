@@ -1,0 +1,19 @@
+{
+  "id": "P3.38",
+  "phase": 3,
+  "title": "Alpha 1 Cranelift speed default and isolated Result investigation",
+  "status": "testing",
+  "dependencies": ["P3.20", "P3.35"],
+  "required_phase_gate": "P2",
+  "specifications": ["docs/ADR-002.md", "docs/ADR-026.md", "planning/benchmarks.md"],
+  "scope": ["Owner requested opt_level=speed for Alpha 1. Investigate Result clones separately without adding a release dependency."],
+  "out_of_scope": ["Parameter store elision", "Production ownership or ABI changes", "Disabling checks"],
+  "allowed_files": ["crates/yom-codegen/src/lib.rs", "benchmarks/workloads/{README.md,prepare.py,actions_summary.py}", "docs/COMPILER.md", "planning/releases/v0.1.0-alpha.1.md", "Experiment worktree only: crates/yom-mir/src/lower.rs, benchmarks/workloads/{count_allocs,codegen}.py, planning/codegen-experiment.md, .github/workflows/benchmarks.yml"],
+  "inputs": ["Verified MIR and P3.35 workload sources"],
+  "outputs": ["Host-native optimized binaries with checked contracts", "Separate Result experiment evidence"],
+  "fixtures": ["P3.21 native matrix, P3.35 both sizes, Result propagation and cleanup, Copy local reuse"],
+  "deliverables": ["Speed default, accurate benchmark flags and evidence"],
+  "acceptance_criteria": ["Workspace, native and benchmark gates pass on speed; no change to contract checks or target selection", "Record investigation independently of release decisions"],
+  "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh", "GitHub Actions windows-native.yml and benchmarks.yml", "Isolated rbuild python3 -B benchmarks/workloads/count_allocs.py"],
+  "review_required": true
+}

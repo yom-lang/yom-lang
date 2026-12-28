@@ -93,7 +93,7 @@ def prepare(small, tools):
                 # Each compiled suite is built once, on its first entry.
                 "build_argv": build if index <= 1 else None,
                 "flags": {
-                    "yom": ["release compiler", "Cranelift unoptimized default", "contracts enabled"],
+                    "yom": ["release compiler", "Cranelift opt_level=speed", "contracts enabled"],
                     "rust": ["-O", "explicit checks"],
                     "c": ["/O2" if WINDOWS else "-O2", "explicit checks"],
                     "go": ["default build"], "python": ["-B"],

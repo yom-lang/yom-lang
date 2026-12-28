@@ -7,6 +7,8 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 is in progress after [ADR-026](../docs/ADR-026.md) design acceptance. The [Windows GitHub Actions preflight](releases/windows-builder.md) passed.
 
+**Alpha 1:** [P3.38](phase-03/P3.38.json) adopts Cranelift `speed` by owner request. Result allocation experiments stay separate.
+
 **Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
 The [cross-language baseline](benchmarks.md) needs no `std.time`;
 the benchmark report does not gate Alpha 1.

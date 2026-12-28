@@ -277,12 +277,11 @@ processes per case and shuffle seed 20261228. Report whole-process times
 including startup and input/output. No subtraction or claims of isolated
 contract overhead.
 
-**Toolchain comparability warning.** Building the Yom compiler
-with `--release` does not produce optimized Yom code. The release
-compiler's Cranelift code generation runs with its default settings
-builder and `opt_level` unset, i.e. the Cranelift default:
-**unoptimized** code generation, with contracts and checked
-arithmetic still enabled. C is built optimized (`-O2`), Rust
+**Toolchain comparability warning.** Alpha 1 explicitly sets Cranelift
+`opt_level=speed` with contracts and checked arithmetic enabled. Cargo
+`--release` optimizes the compiler itself. Earlier exploratory reports
+used unoptimized Cranelift output; check each report's flags before
+comparing revisions. C is built optimized (`-O2` or MSVC `/O2`), Rust
 optimized (`-O`), Go with its default build, and Python runs under
 the standard CPython interpreter. The optimization levels are
 therefore not like-for-like, and no timing difference in this
