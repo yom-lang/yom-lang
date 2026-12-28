@@ -1,5 +1,14 @@
 # Ir
 
+**Alpha 1 lowering update (P3.39).** The P3.07 and P3.10 descriptions
+below give the original Copy lowering. For `match` and `?`, a direct enum
+literal or enum-returning function call now supplies the owned shell via
+`Move` even for a Copy enum. Returns and aggregate stores likewise consume
+these fresh temporaries directly. Each transfer retires the source drop
+flag. A named Copy value or borrowed projection still requires `Copy`.
+Allocation counters reflect actual operations on both backends, so elided
+copies no longer contribute allocations or frees.
+
 HIR stores typed expressions, resolved SymbolId, ownership category, source span. MIR functions contain typed locals, basic blocks, explicit terminators Goto/Branch/Return/Trap and calls with success/error edges. Instructions Const, Copy, Move, Borrow, BorrowMut, EndBorrow, Alloc, Load, Store, Retain, Release, Drop, WeakUpgrade, BoundsCheck. Drop flags track initialization; verifier checks CFG targets, operand types, dominance of initialization, no live invalid borrows, balanced ownership on normal exits. SSA lowering may follow ownership elaboration; Cranelift IR is backend only. Versioned JSON dump for debugging, not stable external ABI. Interpreter executes MIR with checked simulated heap and tracks live allocations. Optimization passes require differential tests.
 
 MIR struct metadata records physical payload layout, not the logical type/HIR layout. The shared checked storage rules in `yom-types` keep primitive scalar layouts, while string/buffer handles and struct/array values occupy 8-byte pointer slots inside payloads and arrays. Lowering computes physical field offsets and sizes from these rules; the verifier recomputes and validates them, rejecting unknown struct types, recursive by-value cycles, misaligned or overlapping fields, undersized or mismatched layouts and Phase 2 size limits. Codegen array allocation/access strides and clone/drop descriptors use the same physical slot rules.

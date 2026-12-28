@@ -1709,10 +1709,42 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    /// The dispatch shell survives statement cleanup until the selected
+    /// edge unpacks it. Other pending temporaries belong to the caller.
+    fn dispatch_shell(
+        &mut self,
+        expr: &HirExpr,
+        ty: Type,
+        span: SourceSpan,
+        label: &str,
+    ) -> Result<LocalId, Box<Diagnostic>> {
+        let shell = self.temp_local(ty, span, label);
+        if self.needs_owned_copy(expr) {
+            let Some(source) = self.lower_expr(expr)? else {
+                return Err(self.internal(span, "void enum dispatch operand"));
+            };
+            self.emit(
+                InstructionKind::Copy {
+                    dest: shell,
+                    source,
+                },
+                span,
+            );
+            self.set_flag(shell, true, span);
+        } else {
+            let source = self.lower_owned(expr, ty)?;
+            self.emit_move(shell, source, span);
+        }
+        if let Some(position) = self.pending_temps.iter().position(|temp| *temp == shell) {
+            self.pending_temps.remove(position);
+        }
+        Ok(shell)
+    }
+
     /// Lowers a `match` statement (P3.07, ADR-013): the scrutinee is
-    /// evaluated exactly once into a fresh shell temporary, exactly
-    /// as for `let tmp = expr` (Copy types copy into the shell, owned
-    /// non-Copy values move into it). An `EnumDispatch` terminator
+    /// evaluated exactly once into a fresh shell temporary. Move
+    /// fresh enum temporaries and non-Copy owners; copy other Copy
+    /// values to preserve reuse. An `EnumDispatch` terminator
     /// then branches per variant; each arm first atomically unpacks
     /// the whole shell into its immutable binding locals (retiring
     /// the shell and clearing its drop flag) and then runs its body
@@ -1729,28 +1761,7 @@ impl<'a> FunctionLowerer<'a> {
         let Type::Enum(enum_symbol) = scrutinee.ty else {
             return Err(self.internal(span, "match scrutinee is not an enum in HIR"));
         };
-        let shell = self.temp_local(scrutinee.ty, span, "$match_shell");
-        if self.needs_owned_copy(scrutinee) {
-            let Some(operand) = self.lower_expr(scrutinee)? else {
-                return Err(self.internal(span, "void match scrutinee"));
-            };
-            self.emit(
-                InstructionKind::Copy {
-                    dest: shell,
-                    source: operand,
-                },
-                span,
-            );
-            self.set_flag(shell, true, span);
-        } else {
-            let source = self.lower_owned(scrutinee, scrutinee.ty)?;
-            self.emit_move(shell, source, span);
-        }
-        // The shell lives across the dispatch into every arm, where
-        // its unpack retires it; it is not a statement temporary.
-        if let Some(position) = self.pending_temps.iter().position(|temp| *temp == shell) {
-            self.pending_temps.remove(position);
-        }
+        let shell = self.dispatch_shell(scrutinee, scrutinee.ty, span, "$match_shell")?;
         self.emit_drop_temps(span);
         let join_id = self.new_block(span);
         let mut edges = Vec::with_capacity(arms.len());
@@ -1844,8 +1855,7 @@ impl<'a> FunctionLowerer<'a> {
     /// Lowers postfix Result propagation `operand?` (P3.10, ADR-018).
     ///
     /// The operand is evaluated exactly once into a fresh shell
-    /// temporary, exactly as for `match` (Copy operands copy into the
-    /// shell, owned non-Copy operands move into it), then an
+    /// temporary using the same transfer rule as `match`, then an
     /// `EnumDispatch` branches on the stored tag. The `Ok` edge
     /// unpacks the success payload into a fresh local and resumes the
     /// enclosing expression on the continuation block — which is the
@@ -1893,28 +1903,7 @@ impl<'a> FunctionLowerer<'a> {
         let operand_ty = Type::Enum(operand_enum);
         let return_ty = Type::Enum(return_enum);
         let err_ty = self.enum_payload_type(operand_enum, err_variant, 0, span)?;
-        let shell = self.temp_local(operand_ty, span, "$try_shell");
-        if self.needs_owned_copy(operand) {
-            let Some(operand_operand) = self.lower_expr(operand)? else {
-                return Err(self.internal(span, "void `?` operand"));
-            };
-            self.emit(
-                InstructionKind::Copy {
-                    dest: shell,
-                    source: operand_operand,
-                },
-                span,
-            );
-            self.set_flag(shell, true, span);
-        } else {
-            let source = self.lower_owned(operand, operand_ty)?;
-            self.emit_move(shell, source, span);
-        }
-        // The shell lives across the dispatch into both edges, where
-        // its unpack retires it; it is not a statement temporary.
-        if let Some(position) = self.pending_temps.iter().position(|temp| *temp == shell) {
-            self.pending_temps.remove(position);
-        }
+        let shell = self.dispatch_shell(operand, operand_ty, span, "$try_shell")?;
         // Temporaries live at the dispatch on the Err edge: everything
         // the enclosing expression produced before this `?` (including
         // temporaries from evaluating the operand itself) and has not
