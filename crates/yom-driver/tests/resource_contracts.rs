@@ -316,7 +316,7 @@ fn method_returning_invalid_state_traps_at_the_exit_invariant() {
     );
     assert_trap(
         "exit-invariant",
-        &source,
+        source,
         TrapKind::InvariantFailed,
         "1\n",
         "invariant self.id > 0",
