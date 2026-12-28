@@ -30,9 +30,11 @@ yom build src/main.yom -o hello
 On Windows use an `.exe` suffix for an executable you want to launch
 directly, for example `yom build src/main.yom -o hello.exe`. Building and
 running programs invokes the host C linker driver: `cc` on Linux x86-64 or
-`cl.exe` from the x64 MSVC Build Tools environment on Windows. `yom check`
-does not link; `yom test`, `yom run` and `yom build` do. Use `yom --help` or
-`yom <command> --help` for CLI usage.
+`cl.exe` from Visual Studio Build Tools on Windows. Yom automatically finds
+a standard Visual Studio/Build Tools installation and initializes its x64
+MSVC environment when `YOM_CC` is unset, so a normal PowerShell or Command
+Prompt works. `yom check` does not link; `yom test`, `yom run` and
+`yom build` do. Use `yom --help` or `yom <command> --help` for CLI usage.
 
 ## Language and ownership essentials
 

@@ -36,17 +36,19 @@ yom test src/main.yom
 yom run src/main.yom
 ```
 
-On Windows use an x64 Native Tools Command Prompt (or initialize the x64 MSVC
-Build Tools environment) for commands that link programs, and use `.exe` names
-for executables you want to launch directly. The `yom new` command creates
-`src/main.yom`, `README.md` and `AGENTS.md`; the generated guide references
-the installed documentation directory. Existing paths are rejected with
-`E0105` without overwriting them.
+On Windows use `.exe` names for executables you want to launch directly.
+With Visual Studio Build Tools installed (`Desktop development with C++`),
+`yom` automatically locates the x64 MSVC toolchain and initializes its
+developer environment, so linking commands work from a normal PowerShell or
+Command Prompt. `yom check` alone does not need the linker; `yom test`,
+`yom run` and `yom build` do. If discovery fails, `yom` reports `E0106` with
+setup guidance. The `yom new` command creates `src/main.yom`, `README.md` and
+`AGENTS.md`; the generated guide references the installed documentation
+directory. Existing paths are rejected with `E0105` without overwriting them.
 
-The compiler embeds the runtime archive and bundled standard library. Building
-and running programs needs a host C linker driver (`cc` on Linux, `cl.exe` on
-Windows); `yom check` alone does not link. See `GETTING_STARTED.md` for full
-installation, checksum verification and host prerequisites.
+The compiler embeds the runtime archive and bundled standard library. See
+`GETTING_STARTED.md` for full installation, checksum verification and host
+prerequisites.
 
 This is an alpha preview: `std.env`, `std.fs` and `std.process` are not yet
 available, and licensing/known limitations are listed in `RELEASE_NOTES.md`.

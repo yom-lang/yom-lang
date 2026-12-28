@@ -53,8 +53,13 @@ yom build src/main.yom -o hello
 
 On Windows use `-o hello.exe` for an executable you want to run directly.
 `yom test`, `yom run` and `yom build` need a host C linker driver: `cc` on
-Linux x86-64 GNU, or `cl.exe` in an x64 MSVC Build Tools developer environment
-on Windows. `yom check` does not compile native executables.
+Linux x86-64 GNU, or `cl.exe` from Visual Studio Build Tools (Desktop
+development with C++ workload) on Windows. When `YOM_CC` is unset, Yom
+automatically finds a standard Visual Studio/Build Tools installation and
+initializes its x64 MSVC environment, so normal PowerShell or Command Prompt
+works; set `YOM_CC` only to override that choice. A missing or unusable
+toolchain is `E0106` (exit 1), not an internal error. `yom check` does not
+compile native executables.
 
 Exit codes are `0` success, `1` user compilation/test error, `2` CLI usage
 (or a recognized unimplemented command), and `3` internal failure. A
