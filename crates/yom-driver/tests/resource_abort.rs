@@ -21,9 +21,7 @@ use yom_diagnostics::Severity;
 use yom_driver::build_file;
 use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
-use yom_mir::{
-    ExecutionOutcome, Interpreter, TrapKind, VerifiedMir, lower_module, verify_module,
-};
+use yom_mir::{ExecutionOutcome, Interpreter, TrapKind, VerifiedMir, lower_module, verify_module};
 use yom_ownership::{validate_module, validate_result_handling};
 use yom_parser::parse;
 use yom_resolve::resolve_module;
@@ -157,11 +155,7 @@ fn run_success_source(label: &str, source: &str, expected_stdout: &str) {
         outcome.diagnostics
     );
     let native = Command::new(&executable).output().expect("binary runs");
-    assert_eq!(
-        native.status.code(),
-        Some(0),
-        "{label}: native exit status"
-    );
+    assert_eq!(native.status.code(), Some(0), "{label}: native exit status");
     assert_eq!(
         String::from_utf8_lossy(&native.stdout),
         expected_stdout,
@@ -198,11 +192,7 @@ fn assert_fixture_trap(
     );
     match interpreted.outcome {
         ExecutionOutcome::Trapped { kind, span } => {
-            assert_eq!(
-                kind,
-                expected_kind,
-                "{fixture}: interpreter trap kind"
-            );
+            assert_eq!(kind, expected_kind, "{fixture}: interpreter trap kind");
             let span = span.expect("interpreter trap span");
             let file = sources.file(span.file()).expect("span file exists");
             assert_eq!(
@@ -257,7 +247,10 @@ fn assert_passing_control(
 ) {
     let source = fixture_source(fixture);
     let controlled = source.replace(needle, replacement);
-    assert_ne!(controlled, source, "{fixture}: control must change the trap site");
+    assert_ne!(
+        controlled, source,
+        "{fixture}: control must change the trap site"
+    );
     run_success_source(label, &controlled, expected_stdout);
 }
 
@@ -283,7 +276,12 @@ fn hook_abort_is_not_retried_and_skips_outer_owner_and_caller() {
     // outer owner (`1`) never closes, and the caller (`9`) never
     // continues. The passing control shows the normal order the
     // abort cut short: inner `2`, outer `1`, caller `9`.
-    assert_fixture_trap("hook.yom", TrapKind::AssertionFailed, "2\n", "assert self.id != 2");
+    assert_fixture_trap(
+        "hook.yom",
+        TrapKind::AssertionFailed,
+        "2\n",
+        "assert self.id != 2",
+    );
     assert_passing_control(
         "hook.yom",
         "hook-passing-control",

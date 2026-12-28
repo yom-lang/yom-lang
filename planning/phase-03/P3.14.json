@@ -2,7 +2,9 @@
   "id": "P3.14",
   "phase": 3,
   "title": "Panic behavior",
-  "status": "in_progress",
+  "status": "review",
+  "lead_validation": "Linux rbuild 20261228T110116Z-e0aa54949f7f passed 3 abort and 15 contract cases. Fixed rustfmt differences from 20261228T110138Z-3c99458a711c. Check 20261228T110241Z-25aee07c4b7c and release abort suite 20261228T110401Z-244367916cee passed.",
+  "implementation": "Isolated 6f210ca on 6bcc68c, integrated f76f355.",
   "design_review": "ADR-024 accepted round 2 at 19aec76. P3.12 accepted d3a3e6c. P2 approved.",
   "dependencies": [
     "P3.12"
