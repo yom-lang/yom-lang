@@ -9,6 +9,8 @@ as early as prerequisites permit.
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
 passed [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52326988524) at `8dcb02e`: 174 Linux and Windows observations matched. Integrated Linux checks passed at `5064338`; independent implementation review accepted at `60ba3ee`.
 
+**Alpha 1 staged:** `bc665c8` passed Linux rbuild check/release/sanitizer gates, GitHub CI, [174-case dual-host conformance](https://github.com/yom-lang/yom-lang/actions/runs/52371369471), and [both-host packaging/clean installs](https://github.com/yom-lang/yom-lang/actions/runs/52371360629). PR #3 independently fixed Windows MSVC auto-discovery and `E0106` linker diagnostics. Both archives and `SHA256SUMS.txt` are staged in the [draft GitHub Release](https://github.com/yom-lang/yom-lang/releases/tag/untagged-41bd33a452304633c790); independent release-readiness review returned **ACCEPT** at `bc665c8` and the owner approved publication on 2026-12-28, recorded in the [release checklist](releases/v0.1.0-alpha.1.md).
+
 **Alpha 1:** [P3.38](phase-03/P3.38.json) Cranelift `speed` accepted at `5064338`. [P3.39](phase-03/P3.39.json) fresh Result transfers accepted at `85513f8` after [174 matching Linux and Windows observations](https://github.com/yom-lang/yom-lang/actions/runs/52333881944).
 
 **Completed:** [External benchmark harness](phase-03/P3.34.json) accepted at 0587a98 after 38 Linux unit tests and 12 self-test checks. Go 1.27.5 installed and smoke-tested on the remote builder.
