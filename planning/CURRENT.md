@@ -5,7 +5,7 @@ as early as prerequisites permit.
 
 **First developer preview:** [Yom v0.1.0-alpha.1](releases/v0.1.0-alpha.1.md)
 requires Linux x86-64 and native Windows x86-64 together. [P3.21](phase-03/P3.21.json)
-passed [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52326988524) at `8dcb02e`: 174 Linux and Windows observations matched. Integrated Linux checks passed at `5064338`; independent implementation review is underway.
+passed [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52326988524) at `8dcb02e`: 174 Linux and Windows observations matched. Integrated Linux checks passed at `5064338`; independent implementation review accepted at `60ba3ee`.
 
 **Alpha 1:** [P3.38](phase-03/P3.38.json) Cranelift `speed` accepted at `5064338`. [P3.39](phase-03/P3.39.json) promotes the combined fresh Result temporary optimization by owner request.
 
