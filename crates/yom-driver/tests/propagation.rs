@@ -5,6 +5,16 @@
 //! partially built aggregates dropped safely, transferred payloads
 //! never dropped) — and invalid propagation keeps stable user
 //! diagnostics with no artifact.
+//!
+//! The P3.39 tests below cover fresh Copy enum temporaries in the
+//! production lowering (no experiment switch): fresh literals and
+//! free-function results transferred at `?`, `match`, return and
+//! aggregate-store sites evaluate their payloads exactly once, named
+//! and projected Copy sources stay reusable and are never implicitly
+//! consumed, and cleanup, postconditions and traps (including on
+//! propagated `Err` exits) keep their existing behavior on both
+//! backends. They are semantic regressions only; allocation counts
+//! are asserted by the benchmark harness, not here.
 
 use std::fs;
 use std::path::PathBuf;
@@ -214,6 +224,69 @@ fn assert_postcondition_failure(
                 TrapKind::PostconditionFailed,
                 "{label}: interpreter trap kind"
             );
+            let span = span.expect("interpreter trap span");
+            let file = sources.file(span.file()).expect("span file exists");
+            let position = file.line_column(span.start());
+            assert_eq!(
+                (position.line, position.column),
+                (expected_line, expected_column),
+                "{label}: interpreter trap span"
+            );
+        }
+        other => panic!("{label}: expected interpreter trap, got {other:?}"),
+    }
+}
+
+/// Asserts a non-postcondition runtime trap identically on both
+/// backends: the interpreter traps with `expected_kind` at the
+/// expected span, and the native binary aborts with the exact
+/// `fatal error: <category> at line L, column C` first stderr line,
+/// after printing exactly `expected_stdout`.
+fn assert_trap_failure(
+    source: &str,
+    label: &str,
+    expected_stdout: &str,
+    expected_kind: TrapKind,
+    expected_line: usize,
+    expected_column: usize,
+) {
+    let temp = TempDir::new(label);
+    let path = temp.write("program.yom", source);
+    let executable = temp.join(&executable_name("program-bin"));
+    let outcome = build_file(&path, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "{label}: build failed: {:?}",
+        outcome.diagnostics
+    );
+    let native = Command::new(&executable).output().expect("binary runs");
+    assert!(
+        !native.status.success(),
+        "{label}: native should abort on trap"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&native.stdout),
+        expected_stdout,
+        "{label}: native stdout"
+    );
+    assert_eq!(
+        first_line(&native.stderr),
+        format!(
+            "fatal error: {} at line {expected_line}, column {expected_column}",
+            expected_kind.message()
+        ),
+        "{label}: native fatal line"
+    );
+
+    let (sources, verified) = verified_module(source);
+    let interpreted = Interpreter::new().run_main(&verified);
+    assert_eq!(
+        interpreted.stdout, expected_stdout,
+        "{label}: interpreter stdout"
+    );
+    match interpreted.outcome {
+        ExecutionOutcome::Trapped { kind, span } => {
+            assert_eq!(kind, expected_kind, "{label}: interpreter trap kind");
             let span = span.expect("interpreter trap span");
             let file = sources.file(span.file()).expect("span file exists");
             let position = file.line_column(span.start());
@@ -575,6 +648,523 @@ fn propagation_transfers_aggregate_payloads_and_clone_operands() {
         ),
         "err-text\n9\n5\nclone-err\nclone-err\n16\n0\n",
     );
+}
+
+#[test]
+fn fresh_literal_returns_evaluate_payloads_once() {
+    // P3.39 return site: fresh `Result`/`Option` literals returned
+    // directly (including a nested `Result[Option[int], int]` and
+    // struct/array aggregate payloads) evaluate each traced payload
+    // exactly once, and the fresh call results are then dispatched
+    // exactly once at `match` and at `?` in the caller.
+    assert_stdout(
+        "fresh-returns",
+        concat!(
+            "struct Pair:\n",
+            "    first: int\n",
+            "    second: int\n",
+            "\n",
+            "fn traced(label: string, n: int) -> int:\n",
+            "    print(label)\n",
+            "    return n\n",
+            "\n",
+            "fn ok_value(n: int) -> Result[int, int]:\n",
+            "    return Result.Ok(traced(\"ok-return\", n))\n",
+            "\n",
+            "fn err_value(n: int) -> Result[int, int]:\n",
+            "    return Result.Err(traced(\"err-return\", n))\n",
+            "\n",
+            "fn propagated(n: int) -> Result[int, int]:\n",
+            "    let value = ok_value(n)?\n",
+            "    return Result.Ok(value + 1)\n",
+            "\n",
+            "fn maybe_value(n: int) -> Option[int]:\n",
+            "    if n < 0:\n",
+            "        return Option.None\n",
+            "    return Option.Some(traced(\"some-return\", n))\n",
+            "\n",
+            "fn pair_value(n: int) -> Result[Pair, int]:\n",
+            "    return Result.Ok(Pair { first: traced(\"pair-first\", n), second: traced(\"pair-second\", n + 1) })\n",
+            "\n",
+            "fn array_value(n: int) -> Result[[int; 2], int]:\n",
+            "    return Result.Ok([traced(\"arr\", n), n + 10])\n",
+            "\n",
+            "fn wrapped_value(n: int) -> Result[Option[int], int]:\n",
+            "    if n == 0:\n",
+            "        return Result.Ok(Option.None)\n",
+            "    return Result.Ok(Option.Some(traced(\"nested-return\", n)))\n",
+            "\n",
+            "fn exercise():\n",
+            "    match ok_value(7):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match err_value(9):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match propagated(7):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match maybe_value(3):\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(0)\n",
+            "    match maybe_value(-1):\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(0)\n",
+            "    match pair_value(7):\n",
+            "        case Result.Ok(pair):\n",
+            "            print(pair.first)\n",
+            "            print(pair.second)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match array_value(3):\n",
+            "        case Result.Ok(values):\n",
+            "            print(values[0] + values[1])\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match wrapped_value(4):\n",
+            "        case Result.Ok(maybe):\n",
+            "            match maybe:\n",
+            "                case Option.Some(value):\n",
+            "                    print(value)\n",
+            "                case Option.None:\n",
+            "                    print(0)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match wrapped_value(0):\n",
+            "        case Result.Ok(maybe):\n",
+            "            match maybe:\n",
+            "                case Option.Some(value):\n",
+            "                    print(value)\n",
+            "                case Option.None:\n",
+            "                    print(0)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    exercise()\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "ok-return\n7\nerr-return\n9\nok-return\n8\nsome-return\n3\n0\n\
+         pair-first\npair-second\n7\n8\narr\n16\nnested-return\n4\n0\n0\n",
+    );
+}
+
+#[test]
+fn fresh_stores_transfer_into_aggregates_once() {
+    // P3.39 store site: fresh literals stored into struct-literal
+    // fields (one of them `Result[void, int]`), a fresh call result
+    // and a fresh literal stored by field assignment, and a fresh
+    // nested enum payload evaluate each traced payload exactly
+    // once. Matching the stored projections afterwards does not
+    // consume them: both projections stay reusable.
+    assert_stdout(
+        "fresh-stores",
+        concat!(
+            "struct Holder:\n",
+            "    outcome: Result[int, int]\n",
+            "    maybe: Option[int]\n",
+            "    done: Result[void, int]\n",
+            "\n",
+            "fn traced(label: string, n: int) -> int:\n",
+            "    print(label)\n",
+            "    return n\n",
+            "\n",
+            "fn make_outcome(n: int) -> Result[int, int]:\n",
+            "    if n < 0:\n",
+            "        return Result.Err(traced(\"err-store\", 0 - n))\n",
+            "    return Result.Ok(traced(\"ok-store\", n))\n",
+            "\n",
+            "fn exercise():\n",
+            "    var holder = Holder { outcome: Result.Ok(traced(\"lit-ok\", 7)), maybe: Option.Some(traced(\"lit-some\", 3)), done: Result.Ok() }\n",
+            "    match holder.outcome:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match holder.maybe:\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(0)\n",
+            "    match holder.done:\n",
+            "        case Result.Ok():\n",
+            "            print(1)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    holder.outcome = make_outcome(-4)\n",
+            "    match holder.outcome:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    holder.maybe = Option.None\n",
+            "    match holder.maybe:\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(0)\n",
+            "    holder.done = Result.Err(traced(\"lit-err\", 9))\n",
+            "    match holder.done:\n",
+            "        case Result.Ok():\n",
+            "            print(1)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    var boxed: Result[Option[int], int] = Result.Ok(Option.Some(traced(\"nested-store\", 5)))\n",
+            "    match boxed:\n",
+            "        case Result.Ok(maybe):\n",
+            "            match maybe:\n",
+            "                case Option.Some(value):\n",
+            "                    print(value)\n",
+            "                case Option.None:\n",
+            "                    print(0)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match holder.maybe:\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(8)\n",
+            "    match holder.outcome:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code + 100)\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    exercise()\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "lit-ok\n7\nlit-some\n3\n1\nerr-store\n4\n0\nlit-err\n9\n\
+         nested-store\n5\n8\n104\n0\n",
+    );
+}
+
+#[test]
+fn named_and_projected_copy_sources_stay_reusable() {
+    // P3.39 non-fresh side: a named Copy `Result` propagates twice
+    // and still matches afterwards, a Copy field projection
+    // propagates twice without consuming the holder, and storing a
+    // named Copy value into a struct field leaves the named source
+    // reusable. Only the production fresh-transfer sites may
+    // consume; these paths keep the existing Copy semantics.
+    assert_stdout(
+        "copy-reuse",
+        concat!(
+            "struct Holder:\n",
+            "    outcome: Result[int, int]\n",
+            "    maybe: Option[int]\n",
+            "\n",
+            "fn traced(label: string, n: int) -> int:\n",
+            "    print(label)\n",
+            "    return n\n",
+            "\n",
+            "fn propagate_twice(n: int) -> Result[int, int]:\n",
+            "    let named: Result[int, int] = Result.Ok(traced(\"named\", n))\n",
+            "    let first = named?\n",
+            "    let second = named?\n",
+            "    match named:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    return Result.Ok(first + second)\n",
+            "\n",
+            "fn propagate_projection(n: int) -> Result[int, int]:\n",
+            "    var holder = Holder { outcome: Result.Ok(traced(\"proj\", n)), maybe: Option.Some(3) }\n",
+            "    let first = holder.outcome?\n",
+            "    let second = holder.outcome?\n",
+            "    holder.outcome = Result.Err(traced(\"proj-err\", 9))\n",
+            "    match holder.outcome:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match holder.maybe:\n",
+            "        case Option.Some(value):\n",
+            "            print(value)\n",
+            "        case Option.None:\n",
+            "            print(0)\n",
+            "    return Result.Ok(first + second)\n",
+            "\n",
+            "fn propagate_named_err(n: int) -> Result[int, int]:\n",
+            "    let named: Result[int, int] = Result.Err(traced(\"named-err\", n))\n",
+            "    let value = named?\n",
+            "    return Result.Ok(value)\n",
+            "\n",
+            "fn exercise():\n",
+            "    match propagate_twice(7):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match propagate_projection(4):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match propagate_named_err(9):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    let source: Result[int, int] = Result.Ok(6)\n",
+            "    var holder = Holder { outcome: source, maybe: Option.None }\n",
+            "    match holder.outcome:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match source:\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    exercise()\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "named\n7\n14\nproj\nproj-err\n9\n3\n8\nnamed-err\n9\n6\n6\n0\n",
+    );
+}
+
+#[test]
+fn fresh_void_results_match_and_propagate() {
+    // P3.39 void success: a fresh `Result[void, int]` call result
+    // (fresh `Ok()` / traced fresh `Err(...)` literals in the
+    // callee) matches directly, propagates as a statement on both
+    // paths, and the `Err` exit cleans up the live owned local
+    // while skipping the statements after the `?`.
+    assert_stdout(
+        "fresh-void",
+        concat!(
+            "fn traced(label: string, n: int) -> int:\n",
+            "    print(label)\n",
+            "    return n\n",
+            "\n",
+            "fn perform(n: int) -> Result[void, int]:\n",
+            "    if n < 0:\n",
+            "        return Result.Err(traced(\"void-err\", 0 - n))\n",
+            "    print(\"void-ok\")\n",
+            "    return Result.Ok()\n",
+            "\n",
+            "fn run_ok(n: int) -> Result[int, int]:\n",
+            "    perform(n)?\n",
+            "    print(\"continued\")\n",
+            "    return Result.Ok(traced(\"after-void\", n))\n",
+            "\n",
+            "fn run_err(n: int) -> Result[int, int]:\n",
+            "    let marker = \"owned-marker\"\n",
+            "    print(marker)\n",
+            "    perform(n)?\n",
+            "    print(\"unreached\")\n",
+            "    return Result.Ok(1)\n",
+            "\n",
+            "fn exercise():\n",
+            "    match perform(3):\n",
+            "        case Result.Ok():\n",
+            "            print(1)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match perform(-4):\n",
+            "        case Result.Ok():\n",
+            "            print(1)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match run_ok(7):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match run_err(9):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "    match run_err(-9):\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(code):\n",
+            "            print(code)\n",
+            "\n",
+            "fn main():\n",
+            "    let base = live_allocations()\n",
+            "    exercise()\n",
+            "    print(live_allocations() - base)\n",
+        ),
+        "void-ok\n1\nvoid-err\n4\nvoid-ok\ncontinued\nafter-void\n7\n\
+         owned-marker\nvoid-ok\nunreached\n1\nowned-marker\nvoid-err\n9\n0\n",
+    );
+}
+
+#[test]
+fn fresh_transfer_postconditions_run_on_propagated_err() {
+    // P3.39 contracts: a guarded `Result.Err` clause runs exactly
+    // once on the shared exit path when a fresh call result
+    // propagates its `Err` through `?`, and a guarded `Result.Ok`
+    // clause runs on an explicit fresh-literal `Ok` return; the
+    // non-matching guard is skipped without evaluating it, and the
+    // passing controls deliver the payload to the caller.
+    let propagated = concat!(
+        "fn fail() -> Result[int, int]:\n",
+        "    return Result.Err(9)\n",
+        "\n",
+        "fn climb(n: int) -> Result[int, int]:\n",
+        "    ensures Result.Err: n > 0\n",
+        "    ensures n >= 0\n",
+        "    let value = fail()?\n",
+        "    return Result.Ok(value)\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    match climb(0):\n",
+        "        case Result.Ok(value):\n",
+        "            print(value)\n",
+        "        case Result.Err(code):\n",
+        "            print(code)\n",
+        "    print(\"after\")\n",
+    );
+    assert_postcondition_failure(
+        propagated,
+        "fresh-propagated-err-guard",
+        "before\n",
+        "climb",
+        5,
+        5,
+    );
+    let propagated_ok = propagated.replace("climb(0)", "climb(2)");
+    assert_stdout("fresh-propagated-err-guard-control", &propagated_ok, "before\n9\nafter\n");
+
+    let signed = concat!(
+        "fn signed(n: int) -> Result[int, int]:\n",
+        "    ensures Result.Ok: n > 0\n",
+        "    ensures Result.Err: n < 0\n",
+        "    if n < 0:\n",
+        "        return Result.Err(0 - n)\n",
+        "    return Result.Ok(n)\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    match signed(0):\n",
+        "        case Result.Ok(value):\n",
+        "            print(value)\n",
+        "        case Result.Err(code):\n",
+        "            print(code)\n",
+        "    print(\"after\")\n",
+    );
+    assert_postcondition_failure(signed, "fresh-ok-guard-failure", "before\n", "signed", 2, 5);
+    let signed_err = signed.replace("signed(0)", "signed(-3)");
+    assert_stdout("fresh-ok-guard-control", &signed_err, "before\n3\nafter\n");
+}
+
+#[test]
+fn fresh_transfer_traps_keep_categories_and_spans() {
+    // P3.39 traps: a division trap in the matching `Result.Err`
+    // guard on a propagated `Err` exit, in a fresh literal return
+    // payload (postconditions never run), and in a fresh literal
+    // payload stored into a struct field each keep the division
+    // category and the trapping subexpression span on both
+    // backends, with only the effects before the trap visible.
+    let guard_trap = concat!(
+        "fn fail() -> Result[int, int]:\n",
+        "    return Result.Err(9)\n",
+        "\n",
+        "fn climb(n: int) -> Result[int, int]:\n",
+        "    ensures n >= 0\n",
+        "    ensures Result.Err: 10 / n > 0\n",
+        "    let value = fail()?\n",
+        "    return Result.Ok(value)\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    match climb(0):\n",
+        "        case Result.Ok(value):\n",
+        "            print(value)\n",
+        "        case Result.Err(code):\n",
+        "            print(code)\n",
+    );
+    assert_trap_failure(
+        guard_trap,
+        "fresh-propagated-guard-trap",
+        "before\n",
+        TrapKind::DivideByZero,
+        6,
+        25,
+    );
+    let guard_ok = guard_trap.replace("climb(0)", "climb(2)");
+    assert_stdout("fresh-propagated-guard-trap-control", &guard_ok, "before\n9\n");
+
+    let return_trap = concat!(
+        "fn scaled(n: int) -> Result[int, int]:\n",
+        "    ensures false\n",
+        "    print(\"payload\")\n",
+        "    return Result.Ok(10 / n)\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    match scaled(0):\n",
+        "        case Result.Ok(value):\n",
+        "            print(value)\n",
+        "        case Result.Err(code):\n",
+        "            print(code)\n",
+    );
+    assert_trap_failure(
+        return_trap,
+        "fresh-return-payload-trap",
+        "before\npayload\n",
+        TrapKind::DivideByZero,
+        4,
+        22,
+    );
+    let return_ok = return_trap
+        .replace("ensures false", "ensures true")
+        .replace("scaled(0)", "scaled(2)");
+    assert_stdout("fresh-return-payload-trap-control", &return_ok, "before\npayload\n2\n");
+
+    let store_trap = concat!(
+        "struct Holder:\n",
+        "    first: int\n",
+        "    outcome: Result[int, int]\n",
+        "\n",
+        "fn traced(label: string, n: int) -> int:\n",
+        "    print(label)\n",
+        "    return n\n",
+        "\n",
+        "fn build(n: int) -> int:\n",
+        "    let holder = Holder { first: traced(\"fields\", 1), outcome: Result.Ok(10 / n) }\n",
+        "    match holder.outcome:\n",
+        "        case Result.Ok(value):\n",
+        "            return value\n",
+        "        case Result.Err(code):\n",
+        "            return code\n",
+        "\n",
+        "fn main():\n",
+        "    print(\"before\")\n",
+        "    print(build(0))\n",
+    );
+    assert_trap_failure(
+        store_trap,
+        "fresh-store-payload-trap",
+        "before\nfields\n",
+        TrapKind::DivideByZero,
+        10,
+        74,
+    );
+    let store_ok = store_trap.replace("build(0)", "build(2)");
+    assert_stdout("fresh-store-payload-trap-control", &store_ok, "before\nfields\n5\n");
 }
 
 #[test]
