@@ -27,7 +27,7 @@ lines = [
     "Includes startup and I/O. Compare only within this host. Hosted runner load varies.",
 ]
 if "yom" in tools:
-    lines.append("Yom uses Cranelift opt_level=speed with contracts enabled; C and Rust use optimization.")
+    lines.append("Yom uses Cranelift opt_level=speed, fresh enum transfers and enabled contracts; C and Rust use optimization.")
 else:
     lines.append("**Peer languages only:** native Yom on Windows is pending P3.21.")
 lines += ["", "| Case | " + " | ".join(tools) + " |", "|---|" + "---:|" * len(tools)]

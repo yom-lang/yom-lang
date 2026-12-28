@@ -278,7 +278,8 @@ including startup and input/output. No subtraction or claims of isolated
 contract overhead.
 
 **Toolchain comparability warning.** Alpha 1 explicitly sets Cranelift
-`opt_level=speed` with contracts and checked arithmetic enabled. Cargo
+`opt_level=speed` with contracts and checked arithmetic enabled. Reports
+marked `fresh enum transfers` also include P3.39. Cargo
 `--release` optimizes the compiler itself. Earlier exploratory reports
 used unoptimized Cranelift output; check each report's flags before
 comparing revisions. C is built optimized (`-O2` or MSVC `/O2`), Rust
@@ -291,6 +292,15 @@ code-generation optimization, runtime/startup cost, and the
 representation differences documented above (checked vs plain
 arithmetic, string allocation, cleanup and result representations)
 all vary together. Whole-process numbers only.
+
+**Linux Result allocation regression.** From the repository root run
+`rbuild cargo build --release --locked -p yom-cli` then
+`rbuild python3 -B benchmarks/workloads/count_allocs.py`. This separate
+diagnostic wraps runtime calls at link time. It compares case 8 with a
+scalar Fibonacci control to exclude shared input handling. Each iteration
+constructs two Results, plus one nested error on multiples of five starting
+at zero. The check expects no additional allocations inside clone calls.
+These counts are specific to this workload and representation, not timings.
 
 **The recorded early run predates the parser corrections.**
 `linux-early.md` / `linux-early.json` were recorded at
