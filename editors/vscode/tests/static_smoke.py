@@ -250,7 +250,10 @@ def check_javascript_sources():
     for needle in ["registerCompletionItemProvider", "registerHoverProvider",
                    "registerDefinitionProvider", "registerSignatureHelpProvider",
                    "registerDocumentFormattingEditProvider", "publishDiagnostics",
-                   "didOpen", "didChange", "didClose", "yom lsp"]:
+                   "didOpen", "didChange", "didClose", "yom lsp",
+                   "trustedRoots", "onDidChangeWorkspaceFolders",
+                   "createFileSystemWatcher", "didChangeWatchedFiles",
+                   "yomGeneration"]:
         check(needle in combined, f"extension/LSP client wires: {needle}")
     lib = read_text("src/lib.js")
     for needle in ["schema_version", "RequestGate", "resolveCliPath", "ignoredWorkspace",
@@ -258,11 +261,18 @@ def check_javascript_sources():
                    "isCheckResultCurrent", "LspMessageParser", "encodeLspMessage",
                    "isPublishDiagnosticsCurrent", "nextSyncAction",
                    "extractCompletionItems", "normalizeSignatureHelp",
-                   "extractDefinitionLocations", "capabilityEnabled"]:
+                   "extractDefinitionLocations", "capabilityEnabled",
+                   "trustedRootsFromFolders", "localFileUriString",
+                   "YomGenerationTracker", "isValidYomGeneration",
+                   "isLspReplyCurrent", "normalizeWatchedFileChanges",
+                   "buildWatchedFilesParams", "WATCHED_FILE_GLOB_PATTERNS",
+                   "isWatchedFileUri"]:
         check(needle in lib, f"lib.js contains {needle}")
     lsp_client = read_text("src/lsp.js")
     for needle in ["textDocument/didOpen", "textDocument/didChange", "textDocument/didClose",
-                   "$/cancelRequest", "shutdown", "closeDocument"]:
+                   "$/cancelRequest", "shutdown", "closeDocument",
+                   "initializationOptions", "trustedRoots",
+                   "workspace/didChangeWatchedFiles", "yomGeneration"]:
         check(needle in lsp_client, f"lsp.js contains {needle}")
     check("require('vscode')" not in lsp_client and 'require("vscode")' not in lsp_client,
           "lsp.js does not require the vscode module (plain-Node testable)")
@@ -306,8 +316,13 @@ def check_editor_and_cli_runners():
     for needle in ["vscode.executeCompletionItemProvider", "vscode.executeHoverProvider",
                    "vscode.executeDefinitionProvider", "vscode.executeSignatureHelpProvider",
                    "vscode.executeFormatDocumentProvider", "YOM_LSP_SMOKE_PASSED",
-                   "YOM_LSP_SMOKE_CLI"]:
+                   "YOM_LSP_SMOKE_CLI", "updateWorkspaceFolders",
+                   "project workspace", "arithmetic", "yom.toml",
+                   "closed dependency disk change", "dependency overlay"]:
         check(needle in lsp_runner, f"lsp_test_runner.js exercises {needle}")
+    extension_source = read_text("src/extension.js")
+    check("getConfiguration('yom').get('trustedRoots')" not in extension_source,
+          "no setting can grant trusted roots (folders only)")
     lsp_launcher = read_text("tests/lsp_smoke.py")
     for needle in ["YOM_LSP_SMOKE_PASSED", "MISSING PREREQUISITE", "extensionTestsPath",
                    "xvfb-run"]:

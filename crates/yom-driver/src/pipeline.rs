@@ -13,7 +13,7 @@ use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
 use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{
-    ImportedModule, ModuleExport, Resolution, SymbolId, resolve_module,
+    ImportedModule, ModuleExport, Resolution, SymbolId, TrustedPrivateOp, resolve_module,
     resolve_module_with_imports, resolve_module_with_trusted_ops,
 };
 use yom_source::{SourceId, SourceMap, SourceSpan};
@@ -206,6 +206,122 @@ struct PreparedModule {
     resolution: Resolution,
     info: yom_types::TypeInfo,
     enum_keys: HashMap<SymbolId, CanonicalType>,
+}
+
+/// One captured module handed to resilient editor query
+/// preparation. Inputs arrive dependency-first with the queried
+/// entry last; spans in `parsed` already carry `source_id`.
+pub(crate) struct QueryModuleInput {
+    pub source_id: SourceId,
+    pub identity: crate::modules::ModuleIdentity,
+    pub path: Vec<String>,
+    pub bundled: bool,
+    pub trusted_ops: &'static [TrustedPrivateOp],
+    pub canonical_path: Option<PathBuf>,
+    pub text: String,
+    pub parsed: ParseResult,
+}
+
+/// Resilient query facts for one captured module: its resolution
+/// even on error (so declarations survive for hover/definition),
+/// and checked type info only when its parse and resolution were
+/// clean and every external signature was available -- exactly the
+/// gate the single-buffer editor analysis applies.
+pub(crate) struct QueryModule {
+    pub source_id: SourceId,
+    pub path: Vec<String>,
+    pub canonical_path: Option<PathBuf>,
+    pub text: String,
+    pub parsed: ParseResult,
+    pub resolution: Resolution,
+    pub info: Option<TypeInfo>,
+}
+
+/// Prepares query facts for a captured graph in dependency-first
+/// order, reusing the pipeline's own import bindings, external
+/// signature building and enum materialization. Unlike
+/// `analyze_graph` this never stops at the first failing module:
+/// a broken dependency keeps its resilient resolution so the
+/// importer's facts can still attribute the exporter's declared
+/// signature, while its missing type info simply yields no facts.
+pub(crate) fn prepare_query_modules(inputs: Vec<QueryModuleInput>) -> Vec<QueryModule> {
+    let mut prepared: Vec<PreparedModule> = Vec::with_capacity(inputs.len());
+    let mut outputs: Vec<QueryModule> = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let QueryModuleInput {
+            source_id,
+            identity,
+            path,
+            bundled,
+            trusted_ops,
+            canonical_path,
+            text,
+            parsed,
+        } = input;
+        let bindings = import_bindings(&parsed, &prepared);
+        let resolved = if bundled {
+            if trusted_ops.is_empty() {
+                resolve_module(&parsed.module)
+            } else {
+                resolve_module_with_trusted_ops(&parsed.module, trusted_ops)
+            }
+        } else if parsed.module.imports.is_empty() {
+            resolve_module(&parsed.module)
+        } else {
+            resolve_module_with_imports(&parsed.module, &bindings)
+        };
+        let info = if parsed.has_errors() || resolved.has_errors() {
+            None
+        } else {
+            match build_external_signatures(&resolved.resolution, &prepared) {
+                Ok(external_signatures) => {
+                    let materialize = materialize_enums(&prepared);
+                    let checked =
+                        if bundled || (external_signatures.is_empty() && materialize.is_empty()) {
+                            check_module(&parsed.module, &resolved.resolution)
+                        } else {
+                            check_module_with_external_canonical(
+                                &parsed.module,
+                                &resolved.resolution,
+                                &external_signatures,
+                                &materialize,
+                            )
+                        };
+                    Some(checked.info)
+                }
+                Err(_) => None,
+            }
+        };
+        let enum_keys: HashMap<SymbolId, CanonicalType> =
+            info.as_ref().map(canonical_enum_keys).unwrap_or_default();
+        let loaded = crate::modules::LoadedModule {
+            path: path.clone(),
+            identity: identity.clone(),
+            parsed: ParseResult {
+                module: parsed.module.clone(),
+                diagnostics: parsed.diagnostics.clone(),
+            },
+            source_id,
+            trusted_ops,
+            bundled,
+        };
+        outputs.push(QueryModule {
+            source_id,
+            path,
+            canonical_path,
+            text,
+            parsed,
+            resolution: resolved.resolution.clone(),
+            info: info.clone(),
+        });
+        prepared.push(PreparedModule {
+            loaded,
+            resolution: resolved.resolution,
+            info: info.unwrap_or_default(),
+            enum_keys,
+        });
+    }
+    outputs
 }
 
 /// Root capabilities in the validated catalog, never in calls found in MIR.
@@ -409,7 +525,7 @@ fn analyze_loaded_with_path(
     id: SourceId,
     entry_path: Option<&Path>,
 ) -> Analysis {
-    let mut protected_paths: Vec<PathBuf> = entry_path.map(Path::to_path_buf).into_iter().collect();
+    let protected_paths: Vec<PathBuf> = entry_path.map(Path::to_path_buf).into_iter().collect();
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,
@@ -461,8 +577,25 @@ fn analyze_loaded_with_path(
             }
         };
     let modules = loaded_project.modules;
-    protected_paths = loaded_project.protected_paths;
+    analyze_graph(sources, &parsed, modules, loaded_project.protected_paths)
+}
 
+/// Analyzes one already-loaded module graph: the entry module plus
+/// its dependency-first loaded modules in one populated source map.
+///
+/// This is the shared graph pipeline behind both disk compilation
+/// (`analyze_loaded_with_path`, which loads from disk first) and the
+/// trusted editor graph (`crate::modules::load_trusted_graph`,
+/// which captures effective texts first and never resolves paths
+/// again). Dependencies are prepared before their importers, once
+/// per graph, and every diagnostic keeps its own label's source
+/// identity.
+pub(crate) fn analyze_graph(
+    sources: SourceMap,
+    parsed: &ParseResult,
+    modules: Vec<crate::modules::LoadedModule>,
+    protected_paths: Vec<PathBuf>,
+) -> Analysis {
     // Warning-severity diagnostics from an earlier stage (currently
     // the resolver's `W2001` shadow warnings) must not stop the
     // pipeline, must not suppress a later stage's real errors, and
@@ -573,7 +706,7 @@ fn analyze_loaded_with_path(
     }
 
     // Public exports of each imported module, by exporter-local symbol.
-    let bindings = import_bindings(&parsed, &prepared);
+    let bindings = import_bindings(parsed, &prepared);
 
     let resolved = resolve_module_with_imports(&parsed.module, &bindings);
     if resolved.has_errors() {

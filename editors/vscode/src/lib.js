@@ -1071,6 +1071,16 @@ function extractDefinitionLocations(result) {
 // document is still open, and never while untrusted. An unversioned
 // notification is tolerated (the extension re-checks the live
 // document version before applying), but a mismatched one never is.
+//
+// Project generation: a server that echoes `params.yomGeneration`
+// stamps the latest global generation it had received when it
+// published. Such a notification applies only when that echo still
+// equals the client's latest supplied generation; an older echo was
+// computed before a dependency changed and is discarded even when
+// the document version matches. A server that sends no echo (older
+// CLIs) falls back to the version check alone, so old servers keep
+// working; the dependency-stale limitation that leaves is confined
+// to unversioned notifications.
 function isPublishDiagnosticsCurrent(outcome) {
   if (!outcome || outcome.isOpen !== true) {
     return false;
@@ -1081,6 +1091,18 @@ function isPublishDiagnosticsCurrent(outcome) {
   const snapshotVersion = outcome.snapshotVersion;
   if (!Number.isInteger(snapshotVersion) || snapshotVersion < 0) {
     return false;
+  }
+  const notificationGeneration = outcome.notificationYomGeneration;
+  if (notificationGeneration !== undefined && notificationGeneration !== null) {
+    if (!isValidYomGeneration(notificationGeneration)) {
+      return false;
+    }
+    if (!isValidYomGeneration(outcome.latestYomGeneration)) {
+      return false;
+    }
+    if (notificationGeneration !== outcome.latestYomGeneration) {
+      return false;
+    }
   }
   const notificationVersion = outcome.notificationVersion;
   if (notificationVersion === undefined || notificationVersion === null) {
@@ -1133,6 +1155,232 @@ function isLspDocumentCandidate(documentLike) {
 // the feature is offered. Absent/null/false mean it is not.
 function capabilityEnabled(capability) {
   return capability !== undefined && capability !== null && capability !== false;
+}
+
+// ---------------------------------------------------------------------------
+// Project-aware editor support (DX.09/10 trusted integration)
+//
+// The server starts buffer-only and reads project files from disk
+// only for roots the *client* explicitly grants in
+// `initialize.initializationOptions.yom.trustedRoots`. Only absolute
+// local `file:` workspace-folder URIs may be granted, so a remote
+// folder, a UNC/network authority, or a malformed entry grants
+// nothing for that entry. Manifest paths and `rootUri` never grant
+// access by themselves (rootUri reaches this helper only as the
+// single-folder fallback when a caller sent no workspace folders).
+// ---------------------------------------------------------------------------
+
+// Returns the URI string when `value` is an absolute local file URI,
+// or null. Accepts a plain string URI or a vscode-Uri-like object
+// ({scheme, authority, toString()}). Require an empty authority before
+// URL normalization can silently turn a relative path into a grant.
+function localFileUriString(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('file:///') || /[?#\\\0]/.test(trimmed)) {
+      return null;
+    }
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+      const decoded = decodeURIComponent(trimmed.slice('file://'.length));
+      if (decoded.startsWith('//') || /[\\\0]/.test(decoded) ||
+          decoded.split('/').some(part => part === '.' || part === '..')) {
+        return null;
+      }
+    } catch (ignored) {
+      return null;
+    }
+    if (parsed.protocol !== 'file:') {
+      return null;
+    }
+    const host = String(parsed.hostname || '').toLowerCase();
+    if (host !== '') {
+      return null;
+    }
+    if (parsed.search !== '' || parsed.hash !== '') {
+      return null;
+    }
+    if (!parsed.pathname.startsWith('/')) {
+      return null;
+    }
+    return trimmed;
+  }
+  if (value !== null && typeof value === 'object') {
+    if (value.scheme !== undefined && value.scheme !== 'file') {
+      return null;
+    }
+    if (typeof value.authority === 'string') {
+      const authority = value.authority.toLowerCase();
+      if (authority !== '') {
+        return null;
+      }
+    }
+    if (typeof value.toString === 'function') {
+      const text = value.toString();
+      if (typeof text === 'string' && text !== '') {
+        return localFileUriString(text);
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+// Filters workspace folders (or URI strings / Uri-like objects) down
+// to the deduplicated list of absolute local file URIs that may be
+// sent as trustedRoots. Anything else is dropped silently: an
+// omitted or malformed list grants nothing, never a wider grant.
+function trustedRootsFromFolders(folders) {
+  if (!Array.isArray(folders)) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const entry of folders) {
+    const candidate =
+      entry !== null && typeof entry === 'object' && entry.uri !== undefined
+        ? entry.uri
+        : entry;
+    const uri = localFileUriString(candidate);
+    if (uri !== null && !seen.has(uri)) {
+      seen.add(uri);
+      out.push(uri);
+    }
+  }
+  return out;
+}
+
+// The client stamps every project-affecting notification (didOpen,
+// didChange, didClose, didChangeWatchedFiles) with one global,
+// monotonically increasing generation. A reply or diagnostic
+// computed before a *dependency* changed is stale even when the
+// queried document's own version never moved, so providers and the
+// publishDiagnostics guard compare against this latest generation.
+function isValidYomGeneration(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+class YomGenerationTracker {
+  constructor() {
+    this._current = 0;
+  }
+
+  get current() {
+    return this._current;
+  }
+
+  next() {
+    this._current += 1;
+    return this._current;
+  }
+
+  reset() {
+    this._current = 0;
+  }
+
+  isCurrent(generation) {
+    return isValidYomGeneration(generation) && generation === this._current;
+  }
+}
+
+// Whether an LSP request reply may still be shown: the document
+// version and the global project generation captured when the
+// request was sent must both still be current, the document must
+// still be open, and the server connection must still be ready.
+// A generation captured by a caller that predates project support
+// (undefined) falls back to the document-version check alone.
+function isLspReplyCurrent(outcome) {
+  if (!outcome || outcome.isReady !== true || outcome.isOpen !== true) {
+    return false;
+  }
+  if (outcome.workspaceIsTrusted === false || outcome.isCancellationRequested) {
+    return false;
+  }
+  if (
+    !Number.isInteger(outcome.versionAtStart) ||
+    outcome.versionAtStart !== outcome.currentVersion
+  ) {
+    return false;
+  }
+  const generationAtStart = outcome.generationAtStart;
+  if (generationAtStart !== undefined && generationAtStart !== null) {
+    if (!isValidYomGeneration(generationAtStart)) {
+      return false;
+    }
+    if (!isValidYomGeneration(outcome.currentGeneration)) {
+      return false;
+    }
+    if (generationAtStart !== outcome.currentGeneration) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// File types for workspace/didChangeWatchedFiles (LSP FileChangeType).
+const FILE_CHANGE_CREATED = 1;
+const FILE_CHANGE_CHANGED = 2;
+const FILE_CHANGE_DELETED = 3;
+
+// Filters watcher events to well-formed local file changes with a
+// valid change type, deduplicated in first-seen order. URIs may be
+// strings or vscode Uri-like objects; the wire form is the string.
+function normalizeWatchedFileChanges(changes) {
+  if (!Array.isArray(changes)) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const change of changes) {
+    if (change === null || typeof change !== 'object') {
+      continue;
+    }
+    if (
+      change.type !== FILE_CHANGE_CREATED &&
+      change.type !== FILE_CHANGE_CHANGED &&
+      change.type !== FILE_CHANGE_DELETED
+    ) {
+      continue;
+    }
+    const uri = localFileUriString(change.uri);
+    if (uri === null) {
+      continue;
+    }
+    const key = `${change.type}\0${uri}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ uri, type: change.type });
+    }
+  }
+  return out;
+}
+
+// Builds the workspace/didChangeWatchedFiles params, or null when
+// there is nothing valid to report (callers must not bump the
+// generation for a notification they do not send).
+function buildWatchedFilesParams(changes, generation) {
+  const normalized = normalizeWatchedFileChanges(changes);
+  if (normalized.length === 0 || !isValidYomGeneration(generation)) {
+    return null;
+  }
+  return { changes: normalized, yomGeneration: generation };
+}
+
+// Workspace-relative watcher patterns for project inputs: sources
+// (open buffers arrive via didOpen/didChange; closed dependencies
+// only arrive here) and manifests (never overlaid, always disk).
+const WATCHED_FILE_GLOB_PATTERNS = ['**/*.yom', '**/yom.toml'];
+
+// Whether a watcher event URI names a Yom source or manifest file
+// on local disk. Remote/untitled/virtual URIs never qualify.
+function isWatchedFileUri(value) {
+  const uri = localFileUriString(value);
+  if (uri === null) {
+    return false;
+  }
+  const lower = uri.toLowerCase();
+  return lower.endsWith('.yom') || lower.endsWith('/yom.toml');
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,5 +1453,19 @@ module.exports = {
   nextSyncAction,
   isLspDocumentCandidate,
   capabilityEnabled,
+  // DX.09/10 project helpers: trusted roots, global generation,
+  // watched-files notifications, and stale-reply protection.
+  localFileUriString,
+  trustedRootsFromFolders,
+  isValidYomGeneration,
+  YomGenerationTracker,
+  isLspReplyCurrent,
+  FILE_CHANGE_CREATED,
+  FILE_CHANGE_CHANGED,
+  FILE_CHANGE_DELETED,
+  normalizeWatchedFileChanges,
+  buildWatchedFilesParams,
+  WATCHED_FILE_GLOB_PATTERNS,
+  isWatchedFileUri,
   RequestGate,
 };

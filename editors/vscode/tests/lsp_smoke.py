@@ -12,6 +12,16 @@ is never trusted -- the runner must write the completion marker
 (first line ``YOM_LSP_SMOKE_PASSED``, second line ``cli=<path>``)
 and this launcher verifies it.
 
+The temporary profile disables VS Code workspace trust
+(`security.workspace.trust.enabled: false`) purely so the runner
+can add its temporary project folders through
+``updateWorkspaceFolders`` without a headless trust prompt: the
+runner's project section then exercises the real restart path
+(fresh `trustedRoots` grants on the new folders, watched
+dependency files). Restricted Mode itself cannot be produced or
+verified in this host and stays covered by the unit tests; this
+profile setting is not a product claim.
+
 This is the entry point GitHub Actions should use (see README.md,
 "DX.10 host test in Actions"). It is stdlib-only and cross-platform:
 
@@ -135,6 +145,12 @@ def main(argv: list[str] | None = None) -> int:
                     "extensions.autoUpdate": False,
                     "editor.wordBasedSuggestions": "off",
                     "window.restoreWindows": "none",
+                    # Test-profile only: lets the runner add temp
+                    # project folders without a trust prompt so the
+                    # trusted-roots restart path runs for real.
+                    # Restricted Mode is covered by unit tests.
+                    "security.workspace.trust.enabled": False,
+                    "security.workspace.trust.startupPrompt": "never",
                 },
                 indent=2,
             )
@@ -142,6 +158,11 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         marker = work_dir / "lsp-smoke-passed.txt"
+        # Adding the first folder to an empty window reloads the extension
+        # host. Append to an existing multi-root workspace instead.
+        (work_dir / "seed").mkdir()
+        workspace = work_dir / "test.code-workspace"
+        workspace.write_text(json.dumps({"folders": [{"path": "seed"}]}), encoding="utf-8")
         log_file = work_dir / "code.log"
 
         command = [str(code)]
@@ -160,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
             f"--extensionDevelopmentPath={ROOT}",
             f"--extensionTestsPath={ROOT / 'tests' / 'lsp_test_runner.js'}",
             "--disable-extensions",
+            str(workspace),
         ]
         if xvfb:
             command = [xvfb, "-a", *command]

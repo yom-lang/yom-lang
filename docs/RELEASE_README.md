@@ -64,8 +64,9 @@ prerequisites, and verify every download against the supplied
 
 Alpha 3 does not include `std.env`, `std.fs` or parsed JSON values. Alpha 4
 development builds add argument access, environment lookup, bounded UTF-8
-text files and owned JSON values through `std.json`. `std.process`
-remains unavailable, and the extension does not provide a debugger. Code intelligence is
-single-file and full-buffer; see `RELEASE_NOTES.md` for the exact limits,
+text files, owned JSON values through `std.json`, direct execution through
+`std.process` and trusted workspace queries. The extension does not provide
+a debugger. Alpha 3 code intelligence is single-file and full-buffer;
+see `RELEASE_NOTES.md` for the exact limits,
 including unavailable `yom inspect`/incremental analysis and automated fixes.
 Licensing and further limitations are listed in `RELEASE_NOTES.md`.

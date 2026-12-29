@@ -1,9 +1,10 @@
 //! Pure per-source snapshots and unsaved-buffer overlays for trusted
 //! project files (DX.09/10 follow-up, Alpha 4).
 //!
-//! This module owns no files and performs no I/O. A later trusted
-//! loader (see `planning/phase-05/editor-project.md`) canonicalizes
-//! and authorizes paths, reads manifests and disk text, and registers
+//! This module owns no files and performs no I/O. The trusted
+//! loader (`crate::modules::load_trusted_graph`, see
+//! `planning/phase-05/editor-project.md`) canonicalizes and
+//! authorizes paths, reads manifests and disk text, and registers
 //! each selected source here exactly once. The editor layer then:
 //!
 //! - substitutes an unsaved overlay only for an already registered
@@ -43,8 +44,11 @@ pub enum SnapshotError {
     /// The offered document version does not advance the open overlay
     /// (a replayed or out-of-order edit); the current text is kept.
     StaleOverlayVersion {
+        /// Canonical document path.
         path: PathBuf,
+        /// Last accepted editor version.
         current_version: i64,
+        /// Rejected editor version.
         offered_version: i64,
     },
     /// The project generation counters cannot advance further.
@@ -75,9 +79,13 @@ pub struct SnapshotView<'a> {
 /// is within one analysis build, not across rebuilds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotMaterialization<'a> {
+    /// Compiler source identity.
     pub source_id: SourceId,
+    /// Canonical document path.
     pub path: &'a Path,
+    /// Effective source, including unsaved edits.
     pub text: &'a str,
+    /// Editor version, absent for disk sources.
     pub overlay_version: Option<i64>,
 }
 
@@ -142,6 +150,7 @@ pub struct ProjectSnapshots {
 }
 
 impl ProjectSnapshots {
+    /// Create an empty snapshot store.
     pub fn new() -> Self {
         Self::default()
     }
@@ -151,10 +160,12 @@ impl ProjectSnapshots {
         self.generation
     }
 
+    /// Number of tracked sources.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Whether the store tracks no sources.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -333,14 +344,18 @@ impl ProjectSnapshots {
 /// line's content (line terminators are not counted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EditorPosition {
+    /// Zero-based line.
     pub line: u32,
+    /// UTF-16 code units from the start of the line.
     pub character: u32,
 }
 
 /// LSP-style range over one source's own text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditorRange {
+    /// Inclusive start.
     pub start: EditorPosition,
+    /// Exclusive end.
     pub end: EditorPosition,
 }
 
@@ -350,27 +365,42 @@ pub struct EditorRange {
 /// for spans the compiler produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionError {
+    /// Invalid source byte position.
     OffsetOutOfRange {
+        /// Requested byte offset.
         offset: usize,
+        /// Source length in bytes.
         len: usize,
     },
+    /// Requested line does not exist.
     LineOutOfRange {
+        /// Zero-based requested line.
         line: u32,
+        /// Total source lines.
         line_count: u32,
     },
+    /// Position lies beyond the end of a line.
     ColumnOutOfRange {
+        /// Zero-based line.
         line: u32,
+        /// Requested UTF-16 offset.
         character: u32,
+        /// Line length in UTF-16 units.
         max_character: u32,
     },
     /// The UTF-16 column lands between the halves of a surrogate
     /// pair; no byte offset corresponds to it.
     SurrogateSplit {
+        /// Zero-based line.
         line: u32,
+        /// UTF-16 offset inside a surrogate pair.
         character: u32,
     },
+    /// End precedes start.
     ReversedRange {
+        /// Requested start byte.
         start: usize,
+        /// Requested end byte.
         end: usize,
     },
 }

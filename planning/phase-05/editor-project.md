@@ -1,9 +1,13 @@
-# Project editor support: pure snapshot/overlay checkpoint (DX.09/10)
+# Project editor support: trusted snapshots and overlays (DX.09/10)
 
-Status: first checkpoint implemented, **not yet wired**. The pure module is
-`crates/yom-driver/src/editor/project.rs` under `#[cfg(test)] mod project;`.
-The CLI and snapshot fixtures share `editor::line_ranges` and
-`editor::utf16_position`. No project disk reads in this checkpoint.
+Status: integration under validation. `editor::analyze_workspace` captures
+the selected graph, registers source snapshots and applies open buffers.
+Multiple URIs competing for the same selected file force buffer-only
+analysis because their document versions are incomparable. The synchronous
+server rebuilds from immutable inputs for each query. The VS Code client
+checks the global `yomGeneration` before accepting diagnostics or replies
+and revokes the old connection before awaiting shutdown on folder changes.
+The read-only canonicalize-then-open race described below remains.
 
 ## What exists now
 
@@ -24,7 +28,13 @@ materialization order/pairing, generation overflow, CRLF + emoji + trailing
 newline mapping, scalar flooring, surrogate splits, reversed ranges, lone
 `\r`, empty text, verbatim CRLF overlay text.
 
-## Trusted integration design (later checkpoint, not implemented)
+## Trusted integration work order (in progress)
+
+Scope: `crates/yom-driver/src/{editor.rs,editor/**,modules.rs,project.rs,pipeline.rs}`,
+`crates/yom-driver/tests/editor*.rs`, `crates/yom-cli/src/lsp{.rs,/**}`,
+`crates/yom-cli/tests/lsp*.rs`, `editors/vscode/**` and editor docs.
+Inputs, required facts, fixtures and checks follow below. Also run
+`rbuild cargo test --locked -p yom-driver -p yom-cli editor`.
 
 Order matters: authorize and canonicalize first, read second, register last.
 No step may substitute a client-supplied path into the snapshot set.

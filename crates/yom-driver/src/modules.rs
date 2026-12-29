@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
@@ -23,7 +23,9 @@ use yom_hir::{
 use yom_lexer::lex;
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{SymbolId, TrustedPrivateOp};
-use yom_source::{SourceId, SourceMap, SourceSpan};
+use yom_source::{SourceError, SourceFile, SourceId, SourceMap, SourceSpan};
+
+use crate::editor::project::ProjectSnapshots;
 use yom_types::{
     ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS,
     Primitive, Type, align_up, slot_layout,
@@ -207,6 +209,60 @@ impl LoadedModule {
     }
 }
 
+/// One node of a trusted editor project graph: the effective text a
+/// single `SourceId` in the graph's `SourceMap` carries (disk text,
+/// or the open-document overlay while one is supplied). Bundled
+/// modules have no canonical filesystem path.
+#[derive(Clone, Debug)]
+pub(crate) struct GraphNode {
+    pub source_id: SourceId,
+    pub identity: ModuleIdentity,
+    /// Import path segments: the alias for project modules, the
+    /// dotted segments for bundled modules.
+    pub path: Vec<String>,
+    pub canonical_path: Option<PathBuf>,
+    pub text: String,
+    /// Whether this canonical path was supplied as an open document.
+    pub open: bool,
+    pub bundled: bool,
+}
+
+/// One resolved `import` edge of a trusted editor project graph.
+#[derive(Clone, Debug)]
+pub(crate) struct GraphEdge {
+    pub importer: SourceId,
+    pub imported: SourceId,
+    /// The full `import ...` span in the importer's own source.
+    pub span: SourceSpan,
+}
+
+/// A trusted project graph captured for one editor query. The entry
+/// is the queried document's package; `modules` are its dependencies
+/// in dependency-first order (bundled modules in first-encounter
+/// order). When `load_diagnostics` is non-empty the loader stopped
+/// at the first disk-pipeline load failure and the pipeline must not
+/// run; the diagnostics already carry their own source identities.
+pub(crate) struct LoadedGraph {
+    pub sources: SourceMap,
+    pub entry_source_id: SourceId,
+    pub entry_parsed: ParseResult,
+    pub modules: Vec<LoadedModule>,
+    pub edges: Vec<GraphEdge>,
+    pub nodes: Vec<GraphNode>,
+    /// Dependency-first source order with the entry last, for
+    /// resilient editor query preparation.
+    pub query_order: Vec<SourceId>,
+    pub load_diagnostics: Vec<Diagnostic>,
+    pub protected_paths: Vec<PathBuf>,
+}
+
+/// The trusted loader refused to authorize this query (no grant, a
+/// network or escaping path, or a target outside the selected
+/// graph). The editor falls back to buffer-only analysis; nothing
+/// outside the authorized read set was read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TrustedGraphDenied;
+
 /// Returns the catalog's module paths as a deterministic list.
 pub(crate) fn catalog_dotted_paths(catalog: &[BundledModuleSource]) -> String {
     catalog
@@ -274,10 +330,14 @@ fn load_bundled_module(
     source_module: &BundledModuleSource,
 ) -> Result<LoadedModule, Vec<Diagnostic>> {
     let source_id = sources.add_file(source_module.display_name, source_module.source);
-    let file = sources
-        .file(source_id)
-        .expect("freshly added bundled source")
-        .clone();
+    load_bundled_module_with_id(source_id, source_module)
+}
+
+fn load_bundled_module_with_id(
+    source_id: SourceId,
+    source_module: &BundledModuleSource,
+) -> Result<LoadedModule, Vec<Diagnostic>> {
+    let file = SourceFile::new(source_id, source_module.display_name, source_module.source);
     let lexed = lex(&file);
     if lexed.has_errors() {
         return Err(lexed.diagnostics);
@@ -613,6 +673,785 @@ fn load_imports(
         });
     }
     Ok(())
+}
+
+/// Trusted editor graph loading (DX.09/10 follow-up).
+///
+/// Authorization order is canonicalize first, read second, register
+/// last: the roots are the only grants, every dependency manifest
+/// and entry is canonicalized with `fs::canonicalize`, and a graph
+/// node is registered in the snapshot set only after its canonical
+/// path proved to be a loader-selected entry inside a granted
+/// package directory. A client-supplied document path can therefore
+/// never select a new source; it can only overlay an already
+/// registered one. Manifests are always read from disk (they are
+/// never overlaid). The residual canonicalize-then-open race is
+/// accepted for this read-only editor surface with no writes or
+/// execution, and is recorded here rather than claimed away.
+struct TrustedNode {
+    identity: ModuleIdentity,
+    path: Vec<String>,
+    canonical_path: PathBuf,
+    manifest: crate::project::Manifest,
+    source_id: SourceId,
+    parsed: ParseResult,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrustedFlow {
+    Next,
+    Stop,
+}
+
+struct TrustedState {
+    documents: Vec<(PathBuf, String, i64)>,
+    snapshots: ProjectSnapshots,
+    nodes: Vec<TrustedNode>,
+    by_identity: HashMap<ModuleIdentity, usize>,
+    alias_identities: HashMap<String, ProjectIdentity>,
+    module_events: Vec<ModuleIdentity>,
+    bundled_encountered: Vec<(ModuleIdentity, BundledModuleSource)>,
+    edges: Vec<(SourceId, ModuleIdentity, SourceSpan)>,
+    stack: Vec<(PathBuf, String)>,
+    load_diagnostics: Option<Vec<Diagnostic>>,
+    protected_paths: Vec<PathBuf>,
+}
+
+impl TrustedState {
+    fn diagnose(&mut self, diagnostics: Vec<Diagnostic>) {
+        if self.load_diagnostics.is_none() {
+            self.load_diagnostics = Some(diagnostics);
+        }
+    }
+
+    fn record_protected(&mut self, path: &Path) {
+        if !self.protected_paths.iter().any(|seen| seen == path) {
+            self.protected_paths.push(path.to_path_buf());
+        }
+    }
+}
+
+/// Whether `path` names a network location before any filesystem
+/// access. Only the pre-canonical spelling is judged here; a local
+/// verbatim disk path produced by canonicalization is not network.
+fn is_network_path(path: &Path) -> bool {
+    path.components().next().is_some_and(|component| {
+        matches!(
+            component,
+            Component::Prefix(prefix)
+                if !matches!(
+                    prefix.kind(),
+                    Prefix::Disk(_) | Prefix::VerbatimDisk(_)
+                )
+        )
+    })
+}
+
+fn canonical_trusted_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut granted: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if !root.is_absolute() || is_network_path(root) {
+            return Vec::new();
+        }
+        let Ok(canonical) = fs::canonicalize(root) else {
+            continue;
+        };
+        if is_network_path(&canonical) {
+            continue;
+        }
+        if !fs::metadata(&canonical)
+            .map(|metadata| metadata.is_dir())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        if !granted.contains(&canonical) {
+            granted.push(canonical);
+        }
+    }
+    granted
+}
+
+fn path_within_any_root(path: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| path.starts_with(root))
+}
+
+/// Reads one selected source with exactly the validation
+/// `SourceMap::load_file` performs (IO error or invalid UTF-8).
+fn read_source_text(path: &Path) -> Result<String, SourceError> {
+    let bytes = fs::read(path).map_err(|error| SourceError::Io {
+        path: path.to_path_buf(),
+        kind: error.kind(),
+        message: error.to_string(),
+    })?;
+    String::from_utf8(bytes).map_err(|error| {
+        let utf8 = error.utf8_error();
+        SourceError::InvalidUtf8 {
+            path: path.to_path_buf(),
+            valid_up_to: utf8.valid_up_to(),
+            error_len: utf8.error_len(),
+        }
+    })
+}
+
+fn has_document(documents: &[(PathBuf, String, i64)], canonical_path: &Path) -> bool {
+    documents
+        .iter()
+        .any(|(path, _, _)| path.as_path() == canonical_path)
+}
+
+fn parse_trusted_node(
+    source_id: SourceId,
+    canonical_path: &Path,
+    text: &str,
+) -> (ParseResult, Option<Vec<Diagnostic>>) {
+    let file = SourceFile::new(source_id, canonical_path.display().to_string(), text);
+    let lexed = lex(&file);
+    if lexed.has_errors() {
+        let diagnostics = lexed.diagnostics;
+        return (parse(&lexed.tokens), Some(diagnostics));
+    }
+    let parsed = parse(&lexed.tokens);
+    if parsed.has_errors() {
+        let diagnostics = parsed.diagnostics.clone();
+        (parsed, Some(diagnostics))
+    } else {
+        (parsed, None)
+    }
+}
+
+fn register_trusted_node(
+    state: &mut TrustedState,
+    identity: ModuleIdentity,
+    path: Vec<String>,
+    canonical_path: PathBuf,
+    manifest: crate::project::Manifest,
+    disk_text: String,
+) -> Result<(usize, Option<Vec<Diagnostic>>), TrustedGraphDenied> {
+    let source_id = SourceId::from_index(state.nodes.len());
+    state
+        .snapshots
+        .register(source_id, canonical_path.clone(), disk_text)
+        .map_err(|_| TrustedGraphDenied)?;
+    let mut overlays = state
+        .documents
+        .iter()
+        .filter(|(path, _, _)| *path == canonical_path);
+    if let Some((_, text, version)) = overlays.next() {
+        // Different URIs have independent versions, even for the same file.
+        if overlays.next().is_some() {
+            return Err(TrustedGraphDenied);
+        }
+        state
+            .snapshots
+            .set_overlay(&canonical_path, text.clone(), *version)
+            .map_err(|_| TrustedGraphDenied)?;
+    }
+    let effective_text = state
+        .snapshots
+        .snapshot(&canonical_path)
+        .map(|view| view.text.to_owned())
+        .ok_or(TrustedGraphDenied)?;
+    let (parsed, diagnostics) = parse_trusted_node(source_id, &canonical_path, &effective_text);
+    let index = state.nodes.len();
+    state.by_identity.insert(identity.clone(), index);
+    state.record_protected(&canonical_path);
+    state.record_protected(&manifest.path);
+    state.nodes.push(TrustedNode {
+        identity,
+        path,
+        canonical_path,
+        manifest,
+        source_id,
+        parsed,
+    });
+    Ok((index, diagnostics))
+}
+
+fn process_trusted_imports(
+    state: &mut TrustedState,
+    importer_index: usize,
+    roots: &[PathBuf],
+) -> Result<(), TrustedGraphDenied> {
+    if state.load_diagnostics.is_some() {
+        return Ok(());
+    }
+    let imports: Vec<(Vec<String>, SourceSpan)> = state.nodes[importer_index]
+        .parsed
+        .module
+        .imports
+        .iter()
+        .map(|import| {
+            (
+                import
+                    .path
+                    .iter()
+                    .map(|part| part.name.clone())
+                    .collect::<Vec<_>>(),
+                import.span,
+            )
+        })
+        .collect();
+    let manifest = state.nodes[importer_index].manifest.clone();
+    let importer_id = state.nodes[importer_index].source_id;
+    for (path, span) in &imports {
+        if state.load_diagnostics.is_some() {
+            break;
+        }
+        match process_trusted_import(state, importer_id, &manifest, path, *span, roots)? {
+            TrustedFlow::Next => {}
+            TrustedFlow::Stop => break,
+        }
+    }
+    Ok(())
+}
+
+fn process_trusted_import(
+    state: &mut TrustedState,
+    importer_id: SourceId,
+    manifest: &crate::project::Manifest,
+    path: &[String],
+    span: SourceSpan,
+    roots: &[PathBuf],
+) -> Result<TrustedFlow, TrustedGraphDenied> {
+    let dotted = path.join(".");
+    if path.first().map(String::as_str) == Some("std") {
+        let Some(source_module) = BUNDLED_MODULES
+            .iter()
+            .find(|candidate| candidate.path == path)
+        else {
+            state.diagnose(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "unknown module `{dotted}`; bundled modules are: {}; \
+                         declare a local dependency in [dependencies] of yom.toml to import project modules",
+                        catalog_dotted_paths(BUNDLED_MODULES)
+                    ),
+                )
+                .with_span(span),
+            ]);
+            return Ok(TrustedFlow::Stop);
+        };
+        let identity = ModuleIdentity::Bundled(format!("std:{dotted}"));
+        state.edges.push((importer_id, identity.clone(), span));
+        if !state
+            .bundled_encountered
+            .iter()
+            .any(|(seen, _)| *seen == identity)
+        {
+            state
+                .bundled_encountered
+                .push((identity.clone(), *source_module));
+            state.module_events.push(identity);
+        }
+        return Ok(TrustedFlow::Next);
+    }
+
+    if path.len() != 1 {
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "unknown module `{dotted}`; project dependencies are imported by one name from `{}`: {}",
+                    manifest.path.display(),
+                    manifest.dependency_names()
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    }
+    let name = path[0].clone();
+    let Some(dependency) = manifest.dependency(&name) else {
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "unknown module `{dotted}`; `{}` declares dependencies: {}; \
+                     add `{name} = {{ path = \"..\" }}` to [dependencies]",
+                    manifest.path.display(),
+                    manifest.dependency_names()
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    };
+    let dependency_manifest_candidate = dependency.path.join("yom.toml");
+    if is_network_path(&dependency_manifest_candidate) {
+        return Err(TrustedGraphDenied);
+    }
+    let canonical_manifest = match fs::canonicalize(&dependency_manifest_candidate) {
+        Ok(path) => path,
+        Err(error) => {
+            state.diagnose(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "cannot load local dependency `{name}` declared in `{}`: \
+                         cannot read manifest `{}`: {error}",
+                        manifest.path.display(),
+                        dependency_manifest_candidate.display()
+                    ),
+                )
+                .with_span(span),
+            ]);
+            return Ok(TrustedFlow::Stop);
+        }
+    };
+    if is_network_path(&canonical_manifest) {
+        return Err(TrustedGraphDenied);
+    }
+    let package_dir = canonical_manifest
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or(TrustedGraphDenied)?;
+    // A declared dependency is authorized only when its canonical
+    // package directory is itself granted (a sibling workspace
+    // root). A symlink inside a granted root that escapes to an
+    // ungranted directory is denied here, before any read.
+    if !path_within_any_root(&package_dir, roots) {
+        return Err(TrustedGraphDenied);
+    }
+    let dependency_manifest = match crate::project::load_manifest(&canonical_manifest) {
+        Ok(loaded) => loaded,
+        Err(message) => {
+            state.diagnose(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "cannot load local dependency `{name}` declared in `{}`: {message}",
+                        manifest.path.display()
+                    ),
+                )
+                .with_span(span),
+            ]);
+            return Ok(TrustedFlow::Stop);
+        }
+    };
+    if dependency_manifest.package_name != name {
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "local dependency `{name}` declared in `{}` resolves to package `{}` at `{}`; \
+                     the dependency name must match [package] name",
+                    manifest.path.display(),
+                    dependency_manifest.package_name,
+                    dependency_manifest.root.display()
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    }
+    let canonical_entry = match fs::canonicalize(&dependency_manifest.entry) {
+        Ok(path) => path,
+        Err(error) => {
+            state.diagnose(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
+                        manifest.path.display(),
+                        dependency_manifest.entry.display()
+                    ),
+                )
+                .with_span(span),
+            ]);
+            return Ok(TrustedFlow::Stop);
+        }
+    };
+    if is_network_path(&canonical_entry) || !canonical_entry.starts_with(&package_dir) {
+        return Err(TrustedGraphDenied);
+    }
+    let project_identity = ProjectIdentity {
+        manifest: canonical_manifest.clone(),
+        entry: canonical_entry.clone(),
+    };
+    if let Some(existing) = state.alias_identities.get(&name) {
+        if *existing != project_identity {
+            let mut resolutions = [
+                format!(
+                    "`{}` (manifest `{}`)",
+                    existing.entry.display(),
+                    existing.manifest.display()
+                ),
+                format!(
+                    "`{}` (manifest `{}`)",
+                    canonical_entry.display(),
+                    canonical_manifest.display()
+                ),
+            ];
+            resolutions.sort();
+            state.diagnose(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "ambiguous local module `{name}`: it resolves to both {} and {}; \
+                         each dependency name must identify one package",
+                        resolutions[0], resolutions[1]
+                    ),
+                )
+                .with_span(span),
+            ]);
+            return Ok(TrustedFlow::Stop);
+        }
+    } else {
+        state
+            .alias_identities
+            .insert(name.clone(), project_identity.clone());
+    }
+    if let Some(position) = state
+        .stack
+        .iter()
+        .position(|(path, _)| *path == canonical_entry)
+    {
+        let mut cycle: Vec<String> = state.stack[position..]
+            .iter()
+            .map(|(_, module_name)| module_name.clone())
+            .collect();
+        cycle.push(name.clone());
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "import cycle detected: {}; project modules must not import each other cyclically",
+                    cycle.join(" -> ")
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    }
+    let identity = ModuleIdentity::Project(project_identity);
+    state.edges.push((importer_id, identity.clone(), span));
+    if state.by_identity.contains_key(&identity) {
+        return Ok(TrustedFlow::Next);
+    }
+    let disk_text = match read_source_text(&canonical_entry) {
+        Ok(text) => text,
+        Err(error) => {
+            if has_document(&state.documents, &canonical_entry) {
+                String::new()
+            } else {
+                state.diagnose(vec![Diagnostic::from_source_error(&error).with_span(span)]);
+                return Ok(TrustedFlow::Stop);
+            }
+        }
+    };
+    let (node_index, parse_diagnostics) = register_trusted_node(
+        state,
+        identity.clone(),
+        vec![name.clone()],
+        canonical_entry.clone(),
+        dependency_manifest.clone(),
+        disk_text,
+    )?;
+    if let Some(diagnostics) = parse_diagnostics {
+        state.diagnose(diagnostics);
+        return Ok(TrustedFlow::Stop);
+    }
+    state
+        .stack
+        .push((canonical_entry, dependency_manifest.package_name.clone()));
+    let recursion = process_trusted_imports(state, node_index, roots);
+    state.stack.pop();
+    recursion?;
+    if state.load_diagnostics.is_some() {
+        return Ok(TrustedFlow::Stop);
+    }
+    state.module_events.push(identity);
+    Ok(TrustedFlow::Next)
+}
+
+fn finalize_trusted_graph(
+    mut state: TrustedState,
+    entry_identity: ModuleIdentity,
+) -> Result<LoadedGraph, TrustedGraphDenied> {
+    let project_count = state.nodes.len();
+    let bundled_ids: HashMap<ModuleIdentity, SourceId> = state
+        .bundled_encountered
+        .iter()
+        .enumerate()
+        .map(|(index, (identity, _))| {
+            (
+                identity.clone(),
+                SourceId::from_index(project_count + index),
+            )
+        })
+        .collect();
+
+    // One fresh SourceMap from the snapshot materializations, in
+    // registration order; reject any id/path/text pairing mismatch
+    // instead of trusting it. Bundled files follow in
+    // first-encounter order.
+    let materializations = state.snapshots.materializations();
+    if materializations.len() != project_count {
+        return Err(TrustedGraphDenied);
+    }
+    let mut sources = SourceMap::new();
+    for row in &materializations {
+        let id = sources.add_file(row.path.display().to_string(), row.text.to_owned());
+        if id != row.source_id {
+            return Err(TrustedGraphDenied);
+        }
+    }
+    for (identity, source_module) in &state.bundled_encountered {
+        let assigned = bundled_ids[identity];
+        let id = sources.add_file(source_module.display_name, source_module.source);
+        if id != assigned {
+            return Err(TrustedGraphDenied);
+        }
+    }
+
+    let mut nodes: Vec<GraphNode> =
+        Vec::with_capacity(project_count + state.bundled_encountered.len());
+    for node in &state.nodes {
+        let text = materializations
+            .iter()
+            .find(|row| row.source_id == node.source_id)
+            .map(|row| row.text.to_owned())
+            .ok_or(TrustedGraphDenied)?;
+        nodes.push(GraphNode {
+            source_id: node.source_id,
+            identity: node.identity.clone(),
+            path: node.path.clone(),
+            canonical_path: Some(node.canonical_path.clone()),
+            open: has_document(&state.documents, &node.canonical_path),
+            text,
+            bundled: false,
+        });
+    }
+    for (identity, source_module) in &state.bundled_encountered {
+        nodes.push(GraphNode {
+            source_id: bundled_ids[identity],
+            identity: identity.clone(),
+            path: source_module
+                .path
+                .iter()
+                .map(|part| (*part).to_owned())
+                .collect(),
+            canonical_path: None,
+            open: false,
+            text: source_module.source.to_owned(),
+            bundled: true,
+        });
+    }
+    let mut id_by_identity: HashMap<ModuleIdentity, SourceId> = HashMap::new();
+    for node in &nodes {
+        id_by_identity.insert(node.identity.clone(), node.source_id);
+    }
+
+    let mut parsed_by_identity: HashMap<ModuleIdentity, ParseResult> = HashMap::new();
+    for node in state.nodes {
+        parsed_by_identity.insert(node.identity, node.parsed);
+    }
+    let entry_parsed = parsed_by_identity
+        .remove(&entry_identity)
+        .ok_or(TrustedGraphDenied)?;
+    let entry_source_id = *id_by_identity
+        .get(&entry_identity)
+        .ok_or(TrustedGraphDenied)?;
+    let mut load_diagnostics = state.load_diagnostics.take().unwrap_or_default();
+
+    let mut modules: Vec<LoadedModule> = Vec::new();
+    for event in &state.module_events {
+        if let Some(parsed) = parsed_by_identity.remove(event) {
+            let info = nodes
+                .iter()
+                .find(|node| &node.identity == event)
+                .ok_or(TrustedGraphDenied)?;
+            modules.push(LoadedModule {
+                path: info.path.clone(),
+                identity: event.clone(),
+                parsed,
+                source_id: info.source_id,
+                trusted_ops: &[],
+                bundled: false,
+            });
+        } else if let Some((_, source_module)) = state
+            .bundled_encountered
+            .iter()
+            .find(|(identity, _)| identity == event)
+        {
+            let info = nodes
+                .iter()
+                .find(|node| &node.identity == event)
+                .ok_or(TrustedGraphDenied)?;
+            match load_bundled_module_with_id(info.source_id, source_module) {
+                Ok(loaded) => modules.push(loaded),
+                Err(diagnostics) => {
+                    if load_diagnostics.is_empty() {
+                        load_diagnostics = diagnostics;
+                    }
+                }
+            }
+        } else {
+            return Err(TrustedGraphDenied);
+        }
+    }
+
+    let mut query_order: Vec<SourceId> = modules.iter().map(|module| module.source_id).collect();
+    // Loading stops on the first failure. The unfinished DFS branch was
+    // registered parent first, so unwind it after the completed modules.
+    for node in nodes.iter().rev() {
+        if node.source_id != entry_source_id && !query_order.contains(&node.source_id) {
+            query_order.push(node.source_id);
+        }
+    }
+    query_order.push(entry_source_id);
+
+    let edges: Vec<GraphEdge> = state
+        .edges
+        .iter()
+        .filter_map(|(importer, identity, span)| {
+            id_by_identity.get(identity).map(|imported| GraphEdge {
+                importer: *importer,
+                imported: *imported,
+                span: *span,
+            })
+        })
+        .collect();
+
+    Ok(LoadedGraph {
+        sources,
+        entry_source_id,
+        entry_parsed,
+        modules,
+        edges,
+        nodes,
+        query_order,
+        load_diagnostics,
+        protected_paths: state.protected_paths,
+    })
+}
+
+/// Builds the trusted project graph rooted at the queried
+/// document's package (`documents[target]` must be that package's
+/// canonical entry). See the section comment above for the trust
+/// rules; any refusal is `TrustedGraphDenied` and reads nothing it
+/// was not granted.
+pub(crate) fn load_trusted_graph(
+    roots: &[PathBuf],
+    documents: &[(PathBuf, String, i64)],
+    target: usize,
+) -> Result<LoadedGraph, TrustedGraphDenied> {
+    let granted_roots = canonical_trusted_roots(roots);
+    if granted_roots.is_empty() {
+        return Err(TrustedGraphDenied);
+    }
+    let Some((target_path, _, _)) = documents.get(target) else {
+        return Err(TrustedGraphDenied);
+    };
+    if !target_path.is_absolute() || is_network_path(target_path) {
+        return Err(TrustedGraphDenied);
+    }
+    let canonical_target = fs::canonicalize(target_path).map_err(|_| TrustedGraphDenied)?;
+    if is_network_path(&canonical_target)
+        || !path_within_any_root(&canonical_target, &granted_roots)
+    {
+        return Err(TrustedGraphDenied);
+    }
+
+    let mut canonical_documents: Vec<(PathBuf, String, i64)> = Vec::new();
+    for (path, text, version) in documents {
+        if !path.is_absolute() || is_network_path(path) {
+            continue;
+        }
+        if let Ok(canonical) = fs::canonicalize(path)
+            && !is_network_path(&canonical)
+            && path_within_any_root(&canonical, &granted_roots)
+        {
+            canonical_documents.push((canonical, text.clone(), *version));
+        }
+    }
+
+    let Some(manifest_candidate) = canonical_target
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| path_within_any_root(dir, &granted_roots))
+        .map(|dir| dir.join("yom.toml"))
+        .find(|candidate| candidate.is_file())
+    else {
+        return Err(TrustedGraphDenied);
+    };
+    if is_network_path(&manifest_candidate) {
+        return Err(TrustedGraphDenied);
+    }
+    let canonical_manifest =
+        fs::canonicalize(&manifest_candidate).map_err(|_| TrustedGraphDenied)?;
+    if is_network_path(&canonical_manifest) {
+        return Err(TrustedGraphDenied);
+    }
+    let package_dir = canonical_manifest
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or(TrustedGraphDenied)?;
+    if !path_within_any_root(&package_dir, &granted_roots) {
+        return Err(TrustedGraphDenied);
+    }
+    let manifest =
+        crate::project::load_manifest(&canonical_manifest).map_err(|_| TrustedGraphDenied)?;
+    let canonical_entry = fs::canonicalize(&manifest.entry).map_err(|_| TrustedGraphDenied)?;
+    if canonical_entry != canonical_target || !canonical_entry.starts_with(&package_dir) {
+        return Err(TrustedGraphDenied);
+    }
+    let entry_identity = ModuleIdentity::Project(ProjectIdentity {
+        manifest: canonical_manifest.clone(),
+        entry: canonical_entry.clone(),
+    });
+
+    let mut state = TrustedState {
+        documents: canonical_documents,
+        snapshots: ProjectSnapshots::new(),
+        nodes: Vec::new(),
+        by_identity: HashMap::new(),
+        alias_identities: HashMap::new(),
+        module_events: Vec::new(),
+        bundled_encountered: Vec::new(),
+        edges: Vec::new(),
+        stack: Vec::new(),
+        load_diagnostics: None,
+        protected_paths: Vec::new(),
+    };
+    let disk_text = match read_source_text(&canonical_entry) {
+        Ok(text) => text,
+        Err(_) => {
+            if has_document(&state.documents, &canonical_entry) {
+                String::new()
+            } else {
+                return Err(TrustedGraphDenied);
+            }
+        }
+    };
+    state.alias_identities.insert(
+        manifest.package_name.clone(),
+        ProjectIdentity {
+            manifest: canonical_manifest.clone(),
+            entry: canonical_entry.clone(),
+        },
+    );
+    let (entry_index, parse_diagnostics) = register_trusted_node(
+        &mut state,
+        entry_identity.clone(),
+        vec![manifest.package_name.clone()],
+        canonical_entry.clone(),
+        manifest.clone(),
+        disk_text,
+    )?;
+    if let Some(diagnostics) = parse_diagnostics {
+        state.diagnose(diagnostics);
+    } else {
+        state
+            .stack
+            .push((canonical_entry.clone(), manifest.package_name.clone()));
+        let processing = process_trusted_imports(&mut state, entry_index, &granted_roots);
+        state.stack.pop();
+        processing?;
+    }
+    finalize_trusted_graph(state, entry_identity)
 }
 
 /// The one reviewed `std.io` signature (ADR-020).

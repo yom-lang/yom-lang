@@ -1,8 +1,9 @@
-//! Single-file language service. Only the transport knows about UTF-16.
+//! Synchronous language service. Only explicit local client grants enable project reads.
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 use yom_diagnostics::Severity;
 use yom_driver::{editor, formatter};
 
@@ -74,8 +75,71 @@ struct Document {
     text: String,
 }
 
-fn diagnostics(text: &str) -> Vec<Value> {
-    editor::diagnostics(text)
+fn local_path(uri: &str) -> Option<PathBuf> {
+    let raw = uri.strip_prefix("file://")?;
+    if !raw.starts_with('/') || raw.contains(['?', '#', '\\']) {
+        return None;
+    }
+    let mut bytes = raw.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        let byte = if byte == b'%' {
+            let hi = char::from(bytes.next()?).to_digit(16)?;
+            let lo = char::from(bytes.next()?).to_digit(16)?;
+            (hi * 16 + lo) as u8
+        } else {
+            byte
+        };
+        if matches!(byte, 0 | b'\\') {
+            return None;
+        }
+        decoded.push(byte);
+    }
+    let path = std::str::from_utf8(&decoded).ok()?;
+    if path.starts_with("//") || path.split('/').any(|part| matches!(part, "." | "..")) {
+        return None;
+    }
+    #[cfg(windows)]
+    let path = {
+        let drive = path.strip_prefix('/')?;
+        if !drive.as_bytes().first()?.is_ascii_alphabetic()
+            || !drive.get(1..)?.starts_with(":/")
+            || drive.get(2..)?.contains(':')
+        {
+            return None;
+        }
+        drive.replace('/', "\\")
+    };
+    Some(PathBuf::from(path))
+}
+
+fn file_uri(path: &Path) -> Option<String> {
+    use std::fmt::Write as _;
+    let text = path.to_str()?;
+    #[cfg(windows)]
+    let text = &format!(
+        "/{}",
+        text.strip_prefix(r"\\?\")
+            .unwrap_or(text)
+            .replace('\\', "/")
+    );
+    let mut uri = String::from("file://");
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~:".contains(&b) {
+            uri.push(char::from(b));
+        } else {
+            write!(uri, "%{b:02X}").ok()?;
+        }
+    }
+    local_path(&uri).map(|_| uri)
+}
+
+fn diagnostics(text: &str, project: Option<editor::WorkspaceAnalysis>) -> Vec<Value> {
+    let (diagnostics, related) = match project {
+        Some(p) => (p.analysis.diagnostics, p.related),
+        None => (editor::diagnostics(text), Vec::new()),
+    };
+    let mut items: Vec<_> = diagnostics
         .into_iter()
         .map(|d| {
             let (start, end) = d.span.map_or((0, 0), |s| (s.start(), s.end()));
@@ -92,50 +156,103 @@ fn diagnostics(text: &str) -> Vec<Value> {
             json!({"range": range(text, start, end), "severity": severity,
                    "source": "yom", "code": d.code.as_str(), "message": message})
         })
-        .collect()
+        .collect();
+    for (index, path, source, span, message) in related {
+        if let (Some(item), Some(uri)) = (items.get_mut(index), file_uri(&path)) {
+            let location = json!({"uri":uri,"range":range(&source,span.start,span.end)});
+            let note = json!({"location":location,"message":message});
+            if item["relatedInformation"].is_null() {
+                item["relatedInformation"] = json!([]);
+            }
+            if let Some(notes) = item["relatedInformation"].as_array_mut() {
+                notes.push(note);
+            }
+        }
+    }
+    items
 }
 
 #[derive(Default)]
 struct Server {
+    roots: Vec<PathBuf>,
     documents: HashMap<String, Document>,
     initialized: bool,
     shutdown: bool,
 }
 
 impl Server {
-    fn update(&mut self, method: &str, params: &Value) -> Option<Value> {
-        let doc = &params["textDocument"];
-        let uri = doc["uri"].as_str()?;
-        let (version, items) = if method == "textDocument/didClose" {
-            (self.documents.remove(uri)?.version, Vec::new())
-        } else {
-            let version = doc["version"].as_i64()?;
-            let text = match method {
-                "textDocument/didOpen" if !self.documents.contains_key(uri) => {
-                    doc["text"].as_str()?
+    fn project(&self, uri: &str, cursor: usize) -> Option<editor::WorkspaceAnalysis> {
+        if self.roots.is_empty() {
+            return None;
+        }
+        let mut documents = Vec::new();
+        let mut target = None;
+        for (key, doc) in &self.documents {
+            if let Some(path) = local_path(key) {
+                if key == uri {
+                    target = Some(documents.len());
                 }
-                "textDocument/didChange" if version > self.documents.get(uri)?.version => {
-                    let change = params["contentChanges"].as_array()?.last()?;
-                    if change.get("range").is_some() {
-                        return None;
-                    }
-                    change["text"].as_str()?
-                }
-                _ => return None,
-            };
-            self.documents.insert(
-                uri.to_owned(),
-                Document {
-                    version,
-                    text: text.to_owned(),
-                },
-            );
-            (version, diagnostics(text))
+                documents.push((path, doc.text.clone(), doc.version));
+            }
+        }
+        editor::analyze_workspace(&self.roots, &documents, target?, cursor)
+    }
+
+    fn update(&mut self, method: &str, params: &Value) -> Option<Vec<Value>> {
+        let publish = |uri: &str, version: i64, items: Vec<Value>| {
+            let mut data = json!({"uri":uri,"version":version,"diagnostics":items});
+            if let Some(generation) = params["yomGeneration"].as_u64() {
+                data["yomGeneration"] = json!(generation);
+            }
+            json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":data})
         };
-        Some(
-            json!({"jsonrpc":"2.0","method":"textDocument/publishDiagnostics",
-            "params":{"uri":uri,"version":version,"diagnostics":items}}),
-        )
+        let mut updates = Vec::new();
+        let doc = &params["textDocument"];
+        let uri = if method == "workspace/didChangeWatchedFiles" {
+            params["changes"].as_array()?;
+            None
+        } else {
+            Some(doc["uri"].as_str()?)
+        };
+        if let Some(uri) = uri {
+            if method == "textDocument/didClose" {
+                updates.push(publish(
+                    uri,
+                    self.documents.remove(uri)?.version,
+                    Vec::new(),
+                ));
+            } else {
+                let version = doc["version"].as_i64()?;
+                let text = match method {
+                    "textDocument/didOpen" if !self.documents.contains_key(uri) => {
+                        doc["text"].as_str()?
+                    }
+                    "textDocument/didChange" if version > self.documents.get(uri)?.version => {
+                        let change = params["contentChanges"].as_array()?.last()?;
+                        if change.get("range").is_some() {
+                            return None;
+                        }
+                        change["text"].as_str()?
+                    }
+                    _ => return None,
+                };
+                self.documents.insert(
+                    uri.to_owned(),
+                    Document {
+                        version,
+                        text: text.to_owned(),
+                    },
+                );
+            }
+        }
+        // Inputs are immutable until all publications for this revision are ready.
+        for (key, document) in &self.documents {
+            if !self.roots.is_empty() || Some(key.as_str()) == uri {
+                let items = diagnostics(&document.text, self.project(key, 0));
+                updates.push(publish(key, document.version, items));
+            }
+        }
+        Some(updates)
     }
 
     fn request(&mut self, method: &str, params: &Value) -> Result<Value, (i32, &'static str)> {
@@ -144,6 +261,10 @@ impl Server {
             return Err((-32600, "server shut down"));
         }
         if method == "initialize" && !self.initialized {
+            self.roots = params["initializationOptions"]["yom"]["trustedRoots"]
+                .as_array()
+                .and_then(|roots| roots.iter().map(|v| local_path(v.as_str()?)).collect())
+                .unwrap_or_default();
             self.initialized = true;
             return Ok(json!({"capabilities":{
                 "positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},
@@ -178,7 +299,19 @@ impl Server {
             });
         }
         let cursor = offset(text, &params["position"]).ok_or(invalid)?;
-        let facts = editor::analyze(text, cursor);
+        let facts = match self.project(uri, cursor) {
+            Some(project) if method == "textDocument/definition" => {
+                return Ok(project
+                    .definition
+                    .and_then(|(path, source, span)| {
+                        let uri = file_uri(&path)?;
+                        Some(json!({"uri":uri,"range":range(&source,span.start,span.end)}))
+                    })
+                    .unwrap_or_default());
+            }
+            Some(project) => project.analysis,
+            None => editor::analyze(text, cursor),
+        };
         let result = match method {
             "textDocument/completion" => Some(Value::Array(facts.completions.into_iter()
                 .map(|label| json!({"label":label})).collect())),
@@ -219,7 +352,9 @@ pub(super) fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Resu
             && !server.shutdown
             && let Some(update) = server.update(method, params)
         {
-            send(&mut output, update)?;
+            for message in update {
+                send(&mut output, message)?;
+            }
         }
     }
     Ok(server.shutdown)
@@ -228,6 +363,122 @@ pub(super) fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_grants_are_explicit_local_and_all_or_nothing() {
+        for uri in [
+            "file://host/share",
+            "file:////server/share",
+            "file:///%2fserver/share",
+            "file:///%5c%5cserver/share",
+            "file:///C:/%2e%2e/outside",
+            "file:///C:/bad%00name",
+            "file:///C:/bad%ff",
+            "file:///C:/bad%f",
+            "https://host/",
+        ] {
+            assert_eq!(local_path(uri), None, "{uri}");
+        }
+        let root = std::env::temp_dir().join("雪 😀#%");
+        let uri = file_uri(&root).unwrap();
+        assert_eq!(local_path(&uri).unwrap(), root);
+        let mut server = Server::default();
+        server
+            .request(
+                "initialize",
+                &json!({
+                    "rootUri":uri,
+                    "initializationOptions":{"yom":{"trustedRoots":[uri,"file://host/share"]}}
+                }),
+            )
+            .unwrap();
+        assert!(server.roots.is_empty());
+    }
+
+    #[test]
+    fn editor_exporter_overlay_changes_importer_without_changing_its_version() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("examples/restock");
+        let main = file_uri(&root.join("main.yom")).unwrap();
+        let stock = file_uri(&root.join("stock/lib.yom")).unwrap();
+        let mut server = Server::default();
+        server
+            .request(
+                "initialize",
+                &json!({"initializationOptions":{"yom":{
+                    "trustedRoots":[file_uri(&root).unwrap()]
+                }}}),
+            )
+            .unwrap();
+        let text = "import stock\r\nfn main():\r\n    print(stock.needed(2, 1))\r\n";
+        let open = |uri: &str, source: &str, generation: usize| {
+            json!({
+                "textDocument":{"uri":uri,"text":source,"version":1},"yomGeneration":generation
+            })
+        };
+        let updates = server
+            .update("textDocument/didOpen", &open(&main, text, 1))
+            .unwrap();
+        assert_eq!(
+            updates[0]["params"]["diagnostics"],
+            json!([]),
+            "{updates:?}"
+        );
+        let overlay = "# 😀\r\n\r\npub fn needed(target: string) -> int:\r\n    return 0\r\n";
+        let updates = server
+            .update("textDocument/didOpen", &open(&stock, overlay, 2))
+            .unwrap();
+        let importer = |updates: Vec<Value>| {
+            updates
+                .into_iter()
+                .find(|v| v["params"]["uri"] == main)
+                .unwrap()["params"]
+                .clone()
+        };
+        let changed = importer(updates);
+        assert_eq!(changed["version"], 1);
+        assert_eq!(changed["yomGeneration"], 2);
+        assert!(!changed["diagnostics"].as_array().unwrap().is_empty());
+        let mut project = server.project(&main, 0).unwrap();
+        let source = "# 😀\r\n😀target";
+        let start = source.find("target").unwrap();
+        project.related = vec![(
+            0,
+            root.join("stock/lib.yom"),
+            source.to_owned(),
+            start..source.len(),
+            "parameter declared here".to_owned(),
+        )];
+        let items = diagnostics(text, Some(project));
+        let note = &items[0]["relatedInformation"][0];
+        assert_eq!(note["message"], "parameter declared here");
+        assert_ne!(note["message"], items[0]["message"]);
+        assert_eq!(
+            note["location"]["range"]["start"],
+            json!({"line":1,"character":2})
+        );
+        let query = json!({"textDocument":{"uri":main},"position":{"line":2,"character":17}});
+        let definition = server.request("textDocument/definition", &query).unwrap();
+        assert_eq!(
+            local_path(definition["uri"].as_str().unwrap())
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            root.join("stock/lib.yom").canonicalize().unwrap()
+        );
+        assert_eq!(
+            definition["range"]["start"],
+            json!({"line":2,"character":7})
+        );
+        let close = json!({"textDocument":{"uri":stock},"yomGeneration":3});
+        let restored = importer(server.update("textDocument/didClose", &close).unwrap());
+        assert_eq!(restored["diagnostics"], json!([]));
+        assert_eq!(restored["yomGeneration"], 3);
+    }
 
     #[test]
     fn bare_cr_and_consecutive_terminators() {

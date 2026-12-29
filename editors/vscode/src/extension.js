@@ -14,6 +14,20 @@
 // commands. Every CLI or server invocation is gated on workspace
 // trust and resolves its executable from user settings only
 // (see lib.js).
+//
+// Project mode (DX.09/10 trusted integration): the server starts
+// buffer-only and reads project files from disk only under roots
+// this client explicitly grants at initialize time
+// (`initializationOptions.yom.trustedRoots` = the absolute local
+// workspace folders, filtered in lib.js). Folder or trust changes
+// restart the server with fresh grants, dropping every snapshot.
+// Disk changes to closed dependencies arrive through a file
+// watcher as workspace/didChangeWatchedFiles. Every
+// project-affecting notification carries one global
+// `params.yomGeneration`; replies and diagnostics stamped with an
+// older generation (a dependency changed underneath them) are
+// discarded. Older servers that echo no generation keep working
+// through the per-document version check alone.
 
 const vscode = require('vscode');
 const { spawn } = require('child_process');
@@ -30,6 +44,11 @@ let lspClient;
 let lspStartInFlight = null;
 let lspLastFailureAt = 0;
 let lspLastFailureExecutable = null;
+// JSON of the trusted roots the running server was initialized
+// with; a mismatch means the grants changed under a live server
+// and it must restart before anything else is sent to it.
+let lspInitTrustedRootsKey = null;
+let lspWorkspaceRestartInFlight = null;
 const lspDiagnosticUris = new Map();
 let extensionVersion = 'unknown';
 const activeChildren = new Set();
@@ -766,12 +785,20 @@ function applyLspDiagnostics(params) {
     snapshotVersion,
     isOpen: snapshotVersion !== undefined,
     workspaceIsTrusted: vscode.workspace.isTrusted,
+    // A generation echo older than the latest supplied generation
+    // was computed before a dependency changed: discard it even
+    // when this document's own version still matches. No echo
+    // (older server) falls back to the version check alone.
+    notificationYomGeneration: params.yomGeneration,
+    latestYomGeneration: lspClient ? lspClient.yomGeneration : undefined,
   });
   if (!current || document.version !== snapshotVersion) {
     logLine(
       `[yom] Discarded stale LSP diagnostics for ${params.uri} ` +
         `(notification version ${JSON.stringify(params.version)}, snapshot ${snapshotVersion}, ` +
-        `document ${document.version}).`
+        `document ${document.version}, notification yomGeneration ` +
+        `${JSON.stringify(params.yomGeneration)}, latest yomGeneration ` +
+        `${lspClient ? lspClient.yomGeneration : '<none>'}).`
     );
     return;
   }
@@ -869,8 +896,16 @@ function resolveLspExecutable() {
   return prepared.executable;
 }
 
+// The only roots the client may grant: the current workspace
+// folders, filtered to absolute local file URIs in lib.js. No
+// setting, manifest, or rootUri can widen this list.
+function trustedRootsForCurrentWorkspace() {
+  return lib.trustedRootsFromFolders(vscode.workspace.workspaceFolders || []);
+}
+
 async function forgetLspClient(reason) {
   clearLspDiagnostics();
+  lspInitTrustedRootsKey = null;
   if (!lspClient) {
     return;
   }
@@ -884,6 +919,33 @@ async function forgetLspClient(reason) {
   lspLastFailureExecutable = null;
 }
 
+// Serialized restart for workspace-shape changes (folders added or
+// removed, trust granted): drop the old connection with all of its
+// snapshots and pending queries, then start fresh against the
+// current trusted roots and replay the open buffers. Overlapping
+// events chain instead of racing two starts.
+function restartLspForWorkspaceChange() {
+  const stopped = forgetLspClient('workspace-folders-changed');
+  const run = async () => {
+    await stopped;
+    if (lspWorkspaceRestartInFlight !== next) return;
+    registerWatchedFileWatchers();
+    if (vscode.workspace.isTrusted && lspEnabled()) {
+      await ensureLspStarted({ force: true });
+    }
+  };
+  const previous = lspWorkspaceRestartInFlight || Promise.resolve();
+  const next = previous.then(run, run);
+  lspWorkspaceRestartInFlight = next;
+  const clear = () => {
+    if (lspWorkspaceRestartInFlight === next) {
+      lspWorkspaceRestartInFlight = null;
+    }
+  };
+  next.then(clear, clear);
+  return next.catch(() => undefined);
+}
+
 // Starts the server when trusted and enabled, then replays didOpen
 // for every open candidate document. Concurrent callers share one
 // start. A failed start is not retried for the same executable
@@ -894,8 +956,19 @@ async function ensureLspStarted(options) {
   if (!lspClient || !vscode.workspace.isTrusted || !lspEnabled()) {
     return null;
   }
-  if (lspClient.isReady) {
+  const trustedRoots = trustedRootsForCurrentWorkspace();
+  const trustedRootsKey = JSON.stringify(trustedRoots);
+  if (lspClient.isReady && trustedRootsKey === lspInitTrustedRootsKey) {
     return lspClient;
+  }
+  if (lspClient.isReady) {
+    // The grants changed under a live server (a folder event this
+    // host delivered late or not at all): restart with fresh
+    // roots before anything else reaches the old connection.
+    await forgetLspClient('workspace-folders-changed');
+    if (!lspClient || !vscode.workspace.isTrusted || !lspEnabled()) {
+      return null;
+    }
   }
   if (lspStartInFlight) {
     return lspStartInFlight;
@@ -924,6 +997,9 @@ async function ensureLspStarted(options) {
       folders.length > 0
         ? folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name }))
         : null,
+    // Explicit client grant for project reads: local workspace
+    // folders only. An empty list grants nothing (buffer-only).
+    trustedRoots,
     clientVersion: extensionVersion,
   };
   const promise = (async () => {
@@ -932,6 +1008,7 @@ async function ensureLspStarted(options) {
       if (caps !== null && caps !== undefined) {
         lspLastFailureAt = 0;
         lspLastFailureExecutable = null;
+        lspInitTrustedRootsKey = trustedRootsKey;
         syncOpenDocuments();
         return lspClient;
       }
@@ -1008,9 +1085,12 @@ const LSP_CAPABILITY_BY_METHOD = {
 };
 
 // One request round-trip with the stale guards: the document
-// version captured synchronously at provider entry must still be
+// version captured synchronously at provider entry and the global
+// project generation captured at send time must both still be
 // current (and the document still open server-side) when the reply
-// arrives, otherwise the reply is discarded wholesale.
+// arrives, otherwise the reply is discarded wholesale. The
+// generation guard is what invalidates a reply when a *dependency*
+// changed while this document's own version never moved.
 async function lspCall(document, position, method, buildParams, token) {
   const versionAtStart = document ? document.version : undefined;
   const uriKey = document ? document.uri.toString() : '';
@@ -1023,18 +1103,32 @@ async function lspCall(document, position, method, buildParams, token) {
     logLine(`[yom] LSP server does not offer ${capability}; ignoring ${method}.`);
     return { available: false };
   }
+  // Captured in the same synchronous stretch that sends the
+  // request, so it is exactly the latest generation the server
+  // has received notifications for when the request lands.
+  const generationAtStart =
+    typeof client.yomGeneration === 'number' ? client.yomGeneration : undefined;
   const result = await client.request(method, buildParams(document, position), { token });
   if (token && token.isCancellationRequested) {
     return { available: true, stale: true };
   }
   const current = findTextDocument(uriKey);
-  if (
-    !current ||
-    current.version !== versionAtStart ||
-    !client.isDocumentOpen(uriKey) ||
-    !client.isReady
-  ) {
-    logLine(`[yom] Discarded a stale ${method} reply for ${uriKey}.`);
+  const replyCurrent = lib.isLspReplyCurrent({
+    versionAtStart,
+    currentVersion: current ? current.version : undefined,
+    generationAtStart,
+    currentGeneration: client.yomGeneration,
+    isOpen: client.isDocumentOpen(uriKey),
+    isReady: client.isReady,
+    workspaceIsTrusted: vscode.workspace.isTrusted,
+    isCancellationRequested: Boolean(token && token.isCancellationRequested),
+  });
+  if (!current || !replyCurrent) {
+    logLine(
+      `[yom] Discarded a stale ${method} reply for ${uriKey} ` +
+        `(document version ${versionAtStart} -> ${current ? current.version : '<closed>'}, ` +
+        `yomGeneration ${generationAtStart} -> ${client.yomGeneration}).`
+    );
     return { available: true, stale: true };
   }
   return { available: true, result };
@@ -1249,6 +1343,99 @@ const formattingProvider = {
   },
 };
 
+// Disk changes to files that are not open buffers — a closed
+// dependency source or a yom.toml manifest — reach the server as
+// workspace/didChangeWatchedFiles. Open buffers already arrive
+// through didOpen/didChange overlays; the watcher report for them
+// (for example the write behind a save) only bumps the generation
+// and lets the server re-read disk under the same overlay rules.
+// Nothing is sent while untrusted or disabled: a cold server reads
+// the current disk state when it next starts.
+function notifyWatchedFile(uri, type) {
+  if (!vscode.workspace.isTrusted || !lspEnabled()) {
+    return;
+  }
+  if (!lib.isWatchedFileUri(uri)) {
+    return;
+  }
+  if (lspClient && lspClient.isReady) {
+    lspClient.didChangeWatchedFiles([{ uri, type }]);
+    return;
+  }
+  ensureLspStarted()
+    .then((client) => {
+      if (client && client.isReady) {
+        client.didChangeWatchedFiles([{ uri, type }]);
+      }
+    })
+    .catch(() => undefined);
+}
+
+const watchedFileWatchers = [];
+
+function disposeWatchedFileWatchers() {
+  for (const disposable of watchedFileWatchers.splice(0)) {
+    try {
+      disposable.dispose();
+    } catch (ignored) {
+      // Already disposed by the host.
+    }
+  }
+}
+
+// Watchers are (re)created per workspace folder (or one global
+// watcher while no folder is open) and refreshed on every
+// workspace-shape restart, so folders added after activation are
+// watched too instead of relying on a watcher created for the
+// previous folder set still tracking them.
+function registerWatchedFileWatchers() {
+  disposeWatchedFileWatchers();
+  const createWatcher = vscode.workspace && vscode.workspace.createFileSystemWatcher;
+  if (typeof createWatcher !== 'function') {
+    return;
+  }
+  const register = (registration) => {
+    if (registration && typeof registration.dispose === 'function') {
+      watchedFileWatchers.push(registration);
+    }
+  };
+  const folders = vscode.workspace.workspaceFolders || [];
+  const bases =
+    folders.length > 0 && typeof vscode.RelativePattern === 'function' ? folders : [null];
+  for (const base of bases) {
+    for (const pattern of lib.WATCHED_FILE_GLOB_PATTERNS) {
+      let watcher;
+      try {
+        const glob = base ? new vscode.RelativePattern(base, pattern) : pattern;
+        watcher = createWatcher.call(vscode.workspace, glob);
+      } catch (err) {
+        logLine(
+          `[yom] Could not create a file watcher for ${pattern}: ${
+            err && err.message ? err.message : err
+          }`
+        );
+        continue;
+      }
+      if (!watcher) {
+        continue;
+      }
+      register(watcher);
+      const on = (registration, type) => {
+        if (typeof registration === 'function') {
+          register(
+            registration.call(watcher, (uri) => {
+              notifyWatchedFile(uri, type);
+            })
+          );
+        }
+      };
+      on(watcher.onDidCreate, lib.FILE_CHANGE_CREATED);
+      on(watcher.onDidChange, lib.FILE_CHANGE_CHANGED);
+      on(watcher.onDidDelete, lib.FILE_CHANGE_DELETED);
+    }
+  }
+}
+
 function registerLspProviders(context) {
   const selector = { language: 'yom' };
   const register = (registration) => {
@@ -1308,6 +1495,7 @@ function activate(context) {
     killTree: killProcessTree,
   });
   registerLspProviders(context);
+  registerWatchedFileWatchers();
 
   context.subscriptions.push(
     diagnosticCollection,
@@ -1350,10 +1538,12 @@ function activate(context) {
     // registration below is guarded so an API surface without a
     // tab-close event cannot abort activation.
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
-      // The language server may only start once trusted; it then
-      // replays didOpen for the open buffers and starts publishing
-      // live diagnostics against their current text.
-      ensureLspStarted({ force: true }).catch(() => undefined);
+      // The language server may only start once trusted; restart
+      // it with fresh trusted roots (dropping any prior
+      // connection), then replay didOpen for the open buffers so
+      // it starts publishing live diagnostics against their
+      // current text.
+      restartLspForWorkspaceChange().catch(() => undefined);
       const editor = vscode.window.activeTextEditor;
       // canAutoCheckDocument requires a clean (saved) file document:
       // the CLI reads disk bytes, so a dirty buffer's diagnostics
@@ -1467,6 +1657,20 @@ function activate(context) {
     );
   }
 
+  // Workspace folders define the trusted roots, so adding or
+  // removing a folder restarts the server with fresh grants and
+  // drops every prior snapshot and pending query (the restart
+  // replays the open buffers). Guarded for hosts without the
+  // event; ensureLspStarted's roots-key check is the backstop.
+  const onDidChangeWorkspaceFolders = vscode.workspace.onDidChangeWorkspaceFolders;
+  if (typeof onDidChangeWorkspaceFolders === 'function') {
+    context.subscriptions.push(
+      onDidChangeWorkspaceFolders.call(vscode.workspace, () => {
+        restartLspForWorkspaceChange().catch(() => undefined);
+      })
+    );
+  }
+
   // A cliPath or lsp.enabled change restarts the server against the
   // newly resolved executable and replays the open buffers, so the
   // old server's snapshots and diagnostics lineage never leak into
@@ -1508,6 +1712,9 @@ async function deactivate() {
     lspClient = null;
   }
   lspStartInFlight = null;
+  lspInitTrustedRootsKey = null;
+  lspWorkspaceRestartInFlight = null;
+  disposeWatchedFileWatchers();
   for (const child of activeChildren) {
     killProcessTree(child, 'SIGTERM');
   }

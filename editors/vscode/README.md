@@ -386,6 +386,36 @@ checks, explicit commands) continues to work. Changing
 `yom.cliPath` or `yom.lsp.enabled` restarts the server and
 re-syncs the open buffers.
 
+### Project-aware diagnostics (trusted roots)
+
+When the workspace is trusted, the extension also grants the
+server read access to your project: at startup it sends the
+absolute local workspace folders as
+`initializationOptions.yom.trustedRoots`. That client grant is
+the *only* one — a `yom.toml` manifest path, `rootUri`, or any
+workspace setting never grants access by itself, remote or
+network folders are never granted, and an untrusted workspace
+grants nothing (the server stays buffer-only and is not started
+while untrusted at all). Adding or removing a workspace folder,
+or granting/revoking trust, restarts the server with fresh
+grants and drops every prior snapshot, so stale project state
+cannot leak across the change.
+
+With those grants, diagnostics are project-aware: an unsaved
+edit in a dependency buffer is reflected in its importers, and
+disk changes to files that are not open — a closed dependency
+source or a `yom.toml` — arrive through a file watcher
+(`workspace/didChangeWatchedFiles` for `**/*.yom` and
+`**/yom.toml`). Every project-affecting notification carries one
+global generation (`params.yomGeneration`); a reply or a
+diagnostic computed before a dependency changed is discarded
+even when the document you are looking at never changed, and a
+server that echoes the generation on `publishDiagnostics` must
+match the latest one supplied. Older CLIs that echo nothing keep
+working through the per-document version check alone (without
+the dependency-generation protection). Untitled buffers always
+stay buffer-only.
+
 ## Readability: before and after
 
 P3.24 changes no language rules. It makes the accepted ADR-011
@@ -496,7 +526,14 @@ rbuild client flags, not profile settings).
   `LspClient` against a fake in-memory LSP server (handshake,
   out-of-order replies, stale diagnostics, cancellation, close
   invalidation, garbage framing) plus the provider trust/enabled
-  gates. It needs no editor host and never talks to a real `yom`.
+  gates. For DX.09/10 project support it also checks trusted-root
+  filtering (remote/network/malformed grants), generation stamps
+  on every project notification, generation-echoed diagnostics
+  with old-server fallback, dependency-change invalidation of
+  in-flight replies whose document version never moved, watched-
+  files normalization, and the workspace-folder restart with
+  fresh roots and buffer replay. It needs no editor host and
+  never talks to a real `yom`.
 - `tests/cli_smoke.py` — needs a built `yom` binary. Checks the
   completed editor language fixtures, then copies `examples/hello.yom`
   into a temporary path with spaces and verifies check (empty
@@ -547,7 +584,12 @@ rbuild client flags, not profile settings).
   buffer-only idempotent formatting, and live diagnostics on an
   unsaved CRLF buffer with an emoji (`@` at line 1, UTF-16
   [17,18); fix clears without saving; disk bytes unchanged),
-  close clearing diagnostics, and reopen re-sync. Success requires
+  close clearing diagnostics, reopen re-sync, and a two-folder
+  project section: adding the app and sibling folders restarts
+  the server with fresh `trustedRoots`, an unsaved dependency
+  overlay (`pub` removed in a buffer only) and a closed-
+  dependency disk change reported by the watcher each surface a
+  diagnostic on the importer and clear when restored. Success requires
   the runner's `YOM_LSP_SMOKE_PASSED` marker naming the exact CLI;
   missing VS Code/CLI prerequisites exit 77 (never a pass).
   `tests/run_editor.sh` runs it as its last step.
@@ -602,9 +644,14 @@ python editors\vscode\tests\lsp_smoke.py `
   --code "$env:ProgramFiles\Microsoft VS Code\Code.exe"
 ```
 
-The launcher creates a temporary trusted profile with no workspace
-folder, so no trust prompt can block the run; on Linux without a
-display it wraps the editor in `xvfb-run -a`. Bound it with
+The launcher creates a temporary profile with workspace-trust
+prompts disabled for the test window only
+(`security.workspace.trust.enabled: false`), so the runner can
+add its temporary project folders headless and exercise the
+trusted-roots restart for real; it starts with no workspace
+folder. Restricted Mode behaviour stays covered by the unit
+tests. On Linux without a display it wraps the editor in
+`xvfb-run -a`. Bound it with
 `--timeout-seconds` (default 600) or
 `YOM_LSP_SMOKE_TIMEOUT_SECONDS`.
 
@@ -718,16 +765,20 @@ stale check results.
   qualification records light- and dark-theme editor evidence
   separately from token-scope tests, since no public extension API
   exposes rendered colours to the in-host probe.
-- Live features are single-file and full-sync: the server
-  analyses one buffer at a time (no workspace-wide references,
-  rename, semantic tokens, call hierarchy, code actions, or
-  debugger), answers only for names the compiler resolves in that
-  file, and formatting returns no edits for source it cannot
-  parse. Snippet suggestions remain VS Code's built-in snippet
-  provider over our contributed snippets, alongside the server's
-  semantic completion. Live features need a CLI with `yom lsp`;
-  older CLIs fall back to highlighting, snippets, commands, and
-  check-on-save diagnostics.
+- Live features are full-sync. Buffer queries (completion,
+  hover, definition, signature help, formatting) answer for the
+  buffer they were asked about; project mode under trusted roots
+  adds cross-file *diagnostics* (dependency overlays and watched
+  disk changes reflected in importers), but there are no
+  workspace-wide references, rename, semantic tokens, call
+  hierarchy, code actions, or debugger, and formatting returns
+  no edits for source it cannot parse. Snippet suggestions
+  remain VS Code's built-in snippet provider over our
+  contributed snippets, alongside the server's semantic
+  completion. Live features need a CLI with `yom lsp`; older
+  CLIs fall back to highlighting, snippets, commands, and
+  check-on-save diagnostics, and older servers without project
+  support simply never read project files from disk.
 - On POSIX, CLI timeouts and extension deactivation terminate
   the CLI's whole process group, so a program started by
   `yom run` is terminated too. On Windows only the direct CLI

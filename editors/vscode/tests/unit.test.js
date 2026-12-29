@@ -1422,6 +1422,21 @@ async function waitUntil(predicate, label) {
   throw new Error(`Timed out waiting for: ${label}`);
 }
 
+// A vscode-Uri-like object for folder/watched-file fixtures, using
+// the same shape the real host hands the extension.
+function makeUriLike(uri) {
+  return {
+    scheme: uri.split(':')[0],
+    authority: '',
+    fsPath: uri.replace(/^file:\/\//, ''),
+    toString: () => uri,
+  };
+}
+
+function makeWorkspaceFolderSpec(uri, name) {
+  return { uri: makeUriLike(uri), name: name || uri };
+}
+
 function makeLspDocument(uri, text, version) {
   return {
     uri: {
@@ -1447,6 +1462,7 @@ function loadExtensionHarness(options) {
   const logs = [];
   const received = [];
   const children = [];
+  const watchers = [];
   let launches = 0;
   let lspEnabled = opts.enabled !== false;
   const disposable = () => ({ dispose() {} });
@@ -1562,7 +1578,20 @@ function loadExtensionHarness(options) {
     workspace: {
       isTrusted: opts.trusted !== false,
       textDocuments: opts.textDocuments || [],
-      workspaceFolders: [],
+      workspaceFolders: opts.workspaceFolders || [],
+      createFileSystemWatcher: (pattern) => {
+        const byKind = { create: [], change: [], delete: [] };
+        const watcher = {
+          pattern,
+          _byKind: byKind,
+          onDidCreate: (cb) => (byKind.create.push(cb), disposable()),
+          onDidChange: (cb) => (byKind.change.push(cb), disposable()),
+          onDidDelete: (cb) => (byKind.delete.push(cb), disposable()),
+          dispose() {},
+        };
+        watchers.push(watcher);
+        return watcher;
+      },
       getConfiguration: () => ({
         inspect: (key) => (key === 'cliPath' ? { globalValue: cliPath } : {}),
         get: (key) => {
@@ -1582,6 +1611,7 @@ function loadExtensionHarness(options) {
       onDidGrantWorkspaceTrust: addListener('grant'),
       onDidChangeWorkspaceTrust: addListener('trustChange'),
       onDidChangeConfiguration: addListener('config'),
+      onDidChangeWorkspaceFolders: addListener('workspaceFolders'),
     },
   };
   const spawnImpl = (executable, args, spawnOptions) => {
@@ -1662,9 +1692,27 @@ function loadExtensionHarness(options) {
     logs,
     received,
     children,
+    watchers,
     launches: () => launches,
     setLspEnabled: (value) => {
       lspEnabled = value;
+    },
+    setWorkspaceFolders: (folders) => {
+      vscode.workspace.workspaceFolders = folders;
+    },
+    // Fires one fake watcher event (type 1 create, 2 change,
+    // 3 delete) with a Uri-like object, as the real host would.
+    fireWatched: (pattern, uri, type) => {
+      const kind = { 1: 'create', 2: 'change', 3: 'delete' }[type];
+      const uriLike = typeof uri === 'string' ? makeUriLike(uri) : uri;
+      for (const watcher of watchers) {
+        if (watcher.pattern !== pattern) {
+          continue;
+        }
+        for (const callback of watcher._byKind[kind] || []) {
+          callback(uriLike);
+        }
+      }
     },
     deactivate: () => extensionModule.deactivate(),
   };
@@ -1708,6 +1756,7 @@ test('LSP client handshakes, syncs snapshots, correlates out-of-order replies, a
   assert.ok(methods.includes('textDocument/didOpen'), 'first sync sends didOpen');
   const openParams = received.find((m) => m.method === 'textDocument/didOpen').params;
   assert.deepEqual(openParams.textDocument, { uri, languageId: 'yom', version: 1, text: 'v1' });
+  assert.equal(openParams.yomGeneration, 1, 'first notification carries generation 1');
 
   // Same version and stale versions send nothing; a newer version
   // replaces the snapshot with a full didChange.
@@ -1721,6 +1770,7 @@ test('LSP client handshakes, syncs snapshots, correlates out-of-order replies, a
   assert.deepEqual(change.params, {
     textDocument: { uri, version: 2 },
     contentChanges: [{ text: 'v2' }],
+    yomGeneration: 2,
   });
   client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'stale' });
   assert.equal(received[received.length - 1].method, 'textDocument/didChange');
@@ -2096,4 +2146,489 @@ test('LSP providers stay empty and spawn nothing while untrusted or disabled', a
     assert.equal(launches(), 0, 'no server process was spawned');
     await instance.exports.deactivate();
   }
+});
+
+// ---------------------------------------------------------------------------
+// DX.09/10 project support: trusted roots, global generation,
+// watched files, dependency stale protection, workspace restart
+// ---------------------------------------------------------------------------
+
+test('trustedRootsFromFolders grants only absolute local file folders', () => {
+  const app = 'file:///tmp/project%20workspace';
+  const localhost = 'file://localhost/tmp/local';
+  const allergic = makeUriLike('file:///tmp/arithmetic%20%F0%9F%98%80');
+  // Valid local folders survive, in order, deduplicated.
+  assert.deepEqual(
+    lib.trustedRootsFromFolders([
+      { uri: makeUriLike(app), name: 'app' },
+      { uri: allergic, name: 'sibling' },
+      app, // duplicate plain string
+      { uri: localhost, name: 'localhost' },
+      'file:///C:/Users/Test%20User/proj',
+    ]),
+    [app, allergic.toString(), 'file:///C:/Users/Test%20User/proj']
+  );
+  // Remote and network authorities grant nothing.
+  assert.deepEqual(
+    lib.trustedRootsFromFolders([
+      { uri: 'vscode-remote://ssh-host/tmp/app', name: 'remote' },
+      'file://server/share/app',
+      'https://example.invalid/app',
+      { uri: { scheme: 'file', authority: 'server', toString: () => 'file://server/share' }, name: 'unc' },
+      { uri: { scheme: 'untitled', toString: () => 'untitled:Untitled-1' }, name: 'untitled' },
+    ]),
+    []
+  );
+  // Malformed or absent grants stay empty: never widened, never an
+  // error that could fall back to granting more than was granted.
+  assert.deepEqual(lib.trustedRootsFromFolders(undefined), []);
+  assert.deepEqual(lib.trustedRootsFromFolders(null), []);
+  assert.deepEqual(lib.trustedRootsFromFolders('file:///tmp/app'), []);
+  assert.deepEqual(lib.trustedRootsFromFolders([null, 42, {}, { uri: 7 }, 'file:relative', '']), []);
+  assert.equal(lib.localFileUriString('file:///tmp/a.yom?x=1'), null);
+  assert.equal(lib.localFileUriString('file:///tmp/a.yom#frag'), null);
+  assert.equal(lib.localFileUriString('file://LOCALHOST/tmp/a'), null);
+});
+
+test('publishDiagnostics generation echo must match the latest supplied generation', () => {
+  const base = {
+    notificationVersion: 3,
+    snapshotVersion: 3,
+    isOpen: true,
+    workspaceIsTrusted: true,
+  };
+  // Matching echo applies; any older echo is stale even when the
+  // document version matches (the dependency-change case).
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({
+      ...base,
+      notificationYomGeneration: 5,
+      latestYomGeneration: 5,
+    }),
+    true
+  );
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({
+      ...base,
+      notificationYomGeneration: 4,
+      latestYomGeneration: 5,
+    }),
+    false
+  );
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({
+      ...base,
+      notificationYomGeneration: 6,
+      latestYomGeneration: 5,
+    }),
+    false
+  );
+  // Malformed echoes, or an echo with no generation ever supplied,
+  // never apply.
+  for (const bad of ['5', 5.5, -1, Number.NaN]) {
+    assert.equal(
+      lib.isPublishDiagnosticsCurrent({
+        ...base,
+        notificationYomGeneration: bad,
+        latestYomGeneration: 5,
+      }),
+      false,
+      `echo ${String(bad)}`
+    );
+  }
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({ ...base, notificationYomGeneration: 5 }),
+    false
+  );
+  // Old-server compatibility: no echo falls back to the version
+  // check exactly as before (match applies, mismatch discards).
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, latestYomGeneration: 5 }), true);
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({
+      ...base,
+      notificationYomGeneration: null,
+      notificationVersion: 2,
+      latestYomGeneration: 5,
+    }),
+    false
+  );
+  // The version check still applies alongside a matching echo.
+  assert.equal(
+    lib.isPublishDiagnosticsCurrent({
+      ...base,
+      notificationVersion: 2,
+      notificationYomGeneration: 5,
+      latestYomGeneration: 5,
+    }),
+    false
+  );
+});
+
+test('watched-file normalization, params, and reply-currency guards', () => {
+  assert.deepEqual(
+    lib.normalizeWatchedFileChanges([
+      { uri: 'file:///tmp/app/src/lib.yom', type: 2 },
+      { uri: 'file:///tmp/app/src/lib.yom', type: 2 }, // duplicate dropped
+      { uri: makeUriLike('file:///tmp/app/yom.toml'), type: 1 },
+      { uri: 'untitled:Untitled-1', type: 2 },
+      { uri: 'file://server/share/lib.yom', type: 2 },
+      { uri: 'file:///tmp/app/src/lib.yom', type: 9 },
+      { uri: 'file:///tmp/app/src/lib.yom', type: '2' },
+      null,
+      'junk',
+    ]),
+    [
+      { uri: 'file:///tmp/app/src/lib.yom', type: 2 },
+      { uri: 'file:///tmp/app/yom.toml', type: 1 },
+    ]
+  );
+  assert.deepEqual(lib.normalizeWatchedFileChanges(undefined), []);
+  assert.deepEqual(lib.buildWatchedFilesParams([{ uri: 'file:///tmp/a.yom', type: 3 }], 7), {
+    changes: [{ uri: 'file:///tmp/a.yom', type: 3 }],
+    yomGeneration: 7,
+  });
+  assert.equal(lib.buildWatchedFilesParams([], 7), null);
+  assert.equal(lib.buildWatchedFilesParams([{ uri: 'file:///tmp/a.yom', type: 2 }], -1), null);
+  assert.deepEqual(lib.WATCHED_FILE_GLOB_PATTERNS, ['**/*.yom', '**/yom.toml']);
+  assert.equal(lib.isWatchedFileUri('file:///tmp/app/src/main.yom'), true);
+  assert.equal(lib.isWatchedFileUri('file:///tmp/app/yom.toml'), true);
+  assert.equal(lib.isWatchedFileUri('file:///tmp/app/src/main.txt'), false);
+  assert.equal(lib.isWatchedFileUri('untitled:Untitled-1'), false);
+
+  const reply = {
+    versionAtStart: 2,
+    currentVersion: 2,
+    generationAtStart: 4,
+    currentGeneration: 4,
+    isOpen: true,
+    isReady: true,
+    workspaceIsTrusted: true,
+    isCancellationRequested: false,
+  };
+  assert.equal(lib.isLspReplyCurrent(reply), true);
+  // Dependency-only change: version unchanged, generation moved.
+  assert.equal(lib.isLspReplyCurrent({ ...reply, currentGeneration: 5 }), false);
+  assert.equal(lib.isLspReplyCurrent({ ...reply, currentVersion: 3 }), false);
+  assert.equal(lib.isLspReplyCurrent({ ...reply, isOpen: false }), false);
+  assert.equal(lib.isLspReplyCurrent({ ...reply, isReady: false }), false);
+  assert.equal(lib.isLspReplyCurrent({ ...reply, workspaceIsTrusted: false }), false);
+  assert.equal(lib.isLspReplyCurrent({ ...reply, isCancellationRequested: true }), false);
+  // Legacy callers without a captured generation keep the
+  // version-only behaviour.
+  assert.equal(
+    lib.isLspReplyCurrent({ ...reply, generationAtStart: undefined, currentGeneration: 9 }),
+    true
+  );
+});
+
+test('revoked grants reject replies, diagnostics and edits before shutdown completes', async () => {
+  const { client, received, children, diagnostics } = makeFakeLsp((msg) =>
+    msg.method === 'shutdown' ? 'handled' : undefined
+  );
+  await client.start('yom', { trustedRoots: ['file:///tmp/app'] });
+  const uri = 'file:///tmp/app/main.yom';
+  client.syncDocument({ uri, version: 1, text: 'original' });
+  const pending = client.request('textDocument/hover', { textDocument: { uri } });
+  await waitUntil(() => received.some(m => m.method === 'textDocument/hover'), 'hover');
+  const stop = client.stop();
+  assert.equal(client.syncDocument({ uri, version: 2, text: 'edit' }), false);
+  await waitUntil(() => received.some(m => m.method === 'shutdown'), 'shutdown');
+  const respond = (method, result) => children[0].sendMessage({
+    jsonrpc: '2.0', id: received.find(m => m.method === method).id, result,
+  });
+  respond('textDocument/hover', { contents: 'stale' });
+  children[0].sendMessage({
+    jsonrpc: '2.0', method: 'textDocument/publishDiagnostics',
+    params: { uri, version: 1, diagnostics: [{ message: 'stale' }] },
+  });
+  respond('shutdown', null);
+  await stop;
+  assert.equal(await pending, undefined);
+  assert.deepEqual(diagnostics, []);
+});
+
+test('rootUri alone never grants project reads', async () => {
+  const { client, received } = makeFakeLsp();
+  await client.start('yom', { rootUri: 'file:///tmp/project' });
+  const init = received.find((m) => m.method === 'initialize');
+  assert.deepEqual(init.params.initializationOptions.yom.trustedRoots, []);
+  await client.stop();
+});
+
+test('LSP client initializes with filtered trustedRoots and stamps every project notification', async () => {
+  const { client, received } = makeFakeLsp();
+  const appUri = 'file:///tmp/project%20workspace';
+  const caps = await client.start('yom', {
+    rootUri: appUri,
+    trustedRoots: [appUri, 'file://server/share/app'],
+    workspaceFolders: [
+      { uri: appUri, name: 'app' },
+      { uri: 'vscode-remote://ssh-host/tmp/remote', name: 'remote' },
+      { uri: 'file://server/share/app', name: 'network' },
+    ],
+    clientVersion: 'test',
+  });
+  assert.ok(caps, 'initialize returned capabilities');
+  const init = received.find((m) => m.method === 'initialize');
+  assert.deepEqual(init.params.initializationOptions, {
+    yom: { trustedRoots: [appUri] },
+  });
+  assert.equal(
+    init.params.capabilities.workspace.didChangeWatchedFiles.dynamicRegistration,
+    true
+  );
+  assert.equal(client.yomGeneration, 0, 'no generation supplied before the first sync');
+
+  const uri = 'file:///tmp/project%20workspace/src/main.yom';
+  const depUri = 'file:///tmp/arithmetic/src/lib.yom';
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'v1' });
+  assert.equal(client.yomGeneration, 1);
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'same-version rewrite' });
+  assert.equal(client.yomGeneration, 1, 'a no-op sync supplies no new generation');
+  client.syncDocument({ uri, languageId: 'yom', version: 2, text: 'v2' });
+  assert.equal(client.yomGeneration, 2);
+
+  // Watched files: valid changes are reported with the next
+  // generation; invalid or empty batches bump nothing.
+  assert.equal(
+    client.didChangeWatchedFiles([
+      { uri: depUri, type: lib.FILE_CHANGE_CHANGED },
+      { uri: 'vscode-remote://host/tmp/lib.yom', type: 2 },
+      { uri: depUri, type: 9 },
+    ]),
+    true
+  );
+  assert.equal(client.yomGeneration, 3);
+  const watched = received[received.length - 1];
+  assert.equal(watched.method, 'workspace/didChangeWatchedFiles');
+  assert.deepEqual(watched.params, {
+    changes: [{ uri: depUri, type: 2 }],
+    yomGeneration: 3,
+  });
+  assert.equal(client.didChangeWatchedFiles([]), false);
+  assert.equal(client.didChangeWatchedFiles([{ uri: depUri, type: 9 }]), false);
+  assert.equal(client.yomGeneration, 3, 'empty batches do not bump the generation');
+
+  client.closeDocument(uri);
+  assert.equal(client.yomGeneration, 4, 'didClose supplies the next generation');
+  const close = received[received.length - 1];
+  assert.equal(close.method, 'textDocument/didClose');
+  assert.equal(close.params.yomGeneration, 4);
+  assert.equal(client.closeDocument(uri), false);
+  assert.equal(client.yomGeneration, 4, 'a duplicate close supplies nothing');
+
+  // A restart is a fresh connection: generations start again at 1
+  // and the new initialize re-grants only what it is given now.
+  const restartedCaps = await client.restart('yom', { workspaceFolders: null });
+  assert.ok(restartedCaps, 'restart returned capabilities');
+  assert.equal(client.yomGeneration, 0);
+  const inits = received.filter((m) => m.method === 'initialize');
+  assert.equal(inits.length, 2);
+  assert.deepEqual(inits[1].params.initializationOptions, { yom: { trustedRoots: [] } });
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'v1' });
+  assert.equal(client.yomGeneration, 1);
+  assert.equal(
+    received[received.length - 1].params.yomGeneration,
+    1,
+    'first sync on the new connection is generation 1 again'
+  );
+  await client.stop();
+});
+
+test('a dependency watched-file change invalidates an in-flight reply for an unchanged document', async () => {
+  const uri = 'file:///tmp/app/src/main.yom';
+  const depUri = 'file:///tmp/app/src/lib.yom';
+  const document = makeLspDocument(uri, 'import lib\n\nfn main():\n    print(lib.value())\n', 1);
+  let held = null;
+  const harness = loadExtensionHarness({
+    textDocuments: [document],
+    onMessage(msg, child) {
+      if (msg.method === 'textDocument/completion') {
+        held = { msg, child };
+        return 'handled';
+      }
+      return undefined;
+    },
+  });
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'textDocument/didOpen'),
+    'didOpen for the importer'
+  );
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose() {} }),
+  };
+  const pending = harness
+    .providers.get('completion')
+    .provideCompletionItems(document, { line: 3, character: 12 }, token, {});
+  await waitUntil(() => held !== null, 'completion request');
+  // The dependency changes on disk; the importer's own document
+  // version never moves, so only the generation guard can catch
+  // this reply as stale.
+  harness.fireWatched('**/*.yom', depUri, lib.FILE_CHANGE_CHANGED);
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'workspace/didChangeWatchedFiles'),
+    'watched-files notification'
+  );
+  const watched = harness.received.find((m) => m.method === 'workspace/didChangeWatchedFiles');
+  assert.deepEqual(watched.params.changes, [{ uri: depUri, type: 2 }]);
+  assert.equal(typeof watched.params.yomGeneration, 'number');
+  held.child.sendMessage({
+    jsonrpc: '2.0',
+    id: held.msg.id,
+    result: [{ label: 'stale-after-dependency-change' }],
+  });
+  assert.deepEqual(await pending, [], 'reply computed before the dependency change is discarded');
+  assert.ok(
+    harness.logs.some((line) => line.includes('Discarded a stale textDocument/completion reply'))
+  );
+  await harness.deactivate();
+});
+
+test('generation-echoed diagnostics apply only at the latest generation; unversioned ones still apply', async () => {
+  const uri = 'file:///tmp/app/src/main.yom';
+  const depUri = 'file:///tmp/app/src/lib.yom';
+  const document = makeLspDocument(uri, 'fn main():\n', 1);
+  const harness = loadExtensionHarness({ textDocuments: [document] });
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'textDocument/didOpen'),
+    'didOpen'
+  );
+  const home = harness.children[0];
+  const crlfDiag = (message, extra) => ({
+    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+    severity: 1,
+    code: 'E2002',
+    source: 'yom',
+    message,
+    ...extra,
+  });
+  const publish = (params) =>
+    home.sendMessage({
+      jsonrpc: '2.0',
+      method: 'textDocument/publishDiagnostics',
+      params: { uri, version: 1, ...params },
+    });
+  // Generation 0 was never the latest supplied generation (the
+  // didOpen supplied 1): discarded despite the matching version.
+  publish({ diagnostics: [crlfDiag('never-supplied generation')], yomGeneration: 0 });
+  await tick();
+  assert.equal(harness.diagnosticMap.has(uri), false, 'unknown-generation diagnostics discarded');
+  // The latest generation applies.
+  publish({ diagnostics: [crlfDiag('current generation')], yomGeneration: 1 });
+  await waitUntil(
+    () => (harness.diagnosticMap.get(uri) || []).length === 1,
+    'current-generation diagnostics'
+  );
+  assert.equal(harness.diagnosticMap.get(uri)[0].message, 'current generation');
+
+  // A dependency change bumps the generation; the previous echo is
+  // now stale and must not overwrite the shown diagnostics.
+  harness.fireWatched('**/*.yom', depUri, lib.FILE_CHANGE_CHANGED);
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'workspace/didChangeWatchedFiles'),
+    'watched-files notification'
+  );
+  const latest = harness.received.find((m) => m.method === 'workspace/didChangeWatchedFiles')
+    .params.yomGeneration;
+  assert.ok(latest > 1, 'watched change advanced the generation');
+  publish({ diagnostics: [crlfDiag('stale after dependency change')], yomGeneration: 1 });
+  await tick(60);
+  assert.equal(
+    harness.diagnosticMap.get(uri)[0].message,
+    'current generation',
+    'pre-change diagnostics do not overwrite newer state'
+  );
+  publish({ diagnostics: [], yomGeneration: latest });
+  await waitUntil(
+    () => (harness.diagnosticMap.get(uri) || []).length === 0,
+    'diagnostics cleared at the latest generation'
+  );
+
+  // Old-server compatibility: an unversioned echo-free
+  // notification at the snapshot version still applies.
+  publish({ diagnostics: [crlfDiag('unversioned legacy')] });
+  await waitUntil(
+    () => (harness.diagnosticMap.get(uri) || []).length === 1,
+    'unversioned diagnostics'
+  );
+  assert.equal(harness.diagnosticMap.get(uri)[0].message, 'unversioned legacy');
+  await harness.deactivate();
+});
+
+test('changing workspace folders restarts the server with fresh trusted roots and replays buffers', async () => {
+  const uri = 'file:///tmp/app-a/src/main.yom';
+  const document = makeLspDocument(uri, 'fn main():\n', 1);
+  const folderA = makeWorkspaceFolderSpec('file:///tmp/app-a', 'app-a');
+  const folderB = makeWorkspaceFolderSpec('file:///tmp/app-b', 'app-b');
+  const harness = loadExtensionHarness({
+    textDocuments: [document],
+    workspaceFolders: [folderA],
+  });
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'initialize'),
+    'initial initialize'
+  );
+  await waitUntil(
+    () => harness.received.some((m) => m.method === 'textDocument/didOpen'),
+    'initial didOpen'
+  );
+  const firstInit = harness.received.find((m) => m.method === 'initialize');
+  assert.deepEqual(firstInit.params.initializationOptions.yom.trustedRoots, [
+    'file:///tmp/app-a',
+  ]);
+
+  harness.setWorkspaceFolders([folderB]);
+  harness.fire('workspaceFolders', { added: [folderB], removed: [folderA] });
+  await waitUntil(
+    () => harness.received.filter((m) => m.method === 'initialize').length === 2,
+    'restart initialize after folder change'
+  );
+  const secondInit = harness.received.filter((m) => m.method === 'initialize')[1];
+  assert.deepEqual(secondInit.params.initializationOptions.yom.trustedRoots, [
+    'file:///tmp/app-b',
+  ]);
+  // The old connection was shut down, not left running with the
+  // old grants, and the open buffer was replayed onto the new one.
+  assert.ok(harness.received.some((m) => m.method === 'shutdown'), 'old server was stopped');
+  const secondInitIndex = harness.received.indexOf(secondInit);
+  await waitUntil(
+    () =>
+      harness.received
+        .slice(secondInitIndex)
+        .some((m) => m.method === 'textDocument/didOpen' && m.params.textDocument.uri === uri),
+    'buffer replayed after folder-change restart'
+  );
+  assert.equal(harness.children.length, 2, 'exactly one replacement server was spawned');
+  await harness.deactivate();
+});
+
+test('extension wires trusted roots, folder restart, and watched files without a shell', () => {
+  const source = fs.readFileSync(path.join(EXT_ROOT, 'src/extension.js'), 'utf8');
+  const lspSource = fs.readFileSync(path.join(EXT_ROOT, 'src/lsp.js'), 'utf8');
+  for (const needle of [
+    'trustedRootsForCurrentWorkspace',
+    'restartLspForWorkspaceChange',
+    'onDidChangeWorkspaceFolders',
+    'createFileSystemWatcher',
+    'registerWatchedFileWatchers',
+    'didChangeWatchedFiles',
+    'isLspReplyCurrent',
+    'yomGeneration',
+  ]) {
+    assert.ok(source.includes(needle), `extension.js wires ${needle}`);
+  }
+  for (const needle of [
+    'initializationOptions',
+    'trustedRoots',
+    'workspace/didChangeWatchedFiles',
+    'yomGeneration',
+    'didChangeWatchedFiles',
+  ]) {
+    assert.ok(lspSource.includes(needle), `lsp.js wires ${needle}`);
+  }
+  // No user setting may grant roots: the grant derives from the
+  // workspace folders alone (see trustedRootsForCurrentWorkspace).
+  assert.ok(!source.includes("getConfiguration('yom').get('trustedRoots')"));
+  assert.ok(!source.includes('trustedRootsFromFolders(vscode.workspace.getConfiguration'));
 });

@@ -2,7 +2,9 @@
 //! the recovered parse and the ordinary pipeline diagnostics, with no
 //! code execution. Fixtures use the generated `yom new` starter shape.
 
-use yom_driver::editor::{Analysis, analyze};
+use std::path::{Path, PathBuf};
+
+use yom_driver::editor::{Analysis, analyze, analyze_workspace};
 
 fn codes(analysis: &Analysis) -> Vec<String> {
     analysis
@@ -346,4 +348,328 @@ fn cursor_is_clamped_and_floored_to_a_character_boundary() {
     let analysis = analyze(&source, inside_emoji);
     assert_eq!(analysis.hover, None);
     assert_eq!(analysis.definition, None);
+}
+
+// -- Project-aware workspace analysis (editor-project.md) --
+
+struct WorkspaceFixture {
+    base: PathBuf,
+    app: PathBuf,
+    lib: PathBuf,
+}
+
+impl WorkspaceFixture {
+    fn app_main(&self) -> PathBuf {
+        self.app.join("src/main.yom")
+    }
+
+    fn lib_entry(&self) -> PathBuf {
+        self.lib.join("src/lib.yom")
+    }
+
+    fn cleanup(&self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn write_workspace(label: &str, app_main: &str, lib_source: &str) -> WorkspaceFixture {
+    let base = std::env::temp_dir().join(format!(
+        "yom-editor-workspace-{label}-{}",
+        std::process::id()
+    ));
+    let app = base.join("app");
+    let lib = base.join("lib");
+    std::fs::create_dir_all(app.join("src")).expect("app dirs");
+    std::fs::create_dir_all(lib.join("src")).expect("lib dirs");
+    std::fs::write(
+        app.join("yom.toml"),
+        "schema_version = 1\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n[dependencies]\narithmetic = { path = \"../lib\" }\n",
+    )
+    .expect("app manifest");
+    std::fs::write(
+        lib.join("yom.toml"),
+        "schema_version = 1\n[package]\nname = \"arithmetic\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+    )
+    .expect("lib manifest");
+    std::fs::write(app.join("src/main.yom"), app_main).expect("app source");
+    std::fs::write(lib.join("src/lib.yom"), lib_source).expect("lib source");
+    WorkspaceFixture { base, app, lib }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).expect("canonical fixture path")
+}
+
+#[test]
+fn workspace_exporter_overlay_attributes_definition_hover_and_signature() {
+    let app_text = concat!(
+        "# app \u{96ea}\n",
+        "import arithmetic\n",
+        "\n",
+        "fn local(value: int) -> int:\n",
+        "    return value\n",
+        "\n",
+        "fn main():\n",
+        "    print(arithmetic.answer(local(41)))\n",
+    );
+    // Distinct emoji+CRLF prefix: definition offsets are in this
+    // text, never the importer's.
+    let lib_overlay =
+        "# \u{1f600} lib\r\npub fn answer(value: int) -> int:\r\n    return value\r\n";
+    let fixture = write_workspace(
+        "overlay",
+        app_text,
+        "pub fn answer() -> int:\n    return 1\n",
+    );
+    let documents = vec![
+        (fixture.app_main(), app_text.to_owned(), 1),
+        (fixture.lib_entry(), lib_overlay.to_owned(), 2),
+    ];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+
+    let cursor = app_text.find("arithmetic.answer").expect("call") + "arithmetic.".len() + 2;
+    let result = analyze_workspace(&roots, &documents, 0, cursor).expect("project analysis");
+    assert!(
+        result.analysis.diagnostics.is_empty(),
+        "{:?}",
+        result.analysis.diagnostics
+    );
+    let declaration = lib_overlay.find("fn answer").expect("exporter declaration") + "fn ".len();
+    assert_eq!(
+        result.definition,
+        Some((
+            canonical(&fixture.lib_entry()),
+            lib_overlay.to_owned(),
+            declaration..declaration + "answer".len(),
+        ))
+    );
+    assert_eq!(result.analysis.definition, None);
+    assert_eq!(
+        result.analysis.hover,
+        Some("answer(value: int) -> int".to_owned())
+    );
+
+    let inside_call = cursor_after(app_text, "arithmetic.answer(");
+    let signature_result =
+        analyze_workspace(&roots, &documents, 0, inside_call).expect("project analysis");
+    let signature = signature_result
+        .analysis
+        .signature
+        .expect("imported signature");
+    assert_eq!(signature.label, "answer(value: int) -> int");
+    assert_eq!(signature.parameters, vec!["value: int".to_owned()]);
+    assert_eq!(signature.active, 0);
+
+    // Local definitions keep the target's own path and text.
+    let local_cursor = app_text.find("answer(local").expect("local call") + "answer(".len() + 2;
+    let local_result =
+        analyze_workspace(&roots, &documents, 0, local_cursor).expect("project analysis");
+    let local_declaration = app_text.find("fn local").expect("local declaration") + "fn ".len();
+    assert_eq!(
+        local_result.definition,
+        Some((
+            canonical(&fixture.app_main()),
+            app_text.to_owned(),
+            local_declaration..local_declaration + "local".len(),
+        ))
+    );
+
+    fixture.cleanup();
+}
+
+#[test]
+fn workspace_closed_dependency_diagnostics_anchor_on_the_import() {
+    let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.broken())\n";
+    let lib_source = "pub fn broken() -> int:\n    return \"x\"\n";
+    let fixture = write_workspace("closed", app_text, lib_source);
+    let documents = vec![(fixture.app_main(), app_text.to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+
+    let result =
+        analyze_workspace(&roots, &documents, 0, app_text.len()).expect("project analysis");
+    assert!(
+        !result.analysis.diagnostics.is_empty(),
+        "the dependency defect is reported, anchored in the importer"
+    );
+    let import_start = app_text.find("import arithmetic").expect("import");
+    let import_range = import_start..import_start + "import arithmetic".len();
+    assert!(
+        result.analysis.diagnostics.iter().any(|diagnostic| {
+            diagnostic.span.is_some_and(|span| {
+                span.start() == import_range.start && span.end() == import_range.end
+            })
+        }),
+        "primary span is the import statement: {:?}",
+        result.analysis.diagnostics
+    );
+    let literal = lib_source.find("\"x\"").expect("dependency span");
+    assert!(
+        result.related.iter().any(|(_, path, text, range, _)| {
+            *path == canonical(&fixture.lib_entry())
+                && text.as_str() == lib_source
+                && *range == (literal..literal + 3)
+        }),
+        "related carries the dependency span with its own text: {:?}",
+        result.related
+    );
+
+    fixture.cleanup();
+}
+
+#[test]
+fn workspace_open_dependency_diagnostics_stay_out_of_the_importer() {
+    let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.broken())\n";
+    let lib_source = "pub fn broken() -> int:\n    return \"x\"\n";
+    let fixture = write_workspace("open-dep", app_text, lib_source);
+    let documents = vec![
+        (fixture.app_main(), app_text.to_owned(), 1),
+        (fixture.lib_entry(), lib_source.to_owned(), 1),
+    ];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+
+    let result =
+        analyze_workspace(&roots, &documents, 0, app_text.len()).expect("project analysis");
+    assert!(
+        result.analysis.diagnostics.is_empty(),
+        "open dependency diagnostics belong to that document: {:?}",
+        result.analysis.diagnostics
+    );
+
+    fixture.cleanup();
+}
+
+#[test]
+fn workspace_private_export_is_rejected_at_the_use() {
+    let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.secret())\n";
+    let lib_source = "pub fn open() -> int:\n    return 1\n\nfn secret() -> int:\n    return 2\n";
+    let fixture = write_workspace("private", app_text, lib_source);
+    let documents = vec![(fixture.app_main(), app_text.to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+
+    let cursor = app_text.find("arithmetic.secret").expect("call") + "arithmetic.".len() + 2;
+    let result = analyze_workspace(&roots, &documents, 0, cursor).expect("project analysis");
+    assert!(
+        codes(&result.analysis).iter().any(|code| code == "E2024"),
+        "private export keeps E2024: {:?}",
+        codes(&result.analysis)
+    );
+    assert_eq!(result.analysis.hover, None);
+    assert_eq!(result.definition, None);
+
+    fixture.cleanup();
+}
+
+#[test]
+fn workspace_unauthorized_queries_fall_back_to_the_buffer() {
+    let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.answer())\n";
+    let fixture = write_workspace(
+        "denied",
+        app_text,
+        "pub fn answer() -> int:\n    return 1\n",
+    );
+    let documents = vec![(fixture.app_main(), app_text.to_owned(), 1)];
+
+    // No grants at all, and a grant that does not cover the sibling
+    // dependency, both fall back without reading the dependency.
+    assert!(analyze_workspace(&[], &documents, 0, 0).is_none());
+    let app_only = std::slice::from_ref(&fixture.app);
+    assert!(analyze_workspace(app_only, &documents, 0, 0).is_none());
+
+    // A non-entry source in the package is not a selected graph node.
+    let other = fixture.app.join("src/other.yom");
+    std::fs::write(&other, "fn other():\n    print(1)\n").expect("other source");
+    let other_documents = vec![(other, "fn other():\n    print(1)\n".to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+    assert!(analyze_workspace(&roots, &other_documents, 0, 0).is_none());
+
+    // An out-of-range target cannot form a graph.
+    assert!(analyze_workspace(&roots, &documents, 99, 0).is_none());
+
+    // Versions from two editor URIs for a single source are incomparable.
+    let mut aliases = documents.clone();
+    aliases.push((canonical(&fixture.app_main()), String::new(), 42));
+    assert!(analyze_workspace(&roots, &aliases, 0, 0).is_none());
+
+    fixture.cleanup();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_symlink_escape_is_denied_unless_the_target_is_granted() {
+    let app_text = "import arithmetic\n\nfn main():\n    print(arithmetic.answer())\n";
+    let fixture = write_workspace(
+        "symlink",
+        app_text,
+        "pub fn answer() -> int:\n    return 1\n",
+    );
+    let vendor = fixture.app.join("vendor");
+    std::fs::create_dir_all(&vendor).expect("vendor dir");
+    std::os::unix::fs::symlink(&fixture.lib, vendor.join("arithmetic")).expect("lib symlink");
+    std::fs::write(
+        fixture.app.join("yom.toml"),
+        "schema_version = 1\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n[dependencies]\narithmetic = { path = \"vendor/arithmetic\" }\n",
+    )
+    .expect("rewrite manifest");
+    let documents = vec![(fixture.app_main(), app_text.to_owned(), 1)];
+
+    assert!(
+        analyze_workspace(std::slice::from_ref(&fixture.app), &documents, 0, 0).is_none(),
+        "a symlink out of the granted root is denied"
+    );
+    let granted = analyze_workspace(
+        &[fixture.app.clone(), fixture.lib.clone()],
+        &documents,
+        0,
+        app_text.len(),
+    )
+    .expect("the same target is authorized when granted");
+    assert!(granted.analysis.diagnostics.is_empty());
+
+    fixture.cleanup();
+}
+
+#[test]
+fn workspace_placeholders_stay_out_of_bare_completions() {
+    let app_text = concat!(
+        "import arithmetic\n",
+        "\n",
+        "fn main():\n",
+        "    print(arithmetic.answer(1))\n",
+        "    print()\n",
+    );
+    let fixture = write_workspace(
+        "completions",
+        app_text,
+        "pub fn answer(value: int) -> int:\n    return value\n",
+    );
+    let documents = vec![(fixture.app_main(), app_text.to_owned(), 1)];
+    let roots = vec![fixture.app.clone(), fixture.lib.clone()];
+
+    let cursor = app_text.rfind("print()").expect("second print") + "print(".len();
+    let result = analyze_workspace(&roots, &documents, 0, cursor).expect("project analysis");
+    assert!(
+        !result
+            .analysis
+            .completions
+            .iter()
+            .any(|name| name == "answer"),
+        "import placeholders never complete bare: {:?}",
+        result.analysis.completions
+    );
+    assert!(
+        result
+            .analysis
+            .completions
+            .iter()
+            .any(|name| name == "arithmetic")
+    );
+    assert!(
+        result
+            .analysis
+            .completions
+            .iter()
+            .any(|name| name == "print")
+    );
+
+    fixture.cleanup();
 }

@@ -22,6 +22,15 @@
 //   requests, so late replies for a closed document are discarded.
 // - publishDiagnostics applies only to the exact snapshot version
 //   it was computed from (see lib.isPublishDiagnosticsCurrent).
+// - Project mode (DX.09/10): initialize carries
+//   `initializationOptions.yom.trustedRoots` with only absolute
+//   local `file:` workspace-folder URIs (see
+//   lib.trustedRootsFromFolders); every didOpen/didChange/didClose
+//   and workspace/didChangeWatchedFiles notification is stamped
+//   with one global `params.yomGeneration`, and a server that
+//   echoes that generation on publishDiagnostics must match the
+//   latest generation supplied here. Servers that echo nothing
+//   (older CLIs) still work through the version check alone.
 
 const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
@@ -68,6 +77,7 @@ class LspClient {
     this._capabilities = null;
     this._ready = false;
     this._generation = 0;
+    this._yomGeneration = new lib.YomGenerationTracker();
     this._startPromise = null;
     this._startExecutable = null;
     this._stopPromise = null;
@@ -86,6 +96,14 @@ class LspClient {
 
   get capabilities() {
     return this._capabilities;
+  }
+
+  // Latest global project generation supplied to the server on
+  // this connection (0 when nothing has been supplied yet).
+  // Providers capture it alongside the document version so a
+  // dependency-only change invalidates in-flight replies.
+  get yomGeneration() {
+    return this._yomGeneration.current;
   }
 
   hasCapability(name) {
@@ -163,6 +181,9 @@ class LspClient {
       }
       return null;
     }
+    // A fresh connection supplies fresh generations from 1: echoes
+    // belonging to a previous connection can never match.
+    this._yomGeneration.reset();
     this._child = child;
     this._executable = executable;
     this._stderrDecoder = new StringDecoder('utf8');
@@ -224,17 +245,26 @@ class LspClient {
       );
     });
 
+    // Only the extension's explicit grant authorizes reads.
+    const trustedRoots = lib.trustedRootsFromFolders(initOptions.trustedRoots || []);
     const initParams = {
       processId: process.pid,
       rootUri: initOptions.rootUri !== undefined ? initOptions.rootUri : null,
       workspaceFolders:
         initOptions.workspaceFolders !== undefined ? initOptions.workspaceFolders : null,
+      initializationOptions: {
+        yom: { trustedRoots },
+      },
       clientInfo: {
         name: initOptions.clientName || 'yom-vscode',
         version: initOptions.clientVersion || 'unknown',
       },
       capabilities: {
-        workspace: { configuration: false, applyEdit: false },
+        workspace: {
+          configuration: false,
+          applyEdit: false,
+          didChangeWatchedFiles: { dynamicRegistration: true },
+        },
         textDocument: {
           publishDiagnostics: {
             relatedInformation: true,
@@ -463,6 +493,7 @@ class LspClient {
   }
 
   _handleNotification(method, params) {
+    if (!this._ready) return;
     if (method === 'textDocument/publishDiagnostics') {
       if (
         params === null ||
@@ -479,12 +510,19 @@ class LspClient {
         snapshotVersion: snapshot ? snapshot.version : undefined,
         isOpen: snapshot !== undefined,
         workspaceIsTrusted: true,
+        // Servers that echo the generation must match the latest
+        // generation supplied on this connection; servers that
+        // echo nothing fall back to the version check alone.
+        notificationYomGeneration: params.yomGeneration,
+        latestYomGeneration: this._yomGeneration.current,
       });
       if (!current) {
         this._log(
           `[yom] Discarded stale publishDiagnostics for ${params.uri} ` +
             `(notification version ${JSON.stringify(params.version)}, snapshot ` +
-            `${snapshot ? snapshot.version : '<closed>'}).`
+            `${snapshot ? snapshot.version : '<closed>'}, notification yomGeneration ` +
+            `${JSON.stringify(params.yomGeneration)}, latest yomGeneration ` +
+            `${this._yomGeneration.current}).`
         );
         return;
       }
@@ -537,6 +575,7 @@ class LspClient {
       return true;
     }
     this._snapshots.set(uri, decision.snapshot);
+    const yomGeneration = this._yomGeneration.next();
     if (decision.action === 'open') {
       return this._notify(this._generation, 'textDocument/didOpen', {
         textDocument: {
@@ -545,11 +584,13 @@ class LspClient {
           version: decision.snapshot.version,
           text: decision.snapshot.text,
         },
+        yomGeneration,
       });
     }
     return this._notify(this._generation, 'textDocument/didChange', {
       textDocument: { uri, version: decision.snapshot.version },
       contentChanges: [{ text: decision.snapshot.text }],
+      yomGeneration,
     });
   }
 
@@ -572,9 +613,40 @@ class LspClient {
       return false;
     }
     if (this.isReady) {
-      this._notify(this._generation, 'textDocument/didClose', { textDocument: { uri } });
+      const yomGeneration = this._yomGeneration.next();
+      this._notify(this._generation, 'textDocument/didClose', {
+        textDocument: { uri },
+        yomGeneration,
+      });
     }
     return true;
+  }
+
+  // Reports disk changes to files that are not open buffers (a
+  // closed dependency, a manifest) so the server can re-read them
+  // within its trusted roots. Each reported batch bumps the global
+  // generation, which invalidates in-flight replies and
+  // diagnostics computed from the previous disk contents. Invalid
+  // or empty batches send nothing and bump nothing. Older servers
+  // ignore this notification entirely.
+  didChangeWatchedFiles(changes) {
+    if (!this.isReady) {
+      return false;
+    }
+    const normalized = lib.normalizeWatchedFileChanges(changes);
+    if (normalized.length === 0) {
+      return false;
+    }
+    const yomGeneration = this._yomGeneration.next();
+    const params = lib.buildWatchedFilesParams(normalized, yomGeneration);
+    if (params === null) {
+      return false;
+    }
+    return this._notify(this._generation, 'workspace/didChangeWatchedFiles', params);
+  }
+
+  notifyWatchedFiles(changes) {
+    return this.didChangeWatchedFiles(changes);
   }
 
   _cancelPendingForUri(uri) {
@@ -620,6 +692,7 @@ class LspClient {
     this._ready = false;
     this._capabilities = null;
     this._snapshots.clear();
+    this._yomGeneration.reset();
     this._child = null;
     this._executable = null;
     this._rejectAllPending(err || new Error('LSP connection ended'));
@@ -653,12 +726,21 @@ class LspClient {
       this._ready = false;
       this._capabilities = null;
       this._snapshots.clear();
+      this._yomGeneration.reset();
       this._executable = null;
       return undefined;
     }
     const promise = (async () => {
       const generation = this._generation;
-      if (opts.graceful !== false && child !== null && this._ready) {
+      const wasReady = this._ready;
+      // Revoke grants synchronously. Only the shutdown exchange can
+      // remain live while waiting for the server to acknowledge it.
+      this._ready = false;
+      this._capabilities = null;
+      this._snapshots.clear();
+      this._yomGeneration.reset();
+      this._rejectAllPending(new Error('Yom language server stopped'));
+      if (opts.graceful !== false && child !== null && wasReady) {
         try {
           await this._sendRequest('shutdown', null, {
             generation,
@@ -670,10 +752,6 @@ class LspClient {
         }
       }
       this._generation += 1;
-      this._ready = false;
-      this._capabilities = null;
-      this._snapshots.clear();
-      this._rejectAllPending(new Error('Yom language server stopped'));
       if (this._child !== null) {
         this._expectExitFor = this._child;
         const stopping = this._child;

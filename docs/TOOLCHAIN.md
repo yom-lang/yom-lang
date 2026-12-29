@@ -4,13 +4,27 @@ Use `yom run app.yom -- "a b" --flag` to pass two arguments to
 [std.env](stdlib/env.md). `yom test` supplies an empty argument list.
 Alpha 4 development builds also provide environment lookup through
 `env.get`, bounded text-file reads/writes through [std.fs](stdlib/fs.md),
-and owned JSON parsing and serialization through [std.json](stdlib/json.md).
+owned JSON parsing and serialization through [std.json](stdlib/json.md),
+and direct child execution through [std.process](stdlib/process.md).
 
 Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `lsp`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `inspect` remains recognized but unimplemented (`E0001`, exit 2).
 
 Run `yom fmt src/main.yom` to format one file in place. For example, `add(2,3)` becomes `add(2, 3)`. Use `yom fmt --check src/main.yom` to detect differences without writing. Syntax errors leave the file untouched.
 
-`yom lsp` serves editors over standard input and output. It analyzes the full unsaved text of each open document separately. The client sends full replacements with increasing versions and discards replies for obsolete versions. Positions are UTF-16; compiler spans remain UTF-8 bytes. The current features are live diagnostics, completion, hover, go to definition, signature help and document formatting. References and rename remain later phases. Editor queries do not save or run programs.
+`yom lsp` serves editors over standard input and output. By default it analyzes
+each open document separately. In Alpha 4, a trusted client can supply local
+folder URIs in `initialize.initializationOptions.yom.trustedRoots`. `rootUri`
+alone grants nothing. Open the application and any sibling dependency folders
+in the trusted workspace to enable cross-file queries. Restart with fresh
+grants when folders or trust change. Manifests come from disk; unsaved source
+text overrides selected files. Canonical paths are checked before reading;
+this does not isolate a concurrent filesystem change between check and open.
+
+The client sends full replacements with increasing versions and discards
+obsolete replies when dependencies change. Positions are UTF-16; compiler
+spans remain UTF-8 bytes. Features include diagnostics, completion, hover,
+go to definition, signature help and document formatting. Editor queries
+do not save or run programs.
 
 ### Project manifests and local modules (Alpha 4 preview)
 

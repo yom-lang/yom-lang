@@ -24,6 +24,19 @@
 // break-and-fix stale smoke, close clearing diagnostics, and
 // reopening the same file re-syncing with the server.
 //
+// The final project section adds a real two-folder project (an app
+// folder importing a sibling `arithmetic` package, both under
+// directories with spaces and an emoji) through
+// updateWorkspaceFolders. That must restart the server with fresh
+// trustedRoots grants: the importer's live diagnostics then react
+// to an unsaved dependency-overlay change (removing `pub` from the
+// exporter in a buffer only) and to a closed-dependency disk
+// change that only the file watcher can report
+// (workspace/didChangeWatchedFiles), and clear again when each
+// change is restored. Against an older server without project
+// support these assertions fail loudly rather than passing on
+// buffer-only behaviour.
+//
 // Deterministic stale-version discard (a delayed reply for version N
 // arriving after version N+1) cannot be forced against the real
 // server from the host API, so it is covered by the fake-server
@@ -428,6 +441,156 @@ async function run() {
       assert.equal(result.cancelled, true, `${command} requires a saved file`);
     }
 
+    // --- Project mode: trusted roots, restart, watcher. ---
+    // The app imports the sibling arithmetic package by manifest
+    // path. Neither folder grants anything until the client sends
+    // them as trustedRoots after the folder-change restart; the
+    // sibling is granted only because it is itself a workspace
+    // folder. The launcher's temp profile disables workspace
+    // trust prompts so this runs headless (see lsp_smoke.py);
+    // without a trusted window the client must not start the
+    // server at all, which this section would surface as a
+    // timeout below, never a pass.
+    const projectAppDir = path.join(tmpRoot, 'project workspace');
+    const projectAppSrc = path.join(projectAppDir, 'src');
+    const siblingDir = path.join(tmpRoot, 'arithmetic sibling \u{1f600}');
+    const siblingSrc = path.join(siblingDir, 'src');
+    fs.mkdirSync(projectAppSrc, { recursive: true });
+    fs.mkdirSync(siblingSrc, { recursive: true });
+    const libGood =
+      '# caf\u00e9 \u{1f600}\r\npub fn add(a: int, b: int) -> int:\r\n    return a + b\r\n';
+    const libPrivate = libGood.replace('pub fn add', 'fn add');
+    const libPath = path.join(siblingSrc, 'lib.yom');
+    fs.writeFileSync(
+      path.join(siblingDir, 'yom.toml'),
+      'schema_version = 1\n\n[package]\nname = "arithmetic"\nversion = "0.1.0"\nentry = "src/lib.yom"\n',
+      'utf8'
+    );
+    fs.writeFileSync(libPath, Buffer.from(libGood, 'utf8'));
+    fs.writeFileSync(
+      path.join(projectAppDir, 'yom.toml'),
+      'schema_version = 1\n\n[package]\nname = "app"\nversion = "0.1.0"\nentry = "src/main.yom"\n\n[dependencies]\narithmetic = { path = "../arithmetic sibling \u{1f600}" }\n',
+      'utf8'
+    );
+    const projectPath = path.join(projectAppSrc, 'main.yom');
+    fs.writeFileSync(
+      projectPath,
+      Buffer.from(
+        'import arithmetic\r\n\r\nfn main():\r\n    print(arithmetic.add(2, 3))\r\n',
+        'utf8'
+      )
+    );
+    const projectAdded = await vscode.workspace.updateWorkspaceFolders(
+      vscode.workspace.workspaceFolders.length,
+      0,
+      { uri: vscode.Uri.file(projectAppDir) },
+      { uri: vscode.Uri.file(siblingDir) }
+    );
+    assert.equal(projectAdded, true, 'project folders were added to the test window');
+    await waitFor(
+      'workspace folders to contain the app and the sibling, trusted',
+      () => {
+        const folders = (vscode.workspace.workspaceFolders || []).map((f) =>
+          f.uri.toString()
+        );
+        return (
+          vscode.workspace.isTrusted === true &&
+          folders.includes(vscode.Uri.file(projectAppDir).toString()) &&
+          folders.includes(vscode.Uri.file(siblingDir).toString())
+        );
+      },
+      20000
+    );
+    console.log(
+      `[lsp-smoke] project folders added: ${(vscode.workspace.workspaceFolders || [])
+        .map((f) => f.uri.toString())
+        .join(', ')} (trustedRoots restart expected)`
+    );
+    const projectUri = vscode.Uri.file(projectPath);
+    const projectDoc = await vscode.workspace.openTextDocument(projectUri);
+    const projectEditor = await vscode.window.showTextDocument(projectDoc);
+    assert.equal(projectDoc.languageId, 'yom', 'project main opens as yom');
+
+    // Prove the restarted server owns this buffer: an unsaved
+    // syntax break in the importer publishes and clears live.
+    const mainLineEnd = projectDoc.lineAt(3).range.end.character;
+    await projectEditor.edit((builder) => {
+      builder.insert(new vscode.Position(3, mainLineEnd), ' @');
+    });
+    await waitFor('project importer live E1001 diagnostic after restart', () => {
+      return vscode.languages.getDiagnostics(projectUri).some((d) => String(d.code) === 'E1001');
+    }, 30000);
+    await projectEditor.edit((builder) => {
+      builder.delete(new vscode.Range(3, mainLineEnd, 3, mainLineEnd + 2));
+    });
+    await waitFor('project importer clean again after unsaved fix', () => {
+      return vscode.languages.getDiagnostics(projectUri).length === 0;
+    }, 30000);
+    console.log('[lsp-smoke] importer buffer diagnostics live after trusted-roots restart');
+
+    const projectDiagSummary = () =>
+      vscode.languages
+        .getDiagnostics(projectUri)
+        .map((d) => `${String(d.code)}@${d.range.start.line}:${d.range.start.character}`)
+        .join(', ');
+
+    // Dependency overlay: removing `pub` from the exporter in an
+    // unsaved buffer only must surface a diagnostic on the
+    // importer (the generation bump from the exporter's didChange
+    // invalidates everything computed before it), and restoring
+    // `pub` in the buffer must clear it again without any save.
+    const libUri = vscode.Uri.file(libPath);
+    const libDoc = await vscode.workspace.openTextDocument(libUri);
+    const libEditor = await vscode.window.showTextDocument(libDoc);
+    assert.equal(libDoc.languageId, 'yom', 'sibling lib opens as yom');
+    // Line 0 is the UTF-8 comment line, line 1 the declaration.
+    assert.ok(libDoc.lineAt(1).text.startsWith('pub fn add'), 'lib exports add as pub');
+    await libEditor.edit((builder) => {
+      builder.delete(new vscode.Range(1, 0, 1, 4));
+    });
+    assert.equal(libDoc.isDirty, true, 'exporter change is buffer-only (dependency overlay)');
+    await waitFor('importer diagnostic after unsaved dependency overlay change', () => {
+      return vscode.languages.getDiagnostics(projectUri).length > 0;
+    }, 30000);
+    console.log(
+      `[lsp-smoke] importer diagnostics from dependency overlay: ${projectDiagSummary()}`
+    );
+    await libEditor.edit((builder) => {
+      builder.insert(new vscode.Position(1, 0), 'pub ');
+    });
+    await waitFor('importer diagnostics clear after dependency overlay restored', () => {
+      return vscode.languages.getDiagnostics(projectUri).length === 0;
+    }, 30000);
+    // The overlay edits left the buffer dirty even though the text
+    // is restored, and closing a dirty editor can raise a save
+    // prompt in this headless host. Save the restored text (the
+    // same declaration that was on disk) so the close is clean;
+    // the watcher section below overwrites the file explicitly.
+    await libDoc.save();
+    await closeEditor(libDoc);
+    assert.ok(
+      fs.readFileSync(libPath, 'utf8').includes('pub fn add'),
+      'restored exporter declaration is on disk before the watcher section'
+    );
+    console.log('[lsp-smoke] dependency overlay reflected in importer and cleared');
+
+    // Closed-dependency disk change: with the exporter not open,
+    // only the file watcher (workspace/didChangeWatchedFiles) can
+    // tell the server. Breaking the export on disk must surface
+    // the importer diagnostic; restoring the file must clear it.
+    fs.writeFileSync(libPath, Buffer.from(libPrivate, 'utf8'));
+    await waitFor('importer diagnostic after closed dependency disk change (watcher)', () => {
+      return vscode.languages.getDiagnostics(projectUri).length > 0;
+    }, 30000);
+    console.log(
+      `[lsp-smoke] importer diagnostics from closed dependency disk change: ${projectDiagSummary()}`
+    );
+    fs.writeFileSync(libPath, Buffer.from(libGood, 'utf8'));
+    await waitFor('importer diagnostics clear after closed dependency disk restore', () => {
+      return vscode.languages.getDiagnostics(projectUri).length === 0;
+    }, 30000);
+    console.log('[lsp-smoke] watched-files dependency change reflected in importer and cleared');
+
     const markerPath = process.env.YOM_LSP_SMOKE_MARKER;
     if (markerPath) {
       fs.mkdirSync(path.dirname(markerPath), { recursive: true });
@@ -436,7 +599,7 @@ async function run() {
         [
           'YOM_LSP_SMOKE_PASSED',
           `cli=${cli}`,
-          'features=completion,hover,definition,signatureHelp,formatting,liveDiagnostics,crlfEmoji,closeClearsDiagnostics,reopenResyncs',
+          'features=completion,hover,definition,signatureHelp,formatting,liveDiagnostics,crlfEmoji,closeClearsDiagnostics,reopenResyncs,trustedRootsRestart,dependencyOverlay,watchedFiles',
           `completedAt=${new Date().toISOString()}`,
           '',
         ].join('\n'),
