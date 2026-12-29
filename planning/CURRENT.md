@@ -7,12 +7,14 @@ journey. Start Windows setup and discovery work at kickoff. Reproduce on
 
 **Alpha 2:** [DX.01 audit](phase-04/DX.01.json) independently accepted at
 `c4e5d67`. [DX.02 language support](phase-04/DX.02.json) and
-[DX.03 compiler integration](phase-04/DX.03.json) are ready in parallel.
+[DX.03 compiler integration](phase-04/DX.03.json) are in progress in parallel.
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
 started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.md)
 confirmed Windows plain-text recognition and stale PATH
 separately. DX.04's first VSIX passed a Linux installed smoke test.
+On 2026-12-29 the owner reported successful installation and use on the
+Windows laptop. The controlled installed-product matrix is still pending.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.

@@ -2,7 +2,7 @@
   "id": "DX.03",
   "phase": 4,
   "title": "Harden compiler discovery and editor diagnostics",
-  "status": "ready",
+  "status": "in_progress",
   "dependencies": ["DX.01"],
   "parallel_scope": "Work alongside DX.02. Submit any setting declarations to the DX.04 integrator before joint validation.",
   "required_phase_gate": "P3",
