@@ -146,6 +146,45 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
     }
 }
 
+#[cfg(all(test, feature = "env-fixture"))]
+#[path = "../tests/fixtures/os_env/cases.rs"]
+mod argument_inputs;
+
+#[cfg(all(test, feature = "env-fixture"))]
+#[test]
+fn argument_interpreter_preserves_native_units_and_canonical_types() {
+    use yom_mir::{ExecutionOutcome, Interpreter};
+
+    let run = |file: &str, args: &[std::ffi::OsString], expected: &str| {
+        let analysis = analyze_path(&argument_inputs::fixture(file));
+        let verified = analysis
+            .verified
+            .unwrap_or_else(|| panic!("{file}: {:?}", analysis.diagnostics));
+        for name in ["EnvError", "Option[string]", "Result[Arguments, EnvError]"] {
+            let enums = &verified.module().enums;
+            assert_eq!(enums.iter().filter(|e| e.name == name).count(), 1, "{name}");
+        }
+        let result = Interpreter::new().run_main_with_arguments(&verified, args);
+        assert_eq!(
+            result.outcome,
+            ExecutionOutcome::Exited { code: 0 },
+            "{file}"
+        );
+        assert_eq!(result.stdout, expected, "{file}: {args:?}");
+        if args.is_empty() {
+            let default = Interpreter::new().run_main(&verified);
+            assert_eq!(default.outcome, result.outcome);
+            assert_eq!(default.stdout, expected);
+        }
+    };
+    argument_inputs::cases(run);
+    run(
+        "invalid.yom",
+        &["a\0b".into()],
+        "InvalidText\nInvalidText\n",
+    );
+}
+
 /// Analyzes an already-loaded source file through the full pipeline.
 ///
 /// The editor (`crate::editor`) reuses this entry point on an
@@ -160,6 +199,45 @@ struct PreparedModule {
     resolution: Resolution,
     info: yom_types::TypeInfo,
     enum_keys: HashMap<SymbolId, CanonicalType>,
+}
+
+/// Root capabilities in the validated catalog, never in calls found in MIR.
+/// Use the same global offsets as external calls and the entry's interned
+/// enum identities. Missing metadata fails closed through ordinary verification.
+#[cfg(feature = "env-fixture")]
+fn argument_grants(
+    prepared: &[PreparedModule],
+    bases: &HashMap<crate::modules::ModuleIdentity, usize>,
+    keys: &HashMap<SymbolId, CanonicalType>,
+) -> Option<yom_mir::EnvGrants> {
+    use crate::modules::ModuleIdentity;
+    use yom_types::{EnvOp, OsEnum};
+
+    let identity = ModuleIdentity::Bundled("std:std.env".into());
+    let module = prepared.iter().find(|m| m.loaded.identity == identity)?;
+    let base = *bases.get(&identity)?;
+    let exports = public_exports(module);
+    let mut wrappers = HashMap::new();
+    for op in EnvOp::ALL {
+        if !module.loaded.trusted_ops.contains(&op.trusted()) {
+            return None;
+        }
+        let export = exports.iter().find(|e| e.name == op.name())?;
+        wrappers.insert(SymbolId::from_index(base + export.symbol.index()), op);
+    }
+    let symbol = |key: CanonicalType| keys.iter().find_map(|(id, ty)| (*ty == key).then_some(*id));
+    let env_error = CanonicalType::Os(OsEnum::EnvError);
+    Some(yom_mir::EnvGrants {
+        wrappers,
+        env_error: symbol(env_error.clone())?,
+        args_result: symbol(CanonicalType::Result(
+            Box::new(CanonicalType::Arguments),
+            Box::new(env_error),
+        ))?,
+        string_option: symbol(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+            Primitive::String,
+        ))))?,
+    })
 }
 
 fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
@@ -646,7 +724,14 @@ fn analyze_loaded_with_path(
             internal: false,
         };
     }
-    match verify_module(&mir) {
+    #[cfg(feature = "env-fixture")]
+    let verification = match argument_grants(&prepared, &bases, &entry_enum_keys) {
+        Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
+        None => verify_module(&mir),
+    };
+    #[cfg(not(feature = "env-fixture"))]
+    let verification = verify_module(&mir);
+    match verification {
         Ok(verified) => Analysis {
             sources,
             verified: Some(verified),

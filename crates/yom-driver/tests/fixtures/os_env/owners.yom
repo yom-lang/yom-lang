@@ -1,0 +1,67 @@
+import std.env
+
+fn add(mut args: Arguments, take value: string):
+    let before = env.count(args)
+    env.append(mut args, move value)
+    assert env.count(args) == before + 1
+
+fn absent(args: Arguments, index: int):
+    match env.at(args, index):
+        case Option.None:
+            assert true
+        case Option.Some(text):
+            assert false
+
+fn release(take args: Arguments):
+    assert env.count(args) > 0
+
+fn snapshots(reverse: bool) -> Result[void, EnvError]:
+    var first = env.args()?
+    var second = env.args()?
+    let extra = "extra"
+    if reverse:
+        add(mut second, move extra)
+        release(move second)
+        assert env.count(first) == 1
+    else:
+        add(mut first, move extra)
+        release(move first)
+        assert env.count(second) == 1
+    return Result.Ok()
+
+fn main():
+    var args = env.empty_args()
+    assert env.count(args) == 0
+    absent(args, 0)
+    let empty = ""
+    add(mut args, move empty)
+    var index = 1
+    while index < 9:
+        let text = to_string(index)
+        add(mut args, move text)
+        index += 1
+    absent(args, -1)
+    absent(args, 9)
+    let copy = clone(args)
+    let last = env.at(args, 8)
+    release(move args)
+    match last:
+        case Option.Some(text):
+            print(text)
+        case Option.None:
+            assert false
+    match env.at(copy, 0):
+        case Option.Some(text):
+            assert text == ""
+        case Option.None:
+            assert false
+    match snapshots(false):
+        case Result.Ok:
+            print("first")
+        case Result.Err(error):
+            assert false
+    match snapshots(true):
+        case Result.Ok:
+            print("second")
+        case Result.Err(error):
+            assert false

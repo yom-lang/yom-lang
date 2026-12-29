@@ -173,8 +173,7 @@ fn env_append_and_count_take_the_ordinary_call_window() {
     let args_local = local_named(function, "args");
     let value_local = local_named(function, "value");
 
-    let (block, append_at, append_dest, append_args) =
-        find_env_call(function, EnvOp::Append);
+    let (block, append_at, append_dest, append_args) = find_env_call(function, EnvOp::Append);
     assert_eq!(append_dest, None);
     assert_eq!(append_args.len(), 2);
     assert_eq!(append_args[0], Operand::Local(args_local));
@@ -282,10 +281,7 @@ fn env_no_argument_and_scalar_slots_carry_no_extra_markers() {
         Type::void(),
         vec![expr_stmt(call_expr(
             CallTarget::Env(EnvOp::At),
-            vec![
-                local_expr(200, arguments),
-                local_expr(201, Type::int()),
-            ],
+            vec![local_expr(200, arguments), local_expr(201, Type::int())],
             Type::Enum(sym(998)),
         ))],
     );
@@ -345,7 +341,10 @@ fn env_descriptor_modes_and_signature_agree() {
             .collect();
         assert_eq!(
             param_displays,
-            params.iter().map(|param| (*param).to_owned()).collect::<Vec<_>>(),
+            params
+                .iter()
+                .map(|param| (*param).to_owned())
+                .collect::<Vec<_>>(),
             "{op:?}"
         );
         assert_eq!(signature.return_type.display_name(), result, "{op:?}");

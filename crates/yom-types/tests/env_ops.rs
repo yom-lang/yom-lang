@@ -14,9 +14,7 @@ use yom_resolve::{
     ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_trusted_ops,
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
-use yom_types::{
-    CanonicalType, EnvOp, OsEnum, Primitive, TypeCheckResult, check_module,
-};
+use yom_types::{CanonicalType, EnvOp, OsEnum, Primitive, TypeCheckResult, check_module};
 
 const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
     TrustedPrivateOp::EnvArgs,
@@ -122,10 +120,10 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         .zip(expected_names)
         .zip(expected_trusted)
     {
-        assert_eq!(op.name(), name, "spelling for {op:?}");
+        assert_eq!(op.trusted().name(), name, "spelling for {op:?}");
         assert_eq!(op.trusted(), trusted, "trusted identity for {op:?}");
         assert_eq!(
-            trusted.name(),
+            trusted.name().strip_prefix("__env_").unwrap(),
             op.name(),
             "one spelling source for {op:?}"
         );
@@ -133,15 +131,9 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
 
     assert_eq!(EnvOp::Args.modes(), &[] as &[ParamMode]);
     assert_eq!(EnvOp::EmptyArgs.modes(), &[] as &[ParamMode]);
-    assert_eq!(
-        EnvOp::Append.modes(),
-        &[ParamMode::Mut, ParamMode::Take]
-    );
+    assert_eq!(EnvOp::Append.modes(), &[ParamMode::Mut, ParamMode::Take]);
     assert_eq!(EnvOp::Count.modes(), &[ParamMode::Read]);
-    assert_eq!(
-        EnvOp::At.modes(),
-        &[ParamMode::Read, ParamMode::Read]
-    );
+    assert_eq!(EnvOp::At.modes(), &[ParamMode::Read, ParamMode::Read]);
 
     let span = descriptor_span();
     for op in EnvOp::ALL {
@@ -187,10 +179,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         ]
     );
     assert_eq!(append.param_names, ["args", "value"]);
-    assert_eq!(
-        append.param_modes,
-        [ParamMode::Mut, ParamMode::Take]
-    );
+    assert_eq!(append.param_modes, [ParamMode::Mut, ParamMode::Take]);
     assert_eq!(
         append.return_type,
         CanonicalType::Primitive(Primitive::Void)
@@ -199,10 +188,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     let count = EnvOp::Count.signature(span);
     assert_eq!(count.params, [CanonicalType::Arguments]);
     assert_eq!(count.param_names, ["args"]);
-    assert_eq!(
-        count.return_type,
-        CanonicalType::Primitive(Primitive::Int)
-    );
+    assert_eq!(count.return_type, CanonicalType::Primitive(Primitive::Int));
 
     let at = EnvOp::At.signature(span);
     assert_eq!(
@@ -250,7 +236,9 @@ fn trusted_env_calls_check_clean_through_exact_wrapper_modes() {
         .enum_by_name("Result[Arguments, EnvError]")
         .expect("Result[Arguments, EnvError] specialization");
     assert_eq!(
-        checked.info.canonical_type_of(yom_types::Type::Enum(result.symbol)),
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(result.symbol)),
         Some(CanonicalType::Result(
             Box::new(CanonicalType::Arguments),
             Box::new(CanonicalType::Os(OsEnum::EnvError)),
@@ -263,7 +251,9 @@ fn trusted_env_calls_check_clean_through_exact_wrapper_modes() {
         .enum_by_name("Option[string]")
         .expect("Option[string] specialization");
     assert_eq!(
-        checked.info.canonical_type_of(yom_types::Type::Enum(option.symbol)),
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(option.symbol)),
         Some(CanonicalType::Option(Box::new(CanonicalType::Primitive(
             Primitive::String
         ))))
@@ -414,10 +404,7 @@ fn env_read_parameter_mode_and_arity_errors_are_e2010() {
 
 #[test]
 fn env_argument_type_errors_are_e2005_including_wrong_owner() {
-    expect_any_code(
-        "fn f() -> int:\n    return __env_count(1)\n",
-        "E2005",
-    );
+    expect_any_code("fn f() -> int:\n    return __env_count(1)\n", "E2005");
     expect_any_code(
         concat!(
             "fn f(args: Arguments) -> Option[string]:\n",

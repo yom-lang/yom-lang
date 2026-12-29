@@ -104,12 +104,7 @@ fn env_ops_bind_as_shared_builtins_only_with_capability() {
         output.diagnostics
     );
 
-    for name in [
-        "__env_args",
-        "__env_empty_args",
-        "__env_append",
-        "__env_at",
-    ] {
+    for name in ["__env_args", "__env_empty_args", "__env_append", "__env_at"] {
         let spans = spans_of(source, name);
         assert_eq!(spans.len(), 1, "{name}");
         let symbol = output
@@ -156,7 +151,12 @@ fn env_ops_bind_as_shared_builtins_only_with_capability() {
         undefined, 6,
         "six ungranted env uses are six E2002s: {ungranted_codes:?}"
     );
-    assert_eq!(ungranted.resolution.symbol_at(spans_of(source, "__env_at")[0]), None);
+    assert_eq!(
+        ungranted
+            .resolution
+            .symbol_at(spans_of(source, "__env_at")[0]),
+        None
+    );
 }
 
 #[test]

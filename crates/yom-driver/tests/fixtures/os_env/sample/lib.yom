@@ -1,0 +1,7 @@
+import std.env
+
+pub fn snapshot() -> Result[Arguments, EnvError]:
+    return env.args()
+
+pub fn first(args: Arguments) -> Option[string]:
+    return env.at(args, 0)

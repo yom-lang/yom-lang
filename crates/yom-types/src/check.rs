@@ -303,11 +303,12 @@ impl EnvOp {
         }
     }
 
-    /// Returns the private source spelling bound in the trusted
-    /// `std.env` source. The spelling has exactly one source:
-    /// [`TrustedPrivateOp::name`] for [`EnvOp::trusted`].
-    pub const fn name(self) -> &'static str {
-        self.trusted().name()
+    /// Public wrapper name. Private spellings come from `trusted().name()`.
+    pub fn name(self) -> &'static str {
+        self.trusted()
+            .name()
+            .strip_prefix("__env_")
+            .expect("env intrinsic")
     }
 
     /// Returns the parameter ownership modes in declaration order:
@@ -370,7 +371,11 @@ impl EnvOp {
         ExternalFunctionInfo {
             params,
             param_modes: self.modes().to_vec(),
-            param_names: self.param_names().iter().map(|name| (*name).to_owned()).collect(),
+            param_names: self
+                .param_names()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
             return_type,
             span,
         }
@@ -382,7 +387,9 @@ impl EnvOp {
 /// resolved builtin identity at the call sites; this lookup only
 /// recovers which operation a builtin symbol denotes.
 fn env_op_from_name(name: &str) -> Option<EnvOp> {
-    EnvOp::ALL.into_iter().find(|op| op.name() == name)
+    EnvOp::ALL
+        .into_iter()
+        .find(|op| op.trusted().name() == name)
 }
 
 /// Checked metadata for one nominal struct.
@@ -8179,7 +8186,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 DiagnosticCode::INVALID_CALL,
                 format!(
                     "function `{}` expects {} argument(s), found {}",
-                    op.name(),
+                    op.trusted().name(),
                     signature.params.len(),
                     args.len()
                 ),
@@ -8200,7 +8207,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             };
             let mode = op.modes()[index];
             let param_name = signature.param_names[index].as_str();
-            self.check_call_argument(arg, mode, Some(expected), param_name, op.name());
+            self.check_call_argument(arg, mode, Some(expected), param_name, op.trusted().name());
         }
         return_type
     }

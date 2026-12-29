@@ -248,10 +248,7 @@ fn args_wrapper() -> MirFunction {
         WRAPPER_ARGS,
         vec![],
         vec![local(Type::Enum(sym(ARGS_RESULT)))],
-        vec![block(
-            vec![env_call(EnvOp::Args, Some(0), vec![])],
-            ret(0),
-        )],
+        vec![block(vec![env_call(EnvOp::Args, Some(0), vec![])], ret(0))],
         Type::Enum(sym(ARGS_RESULT)),
     )
 }
@@ -565,10 +562,7 @@ fn nonlocal_handles_are_rejected() {
             vec![env_call(
                 EnvOp::Append,
                 None,
-                vec![
-                    Operand::Const(ConstValue::Int(3)),
-                    Operand::Local(lid(1)),
-                ],
+                vec![Operand::Const(ConstValue::Int(3)), Operand::Local(lid(1))],
             )],
             ret_none(),
         )],
@@ -841,7 +835,11 @@ fn marker_forgeries_are_rejected() {
             local(Type::int()),
         ],
         vec![block(
-            vec![env_call(EnvOp::Count, Some(1), vec![Operand::Local(lid(0))])],
+            vec![env_call(
+                EnvOp::Count,
+                Some(1),
+                vec![Operand::Local(lid(0))],
+            )],
             ret(1),
         )],
         Type::int(),

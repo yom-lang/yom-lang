@@ -94,22 +94,20 @@ fn collect_calls(lowered: &Lowered) -> Vec<FoundCall> {
                     walk_expr(arg, calls);
                 }
             }
-            HirExprKind::Literal(_)
-            | HirExprKind::Local(_)
-            | HirExprKind::FunctionRef(_) => {}
+            HirExprKind::Literal(_) | HirExprKind::Local(_) | HirExprKind::FunctionRef(_) => {}
         }
     }
 
     fn walk_block(block: &yom_hir::HirBlock, calls: &mut Vec<FoundCall>) {
         for statement in &block.statements {
             match &statement.kind {
-                HirStmtKind::Let { value: Some(value), .. } => walk_expr(value, calls),
+                HirStmtKind::Let {
+                    value: Some(value), ..
+                } => walk_expr(value, calls),
                 HirStmtKind::Let { .. } => {}
                 HirStmtKind::Assign { value, .. } => walk_expr(value, calls),
                 HirStmtKind::Expr(expr) => walk_expr(expr, calls),
-                HirStmtKind::Return {
-                    value: Some(value),
-                } => walk_expr(value, calls),
+                HirStmtKind::Return { value: Some(value) } => walk_expr(value, calls),
                 HirStmtKind::Return { value: None } => {}
                 HirStmtKind::Assert { condition } => walk_expr(condition, calls),
                 HirStmtKind::If {
@@ -276,10 +274,7 @@ fn user_function_with_env_spelling_stays_an_ordinary_call() {
         .expect("user __env_count function");
     assert_eq!(
         targets,
-        [
-            CallTarget::Print,
-            CallTarget::Function(shadow.symbol),
-        ],
+        [CallTarget::Print, CallTarget::Function(shadow.symbol),],
         "the user call inside print carries no env target"
     );
 }

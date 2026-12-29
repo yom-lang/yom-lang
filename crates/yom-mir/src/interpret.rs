@@ -851,9 +851,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         if len == 0 {
             0
         } else {
-            len.checked_next_power_of_two()
-                .unwrap_or(usize::MAX)
-                .max(4)
+            len.checked_next_power_of_two().unwrap_or(usize::MAX).max(4)
         }
     }
 
@@ -2107,7 +2105,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                         }
                     }
                     CallTarget::Env(op) => {
-                        self.exec_env_op(function, locals, *op, *dest, args, &values, span)?;
+                        self.exec_env_op(function, locals, *op, *dest, args, &values)?;
                     }
                 }
             }
@@ -2309,15 +2307,11 @@ impl<'a, 'i> Runner<'a, 'i> {
             .iter()
             .position(|candidate| candidate.name == variant)
             .ok_or_else(|| {
-                RunError::Internal(format!(
-                    "enum `{}` has no `{variant}` variant",
-                    info.name
-                ))
+                RunError::Internal(format!("enum `{}` has no `{variant}` variant", info.name))
             })
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn exec_env_op(
         &mut self,
         function: &MirFunction,
@@ -2326,7 +2320,6 @@ impl<'a, 'i> Runner<'a, 'i> {
         dest: Option<crate::ir::LocalId>,
         args: &[Operand],
         values: &[Value],
-        span: SourceSpan,
     ) -> Result<(), RunError> {
         // Trusted private operations (ADR-029 argument checkpoint):
         // `__env_args`, `__env_empty_args`, `__env_append`,
@@ -2338,22 +2331,8 @@ impl<'a, 'i> Runner<'a, 'i> {
         // interpreter re-checks the parts it relies on before touching
         // the heap. No host arguments are read: `Args` materializes
         // only the explicitly injected startup snapshot.
-        let name = match op {
-            EnvOp::Args => "__env_args",
-            EnvOp::EmptyArgs => "__env_empty_args",
-            EnvOp::Append => "__env_append",
-            EnvOp::Count => "__env_count",
-            EnvOp::At => "__env_at",
-        };
+        let name = op.trusted().name();
         let modes = op.modes();
-        let signature = op.signature(span);
-        if signature.params.len() != modes.len()
-            || signature.param_modes.len() != modes.len()
-        {
-            return Err(RunError::Internal(format!(
-                "`{name}` descriptor mismatch"
-            )));
-        }
         if args.len() != modes.len() || values.len() != modes.len() {
             return Err(RunError::Internal(format!(
                 "`{name}` expects {} argument(s), found {}",
@@ -2418,9 +2397,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                         Value::Int(value) => Some(*value),
                         _ => None,
                     })
-                    .ok_or_else(|| {
-                        RunError::Internal(format!("`{name}` needs an int index"))
-                    })?;
+                    .ok_or_else(|| RunError::Internal(format!("`{name}` needs an int index")))?;
                 let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
                 let Type::Enum(option_symbol) = dest_ty else {
                     return Err(RunError::Internal(format!(
@@ -2501,9 +2478,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             .iter()
             .find(|info| info.symbol == result_symbol)
             .cloned()
-            .ok_or_else(|| {
-                RunError::Internal(format!("unknown result enum {result_symbol}"))
-            })?;
+            .ok_or_else(|| RunError::Internal(format!("unknown result enum {result_symbol}")))?;
         let ok_index = Self::env_enum_variant(&result_info, "Ok")?;
         let err_index = Self::env_enum_variant(&result_info, "Err")?;
         // Strict native injection (ADR-029): validate the entire raw
@@ -2620,9 +2595,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         let string_local = *string_local;
         if matches!(args.first(), Some(Operand::Local(local)) if *local == string_local) {
-            return Err(RunError::Internal(format!(
-                "`{name}` operands alias"
-            )));
+            return Err(RunError::Internal(format!("`{name}` operands alias")));
         }
         let holds_transferred = matches!(
             locals
@@ -3514,7 +3487,10 @@ mod tests {
     fn assert_internal(result: Result<(), RunError>, needle: &str) {
         match result {
             Err(RunError::Internal(message)) => {
-                assert!(message.contains(needle), "expected {needle:?} in {message:?}")
+                assert!(
+                    message.contains(needle),
+                    "expected {needle:?} in {message:?}"
+                )
             }
             other => panic!("expected internal error containing {needle:?}, got {other:?}"),
         }
@@ -3531,11 +3507,18 @@ mod tests {
         // Startup snapshot: one container plus one unit per argument.
         assert_eq!(runner.allocations, 5);
         let result_ty = Type::Enum(SymbolId::from_index(ENV_RESULT_SYMBOL));
-        let function = env_function(vec![env_local(result_ty.clone()), env_local(result_ty)]);
+        let function = env_function(vec![env_local(result_ty), env_local(result_ty)]);
         let mut locals: Vec<Option<Value>> = vec![None, None];
 
-        env_call(&mut runner, &function, &mut locals, Some(0), EnvOp::Args, vec![])
-            .expect("args materializes the snapshot");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::Args,
+            vec![],
+        )
+        .expect("args materializes the snapshot");
         let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
         assert_eq!(variant, 0, "Ok");
         assert_eq!(fields.len(), 1);
@@ -3550,8 +3533,15 @@ mod tests {
 
         // A repeated call preserves the raw units and observes an
         // independent snapshot.
-        env_call(&mut runner, &function, &mut locals, Some(1), EnvOp::Args, vec![])
-            .expect("repeated args call");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(1),
+            EnvOp::Args,
+            vec![],
+        )
+        .expect("repeated args call");
         assert_eq!(runner.allocations, 19);
         assert_eq!(runner.startup_arguments, injected);
         let Some(Value::Arguments(first_id)) = fields.first() else {
@@ -3576,13 +3566,23 @@ mod tests {
     fn env_empty_injection_and_empty_args_are_ok_and_empty() {
         let module = env_module();
         let mut runner = make_runner(&module, &[]);
-        assert_eq!(runner.allocations, 0, "empty injection allocates no snapshot");
+        assert_eq!(
+            runner.allocations, 0,
+            "empty injection allocates no snapshot"
+        );
         let result_ty = Type::Enum(SymbolId::from_index(ENV_RESULT_SYMBOL));
         let function = env_function(vec![env_local(result_ty), env_local(Type::Arguments)]);
         let mut locals: Vec<Option<Value>> = vec![None, None];
 
-        env_call(&mut runner, &function, &mut locals, Some(0), EnvOp::Args, vec![])
-            .expect("empty injection is Ok, not InvalidText");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::Args,
+            vec![],
+        )
+        .expect("empty injection is Ok, not InvalidText");
         let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
         assert_eq!(variant, 0, "Ok");
         assert!(arguments_entries(&runner, &fields[0]).is_empty());
@@ -3629,19 +3629,30 @@ mod tests {
             let mut units = vec![OsString::from("ok"), OsString::from("later")];
             units.insert(position, invalid);
             let mut runner = make_runner(&module, &units);
-            assert_eq!(runner.allocations, 4, "startup snapshot at position {position}");
-            let function =
-                env_function(vec![env_local(result_ty.clone()), env_local(result_ty.clone())]);
+            assert_eq!(
+                runner.allocations, 4,
+                "startup snapshot at position {position}"
+            );
+            let function = env_function(vec![env_local(result_ty), env_local(result_ty)]);
             let mut locals: Vec<Option<Value>> = vec![None, None];
 
             for dest in [0usize, 1] {
-                env_call(&mut runner, &function, &mut locals, Some(dest), EnvOp::Args, vec![])
-                    .expect("invalid snapshot still returns a Result");
-                let (variant, fields) =
-                    heap_enum(&runner, locals[dest].as_ref().expect("result"));
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(dest),
+                    EnvOp::Args,
+                    vec![],
+                )
+                .expect("invalid snapshot still returns a Result");
+                let (variant, fields) = heap_enum(&runner, locals[dest].as_ref().expect("result"));
                 assert_eq!(variant, 1, "Err at position {position}");
                 let (error_variant, _) = heap_enum(&runner, &fields[0]);
-                assert_eq!(error_variant, 1, "EnvError.InvalidText at position {position}");
+                assert_eq!(
+                    error_variant, 1,
+                    "EnvError.InvalidText at position {position}"
+                );
                 assert!(
                     runner
                         .heap
@@ -3667,8 +3678,15 @@ mod tests {
         let mut runner = make_runner(&module, &[OsString::from("a\0b")]);
         let function = env_function(vec![env_local(result_ty)]);
         let mut locals: Vec<Option<Value>> = vec![None];
-        env_call(&mut runner, &function, &mut locals, Some(0), EnvOp::Args, vec![])
-            .expect("NUL snapshot still returns a Result");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::Args,
+            vec![],
+        )
+        .expect("NUL snapshot still returns a Result");
         let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
         assert_eq!(variant, 1, "Err");
         assert_eq!(heap_enum(&runner, &fields[0]).0, 1, "EnvError.InvalidText");
@@ -3690,8 +3708,7 @@ mod tests {
         let Value::Arguments(list_id) = runner.allocate_arguments(Vec::new()) else {
             panic!("expected an arguments owner");
         };
-        let mut locals: Vec<Option<Value>> =
-            vec![Some(Value::Arguments(list_id)), None];
+        let mut locals: Vec<Option<Value>> = vec![Some(Value::Arguments(list_id)), None];
         assert_eq!(runner.allocations, 1, "empty container only");
 
         let texts = ["", "b", "c", "d", "e", "f", "g", "h", "i"];
@@ -3736,7 +3753,10 @@ mod tests {
         }
         assert_eq!(
             arguments_entries(&runner, &Value::Arguments(list_id)),
-            texts.iter().map(|text| text.to_string()).collect::<Vec<_>>()
+            texts
+                .iter()
+                .map(|text| text.to_string())
+                .collect::<Vec<_>>()
         );
 
         // Transferred strings are freed only when the list drops:
@@ -3755,24 +3775,14 @@ mod tests {
         let function = env_function(vec![
             env_local(Type::Arguments),
             env_local(Type::int()),
-            env_local(option_ty.clone()),
-            env_local(option_ty.clone()),
-            env_local(option_ty.clone()),
+            env_local(option_ty),
+            env_local(option_ty),
+            env_local(option_ty),
             env_local(option_ty),
         ]);
-        let list = runner.allocate_arguments(vec![
-            String::new(),
-            "a b".to_owned(),
-            "雪".to_owned(),
-        ]);
-        let mut locals: Vec<Option<Value>> = vec![
-            Some(list),
-            None,
-            None,
-            None,
-            None,
-            None,
-        ];
+        let list =
+            runner.allocate_arguments(vec![String::new(), "a b".to_owned(), "雪".to_owned()]);
+        let mut locals: Vec<Option<Value>> = vec![Some(list), None, None, None, None, None];
         assert_eq!(runner.allocations, 5);
 
         env_call(
@@ -3801,11 +3811,13 @@ mod tests {
                 ],
             )
             .expect("at out of range is None, never a trap");
-            let (variant, fields) =
-                heap_enum(&runner, locals[dest].as_ref().expect("option"));
+            let (variant, fields) = heap_enum(&runner, locals[dest].as_ref().expect("option"));
             assert_eq!(variant, 0, "None for index {index}");
             assert!(fields.is_empty());
-            assert_eq!(runner.allocations, allocations, "miss allocates only the shell");
+            assert_eq!(
+                runner.allocations, allocations,
+                "miss allocates only the shell"
+            );
         }
 
         for (dest, index, expected) in [(4usize, 0i64, ""), (5, 2, "雪")] {
@@ -3821,8 +3833,7 @@ mod tests {
                 ],
             )
             .expect("at hit");
-            let (variant, fields) =
-                heap_enum(&runner, locals[dest].as_ref().expect("option"));
+            let (variant, fields) = heap_enum(&runner, locals[dest].as_ref().expect("option"));
             assert_eq!(variant, 1, "Some for index {index}");
             assert_eq!(fields.len(), 1);
             let Some(Value::String(string_id)) = fields.first() else {
@@ -3883,7 +3894,14 @@ mod tests {
         let local = |index: usize| Operand::Local(LocalId::from_index(index));
 
         assert_internal(
-            env_call(&mut runner, &function, &mut locals, None, EnvOp::Args, vec![]),
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                None,
+                EnvOp::Args,
+                vec![],
+            ),
             "no destination",
         );
         assert_internal(

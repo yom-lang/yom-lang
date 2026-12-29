@@ -1232,7 +1232,10 @@ impl Lowerer<'_> {
                 // second spelling or mode list lives here. A user
                 // declaration of the same spelling resolves as a
                 // function above and never reaches this arm.
-                if let Some(op) = EnvOp::ALL.into_iter().find(|op| op.name() == name) {
+                if let Some(op) = EnvOp::ALL
+                    .into_iter()
+                    .find(|op| op.trusted().name() == name)
+                {
                     Ok(CallTarget::Env(op))
                 } else {
                     match name {

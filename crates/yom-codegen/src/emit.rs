@@ -16,9 +16,7 @@ use yom_mir::{
     MirFunction, MirModule, MirVariant, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{
-    ArrayElement, EnvOp, Layout, Primitive, Type, array_slot_layout, slot_layout,
-};
+use yom_types::{ArrayElement, EnvOp, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
 use crate::abi::{
     RuntimeSymbols, declare_runtime_init, declare_startup_capture, declare_startup_release,
@@ -2115,17 +2113,16 @@ impl<'a> CodegenContext<'a> {
         match op {
             EnvOp::Args => {
                 let dest_local = dest.ok_or_else(|| {
-                    CodegenError::Unsupported(
-                        "`__env_args` call has no destination".to_owned(),
-                    )
+                    CodegenError::Unsupported("`__env_args` call has no destination".to_owned())
                 })?;
                 let shell = resolve_env_args_shell(self.mir, local_type(function, dest_local)?)?;
-                let (line_value, column_value) =
-                    env_call_location(builder, self.sources, span);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
                 let from_startup = self
                     .module
                     .declare_func_in_func(self.runtime.arguments_from_startup, builder.func);
-                let call = builder.ins().call(from_startup, &[line_value, column_value]);
+                let call = builder
+                    .ins()
+                    .call(from_startup, &[line_value, column_value]);
                 let handle = *builder.inst_results(call).first().ok_or_else(|| {
                     CodegenError::Unsupported(
                         "yom_arguments_from_startup returned no value".to_owned(),
@@ -2158,12 +2155,16 @@ impl<'a> CodegenContext<'a> {
                 let env_tag = builder
                     .ins()
                     .iconst(types::I32, i64::from(shell.invalid_text_discriminant));
-                builder.ins().store(MemFlagsData::new(), env_tag, env_ptr, 0);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), env_tag, env_ptr, 0);
                 let err_ptr = self.emit_alloc(builder, shell.result_layout, span)?;
                 let err_tag = builder
                     .ins()
                     .iconst(types::I32, i64::from(shell.err_discriminant));
-                builder.ins().store(MemFlagsData::new(), err_tag, err_ptr, 0);
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), err_tag, err_ptr, 0);
                 let err_offset = field_offset(shell.err_offset)?;
                 builder
                     .ins()
@@ -2185,8 +2186,7 @@ impl<'a> CodegenContext<'a> {
                         "`__env_empty_args` destination `{dest_ty}` is not `Arguments`"
                     )));
                 }
-                let (line_value, column_value) =
-                    env_call_location(builder, self.sources, span);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
                 let new_fn = self
                     .module
                     .declare_func_in_func(self.runtime.arguments_new, builder.func);
@@ -2199,13 +2199,8 @@ impl<'a> CodegenContext<'a> {
             EnvOp::Append => {
                 check_operand(0, Type::Arguments)?;
                 check_operand(1, Type::primitive(Primitive::String))?;
-                let arguments = self.emit_operand(
-                    builder,
-                    env_arg(0)?,
-                    Type::Arguments,
-                    function,
-                    slots,
-                )?;
+                let arguments =
+                    self.emit_operand(builder, env_arg(0)?, Type::Arguments, function, slots)?;
                 let value = self.emit_operand(
                     builder,
                     env_arg(1)?,
@@ -2213,8 +2208,7 @@ impl<'a> CodegenContext<'a> {
                     function,
                     slots,
                 )?;
-                let (line_value, column_value) =
-                    env_call_location(builder, self.sources, span);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
                 let append_fn = self
                     .module
                     .declare_func_in_func(self.runtime.arguments_append, builder.func);
@@ -2241,13 +2235,8 @@ impl<'a> CodegenContext<'a> {
                     )));
                 }
                 check_operand(0, Type::Arguments)?;
-                let arguments = self.emit_operand(
-                    builder,
-                    env_arg(0)?,
-                    Type::Arguments,
-                    function,
-                    slots,
-                )?;
+                let arguments =
+                    self.emit_operand(builder, env_arg(0)?, Type::Arguments, function, slots)?;
                 let count_fn = self
                     .module
                     .declare_func_in_func(self.runtime.arguments_count, builder.func);
@@ -2264,16 +2253,11 @@ impl<'a> CodegenContext<'a> {
                 let shell = resolve_env_at_shell(self.mir, local_type(function, dest_local)?)?;
                 check_operand(0, Type::Arguments)?;
                 check_operand(1, Type::int())?;
-                let arguments = self.emit_operand(
-                    builder,
-                    env_arg(0)?,
-                    Type::Arguments,
-                    function,
-                    slots,
-                )?;
-                let index = self.emit_operand(builder, env_arg(1)?, Type::int(), function, slots)?;
-                let (line_value, column_value) =
-                    env_call_location(builder, self.sources, span);
+                let arguments =
+                    self.emit_operand(builder, env_arg(0)?, Type::Arguments, function, slots)?;
+                let index =
+                    self.emit_operand(builder, env_arg(1)?, Type::int(), function, slots)?;
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
                 let at_fn = self
                     .module
                     .declare_func_in_func(self.runtime.arguments_at, builder.func);
@@ -2290,7 +2274,9 @@ impl<'a> CodegenContext<'a> {
                 let none_block = builder.create_block();
                 let continuation = builder.create_block();
                 let is_null = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
-                builder.ins().brif(is_null, none_block, &[], some_block, &[]);
+                builder
+                    .ins()
+                    .brif(is_null, none_block, &[], some_block, &[]);
                 builder.switch_to_block(some_block);
                 let some_ptr = self.emit_alloc(builder, shell.option_layout, span)?;
                 let some_tag = builder
@@ -2783,9 +2769,7 @@ fn resolve_env_args_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvArgsShell
         .iter()
         .find(|enumeration| enumeration.symbol == result_symbol)
         .ok_or_else(|| {
-            CodegenError::Unsupported(format!(
-                "missing metadata for result enum {result_symbol}"
-            ))
+            CodegenError::Unsupported(format!("missing metadata for result enum {result_symbol}"))
         })?;
     let ok_variant = env_variant(result, "Ok", "`__env_args` result")?;
     let ok_field = env_single_payload(ok_variant, "`__env_args` result")?;
@@ -2808,9 +2792,7 @@ fn resolve_env_args_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvArgsShell
         .iter()
         .find(|enumeration| enumeration.symbol == env_symbol)
         .ok_or_else(|| {
-            CodegenError::Unsupported(format!(
-                "missing metadata for env error enum {env_symbol}"
-            ))
+            CodegenError::Unsupported(format!("missing metadata for env error enum {env_symbol}"))
         })?;
     let invalid_text = env_variant(env_error, "InvalidText", "`__env_args` error")?;
     env_unit_variant(invalid_text, "`__env_args` error")?;
@@ -2839,9 +2821,7 @@ fn resolve_env_at_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvAtShell, Co
         .iter()
         .find(|enumeration| enumeration.symbol == option_symbol)
         .ok_or_else(|| {
-            CodegenError::Unsupported(format!(
-                "missing metadata for option enum {option_symbol}"
-            ))
+            CodegenError::Unsupported(format!("missing metadata for option enum {option_symbol}"))
         })?;
     let none_variant = env_variant(option, "None", "`__env_at` option")?;
     env_unit_variant(none_variant, "`__env_at` option")?;
@@ -3577,18 +3557,14 @@ mod tests {
         MirEnum {
             symbol,
             name: "EnvError".to_owned(),
-            variants: [
-                ("InvalidName", 0),
-                ("InvalidText", 1),
-                ("Io", 2),
-            ]
-            .iter()
-            .map(|(name, discriminant)| MirVariant {
-                name: (*name).to_owned(),
-                discriminant: *discriminant,
-                payload: Vec::new(),
-            })
-            .collect(),
+            variants: [("InvalidName", 0), ("InvalidText", 1), ("Io", 2)]
+                .iter()
+                .map(|(name, discriminant)| MirVariant {
+                    name: (*name).to_owned(),
+                    discriminant: *discriminant,
+                    payload: Vec::new(),
+                })
+                .collect(),
             copyable: true,
             payload_offset: 8,
             layout: Layout { size: 8, align: 4 },
@@ -3612,12 +3588,18 @@ mod tests {
                         MirVariant {
                             name: "Ok".to_owned(),
                             discriminant: 0,
-                            payload: vec![MirEnumField { ty: ok_ty, offset: 8 }],
+                            payload: vec![MirEnumField {
+                                ty: ok_ty,
+                                offset: 8,
+                            }],
                         },
                         MirVariant {
                             name: "Err".to_owned(),
                             discriminant: 1,
-                            payload: vec![MirEnumField { ty: err_ty, offset: 8 }],
+                            payload: vec![MirEnumField {
+                                ty: err_ty,
+                                offset: 8,
+                            }],
                         },
                     ],
                     copyable: false,
@@ -3638,8 +3620,7 @@ mod tests {
         // carries the `EnvError` shell @8, and the startup failure
         // is `InvalidText` with discriminant 1 inside it.
         let env = SymbolId::from_index(41);
-        let (module, dest_ty) =
-            args_result_module(Type::Arguments, Type::Enum(env), None);
+        let (module, dest_ty) = args_result_module(Type::Arguments, Type::Enum(env), None);
         let shell = resolve_env_args_shell(&module, dest_ty).expect("args shell resolves");
         assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.env_error_layout, Layout { size: 8, align: 4 });
@@ -3657,15 +3638,14 @@ mod tests {
         // non-enum `Err` payload, and an error enum without a unit
         // `InvalidText` variant all fail before emission.
         let env = SymbolId::from_index(41);
-        let (module, dest_ty) = args_result_module(Type::Arguments, Type::Enum(env), None);
+        let (module, _) = args_result_module(Type::Arguments, Type::Enum(env), None);
         for bad_dest in [Type::Arguments, Type::int()] {
             let error = resolve_env_args_shell(&module, bad_dest)
                 .expect_err("non-enum destination must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         }
         for ok_ty in [Type::ProcessOutput, Type::int()] {
-            let (module, dest_ty) =
-                args_result_module(ok_ty, Type::Enum(env), None);
+            let (module, dest_ty) = args_result_module(ok_ty, Type::Enum(env), None);
             let error = resolve_env_args_shell(&module, dest_ty)
                 .expect_err("wrong Ok payload must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
@@ -3678,7 +3658,9 @@ mod tests {
         assert!(error.to_string().contains("`Err` payload"), "{error}");
 
         let mut missing_text = env_error_enum(env);
-        missing_text.variants.retain(|variant| variant.name != "InvalidText");
+        missing_text
+            .variants
+            .retain(|variant| variant.name != "InvalidText");
         let (module, dest_ty) =
             args_result_module(Type::Arguments, Type::Enum(env), Some(missing_text));
         let error = resolve_env_args_shell(&module, dest_ty)
@@ -3714,7 +3696,10 @@ mod tests {
                     MirVariant {
                         name: "Some".to_owned(),
                         discriminant: 1,
-                        payload: vec![MirEnumField { ty: some_ty, offset: 8 }],
+                        payload: vec![MirEnumField {
+                            ty: some_ty,
+                            offset: 8,
+                        }],
                     },
                 ],
                 copyable: false,
@@ -3731,8 +3716,7 @@ mod tests {
     fn env_at_shell_reads_none_and_some_string_from_metadata() {
         // Positive (ADR-029): None 0 is unit, Some 1 carries the
         // owned `string` handle at offset 8.
-        let (module, dest_ty) =
-            at_option_module(Vec::new(), Type::primitive(Primitive::String));
+        let (module, dest_ty) = at_option_module(Vec::new(), Type::primitive(Primitive::String));
         let shell = resolve_env_at_shell(&module, dest_ty).expect("at shell resolves");
         assert_eq!(shell.option_layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.none_discriminant, 0);
@@ -3745,8 +3729,7 @@ mod tests {
         // Negative: a non-enum destination, a payload-carrying
         // `None`, and a `Some` payload that is not `string` (the
         // `Arguments` swap included) all fail before emission.
-        let (module, dest_ty) =
-            at_option_module(Vec::new(), Type::primitive(Primitive::String));
+        let (module, _) = at_option_module(Vec::new(), Type::primitive(Primitive::String));
         for bad_dest in [Type::Arguments, Type::int()] {
             let error = resolve_env_at_shell(&module, bad_dest)
                 .expect_err("non-enum destination must be rejected");

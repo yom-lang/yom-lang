@@ -1,0 +1,26 @@
+import std.env
+
+fn load() -> Result[Arguments, EnvError]:
+    var pending = env.empty_args()
+    let text = "before propagation"
+    env.append(mut pending, move text)
+    let args = env.args()?
+    return Result.Ok(args)
+
+fn inspect():
+    match load():
+        case Result.Ok(args):
+            print(env.count(args))
+        case Result.Err(error):
+            match error:
+                case EnvError.InvalidText:
+                    print("InvalidText")
+                case EnvError.InvalidName:
+                    assert false
+                case EnvError.Io:
+                    assert false
+
+fn main():
+    inspect()
+    inspect()
+    discard_result(env.args())

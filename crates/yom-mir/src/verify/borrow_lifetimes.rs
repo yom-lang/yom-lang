@@ -508,9 +508,9 @@ pub(super) fn check_instruction(
             // operands is rejected exactly like a derived `mut`/
             // `take` user argument, while its reads stay readable.
             let modes: Option<&[ParamMode]> = match target {
-                CallTarget::Function(symbol) => {
-                    signatures.get(symbol).map(|signature| signature.param_modes.as_slice())
-                }
+                CallTarget::Function(symbol) => signatures
+                    .get(symbol)
+                    .map(|signature| signature.param_modes.as_slice()),
                 CallTarget::Env(op) => Some(op.modes()),
                 _ => None,
             };

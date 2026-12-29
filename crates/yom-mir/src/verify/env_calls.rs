@@ -83,10 +83,8 @@ pub(super) struct EnvDescriptor {
 }
 
 /// The private intrinsic spelling of `op`, for diagnostics.
-/// Delegates to [`EnvOp::name`], the single source of the
-/// spellings, so this module keeps no second spelling table.
 pub(super) const fn op_spelling(op: EnvOp) -> &'static str {
-    op.name()
+    op.trusted().name()
 }
 
 /// The reviewed ADR-029 canonical signature of `op`: `(params,
@@ -132,11 +130,12 @@ fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<
         CanonicalType::Primitive(primitive) => Some(Type::Primitive(*primitive)),
         CanonicalType::Arguments => Some(Type::Arguments),
         CanonicalType::ProcessOutput => Some(Type::ProcessOutput),
-        CanonicalType::Os(OsEnum::EnvError) => {
-            grants.map(|granted| Type::Enum(granted.env_error))
-        }
+        CanonicalType::Os(OsEnum::EnvError) => grants.map(|granted| Type::Enum(granted.env_error)),
         CanonicalType::Option(payload)
-            if matches!(payload.as_ref(), CanonicalType::Primitive(Primitive::String)) =>
+            if matches!(
+                payload.as_ref(),
+                CanonicalType::Primitive(Primitive::String)
+            ) =>
         {
             grants.map(|granted| Type::Enum(granted.string_option))
         }
@@ -153,11 +152,7 @@ fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<
 /// Builds the [`EnvDescriptor`] for `op` from the shared
 /// `yom-types` table, materializing canonical types through
 /// `grants` when a grant context is present.
-pub(super) fn descriptor(
-    op: EnvOp,
-    span: SourceSpan,
-    grants: Option<&EnvGrants>,
-) -> EnvDescriptor {
+pub(super) fn descriptor(op: EnvOp, span: SourceSpan, grants: Option<&EnvGrants>) -> EnvDescriptor {
     let signature = op.signature(span);
     let params = signature
         .params
@@ -166,8 +161,9 @@ pub(super) fn descriptor(
         .collect();
     let return_type = match &signature.return_type {
         CanonicalType::Primitive(Primitive::Void) => EnvReturnShape::Void,
-        canonical => materialize(canonical, grants)
-            .map_or(EnvReturnShape::Unavailable, EnvReturnShape::Type),
+        canonical => {
+            materialize(canonical, grants).map_or(EnvReturnShape::Unavailable, EnvReturnShape::Type)
+        }
     };
     EnvDescriptor {
         params,
@@ -369,9 +365,7 @@ fn validate_role(
                     match aligned.checked_add(layout.size) {
                         Some(end) => cursor = end,
                         None => {
-                            errors.push(format!(
-                                "env grant `{role}` physical layout overflows"
-                            ));
+                            errors.push(format!("env grant `{role}` physical layout overflows"));
                             return;
                         }
                     }

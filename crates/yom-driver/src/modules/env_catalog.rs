@@ -284,9 +284,8 @@ fn env_signature_negatives_are_e2024() {
     let mut extra_public = VALID_ENV_FUNCTIONS.to_vec();
     extra_public.push("pub fn extra() -> int:\n    return 1");
     let mut extra_intrinsic_shadow = VALID_ENV_FUNCTIONS.to_vec();
-    extra_intrinsic_shadow.push(
-        "fn __env_args() -> Result[Arguments, EnvError]:\n    return __env_args()",
-    );
+    extra_intrinsic_shadow
+        .push("fn __env_args() -> Result[Arguments, EnvError]:\n    return __env_args()");
     let mut duplicate_count = VALID_ENV_FUNCTIONS.to_vec();
     duplicate_count.push(VALID_ENV_FUNCTIONS[3]);
 
@@ -544,8 +543,7 @@ fn env_shapes_are_not_relaxed_for_other_catalog_modules() {
 #[test]
 fn env_grant_validation_is_exact() {
     let span = test_span();
-    let env_ops: Vec<TrustedPrivateOp> =
-        EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
+    let env_ops: Vec<TrustedPrivateOp> = EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
     assert!(
         validate_env_trusted_grant("std.env", &env_ops, span).is_empty(),
         "exact env grant: {:?}",
@@ -592,9 +590,7 @@ fn env_grant_validation_is_exact() {
         );
     }
     assert!(validate_env_trusted_grant("std.math", &[], span).is_empty());
-    assert!(
-        validate_env_trusted_grant("std.io", &[TrustedPrivateOp::ReadLine], span).is_empty()
-    );
+    assert!(validate_env_trusted_grant("std.io", &[TrustedPrivateOp::ReadLine], span).is_empty());
 }
 
 #[test]
@@ -607,8 +603,7 @@ fn incorrect_env_grants_are_e2024_through_the_loader() {
         trusted_ops: ENV_TRUSTED_OPS,
     }];
     let mut sources = SourceMap::new();
-    let loaded =
-        load_bundled_modules(&mut sources, &entry, catalog).expect("exact grant loads");
+    let loaded = load_bundled_modules(&mut sources, &entry, catalog).expect("exact grant loads");
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].dotted_path(), "std.env");
 

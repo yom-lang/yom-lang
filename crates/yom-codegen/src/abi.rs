@@ -562,16 +562,8 @@ mod tests {
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
             let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 5] = [
-                (
-                    EnvOp::Args,
-                    &[types::I64, types::I64],
-                    Some(pointer),
-                ),
-                (
-                    EnvOp::EmptyArgs,
-                    &[types::I64, types::I64],
-                    Some(pointer),
-                ),
+                (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
+                (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
                     EnvOp::Append,
                     &[pointer, pointer, types::I64, types::I64],
@@ -585,7 +577,11 @@ mod tests {
                 ),
             ];
             for (op, params, returns) in cases {
-                assert_eq!(env_runtime_params(target, op).expect("params"), params, "{target}");
+                assert_eq!(
+                    env_runtime_params(target, op).expect("params"),
+                    params,
+                    "{target}"
+                );
                 assert_eq!(
                     env_runtime_return(target, op).expect("return"),
                     returns,

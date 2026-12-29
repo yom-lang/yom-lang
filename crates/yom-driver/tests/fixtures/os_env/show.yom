@@ -1,0 +1,23 @@
+import std.env
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            print(env.count(args))
+            var index = 0
+            while index < env.count(args):
+                match env.at(args, index):
+                    case Option.Some(text):
+                        print(text)
+                    case Option.None:
+                        assert false
+                index += 1
+        case Result.Err(error):
+            print("invalid")
+
+test "test wrappers receive no arguments":
+    match env.args():
+        case Result.Ok(args):
+            assert env.count(args) == 0
+        case Result.Err(error):
+            assert false

@@ -3463,13 +3463,9 @@ impl Verifier {
                         "env call argument",
                     );
                 }
-                None => self.check_operand_exists(
-                    function,
-                    arg,
-                    initialized,
-                    span,
-                    "env call argument",
-                ),
+                None => {
+                    self.check_operand_exists(function, arg, initialized, span, "env call argument")
+                }
             }
         }
         // Mode metadata consistency, mirroring the user-call rules
@@ -3542,8 +3538,7 @@ impl Verifier {
                                          local {local}"
                                     ),
                                 );
-                            } else if !entry.is_param && !entry.is_borrowed && !entry.mutable
-                            {
+                            } else if !entry.is_param && !entry.is_borrowed && !entry.mutable {
                                 self.error(
                                     span,
                                     format!(
@@ -3699,7 +3694,11 @@ impl Verifier {
                 ..
             } => {
                 let descriptor = env_calls::descriptor(*op, span, self.env_grants.as_ref());
-                Some(expected_borrows(args, &descriptor.params, &descriptor.modes))
+                Some(expected_borrows(
+                    args,
+                    &descriptor.params,
+                    &descriptor.modes,
+                ))
             }
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,
@@ -3756,8 +3755,7 @@ impl Verifier {
                         continue;
                     }
                     let call_span = instructions[index].span;
-                    let expected =
-                        self.expected_borrows_for(&instructions[index].kind, call_span);
+                    let expected = self.expected_borrows_for(&instructions[index].kind, call_span);
                     if let Some(expected) = &expected
                         && *expected != actual
                     {

@@ -25,8 +25,8 @@ use yom_parser::{ParseResult, parse};
 use yom_resolve::{SymbolId, TrustedPrivateOp};
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
-    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT,
-    INPUT_ERROR_VARIANTS, Primitive, Type, align_up, slot_layout,
+    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS,
+    Primitive, Type, align_up, slot_layout,
 };
 
 /// One bundled module available to `import` declarations.
@@ -813,39 +813,8 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         // helpers and intrinsic shadows) are all E2024. The generic
         // function loop below is skipped for this module so the env
         // shapes are not relaxed for any other catalog identity.
-        let spell_type = |ty| {
-            if let Some(array) = &ty.array {
-                format!("[{}; {}]", array.element.name.name, array.length)
-            } else if let Some(args) = &ty.type_args {
-                let rendered: Vec<String> = args
-                    .iter()
-                    .map(|arg| {
-                        if arg.array.is_some() || arg.type_args.is_some() {
-                            format!("{}[...]", arg.name.name)
-                        } else {
-                            arg.name.name.clone()
-                        }
-                    })
-                    .collect();
-                format!("{}[{}]", ty.name.name, rendered.join(", "))
-            } else {
-                ty.name.name.clone()
-            }
-        };
-        let param_names_for = |op: EnvOp, signature: &ExternalFunctionInfo| {
-            if signature.param_names.len() == signature.params.len() {
-                signature.param_names.clone()
-            } else {
-                match op {
-                    EnvOp::Append => vec!["args".to_owned(), "value".to_owned()],
-                    EnvOp::Count => vec!["args".to_owned()],
-                    EnvOp::At => vec!["args".to_owned(), "index".to_owned()],
-                    EnvOp::Args | EnvOp::EmptyArgs => Vec::new(),
-                }
-            }
-        };
         let rendered_signature = |op: EnvOp, signature: &ExternalFunctionInfo| {
-            let names = param_names_for(op, signature);
+            let names = &signature.param_names;
             let params: Vec<String> = op
                 .modes()
                 .iter()
@@ -919,7 +888,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                     ),
                 );
             }
-            let expected_names = param_names_for(op, &signature);
+            let expected_names = &signature.param_names;
             let params_exact = function.params.len() == signature.params.len()
                 && function.params.len() == expected_names.len()
                 && function
@@ -931,17 +900,35 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                     .all(|(((param, expected_name), mode), canonical)| {
                         param.mode == *mode
                             && &param.name.name == expected_name
-                            && spell_type(&param.ty) == canonical.display_name()
+                            && param.ty.array.is_none()
+                            && param.ty.type_args.is_none()
+                            && param.ty.name.name == canonical.display_name()
                     });
             let return_exact = match (&signature.return_type, &function.return_type) {
                 (CanonicalType::Primitive(Primitive::Void), None) => true,
-                (_, Some(return_type)) => {
-                    spell_type(return_type) == signature.return_type.display_name()
+                (canonical, Some(ty)) if ty.array.is_none() => {
+                    let (name, payloads) = match canonical {
+                        CanonicalType::Result(ok, err) => ("Result".to_owned(), vec![ok, err]),
+                        CanonicalType::Option(inner) => ("Option".to_owned(), vec![inner]),
+                        leaf => (leaf.display_name(), vec![]),
+                    };
+                    ty.name.name == name
+                        && match &ty.type_args {
+                            None => payloads.is_empty(),
+                            Some(args) => {
+                                !payloads.is_empty()
+                                    && args.len() == payloads.len()
+                                    && args.iter().zip(payloads).all(|(arg, expected)| {
+                                        arg.array.is_none()
+                                            && arg.type_args.is_none()
+                                            && arg.name.name == expected.display_name()
+                                    })
+                            }
+                        }
                 }
                 _ => false,
             };
-            if function.receiver.is_some() || !function.is_pub || !params_exact || !return_exact
-            {
+            if function.receiver.is_some() || !function.is_pub || !params_exact || !return_exact {
                 reject(
                     &mut diagnostics,
                     function.name.span,
@@ -1201,10 +1188,7 @@ pub(crate) fn validate_env_trusted_grant(
     trusted_ops: &[TrustedPrivateOp],
     span: SourceSpan,
 ) -> Vec<Diagnostic> {
-    let env_ops: Vec<TrustedPrivateOp> = EnvOp::ALL
-        .into_iter()
-        .map(|op| op.trusted())
-        .collect();
+    let env_ops = ENV_TRUSTED_OPS;
     let spell = |ops: &[TrustedPrivateOp]| {
         ops.iter()
             .map(|op| TrustedPrivateOp::name(*op))
@@ -1225,14 +1209,14 @@ pub(crate) fn validate_env_trusted_grant(
                     format!(
                         "bundled module `std.env` has an incorrect trusted-operation grant: \
                          expected exactly [{}], found [{}]",
-                        spell(&env_ops),
+                        spell(env_ops),
                         spell(trusted_ops)
                     ),
                 )
                 .with_span(span),
             ]
         }
-    } else if trusted_ops.iter().any(|op| env_ops.contains(*op)) {
+    } else if trusted_ops.iter().any(|op| env_ops.contains(op)) {
         vec![
             Diagnostic::error(
                 DiagnosticCode::UNKNOWN_MODULE,

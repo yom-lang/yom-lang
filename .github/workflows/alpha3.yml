@@ -39,7 +39,9 @@ jobs:
             Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
             Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           }
-          cargo +stable test --locked -p yom-driver -p yom-cli -p yom-runtime -p yom-codegen -p yom-resolve -p yom-types -p yom-hir -p yom-mir --no-fail-fast
+          cargo +stable test --locked -p yom-driver -p yom-cli -p yom-runtime -p yom-codegen -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership --no-fail-fast
+          Copy-Item "target/debug/$(if ($IsWindows) { 'yom.exe' } else { 'yom' })" $env:RUNNER_TEMP
+          cargo +stable test --locked -p yom-driver -p yom-cli --features yom-cli/env-fixture --lib --test os_env
       - name: Prepare Windows VS Code
         if: runner.os == 'Windows'
         shell: pwsh
@@ -62,4 +64,4 @@ jobs:
         shell: pwsh
         run: |
           $cli = if ($IsWindows) { 'yom.exe' } else { 'yom' }
-          python editors/vscode/tests/lsp_smoke.py --cli "$PWD/target/debug/$cli" --code "$env:CODE_EXECUTABLE"
+          python editors/vscode/tests/lsp_smoke.py --cli "$env:RUNNER_TEMP/$cli" --code "$env:CODE_EXECUTABLE"

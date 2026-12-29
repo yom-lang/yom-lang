@@ -2415,12 +2415,22 @@ mod tests {
             env_test_local(Type::Arguments, "args", mutable, is_param, mode, false)
         };
         let value_local = |is_borrowed: bool| {
-            env_test_local(string_ty, "value", false, false, ParamMode::Read, is_borrowed)
+            env_test_local(
+                string_ty,
+                "value",
+                false,
+                false,
+                ParamMode::Read,
+                is_borrowed,
+            )
         };
         // Through an immutable plain binding: E2004 wording.
         let immutable = validate_module(&env_main_module(
             Vec::new(),
-            vec![args_local(false, false, ParamMode::Read), value_local(false)],
+            vec![
+                args_local(false, false, ParamMode::Read),
+                value_local(false),
+            ],
             vec![
                 env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
                 inst(InstructionKind::MakeString {
@@ -2433,17 +2443,16 @@ mod tests {
         assert!(
             immutable.iter().any(|diagnostic| {
                 diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT
-                    && diagnostic.message.contains("cannot mutably borrow immutable binding")
+                    && diagnostic
+                        .message
+                        .contains("cannot mutably borrow immutable binding")
             }),
             "{immutable:?}"
         );
         // Through a read parameter: also E2004 wording.
         let read_param = validate_module(&env_main_module(
             vec![LocalId::from_index(0)],
-            vec![
-                args_local(false, true, ParamMode::Read),
-                value_local(false),
-            ],
+            vec![args_local(false, true, ParamMode::Read), value_local(false)],
             vec![
                 inst(InstructionKind::MakeString {
                     dest: LocalId::from_index(1),
@@ -2464,10 +2473,7 @@ mod tests {
         // A borrowed view as the `take` value: E2001 take wording.
         let borrowed_take = validate_module(&env_main_module(
             Vec::new(),
-            vec![
-                args_local(true, false, ParamMode::Read),
-                value_local(true),
-            ],
+            vec![args_local(true, false, ParamMode::Read), value_local(true)],
             vec![
                 env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
                 inst(InstructionKind::MakeString {
@@ -2519,7 +2525,9 @@ mod tests {
         assert!(
             duplicate.iter().any(|diagnostic| {
                 diagnostic.code == DiagnosticCode::CONFLICTING_BORROW
-                    && diagnostic.message.contains("conflicting arguments for `args`")
+                    && diagnostic
+                        .message
+                        .contains("conflicting arguments for `args`")
             }),
             "{duplicate:?}"
         );

@@ -1,0 +1,13 @@
+import sample
+import std.env
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            match sample.first(args):
+                case Option.Some(text):
+                    print(text)
+                case Option.None:
+                    assert false
+        case Result.Err(error):
+            assert false

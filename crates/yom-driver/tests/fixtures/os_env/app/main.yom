@@ -1,0 +1,14 @@
+import std.env
+import sample
+
+fn main():
+    match sample.snapshot():
+        case Result.Ok(args):
+            assert env.count(args) == 1
+            match sample.first(args):
+                case Option.Some(text):
+                    print(text)
+                case Option.None:
+                    assert false
+        case Result.Err(error):
+            assert false
