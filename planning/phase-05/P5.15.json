@@ -3,11 +3,13 @@
   "phase": 5,
   "title": "JSON support",
   "status": "pending",
+  "evidence": ["Independent re-review accepted D-A4-3 design direction at e3ab9aa. Separate ADR, refined work order and dependency/gate authorization required before implementation."],
   "dependencies": [
     "P5.14"
   ],
   "required_phase_gate": "P4",
   "specifications": [
+    "planning/phase-05/alpha4-interfaces.md",
     "docs/INTEROP.md",
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"

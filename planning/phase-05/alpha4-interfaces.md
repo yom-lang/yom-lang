@@ -180,7 +180,7 @@ counts on normal, failure and early returns.
 
 ## D-A4-3 (P5.15)
 
-Defer P5.15 parsing and its public API pending separate representation review.
+Independent re-review accepted this design direction at `e3ab9aa`.
 No JSON parser is required by the first OS fixture. The following are research
 options only, not part of the proposed OS type set. Target known-schema
 configuration and round-trip by value. Enumeration and float conversion

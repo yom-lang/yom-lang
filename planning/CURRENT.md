@@ -54,11 +54,13 @@ F-A4-OS, JSON storage and trusted editor reads with unsaved buffers. See the
 Independent re-review accepted the revised F-A4-OS design direction only.
 Owner authorized the [early OS foundation](../docs/ADR-029.md) on 2026-12-29.
 CLI forwarding, native startup and canonical errors precede sealed-owner
-integration and adapter dispatch. JSON parsing remains pending
-separate representation review.
+integration and adapter dispatch. Independent re-review accepted the
+revised JSON representation design at `e3ab9aa`. [P5.15](phase-05/P5.15.json)
+awaits its own ADR, work order and dependency approvals.
 
 **ADR-029 first checkpoint:** `4b4a5cc9a45c44de92c9d1d5869eac7984b841c9`
-passed the remote workspace check (`20261229T093404Z-851f30fc436c`) and
+passed independent implementation review, the remote workspace check
+(`20261229T093404Z-851f30fc436c`) and
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52492347525)
 (Windows `162393384117`, Linux `162393384652`). `yom run` forwards native
 arguments after the source delimiter. Four Copy OS enums cross local module
