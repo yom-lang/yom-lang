@@ -1,0 +1,224 @@
+# SQLite inventory report through a persistent Python worker (ADR-031).
+#
+# The Yom program spawns Python 3 once and keeps the child alive across
+# three requests. For every request it pumps the duplex pipes until one
+# complete stdout line has been consumed (and every complete stderr line
+# drained and printed) before sending the next request. Chunks may split
+# lines, so bytes are buffered and only complete lines are decoded.
+# Closing stdin asks the worker to finish; its farewell line is consumed
+# the same way, remaining output is drained until both EOFs are seen,
+# and `finish` reports the exit status. If a request is not answered the
+# session returns and dropping the child cancels and reaps it (ADR-031).
+
+import std.bytes
+import std.convert
+import std.env
+import std.process
+import std.string
+
+fn argument(args: Arguments, index: int) -> string:
+    match env.at(args, index):
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""
+
+fn print_process_error(error: ProcessError):
+    match error:
+        case ProcessError.InvalidPath:
+            print("Invalid executable path.")
+        case ProcessError.InvalidArgument:
+            print("Invalid process argument.")
+        case ProcessError.Launch:
+            print("Could not start the worker.")
+        case ProcessError.Capture:
+            print("Worker stream failed.")
+        case ProcessError.Wait:
+            print("Could not wait for the worker.")
+
+fn print_status(status: Termination):
+    match status:
+        case Termination.Exited(code):
+            print("Worker exited: " + to_string(code))
+        case Termination.Signaled(signal):
+            print("Worker signaled: " + to_string(signal))
+
+fn number_field(text: string, index: int) -> Option[int]:
+    match string.split_at(text, " ", index):
+        case Option.Some(field):
+            match convert.parse_int(field):
+                case Result.Ok(number):
+                    return Option.Some(number)
+                case Result.Err(error):
+                    return Option.None
+        case Option.None:
+            return Option.None
+
+fn print_total(line: string):
+    match number_field(line, 1):
+        case Option.Some(units):
+            match number_field(line, 2):
+                case Option.Some(count):
+                    print("Items: " + to_string(count) + ", units: " + to_string(units))
+                case Option.None:
+                    print("Worker TOTAL: " + line)
+        case Option.None:
+            print("Worker TOTAL: " + line)
+
+fn print_value(line: string):
+    match number_field(line, 1):
+        case Option.Some(cents):
+            if cents >= 0:
+                let dollars = cents / 100
+                print("Stock value: " + to_string(dollars) + " dollars " + to_string(cents - dollars * 100) + " cents")
+            else:
+                print("Worker VALUE: " + line)
+        case Option.None:
+            print("Worker VALUE: " + line)
+
+fn print_bye(line: string):
+    match number_field(line, 1):
+        case Option.Some(requests):
+            print("Worker answered " + to_string(requests) + " requests")
+        case Option.None:
+            print("Worker farewell: " + line)
+
+fn append_chunk(target: buffer, chunk: buffer):
+    var i = 0
+    while i < buffer_len(chunk):
+        buffer_push(target, buffer_get(chunk, i))
+        i += 1
+
+fn await_answer(mut child: Child, input: buffer) -> Option[string]:
+    var offset = 0
+    var stdout_pending = buffer_new()
+    var stderr_pending = buffer_new()
+    var quiet_rounds = 0
+    var answer: Option[string] = Option.None
+    var finished = false
+    while not finished:
+        match process.pump(mut child, input, offset, 5000):
+            case Result.Ok(accepted):
+                offset += accepted
+                let err_chunk = process.stderr_chunk(child)
+                append_chunk(stderr_pending, err_chunk)
+                var draining = true
+                while draining:
+                    match bytes.find(stderr_pending, 10):
+                        case Option.Some(at):
+                            match bytes.decode_utf8(bytes.slice(stderr_pending, 0, at)):
+                                case Option.Some(text):
+                                    print("worker: " + text)
+                                case Option.None:
+                                    print("worker: <invalid UTF-8>")
+                            stderr_pending = bytes.slice(stderr_pending, at + 1, buffer_len(stderr_pending))
+                        case Option.None:
+                            draining = false
+                let out_chunk = process.stdout_chunk(child)
+                append_chunk(stdout_pending, out_chunk)
+                match bytes.find(stdout_pending, 10):
+                    case Option.Some(at):
+                        match bytes.decode_utf8(bytes.slice(stdout_pending, 0, at)):
+                            case Option.Some(text):
+                                answer = Option.Some(text)
+                            case Option.None:
+                                answer = Option.None
+                        finished = true
+                    case Option.None:
+                        if process.done(child):
+                            finished = true
+                        else if accepted == 0 and buffer_len(out_chunk) == 0 and buffer_len(err_chunk) == 0:
+                            quiet_rounds += 1
+                            if quiet_rounds >= 3:
+                                finished = true
+                        else:
+                            quiet_rounds = 0
+            case Result.Err(error):
+                print_process_error(error)
+                finished = true
+    return answer
+
+fn exchange(mut child: Child, request: string) -> Option[string]:
+    return await_answer(mut child, bytes.encode_utf8(request + "\n"))
+
+fn drain(mut child: Child):
+    let empty = buffer_new()
+    var quiet_rounds = 0
+    var finished = false
+    while not finished:
+        match process.pump(mut child, empty, 0, 5000):
+            case Result.Ok(accepted):
+                let out_chunk = process.stdout_chunk(child)
+                let err_chunk = process.stderr_chunk(child)
+                if process.done(child):
+                    finished = true
+                else if accepted == 0 and buffer_len(out_chunk) == 0 and buffer_len(err_chunk) == 0:
+                    quiet_rounds += 1
+                    if quiet_rounds >= 3:
+                        finished = true
+                else:
+                    quiet_rounds = 0
+            case Result.Err(error):
+                print_process_error(error)
+                finished = true
+
+fn run_session(take spawned: Child):
+    var child = spawned
+    match exchange(mut child, "TOTAL"):
+        case Option.Some(line):
+            print_total(line)
+        case Option.None:
+            print("Worker did not answer TOTAL.")
+            return
+    match exchange(mut child, "LOW 5"):
+        case Option.Some(line):
+            print("Low stock: " + line)
+        case Option.None:
+            print("Worker did not answer LOW.")
+            return
+    match exchange(mut child, "VALUE"):
+        case Option.Some(line):
+            print_value(line)
+        case Option.None:
+            print("Worker did not answer VALUE.")
+            return
+    match process.close_stdin(mut child):
+        case Result.Ok():
+            assert process.stdin_closed(child)
+        case Result.Err(error):
+            print_process_error(error)
+            return
+    match await_answer(mut child, buffer_new()):
+        case Option.Some(line):
+            print_bye(line)
+        case Option.None:
+            print("Worker did not send its farewell.")
+            return
+    drain(mut child)
+    match process.finish(mut child):
+        case Result.Ok(status):
+            print_status(status)
+        case Result.Err(error):
+            print_process_error(error)
+
+fn report(python: string, worker: string, database: string):
+    var args = env.empty_args()
+    let unbuffered = "-u"
+    env.append(mut args, move unbuffered)
+    env.append(mut args, clone(worker))
+    env.append(mut args, clone(database))
+    match process.spawn(python, args):
+        case Result.Ok(spawned):
+            run_session(move spawned)
+        case Result.Err(error):
+            print_process_error(error)
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            if env.count(args) != 3:
+                print("Usage: inventory PYTHON WORKER DB")
+                return
+            report(argument(args, 0), argument(args, 1), argument(args, 2))
+        case Result.Err(error):
+            print("Invalid argument text.")
