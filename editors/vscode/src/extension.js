@@ -626,17 +626,10 @@ function commandHandler(kind) {
   };
 }
 
-// URI keys still shown in an editor or present as a tab right now.
-// Used by the tab-close handler so closing one split view of a
-// document does not clear diagnostics still visible in another.
+// The tab model is updated before the close event. visibleTextEditors
+// can still contain the just-closed editor until a later event.
 function remainingOpenUriKeys() {
   const keys = new Set();
-  const visibleEditors = vscode.window.visibleTextEditors || [];
-  for (const editor of visibleEditors) {
-    if (editor && editor.document && editor.document.uri) {
-      keys.add(editor.document.uri.toString());
-    }
-  }
   const tabGroupsApi = vscode.window.tabGroups;
   if (tabGroupsApi && Array.isArray(tabGroupsApi.all)) {
     for (const group of tabGroupsApi.all) {

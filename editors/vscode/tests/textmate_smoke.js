@@ -592,7 +592,7 @@ const LANGUAGE_ABSENT_EXPECTATIONS = {
     ['# match case enum resource with for requires ensures:', 'match', 'keyword.control.match.yom', 'negative_lexical match in comment'],
     ['let needle = "match case enum', 'match', 'keyword.control.match.yom', 'negative_lexical match in string'],
     ['let needle = "match case enum', 'enum', 'storage.type.enum.yom', 'negative_lexical enum in string'],
-    ['let matcha = 1', 'matcha', 'keyword.control.match.yom', 'negative_lexical matcha identifier'],
+    ['let letter = matcha + 1', 'matcha', 'keyword.control.match.yom', 'negative_lexical matcha identifier'],
     ['let letter = matcha + 1', 'letter', 'storage.type.yom', 'negative_lexical letter identifier'],
     ['let ensures_value = withered', 'ensures_value', 'keyword.control.contract.yom', 'negative_lexical ensures_value identifier'],
   ],

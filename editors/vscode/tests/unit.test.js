@@ -689,6 +689,58 @@ test('separate stream decoders preserve split multi-byte scalars across interlea
   assert.equal(lone.endStdout(), '\uFFFD');
 });
 
+test('registered commands never spawn after denied trust or an unsuccessful save', async () => {
+  const handlers = new Map();
+  let saves = 0;
+  let launches = 0;
+  const document = {
+    languageId: 'yom', isDirty: true,
+    uri: { scheme: 'file', fsPath: SOURCE, toString: () => SOURCE },
+  };
+  const vscode = {
+    StatusBarAlignment: { Left: 1 },
+    languages: { createDiagnosticCollection: () => ({}) },
+    commands: { registerCommand: (id, handler) => handlers.set(id, handler) },
+    window: {
+      activeTextEditor: { document },
+      createOutputChannel: () => ({ appendLine() {} }),
+      createStatusBarItem: () => ({ show() {} }),
+      showErrorMessage() {},
+    },
+    workspace: {
+      getConfiguration: () => ({ inspect: () => ({}) }),
+      onDidSaveTextDocument() {}, onDidCloseTextDocument() {}, onDidGrantWorkspaceTrust() {},
+    },
+  };
+  // Load the actual entry point with controlled host APIs, without changing
+  // Node's module cache or exposing test hooks to the installed extension.
+  const entry = path.join(EXT_ROOT, 'src', 'extension.js');
+  const load = require('node:vm').compileFunction(fs.readFileSync(entry, 'utf8'), ['require', 'module']);
+  const instance = { exports: {} };
+  load((id) => {
+    if (id === 'vscode') return vscode;
+    if (id === 'child_process') return { spawn() { launches++; assert.fail('unexpected launch'); } };
+    if (id === './lib') return lib;
+    return require(id);
+  }, instance);
+  instance.exports.activate({ subscriptions: [] });
+  for (const id of ['yom.check', 'yom.run', 'yom.build', 'yom.test']) {
+    for (const outcome of ['untrusted', 'cancelled', 'error', 'still dirty']) {
+      vscode.workspace.isTrusted = outcome !== 'untrusted';
+      saves = 0;
+      document.save = async () => {
+        saves++;
+        if (outcome === 'error') throw new Error('save refused');
+        return outcome === 'still dirty';
+      };
+      assert.equal((await handlers.get(id)()).cancelled, true, `${id}: ${outcome}`);
+      assert.equal(saves, vscode.workspace.isTrusted ? 1 : 0);
+      assert.equal(launches, 0);
+    }
+  }
+  instance.exports.deactivate();
+});
+
 test('extension gates trust before save, aborts failed saves, and honours split tabs', () => {
   const source = fs.readFileSync(path.join(EXT_ROOT, 'src/extension.js'), 'utf8');
   // Every explicit command runs through the same handler factory,
@@ -1078,9 +1130,9 @@ test('editor runner inserts real contributed snippets via the VS Code snippet pr
     'CompletionItemKind.Snippet',
     'insertSnippet',
     // The three ADR-011-era insertions prepared for real-host runs.
-    "'else if ${1:condition}:'",
-    "'len(${0:values})'",
-    "'to_string(${0:number})'",
+    "'else if ${1:true}:'",
+    "'len(${0:[0]})'",
+    "'to_string(${0:0})'",
     // The token-scope gap is documented, not papered over.
     'TextMate token-scope evidence gap',
     'executeDocumentSemanticTokensProvider',
