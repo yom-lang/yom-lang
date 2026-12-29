@@ -57,6 +57,13 @@ CLI forwarding, native startup and canonical errors precede sealed-owner
 integration and adapter dispatch. JSON parsing remains pending
 separate representation review.
 
+**ADR-029 first checkpoint:** `4b4a5cc9a45c44de92c9d1d5869eac7984b841c9`
+passed the remote workspace check (`20261229T093404Z-851f30fc436c`) and
+[Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52492347525)
+(Windows `162393384117`, Linux `162393384652`). `yom run` forwards native
+arguments after the source delimiter. Four Copy OS enums cross local module
+boundaries. Sealed storage is in progress; `env.args()` is not yet exposed.
+
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.

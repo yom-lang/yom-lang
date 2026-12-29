@@ -3,6 +3,7 @@
   "phase": 5,
   "title": "Process execution",
   "status": "in_progress",
+  "evidence": ["Termination and ProcessError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652)."],
   "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. ProcessError and Termination canonical transport and ProcessOutput reservation. Exact files, fixtures and remote checks per ADR-029 checkpoint; no process adapter yet.",
   "acceptance_dependencies": ["P5.13"],
   "dependencies": [
@@ -16,7 +17,7 @@
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
-  "allowed_files": ["crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/fixtures/os_types/**"],
+  "allowed_files": ["crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/fixtures/os_types/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**"],
   "inputs": ["Termination.Exited(2147483648), Termination.Signaled(9), ProcessError.Launch"],
   "outputs": ["Copyable canonical status with int payload, exact ProcessError tags"],
   "fixtures": ["os_types/app/main.yom: 2147483648, -9, 2147483648 and launch; wrong constructor payload rejected"],

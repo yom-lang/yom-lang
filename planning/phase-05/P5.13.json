@@ -3,6 +3,7 @@
   "phase": 5,
   "title": "Environment and arguments",
   "status": "in_progress",
+  "evidence": ["CLI, startup and EnvError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652)."],
   "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. EnvError, Arguments reservation, native startup and lossless CLI tail only at first checkpoint. File boundaries, input/output fixtures and remote commands in ADR-029; adapter awaits reviewed owners.",
   "acceptance_dependencies": ["P5.12"],
   "dependencies": [
@@ -16,11 +17,11 @@
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
-  "allowed_files": ["crates/yom-cli/src/main.rs", "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**", "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-driver/src/linker.rs", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/fixtures/os_types/**"],
+  "allowed_files": ["crates/yom-cli/src/main.rs", "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**", "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-driver/src/linker.rs", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/editor.rs", "crates/yom-hir/**", ".github/workflows/alpha3.yml"],
   "inputs": ["Native argv units, post-source -- delimiter, nested option result with EnvError"],
   "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled"],
-  "unresolved_semantics": ["Sealed-owner lowering and interpreter argument access need a separate checkpoint before env.args is exposed."],
+  "unresolved_semantics": ["Storage checkpoint per ADR-029. Private-op bindings and live env.args access await integration review."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"
