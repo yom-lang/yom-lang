@@ -98,8 +98,9 @@ runtime C shim's C ABI invariants are documented in `src/runtime.c`.
   dependency graph.
 - `planning/` - task ledger (`roadmap.json`, `progress.json`,
   `task.schema.json`, `phase-00/` .. `phase-09/`).
-- `.github/workflows/ci.yml` - Linux CI: format check, clippy, debug
-  build/test and release build/test.
+- [Native CI](.github/workflows/windows-native.yml) - Windows and Linux
+  checks for compiler changes. See [workflow triggers](docs/TESTING.md#github-actions-triggers)
+  for packaging, benchmarks and manual runs.
 - `.rbuild.json` - remote builder configuration and cargo profiles.
 
 ## Building and testing

@@ -8,6 +8,10 @@ on:
       - .github/workflows/benchmarks.yml
   workflow_dispatch:
 
+concurrency:
+  group: benchmarks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -69,7 +73,7 @@ jobs:
           if ((git rev-parse HEAD) -ne $env:BENCH_SHA) { throw 'Wrong source revision' }
           python -B -m unittest discover -s benchmarks/runner
           python -B benchmarks/runner/run.py --self-test
-      - name: Build, verify both input sizes and measure native workloads
+      - name: Verify both input sizes (measure only on manual dispatch)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,11 +103,12 @@ jobs:
           python -B benchmarks/runner/run.py --verify --manifest benchmarks/workloads/small.json
           python -B benchmarks/runner/run.py --verify
           python -B benchmarks/workloads/verify_inputs.py
+          if ($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch') { exit 0 }
           python -B benchmarks/runner/run.py --baseline --revision $env:BENCH_SHA --output results/raw.json
           python -B benchmarks/runner/run.py --summarize results/raw.json > results/summary.json
           python -B benchmarks/workloads/actions_summary.py
       - name: Save per-host measurements
-        if: always()
+        if: always() && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
           name: benchmarks-${{ matrix.os }}-${{ matrix.scope }}-${{ github.run_attempt }}

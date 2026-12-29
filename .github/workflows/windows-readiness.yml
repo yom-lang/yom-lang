@@ -2,9 +2,6 @@ name: Windows builder readiness
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/windows-readiness.yml
 
 permissions: {}
 

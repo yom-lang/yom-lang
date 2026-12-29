@@ -11,14 +11,16 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
-      - Cargo.toml
-      - Cargo.lock
-      - README.md
-      - crates/**
-      - docs/**
-      - examples/**
-      - scripts/release/**
-      - stdlib/**
+      - scripts/release/*
+      - docs/RELEASE_README.md
+      - docs/GETTING_STARTED.md
+      - docs/AI_AGENTS.md
+      - docs/releases/**
+      - crates/yom-cli/templates/**
+
+concurrency:
+  group: packaging-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
