@@ -4540,7 +4540,7 @@ static int yom_process_has_batch_suffix(const char *executable) {
 #endif
 
 /* Shared spawn validation for the run core and the ADR-031 public
- * spawn: 0 when the executable and every argument pass, otherwise
+ * spawn: -1 when the executable and every argument pass, otherwise
  * the exact ProcessError tag. Path validity wins first, then the
  * Windows batch suffix, then arguments, so an invalid argument
  * beats any launch failure. A NULL `args` reads as an empty list. */
@@ -4564,7 +4564,7 @@ static int32_t yom_process_validate_spawn(const char *executable,
             return YOM_PROCESS_TAG_INVALID_ARGUMENT;
         }
     }
-    return 0;
+    return -1;
 }
 
 static void yom_process_buffer_append(YomBuffer *buffer,
@@ -4917,7 +4917,7 @@ static int32_t yom_process_launch(const char *executable,
     (void)yom_process_set_nonblocking(child->stdout_read);
     (void)yom_process_set_nonblocking(child->stderr_read);
     yom_free(argv);
-    return 0;
+    return -1;
 failure:
     if (stdout_pipe[0] >= 0) {
         close(stdout_pipe[0]);
@@ -5145,10 +5145,11 @@ static int32_t yom_process_launch(const char *executable,
          * can block the owner on a full pipe. The read end stays
          * inheritable for the handle list that grants it to the
          * child as its stdin, exactly like the null stdin handle. */
+        DWORD pipe_mode = PIPE_NOWAIT;
         if (!CreatePipe(&stdin_pipe_read, &stdin_pipe_write, &attributes,
                         0) ||
             !SetHandleInformation(stdin_pipe_write, HANDLE_FLAG_INHERIT, 0) ||
-            !SetNamedPipeHandleState(stdin_pipe_write, PIPE_NOWAIT, NULL,
+            !SetNamedPipeHandleState(stdin_pipe_write, &pipe_mode, NULL,
                                      NULL)) {
             goto failure;
         }
@@ -5220,7 +5221,7 @@ static int32_t yom_process_launch(const char *executable,
     child->stderr_read = stderr_read;
     yom_free(wide_executable);
     yom_process_wide_free(&line);
-    return 0;
+    return -1;
 failure:
     if (startup.lpAttributeList != NULL) {
         DeleteProcThreadAttributeList(startup.lpAttributeList);
@@ -5427,7 +5428,7 @@ static int32_t yom_process_run_common(const char *executable,
         return YOM_PROCESS_TAG_INVALID_ARGUMENT;
     }
     capture_status = yom_process_validate_spawn(executable, args);
-    if (capture_status != 0) {
+    if (capture_status != -1) {
         return capture_status;
     }
     if (max_bytes < 0) {
@@ -5438,7 +5439,7 @@ static int32_t yom_process_run_common(const char *executable,
         inherit_stdio ? YOM_PROCESS_LAUNCH_INHERIT
                       : YOM_PROCESS_LAUNCH_CAPTURE,
         &child);
-    if (capture_status != 0) {
+    if (capture_status != -1) {
         return capture_status;
     }
     stdout_buffer = yom_buffer_new(0, 0);
@@ -5734,6 +5735,7 @@ static int32_t yom_child_write_stdin(YomChild *child,
             : length;
     sigset_t mask;
     sigset_t previous;
+    sigset_t pending;
     ssize_t written;
     int saved_errno = 0;
     *accepted = 0;
@@ -5746,11 +5748,24 @@ static int32_t yom_child_write_stdin(YomChild *child,
         child->capture_failed = 1;
         return YOM_PROCESS_TAG_CAPTURE;
     }
+    if (sigpending(&pending) != 0) {
+        (void)sigprocmask(SIG_SETMASK, &previous, NULL);
+        child->capture_failed = 1;
+        return YOM_PROCESS_TAG_CAPTURE;
+    }
     do {
         written = write(child->core.stdin_write, data, (size_t)wanted);
     } while (written < 0 && errno == EINTR);
     if (written < 0) {
         saved_errno = errno;
+    }
+    /* Restoring an unblocked mask delivers a pending SIGPIPE immediately.
+     * Consume only a new signal, never one pending on entry. A short
+     * write may also generate SIGPIPE if the reader closes mid-write. */
+    if (written < (ssize_t)wanted && sigismember(&pending, SIGPIPE) == 0) {
+        const struct timespec zero = {0, 0};
+        while (sigtimedwait(&mask, NULL, &zero) < 0 && errno == EINTR) {
+        }
     }
     (void)sigprocmask(SIG_SETMASK, &previous, NULL);
     if (written >= 0) {
@@ -6162,12 +6177,12 @@ int32_t yom_process_spawn(const char *executable, const YomArguments *args,
         return YOM_PROCESS_TAG_INVALID_ARGUMENT;
     }
     status = yom_process_validate_spawn(executable, args);
-    if (status != 0) {
+    if (status != -1) {
         return status;
     }
     status = yom_process_launch(executable, args,
                                 YOM_PROCESS_LAUNCH_INTERACTIVE, &core);
-    if (status != 0) {
+    if (status != -1) {
         return status;
     }
     child = (YomChild *)yom_alloc(sizeof(YomChild), _Alignof(YomChild), 0,
