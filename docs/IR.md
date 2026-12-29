@@ -1,5 +1,8 @@
 # Ir
 
+Proposed [argument operation verification](ADR-029.md#verifier-boundary)
+requires trusted wrapper identity, canonical enum shapes and call markers.
+
 **Alpha 1 lowering update (P3.39).** The P3.07 and P3.10 descriptions
 below give the original Copy lowering. For `match` and `?`, a direct
 enum-returning function call now supplies the owned shell via `Move` even

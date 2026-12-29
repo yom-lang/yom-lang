@@ -22,7 +22,7 @@ sentinel crosses the boundary.
 | `fs.read_text(path)` | UTF-8 string, preserving BOM and line endings | InvalidPath, NotFound, PermissionDenied, InvalidText, TooLarge, Io |
 | `fs.write_text(path, text)` | void after create/truncate, complete write and flush | InvalidPath, NotFound, PermissionDenied, Io |
 | `env.get(name)` | `Option[string]`: unset is absent, empty is present | InvalidName, InvalidText, Io |
-| `env.args()` | owned `Arguments` in order, excluding executable | InvalidText, Io |
+| `env.args()` | owned `Arguments` in order, excluding executable | InvalidText (in-memory snapshot, no I/O) |
 | `process.run(executable, args)` | owned `ProcessOutput` containing separate stdout/stderr byte buffers and termination | InvalidPath, InvalidArgument, Launch, Capture, Wait |
 
 ### Proposed compiler-known boundary
@@ -113,7 +113,7 @@ unrecoverable wait failure is `Wait` and takes precedence over `Capture`.
 Close all owned handles on every path. No timeout or descendant management
 is promised for normal synchronous execution.
 
-### Argument startup (P5.13, proposed)
+### Argument startup (P5.13, original baseline)
 
 At `d4478bf` the CLI starts a native child without arguments. The generated
 wrapper (`yom-codegen/src/{lib,emit}.rs`) exports zero-parameter C `main`;
@@ -130,7 +130,7 @@ interpreter has an input channel but no argument channel.
    and give the interpreter an explicit equivalent input with an empty default.
    `yom test` children receive no program arguments.
 3. Decode strictly on `env.args()`; any invalid element yields `InvalidText`
-   after dropping partial results. No startup failure solely for invalid text.
+   before allocating the list. No startup failure solely for invalid text.
    Each successful call yields independently owned values.
 
 Test direct execution and `yom run` with no arguments, an empty argument,
@@ -139,6 +139,11 @@ bytes and unpaired Windows surrogates. Check repeated calls and early exits.
 Test embedded NUL at the process API, since OS argv cannot represent it.
 
 ### Next binding review: arguments only
+
+The [ADR-029 amendment](../../docs/ADR-029.md#argument-bindings-checkpoint-proposed-pending-independent-review)
+defines the exact catalog, test build, shared call modes, verifier context,
+ABI, fixture matrix and validation for this proposal. Startup and sealed
+storage are accepted; the five operations still require review.
 
 Proposed first vertical fixture: `yom run show.yom -- "" "a b" 雪 --flag`
 prints `4`, an empty line, `a b`, `雪`, `--flag`, each LF-terminated.
@@ -200,9 +205,10 @@ counts on normal, failure and early returns.
 | Track | Required observations |
 |---|---|
 | Paths/files | `data 雪/a b.json` round-trips exact CRLF bytes; missing vs malformed UTF-8; rename/delete after early return and failed decode; verify handle counts as well as deletion |
-| Environment | Child-specific unset vs empty variable, invalid name, non-Unicode native data; compare `-- "" "a b" 雪 --flag` with direct execution |
+| Arguments | Compare `-- "" "a b" 雪 --flag` with direct execution and interpreter injection; see ADR-029 for invalid native units and ownership fixtures |
+| Environment lookup (deferred to `env.get`) | Child-specific unset vs empty variable, invalid name, non-Unicode native data and host case rules |
 | Process | Helper echoes exact arguments including quotes and trailing backslashes, emits binary data on both pipes larger than pipe capacity, exits 7; absent executable fails launch; Unix signal and Windows high-bit status |
-| Boundaries | Files: BOM, NUL, missing parent, directory, denied access, shorter overwrite, injected partial write/flush failure. Args: negative/first/last/past-end index, host case rules. Process: relative path, batch rejection, EOF stdin, inherited cwd/env, failed wait. Test each byte cap at limit and limit+1, repeated handle counts and child reaping. |
+| Boundaries | Files: BOM, NUL, missing parent, directory, denied access, shorter overwrite, injected partial write/flush failure. Args: negative/first/last/past-end index. Process: relative path, batch rejection, EOF stdin, inherited cwd/env, failed wait. Test each byte cap at limit and limit+1, repeated handle counts and child reaping. |
 | Integration | Local library supplies a default integer; CLI picks settings path from arguments, persists decimal text, reads it on a second invocation and reports malformed settings without overwriting them. Match each result explicitly. |
 
 ## D-A4-3 (P5.15)
