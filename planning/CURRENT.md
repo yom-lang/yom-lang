@@ -1,6 +1,8 @@
 # Yom: start here
 
-**Completed:** [P3.37](phase-03/P3.37.json) performance analysis and optimization roadmap independently accepted on the P3.36 baseline: [report](../benchmarks/reports/performance-analysis.md) and reproducible [analysis script](../benchmarks/reports/analyze_baseline.py) separate observations from hypotheses and rank measurement upgrade P0 plus experiments E1-E6. All Phase 3 tasks are complete; the Phase 3 gate remains pending explicit owner approval.
+**Phase 3 gate approved:** owner approved the Phase 3 gate on 2026-12-29 after all 40 Phase 3 tasks completed (108/246 total). Phase 4 is unlocked.
+
+**Completed:** [P3.37](phase-03/P3.37.json) performance analysis and optimization roadmap independently accepted on the P3.36 baseline: [report](../benchmarks/reports/performance-analysis.md) and reproducible [analysis script](../benchmarks/reports/analyze_baseline.py) separate observations from hypotheses and rank measurement upgrade P0 plus experiments E1-E6.
 
 **Completed:** [P3.36](phase-03/P3.36.json) Linux and Windows native performance baseline independently accepted at `7cfcaea`: committed [per-host reports and raw JSON](../benchmarks/reports/README.md) from Linux rbuild and the [Windows GitHub Actions run](https://github.com/yom-lang/yom-lang/actions/runs/52378405306), with 495 measured samples per host, 45-case verification on each host and zero failures.
 
