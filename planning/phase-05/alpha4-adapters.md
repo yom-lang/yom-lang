@@ -152,5 +152,8 @@ engine, interpreter allocation parity, codegen shells, strict verifier and
 catalog grants; Restock writes/reads `{"target":N}` with typed recovery.
 `rbuild --profile check` passed `20261229T142801Z-05c9bd9a18b6` (runtime
 `json_production` 6 tests, MIR `env_verify` 45 tests, native/interpreter
-`os_json` fixture, CLI os_env Restock test). Dual-host CI and independent
-review remain pending before acceptance.
+`os_json` fixture, CLI os_env Restock test) at `7e543e3`.
+[CI](https://github.com/yom-lang/yom-lang/actions/runs/52542459215) passed on
+both hosts (Windows `162563493550`, Linux `162563493974`). Independent review
+accepted the implementation without blocking findings. P5.14 and P4 remain
+prerequisites for formal P5.15 acceptance.

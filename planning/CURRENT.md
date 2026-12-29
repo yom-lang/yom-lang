@@ -127,8 +127,14 @@ through `6765d9920f64294bab4f49fd4200257a24600754`. The final workspace gate
 passed (`20261229T131447Z-555a76bc6202`, `build_exit=0`), and
 [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52528366578)
 passed at `6765d99` (Windows `162515136394`, Linux `162515136751`). Restock now
-persists its target across invocations. Next implementation track: JSON
-integration (P5.15).
+persists its target across invocations.
+
+Production JSON integration at `7e543e369bb9833ee9a2e1820ec87cb641036550`
+passed `rbuild --profile check` (`20261229T142801Z-05c9bd9a18b6`) and
+[dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52542459215)
+(Windows `162563493550`, Linux `162563493974`). Independent integration review
+accepted the implementation with no blocking findings. Formal P5.15 acceptance
+awaits P5.14 and P4. Next: [project-aware editor support](phase-05/editor-project.md).
 
 **rbuild flagship:** The owner authorized [RB.01–06](phase-04/RB.01-06.json)
 as one planning package for Yom v0.1.0. No port, replacement or change to

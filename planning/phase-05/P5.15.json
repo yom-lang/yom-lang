@@ -8,8 +8,8 @@
   "inputs": ["UTF-8 JSON text, typed queries, catalog signatures and private-op descriptors per ADR-030/D-A4-3"],
   "outputs": ["Production JsonValue sealed owner and JsonError enum", "Eight std.json operations with verified native/interpreter parity and typed recovery"],
   "fixtures": ["D-A4-3 malformed, round-trip, typed access, size/depth/node boundaries, maximal common-prefix keys, forged MIR and allocation parity", "Restock JSON settings across invocations with typed recovery"],
-  "unresolved_semantics": ["Production implementation review, dual-host validation and Restock JSON migration remain pending."],
-  "evidence": ["Production JSON integration passed the full workspace gate 20261229T142801Z-05c9bd9a18b6 including runtime json_production (6 tests), MIR verification (45 tests), native/interpreter fixture parity and Restock JSON persistence. Dual-host CI and independent review pending.", "Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
+  "unresolved_semantics": [],
+  "evidence": ["Independent review accepted production JSON integration 7e543e369bb9833ee9a2e1820ec87cb641036550 without blocking findings. Workspace gate 20261229T142801Z-05c9bd9a18b6 and https://github.com/yom-lang/yom-lang/actions/runs/52542459215 (Windows 162563493550, Linux 162563493974) passed, including runtime json_production 6 tests, MIR verification 45 tests, native/interpreter fixture parity and Restock JSON persistence.", "Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
   "dependencies": [
     "P5.14"
   ],
