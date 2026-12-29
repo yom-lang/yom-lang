@@ -1,9 +1,9 @@
 # Alpha 5: trait deliberation (F-A5-GEN)
 
-Design only, for owner decision. This is the proposal stage for
-P4.04–P4.06 and P4.19–P4.20 (and the trait foundation used by P4.14–P4.16).
-Nothing here is accepted syntax until the decisions below are approved and an
-ADR is written.
+Design only. This is the proposal stage for P4.04–P4.06 and P4.19–P4.20 (and
+the trait foundation used by P4.14–P4.16). Owner decisions were recorded on
+2026-12-29 (see [Decisions](#decisions-owner-2026-12-29)); the next step is
+the F-A5-GEN ADR. Nothing here is implemented or accepted as final syntax yet.
 
 The question: how do we combine Rust's traits, Go's interfaces and Python's
 protocols so that traits stay **simple, safe, easy to read and easy to use**
@@ -126,18 +126,29 @@ compiler-known set:
 | `Equatable` | `fn equals(self, other: Self) -> bool` | `List` search, `Map`/`Set` keys |
 | `Hashable` (supertrait `Equatable`) | `fn hash(self) -> int` | `Map`/`Set` keys |
 | `Ordered` (supertrait `Equatable`) | `fn less_than(self, other: Self) -> bool` | sorting, ordered search |
-| `Iterator[T]` | `fn next(mut self) -> Option[T]` | `for` over user collections (after F-A5-ITER ADR) |
-| `Display` | `fn to_text(self) -> string` | `print`/`to_string` for user types (optional in Alpha 5) |
+| `Iterator[T]` | `fn next(mut self) -> Option[T]` | `for` over collections |
+| `Display` | `fn to_text(self) -> string` | `print`/`to_string` for user types |
 
 - Primitives (`int`, `string`, `bool`, ...) implement the built-in protocols
   directly in the compiler.
 - User types opt in with an ordinary `impl` block, e.g.
   `impl Equatable for Task:`.
 - `Copy`/`Clone` remain compiler-derived and cannot be written by hand; the
-  other protocols may be compiler-known or implemented in Yom once generic
+  other protocols are compiler-known and/or implemented in Yom once generic
   traits work.
 - `Self` in a trait signature means "this implementing type"; that is the one
   new built-in type name the design needs.
+- **Alpha 5 scope (owner decision D-TR-5):** `Copy`, `Clone`, `Equatable`,
+  `Hashable`, `Ordered`, `Iterator[T]` and `Display` are all in scope for
+  Alpha 5.
+- `Iterator[T]` is the user-visible protocol behind `for` loops. Its exact
+  borrowing, mutation and cleanup rules belong to the separate F-A5-ITER ADR
+  before implementation; `for x in xs` must agree with that ADR rather than
+  freezing iteration semantics here.
+- `Display` extends `to_string`/`print` to user types. This is a deliberate
+  user-facing change to the existing `to_string(int)` and `print` behavior and
+  needs an ADR entry, updated docs and the standard readability review before
+  release.
 
 ### 5. Contracts on traits
 
@@ -221,16 +232,20 @@ algorithms and containers.
 - Operator-overload traits: keep fixed scalar operators in Alpha 5.
 - Negative bounds, auto-trait opt-out, variance: not needed.
 
-## Decisions needed
+## Decisions (owner, 2026-12-29)
 
-| ID | Decision | Recommendation |
+| ID | Decision | Owner decision |
 |---|---|---|
-| **D-TR-1** | Explicit `impl Shape for Circle:` (Rust) or implicit method-set satisfaction (Go/Python Protocol)? | **Explicit.** Coherence, contracts and agent-visible intent need the declaration. |
-| **D-TR-2** | Dynamic dispatch now or later? | **Later.** Static monomorphization only in Alpha 5; use `enum` + `match` for closed sets. |
-| **D-TR-3** | Default method bodies in the first slice? | **Defer.** Required methods only; trait declarations stay signatures + contracts. |
-| **D-TR-4** | Trait inheritance (`trait Hashable: Equatable:`)? | **Include** if cheap (needed for `Map`/`Set` keys); otherwise defer to second checkpoint. |
-| **D-TR-5** | Which protocol traits ship for Alpha 5? | **Copy/Clone (existing) + Equatable + Hashable + Ordered**; `Iterator` follows the F-A5-ITER ADR; `Display` later. |
-| **D-TR-6** | Generic traits (`trait Iterator[T]:`) and trait generics in the first slice? | Allow the syntax; only needed for `Iterator[T]`, so can follow D-TR-5. |
+| **D-TR-1** | Explicit `impl Shape for Circle:` (Rust) or implicit method-set satisfaction (Go/Python Protocol)? | **Explicit `impl Trait for Type:` blocks.** |
+| **D-TR-2** | Dynamic dispatch now or later? | **Static monomorphization only in Alpha 5**; no trait objects; use `enum` + `match` for closed sets. |
+| **D-TR-3** | Default method bodies in the first slice? | **Deferred.** Trait declarations stay signatures + contracts; every impl defines every method. |
+| **D-TR-4** | Trait inheritance (`trait Hashable: Equatable:`)? | **Include supertraits.** |
+| **D-TR-5** | Which protocol traits ship for Alpha 5? | **Ship all of: `Copy`/`Clone` (existing), `Equatable`, `Hashable`, `Ordered`, `Iterator[T]` and `Display`.** |
+| **D-TR-6** | Generic traits (`trait Iterator[T]:`)? | **Allow trait generics** using the same `[T]` syntax as generic structs/functions. |
+
+Next: F-A5-GEN ADR from this document, then P4.01 (generic type parameters)
+and the dependent F-A5-COLL / F-A5-ITER ADRs. P5.13/P5.14/P5.15 and the P4
+gate remain separate ledger items.
 
 ## Proposed first acceptance fixtures
 
@@ -241,5 +256,6 @@ algorithms and containers.
   `let`; orphan impl; duplicate impl; extra or missing method; strengthened
   `requires`; dropped `ensures`; bare trait as a value type; ambiguous method
   between two visible traits; using an operation not in the bound; generic
-  move/borrow/cleanup with non-Copy `T`.
+  move/borrow/cleanup with non-Copy `T`; supertrait not implemented; missing or
+  malformed `Iterator[T]`/`Display` method.
 - Both hosts, debug and release, interpreter and native.
