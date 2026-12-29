@@ -163,7 +163,7 @@ never a shell):
 | `installed-stale-path` (Windows) | VS Code process PATH lacks the Yom bin; Check still finds `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` |
 | `installed-valid-override` | Standard install hidden; `yom.cliPath` points at a copied CLI under a path with spaces; observed setting plus clean Check prove the override |
 | `installed-missing-cli` | Stale PATH, standard install hidden, no override: Check cancels, no diagnostics, no crash |
-| `installed-missing-linker` | `YOM_CC` names an absent path in the editor host env: Check succeeds; Run succeeds via interpreter **or** reports `E0106` (see note); Build — and Test when it links — exit 1 with `E0106` in stderr/output, no build artifact, no Problems entries, subsequent Check recovers |
+| `installed-missing-linker` | `YOM_CC` names an absent path: Check succeeds; Run, Build and Test exit 1 with `E0106`, no build artifact, no Problems entries, subsequent Check recovers |
 | `installed-untrusted` | Restricted Mode: `isTrusted=false`, `yom` recognised, Check/Run cancel with no diagnostics/output |
 | `installed-save-failure` | Read-only source edited dirty in memory: Check/Run/Build/Test cancel, disk unchanged, still dirty, no diagnostics |
 | `installed-uninstall-reinstall` | Install → Check works → `code --uninstall-extension yom-language.yom` → extension gone, `.yom` no longer `yom`, commands absent → reinstall same VSIX (same SHA) → recognised, Check works. The CLI stays installed |
@@ -173,16 +173,9 @@ Every scenario records duration (cold = first launch on the host,
 warm = later launches) plus editor/tool versions, checksums and
 candidate identities. Observations are written even on failure.
 
-**Missing-linker Run note (semantics to confirm at review):** the
-assignment expected Run to succeed via the interpreter with `YOM_CC`
-absent. In this tree `yom run` first builds natively
-(`crates/yom-cli` `run_run` → `build_file`), and the accepted DX.03
-editor smoke (`editors/vscode/tests/editor_test_runner.js`) asserts
-Run/Build/Test all exit 1 with `E0106` under a missing linker. The
-classifier therefore accepts either recorded Run outcome — exit 0
-printing `Yom` ×3 (interpreter) or exit 1 with `E0106` (native-link
-run) — and records which occurred, while Build (and a linking Test)
-must report `E0106`. No outcome is fabricated.
+For a harness-only retry, pass `-f candidate_sha=<full-package-commit>`.
+Both artifact runs must match that SHA. The host records `harnessSha`
+separately. Use the default when testing a newly packaged revision.
 
 Dispatch (Lead, from the candidate SHA; first run `release.yml` and
 `package-vsix.yml` at that SHA and note their run ids):

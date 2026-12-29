@@ -482,9 +482,12 @@ def command_clean(result: object) -> bool:
         return False
     return (
         result.get("attempted") is True
-        and result.get("cancelled") is not True
+        and result.get("cancelled") is False
+        and not result.get("error")
+        and not result.get("timedOut")
+        and result.get("resultDiagnostics") == 0
         and result.get("parseError") is not True
-        and _diag_list(result.get("diagnostics")) == []
+        and result.get("diagnostics") == []
     )
 
 
@@ -552,26 +555,10 @@ def command_linker_failed(result: object) -> bool:
     if not isinstance(result, dict):
         return False
     combined = f"{result.get('stderr') or ''}\n{result.get('stdout') or ''}"
-    return result.get("exitCode") == 1 and "E0106" in combined
-
-
-def run_outcome_ok(result: object) -> bool:
-    """Run succeeds (interpreter) or links natively and reports E0106."""
-    if not isinstance(result, dict):
-        return False
-    if result.get("attempted") is True and result.get("cancelled") is not True:
-        if result.get("exitCode") == 0 and result.get("stdout") == HELLO_STDOUT:
-            return True
-    return command_linker_failed(result)
-
-
-def test_outcome_ok(result: object) -> bool:
-    if not isinstance(result, dict):
-        return False
-    if result.get("attempted") is True and result.get("cancelled") is not True:
-        if result.get("exitCode") == 0 and "addition" in (result.get("stdout") or ""):
-            return True
-    return command_linker_failed(result)
+    return (
+        result.get("attempted") is True and result.get("cancelled") is False
+        and result.get("exitCode") == 1 and "E0106" in combined
+    )
 
 
 def invocation_is_check_only(invocations: object) -> bool:
@@ -685,8 +672,8 @@ def missing_linker_reasons(facts: dict, expected_vsix_version: str) -> list[str]
         reasons.append("installed Yom extension identity/version/extensionPath mismatch")
     if not command_clean(facts.get("checkBefore")):
         reasons.append("Check did not succeed with YOM_CC absent")
-    if not run_outcome_ok(facts.get("run")):
-        reasons.append("Run with YOM_CC absent neither succeeded nor reported E0106")
+    if not command_linker_failed(facts.get("run")):
+        reasons.append("Run with missing linker did not exit 1 with E0106")
     build = facts.get("build") or {}
     if not command_linker_failed(build):
         reasons.append("Build with YOM_CC absent did not exit 1 with E0106")
@@ -698,10 +685,8 @@ def missing_linker_reasons(facts: dict, expected_vsix_version: str) -> list[str]
         result = facts.get(key) or {}
         if _diag_list(result.get("diagnostics")) != []:
             reasons.append(f"{key} left Problems diagnostics behind")
-    if not test_outcome_ok(facts.get("test")):
-        reasons.append("Test with YOM_CC absent neither passed nor reported E0106 (linking test)")
-    if (facts.get("test") or {}).get("outputPath") and command_linker_failed(facts.get("test")):
-        pass  # artifact absence for test output is not an output-path contract
+    if not command_linker_failed(facts.get("test")):
+        reasons.append("Test with missing linker did not exit 1 with E0106")
     if not command_clean(facts.get("checkAfter")):
         reasons.append("Check did not recover after the missing-linker failures")
     return reasons
@@ -1327,6 +1312,18 @@ class InstalledRunner:
         return env
 
     # -- VS Code launches ------------------------------------------------------
+    def extension_cli(self, profile: Path, env: dict[str, str], action: str, target: str):
+        # Same entry point as bin/code and code.cmd. Running Electron directly
+        # without Node mode opens the desktop and waits for the window to close.
+        assert self.code_binary is not None
+        cli = self.code_binary.resolve().parent / "resources" / "app" / "out" / "cli.js"
+        return run_argv(
+            [str(self.code_binary), str(cli), action, target,
+             f"--user-data-dir={profile / 'user-data'}", f"--extensions-dir={profile / 'extensions'}"],
+            cwd=self.work_root, env={**env, "ELECTRON_RUN_AS_NODE": "1"},
+            timeout=INSTALL_TIMEOUT_SECONDS,
+        )
+
     def launch(
         self,
         *,
@@ -1354,6 +1351,8 @@ class InstalledRunner:
             "update.mode": "none",
             "extensions.autoUpdate": False,
             "window.restoreWindows": "none",
+            "workbench.startupEditor": "none",
+            "workbench.tips.enabled": False,
             # Deterministic trust for headless fresh profiles; the
             # untrusted scenario overrides both values explicitly.
             "security.workspace.trust.enabled": False,
@@ -1377,13 +1376,10 @@ class InstalledRunner:
             if not wanted:
                 continue
             assert vsix_path is not None
-            install_env = dict(env)
             try:
-                proc = run_argv(
-                    [str(self.code_binary), "--install-extension", str(vsix_path),
-                     f"--user-data-dir={user_data_dir}", f"--extensions-dir={extensions_dir}"],
-                    cwd=self.work_root, env=install_env, timeout=INSTALL_TIMEOUT_SECONDS,
-                )
+                proc = self.extension_cli(profile_root, env, "--install-extension", str(vsix_path))
+                if proc.returncode:
+                    raise RuntimeError(f"{label} install: {tail_text(proc.stdout)} {tail_text(proc.stderr)}")
                 installs.append({
                     "label": label,
                     "vsix": vsix_path.name,
@@ -1392,10 +1388,7 @@ class InstalledRunner:
                     "stderrTail": tail_text(proc.stderr),
                 })
             except Exception as error:
-                installs.append({
-                    "label": label, "vsix": vsix_path.name, "exitCode": None,
-                    "stdoutTail": "", "stderrTail": f"{type(error).__name__}: {error}",
-                })
+                raise RuntimeError(f"Cannot install {vsix_path.name}: {error}") from error
 
         self.observations_dir.mkdir(parents=True, exist_ok=True)
         observation_path = self.observations_dir / f"{scenario_id}.json"
@@ -1458,15 +1451,15 @@ class InstalledRunner:
                         except subprocess.TimeoutExpired:
                             pass
                         break
-                elif observation is not None and observation.get("status") in ("complete", "error"):
+                if observation is not None and (
+                    observation.get("status") == "error"
+                    or (not screenshot and observation.get("status") == "complete")
+                ):
+                    kill_process_tree(process.pid, self.host)
                     try:
                         process.wait(timeout=10)
                     except subprocess.TimeoutExpired:
-                        kill_process_tree(process.pid, self.host)
-                        try:
-                            process.wait(timeout=15)
-                        except subprocess.TimeoutExpired:
-                            pass
+                        process.kill()
                     break
                 if process.poll() is not None:
                     if exited_at is None:
@@ -1953,7 +1946,7 @@ class InstalledRunner:
             {
                 "id": "installed-missing-linker", "probe": "missing-linker", "pathMode": "refreshed",
                 "envExtra": {"YOM_CC": str(self.work_root / "missing linker tools" / "cc-absent")},
-                "expected": "YOM_CC absent: Check succeeds, Run succeeds or E0106, Build (and linking Test) exit 1 with E0106, no artifact/diagnostics, Check recovers",
+                "expected": "Missing linker: Check succeeds, Run/Build/Test exit 1 with E0106, no artifact/diagnostics, Check recovers",
             },
             {
                 "id": "installed-untrusted", "probe": "untrusted", "pathMode": "refreshed",
@@ -2057,6 +2050,9 @@ class InstalledRunner:
                     harness_facts["newProject"] = project_facts
             self.classify(scenario, launch, harness_facts, spec["expected"])
             state["scenarios"].append(scenario)
+            print(spec["id"], scenario["classification"], scenario["observedSummary"], flush=True)
+            if launch.get("timedOut") and not launch.get("observation"):
+                return 1
 
         # --- Uninstall / reinstall (three launches, one profile). ---
         self._run_uninstall_reinstall(
@@ -2124,13 +2120,7 @@ class InstalledRunner:
             facts["before"] = (launch1.get("observation") or {}).get("facts") or {}
 
             assert self.code_binary is not None and self.probe_vsix is not None
-            user_data_dir = profile_root / "user-data"
-            extensions_dir = profile_root / "extensions"
-            uninstall_proc = run_argv(
-                [str(self.code_binary), "--uninstall-extension", YOM_EXTENSION_ID,
-                 f"--user-data-dir={user_data_dir}", f"--extensions-dir={extensions_dir}"],
-                cwd=self.work_root, env=env, timeout=INSTALL_TIMEOUT_SECONDS,
-            )
+            uninstall_proc = self.extension_cli(profile_root, env, "--uninstall-extension", YOM_EXTENSION_ID)
             harness_facts["uninstall"] = {
                 "exitCode": uninstall_proc.returncode,
                 "stdoutTail": tail_text(uninstall_proc.stdout),
@@ -2313,6 +2303,7 @@ def run_installed(args: argparse.Namespace) -> int:
         "hostKind": args.host,
         "mode": "installed",
         "sourceSha": args.source_sha,
+        "harnessSha": os.environ.get("GITHUB_SHA"),
         "expectedVersion": args.expected_version,
         "generatedAt": None,
         "workflow": {},

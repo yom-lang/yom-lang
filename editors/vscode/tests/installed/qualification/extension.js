@@ -81,7 +81,7 @@ function extensionFact(extension) {
   const pkg = extension.packageJSON || {};
   return {
     id: extension.id,
-    version: explicitValue(extension.version),
+    version: explicitValue(pkg.version),
     packageVersion: explicitValue(pkg.version),
     packageName: explicitValue(pkg.name),
     packagePublisher: explicitValue(pkg.publisher),
@@ -125,7 +125,7 @@ function outputInvocations() {
 async function openShow(filePath) {
   const uri = vscode.Uri.file(filePath);
   const doc = await vscode.workspace.openTextDocument(uri);
-  const editor = await vscode.window.showTextDocument(doc);
+  const editor = await vscode.window.showTextDocument(doc, { preview: false });
   return { uri, doc, editor };
 }
 
@@ -235,7 +235,7 @@ async function collectCommonFacts() {
   facts.probeExtension = probeContext
     ? {
         id: probeContext.extension.id,
-        version: probeContext.extension.version,
+        version: probeContext.extension.packageJSON.version,
         extensionPath: probeContext.extensionPath,
       }
     : null;
@@ -304,6 +304,9 @@ async function exerciseFull(facts) {
     runYomCommand('check', hello.uri),
   );
 
+  // Run reveals the output channel. Check alone leaves it hidden.
+  facts.run = await timed(facts, 'hello-run', () => runYomCommand('run', hello.uri));
+  await waitFor(() => outputInvocations().some((argv) => argv[1] === 'run'), 5000);
   const bad = await timed(facts, 'open-bad', () => openShow(badPath));
   facts.badLanguageId = bad.doc.languageId;
   facts.badCheck = await timed(facts, 'bad-check', () =>
@@ -317,7 +320,8 @@ async function exerciseFull(facts) {
   });
   await bad.doc.save();
   const cleared = await waitFor(
-    () => vscode.languages.getDiagnostics(bad.uri).length === 0,
+    () => vscode.languages.getDiagnostics(bad.uri).length === 0 &&
+      outputInvocations().length > beforeCorrection,
     20000,
   );
   facts.correctionSave = {
@@ -336,7 +340,7 @@ async function exerciseFull(facts) {
   await bad.doc.save();
   const returned = await waitFor(
     () =>
-      vscode.languages
+      outputInvocations().length > beforeBreakSave && vscode.languages
         .getDiagnostics(bad.uri)
         .some((diagnostic) => String(diagnostic.code) === 'E1001'),
     20000,
@@ -347,9 +351,8 @@ async function exerciseFull(facts) {
     invocationsSince: outputInvocations().slice(beforeBreakSave),
   };
 
-  // Explicit run, test and build on the hello fixture.
+  // Explicit test and build on the hello fixture.
   await vscode.window.showTextDocument(hello.doc);
-  facts.run = await timed(facts, 'hello-run', () => runYomCommand('run', hello.uri));
   facts.test = await timed(facts, 'hello-test', () => runYomCommand('test', hello.uri));
   facts.build = await timed(facts, 'hello-build', () => runYomCommand('build', hello.uri));
   if (facts.build && facts.build.outputPath) {
@@ -490,7 +493,10 @@ async function checkHello(facts, key) {
 }
 
 async function exerciseMissingLinker(facts) {
-  const helloPath = requireFixture('YOM_INSTALLED_FIXTURE_HELLO');
+  // A successful earlier Build leaves its executable in the same fixture folder.
+  const original = requireFixture('YOM_INSTALLED_FIXTURE_HELLO');
+  const helloPath = path.join(path.dirname(original), 'missing-linker.yom');
+  fs.copyFileSync(original, helloPath);
   const opened = await openShow(helloPath);
   facts.languageId = opened.doc.languageId;
   facts.checkBefore = await runYomCommand('check', opened.uri);

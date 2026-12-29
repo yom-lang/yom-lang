@@ -35,14 +35,14 @@ def _facts(**overrides):
         "isTrusted": True,
         "cliPath": {"globalValue": None, "machineValue": r"C:\override dir\yom.exe"},
         "languageId": "yom",
-        "helloCheck": {"attempted": True, "cancelled": False, "diagnostics": []},
+        "helloCheck": _clean(),
     }
     facts.update(overrides)
     return facts
 
 
 def _clean():
-    return {"attempted": True, "cancelled": False, "parseError": False, "diagnostics": []}
+    return {"attempted": True, "cancelled": False, "parseError": False, "resultDiagnostics": 0, "diagnostics": []}
 
 
 def _cancelled():
@@ -365,22 +365,28 @@ class ClassificationTests(unittest.TestCase):
         succeeded["missingCheck"] = _clean()
         self.assertTrue(installed.scenario_reasons("installed-missing-cli", succeeded, {"host": "windows"}, "0.1.1"))
 
+    def test_incomplete_check_is_not_success(self):
+        for invalid in ({"error": "command threw"}, {"cancelled": None}, {"resultDiagnostics": None},
+                        {"timedOut": True}, {"diagnostics": None}):
+            self.assertFalse(installed.command_clean({**_clean(), **invalid}))
+
     def test_missing_linker_contract(self):
         def linker_failed():
             return {"attempted": True, "cancelled": False, "exitCode": 1, "stdout": "", "stderr": "error[E0106]: no linker", "diagnostics": []}
 
         facts = _facts(
             checkBefore=_clean(),
-            run={"attempted": True, "cancelled": False, "exitCode": 0, "stdout": "Yom\nYom\nYom\n", "diagnostics": []},
+            run=linker_failed(),
             build={**linker_failed(), "outputPath": r"C:\work\target\hello.exe", "artifactExists": False},
             test=linker_failed(),
             checkAfter=_clean(),
         )
         self.assertEqual(installed.missing_linker_reasons(facts, "0.1.1"), [])
 
-        native_run = copy.deepcopy(facts)
-        native_run["run"] = linker_failed()
-        self.assertEqual(installed.missing_linker_reasons(native_run, "0.1.1"), [])
+        for action in ("run", "test"):
+            unexpected = copy.deepcopy(facts)
+            unexpected[action].update(exitCode=0, stdout="Yom\nYom\nYom\naddition", stderr="")
+            self.assertTrue(installed.missing_linker_reasons(unexpected, "0.1.1"))
 
         leftover = copy.deepcopy(facts)
         leftover["build"]["artifactExists"] = True

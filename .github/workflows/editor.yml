@@ -41,6 +41,10 @@ on:
           - discovery
           - audit
           - installed
+      candidate_sha:
+        description: Optional full SHA of both packages for a harness-only retry (defaults to this revision)
+        required: false
+        type: string
       cli_run_id:
         description: Installed mode only — release.yml run id that produced the candidate CLI archives at this SHA (required, fails closed when empty)
         required: false
@@ -247,12 +251,13 @@ jobs:
     name: Installed qualification (Linux)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'installed' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read
     env:
       EXPECTED_SHA: ${{ github.sha }}
+      PACKAGE_SHA: ${{ inputs.candidate_sha || github.sha }}
       CLI_RUN_ID: ${{ inputs.cli_run_id }}
       VSIX_RUN_ID: ${{ inputs.vsix_run_id }}
     steps:
@@ -318,7 +323,7 @@ jobs:
           python -B scripts/release/editor/installed_hosts.py fetch \
             --cli-run-id "${CLI_RUN_ID}" \
             --vsix-run-id "${VSIX_RUN_ID}" \
-            --expected-sha "${EXPECTED_SHA}" \
+            --expected-sha "${PACKAGE_SHA}" \
             --platform linux-x86_64 \
             --dest "${RUNNER_TEMP}/candidate" \
             --manifest "${RUNNER_TEMP}/candidate/candidate.json"
@@ -361,7 +366,7 @@ jobs:
             --cli-archive "${CANDIDATE_CLI_ARCHIVE}" \
             --cli-sha256 "${CANDIDATE_CLI_SHA256}" \
             --expected-version "${CANDIDATE_VERSION}" \
-            --source-sha "${EXPECTED_SHA}" \
+            --source-sha "${PACKAGE_SHA}" \
             --work-dir "${RUNNER_TEMP}/yom-installed-linux-work" \
             --output "${RUNNER_TEMP}/yom-installed-linux/observations.json"
 
@@ -382,12 +387,13 @@ jobs:
     name: Installed qualification (Windows)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'installed' }}
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read
     env:
       EXPECTED_SHA: ${{ github.sha }}
+      PACKAGE_SHA: ${{ inputs.candidate_sha || github.sha }}
       CLI_RUN_ID: ${{ inputs.cli_run_id }}
       VSIX_RUN_ID: ${{ inputs.vsix_run_id }}
     steps:
@@ -448,7 +454,7 @@ jobs:
           python -B scripts/release/editor/installed_hosts.py fetch \
             --cli-run-id "${CLI_RUN_ID}" \
             --vsix-run-id "${VSIX_RUN_ID}" \
-            --expected-sha "${EXPECTED_SHA}" \
+            --expected-sha "${PACKAGE_SHA}" \
             --platform windows-x86_64 \
             --dest "${RUNNER_TEMP}/candidate" \
             --manifest "${RUNNER_TEMP}/candidate/candidate.json"
@@ -494,7 +500,7 @@ jobs:
             --cli-archive $env:CANDIDATE_CLI_ARCHIVE `
             --cli-sha256 $env:CANDIDATE_CLI_SHA256 `
             --expected-version $env:CANDIDATE_VERSION `
-            --source-sha $env:EXPECTED_SHA `
+            --source-sha $env:PACKAGE_SHA `
             --work-dir $work `
             --output $output
 
