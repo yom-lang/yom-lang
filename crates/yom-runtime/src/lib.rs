@@ -17,8 +17,12 @@
 //! `yom_startup_count`, `yom_startup_at`, `yom_startup_length`,
 //! `yom_startup_release`, an internal C ABI between the generated
 //! `main`/`wmain` wrapper and this shim, not a Yom builtin), owned
-//! string helpers, dynamic buffer helpers and descriptor-driven
-//! aggregate clone/drop helpers with a versioned internal C ABI. The
+//! string helpers, dynamic buffer helpers, sealed-owner storage
+//! helpers (`yom_arguments_*`, `yom_process_output_*`; ADR-029 sealed
+//! storage checkpoint: tracked `Arguments`/`ProcessOutput` containers
+//! reached from generated code only through descriptor clone/drop
+//! leaves 6/7 in this checkpoint), and descriptor-driven aggregate
+//! clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
 //! consistently; the Linux build keeps `libyom_runtime.a`.
 //!
@@ -332,6 +336,19 @@ mod tests {
             b"yom_string_concat".as_slice(),
             b"yom_buffer_new".as_slice(),
             b"yom_buffer_push".as_slice(),
+            b"yom_arguments_new".as_slice(),
+            b"yom_arguments_drop".as_slice(),
+            b"yom_arguments_clone".as_slice(),
+            b"yom_arguments_append".as_slice(),
+            b"yom_arguments_count".as_slice(),
+            b"yom_arguments_at".as_slice(),
+            b"yom_process_output_new".as_slice(),
+            b"yom_process_output_drop".as_slice(),
+            b"yom_process_output_clone".as_slice(),
+            b"yom_process_output_stdout".as_slice(),
+            b"yom_process_output_stderr".as_slice(),
+            b"yom_process_output_termination_kind".as_slice(),
+            b"yom_process_output_termination_value".as_slice(),
             b"yom_drop_value".as_slice(),
             b"yom_clone_value".as_slice(),
         ] {

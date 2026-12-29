@@ -49,6 +49,22 @@
  *     Windows surrogates are preserved raw for the later strict
  *     `env.args()` decode, and test entries capture `(0, NULL)` so
  *     they always observe an empty snapshot.
+ *   - Sealed-owner storage (ADR-029 sealed storage checkpoint; internal
+ *     C ABI only, no Yom builtin or foreign call reaches it yet):
+ *     `Arguments` and `ProcessOutput` are single non-NULL pointers to the
+ *     tracked containers below. Descriptor leaves 6 (Arguments) and 7
+ *     (ProcessOutput) are 16-byte headers only (`a=b=0`, size/align
+ *     unused, 0 like the string/buffer leaves 1/2) with no child records:
+ *     the layout is runtime-private, so `yom_clone_value`/`yom_drop_value`
+ *     dispatch leaves 6/7 directly, including when a leaf is an active
+ *     enum/Result payload child. The direct helpers (`yom_arguments_*`,
+ *     `yom_process_output_*`) are the storage boundary future reviewed
+ *     private operations will use; they perform no host effects (no
+ *     environment, file or process access) and hold no live OS handle.
+ *     Every allocation goes through `yom_alloc`/`yom_free`, so clones,
+ *     growth, accessors and drops balance in the leak counters exactly
+ *     like strings and buffers (see the sealed-storage section below
+ *     for per-operation accounting and ownership rules).
  */
 
 #if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
@@ -1111,6 +1127,231 @@ YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
 }
 
 /*
+ * Sealed-owner storage (ADR-029 sealed storage checkpoint). Internal C
+ * ABI between the generated-code descriptor machinery and the future
+ * reviewed private operations; no Yom builtin calls these helpers in
+ * this checkpoint, and they perform no host effects.
+ *
+ * `YomArguments` is one non-NULL pointer to a tracked container owning
+ * an ordered, geometrically growable vector of ordinary owned Yom
+ * strings (`char *` handles from `yom_string_new` and friends: validated
+ * UTF-8, no embedded NUL, NUL-terminated). `YomProcessOutput` is one
+ * non-NULL pointer to a tracked container owning two `YomBuffer`
+ * handles (stdout first, stderr second, each possibly empty but always
+ * initialized in a value built by `yom_process_output_new`) plus the
+ * termination tag and payload: kind 0 is `Exited(value)`, kind 1 is
+ * `Signaled(value)`, matching the Termination variant order, and the
+ * `int64_t` payload preserves values such as exit 2147483648 and
+ * signal 9 losslessly. No integer or raw buffer can stand in for
+ * either handle: the container allocations are only produced here.
+ *
+ * Ownership: constructors and append take ownership of the handles
+ * they receive; clone and the accessors (`yom_arguments_at`,
+ * `yom_process_output_stdout`/`stderr`) return fresh independent
+ * owners the caller must drop; each drop releases every initialized
+ * child once and then the container once. A NULL owner is treated as
+ * empty by the read-only accessors (count 0, `at` absence, stream
+ * clones NULL, termination kind -1) mirroring `yom_buffer_len` and the
+ * startup snapshot, while a NULL owner or NULL child handed to a
+ * taking operation (`append`, `yom_process_output_new`) violates the
+ * internal precondition and traps as allocation failure (kind 6) like
+ * `yom_buffer_push` on a NULL buffer. `yom_arguments_at` returns NULL
+ * for a negative or past-end index (the absence the future `Option`
+ * wrapper maps to `None`); a present element, including the empty
+ * string, always returns a non-NULL clone.
+ *
+ * Tracked-allocation accounting (one count per `yom_alloc`/`yom_free`
+ * pair): `yom_arguments_new` 1 container; append 0 unless it grows the
+ * vector (1 new items array, freeing the old array when one existed;
+ * capacity starts at 4 and doubles, overflow traps as kind 6);
+ * `yom_arguments_clone` 1 container plus one string per element (plus
+ * the same growth churn); `yom_arguments_at` 1 string on a hit, 0 on
+ * absence; drops free each string/buffer, the items array when
+ * allocated, and the container. `yom_process_output_new` 1 container
+ * (buffers transferred); clone/accessors mirror `yom_buffer_clone`
+ * per stream. Descriptor leaves 6/7 reach exactly the clone/drop
+ * helpers here, so nested active payloads balance the same way.
+ */
+typedef struct {
+    char **items;
+    uint64_t length;
+    uint64_t capacity;
+} YomArguments;
+
+YomArguments *yom_arguments_new(int64_t line, int64_t column) {
+    return (YomArguments *)yom_alloc(sizeof(YomArguments),
+                                     _Alignof(YomArguments), line, column);
+}
+
+void yom_arguments_drop(YomArguments *arguments) {
+    uint64_t index;
+    if (arguments == NULL) {
+        return;
+    }
+    for (index = 0; index < arguments->length; index += 1) {
+        yom_string_drop(arguments->items[index]);
+    }
+    yom_free(arguments->items);
+    yom_free(arguments);
+}
+
+void yom_arguments_append(YomArguments *arguments, char *value, int64_t line,
+                          int64_t column);
+
+YomArguments *yom_arguments_clone(const YomArguments *arguments,
+                                  int64_t line, int64_t column) {
+    YomArguments *copy;
+    uint64_t index;
+    if (arguments == NULL) {
+        return NULL;
+    }
+    copy = yom_arguments_new(line, column);
+    for (index = 0; index < arguments->length; index += 1) {
+        char *value = arguments->items[index];
+        /* A NULL slot can only occur in a partially initialized shell;
+         * preserve the index with an owned empty string instead of
+         * shifting later elements. */
+        char *cloned = value == NULL ? yom_string_new("", 0, line, column)
+                                     : yom_string_clone(value, line, column);
+        yom_arguments_append(copy, cloned, line, column);
+    }
+    return copy;
+}
+
+void yom_arguments_append(YomArguments *arguments, char *value, int64_t line,
+                          int64_t column) {
+    uint64_t capacity;
+    if (arguments == NULL || value == NULL) {
+        yom_trap(6, line, column);
+    }
+    if (arguments->length == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    if (arguments->length == arguments->capacity) {
+        char **items;
+        if (arguments->capacity == 0) {
+            capacity = 4;
+        } else {
+            if (arguments->capacity > UINT64_MAX / 2) {
+                yom_trap(6, line, column);
+            }
+            capacity = arguments->capacity * 2;
+        }
+        if (capacity > SIZE_MAX / sizeof(char *)) {
+            yom_trap(6, line, column);
+        }
+        items = (char **)yom_alloc(capacity * (uint64_t)sizeof(char *),
+                                   _Alignof(char *), line, column);
+        if (arguments->length > 0) {
+            memcpy(items, arguments->items,
+                   (size_t)(arguments->length * (uint64_t)sizeof(char *)));
+        }
+        yom_free(arguments->items);
+        arguments->items = items;
+        arguments->capacity = capacity;
+    }
+    arguments->items[arguments->length] = value;
+    arguments->length += 1;
+}
+
+int64_t yom_arguments_count(const YomArguments *arguments) {
+    return arguments == NULL ? 0 : (int64_t)arguments->length;
+}
+
+char *yom_arguments_at(const YomArguments *arguments, int64_t index,
+                       int64_t line, int64_t column) {
+    char *value;
+    if (arguments == NULL || index < 0 ||
+        (uint64_t)index >= arguments->length) {
+        return NULL;
+    }
+    value = arguments->items[index];
+    if (value == NULL) {
+        return yom_string_new("", 0, line, column);
+    }
+    return yom_string_clone(value, line, column);
+}
+
+typedef struct {
+    YomBuffer *stdout_buffer;
+    YomBuffer *stderr_buffer;
+    int64_t termination_kind;
+    int64_t termination_value;
+} YomProcessOutput;
+
+YomProcessOutput *yom_process_output_new(YomBuffer *stdout_buffer,
+                                         YomBuffer *stderr_buffer,
+                                         int64_t termination_kind,
+                                         int64_t termination_value,
+                                         int64_t line, int64_t column) {
+    YomProcessOutput *output;
+    if (stdout_buffer == NULL || stderr_buffer == NULL) {
+        yom_trap(6, line, column);
+    }
+    output = (YomProcessOutput *)yom_alloc(sizeof(YomProcessOutput),
+                                           _Alignof(YomProcessOutput), line,
+                                           column);
+    output->stdout_buffer = stdout_buffer;
+    output->stderr_buffer = stderr_buffer;
+    /* Kind is a flag in the Termination order: 0 Exited, nonzero
+     * normalized to 1 Signaled, like the other runtime flag inputs. */
+    output->termination_kind = termination_kind == 0 ? 0 : 1;
+    output->termination_value = termination_value;
+    return output;
+}
+
+void yom_process_output_drop(YomProcessOutput *output) {
+    if (output == NULL) {
+        return;
+    }
+    yom_buffer_drop(output->stdout_buffer);
+    yom_buffer_drop(output->stderr_buffer);
+    yom_free(output);
+}
+
+YomProcessOutput *yom_process_output_clone(const YomProcessOutput *output,
+                                           int64_t line, int64_t column) {
+    YomProcessOutput *copy;
+    if (output == NULL) {
+        return NULL;
+    }
+    copy = (YomProcessOutput *)yom_alloc(sizeof(YomProcessOutput),
+                                         _Alignof(YomProcessOutput), line,
+                                         column);
+    copy->stdout_buffer =
+        yom_buffer_clone(output->stdout_buffer, line, column);
+    copy->stderr_buffer =
+        yom_buffer_clone(output->stderr_buffer, line, column);
+    copy->termination_kind = output->termination_kind;
+    copy->termination_value = output->termination_value;
+    return copy;
+}
+
+YomBuffer *yom_process_output_stdout(const YomProcessOutput *output,
+                                     int64_t line, int64_t column) {
+    if (output == NULL) {
+        return NULL;
+    }
+    return yom_buffer_clone(output->stdout_buffer, line, column);
+}
+
+YomBuffer *yom_process_output_stderr(const YomProcessOutput *output,
+                                     int64_t line, int64_t column) {
+    if (output == NULL) {
+        return NULL;
+    }
+    return yom_buffer_clone(output->stderr_buffer, line, column);
+}
+
+int64_t yom_process_output_termination_kind(const YomProcessOutput *output) {
+    return output == NULL ? -1 : output->termination_kind;
+}
+
+int64_t yom_process_output_termination_value(const YomProcessOutput *output) {
+    return output == NULL ? 0 : output->termination_value;
+}
+
+/*
  * Phase 2 self-contained type descriptors for recursive drop/clone.
  *
  * Descriptor header (16 bytes):
@@ -1122,7 +1363,12 @@ YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
  * kind 5 = enum (a=variant_count, b=0; payload begins with a u32
  * discriminant tag at offset 0, followed by u32 discriminant, u32
  * child_count and reverse-order child records per variant in declaration
- * order; only the active variant's children are dropped/cloned).
+ * order; only the active variant's children are dropped/cloned),
+ * kind 6 = Arguments leaf and kind 7 = ProcessOutput leaf (ADR-029;
+ * 16-byte header only, a=b=0, size/align unused: the payload is one
+ * opaque handle and the runtime-private layout above owns the
+ * children, so leaves carry no child records even inside a kind-5
+ * active Result/enum payload).
  */
 static uint32_t read_u32(const uint8_t *data) {
     uint32_t value = 0;
@@ -1151,6 +1397,14 @@ void yom_drop_value(void *payload, const uint8_t *descriptor) {
     }
     if (kind == 2) {
         yom_buffer_drop((YomBuffer *)payload);
+        return;
+    }
+    if (kind == 6) {
+        yom_arguments_drop((YomArguments *)payload);
+        return;
+    }
+    if (kind == 7) {
+        yom_process_output_drop((YomProcessOutput *)payload);
         return;
     }
     if (kind == 3) {
@@ -1235,6 +1489,14 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
     }
     if (kind == 2) {
         return yom_buffer_clone((const YomBuffer *)payload, line, column);
+    }
+    if (kind == 6) {
+        return yom_arguments_clone((const YomArguments *)payload, line,
+                                   column);
+    }
+    if (kind == 7) {
+        return yom_process_output_clone((const YomProcessOutput *)payload,
+                                        line, column);
     }
     if (kind == 3 || kind == 4 || kind == 5) {
         uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);
