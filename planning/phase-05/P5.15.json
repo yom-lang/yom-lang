@@ -9,7 +9,7 @@
   "outputs": ["Owned compact values, independent subtrees and exact errors per ADR-030"],
   "fixtures": ["D-A4-3 malformed, round-trip, typed access and size/depth/node boundaries"],
   "unresolved_semantics": ["Review native parity and compiler grants before catalog exposure."],
-  "evidence": ["Independent re-review accepted D-A4-3 design at e3ab9aa. ADR-030 private JSON engine passed both hosts at c6f2076 (alpha4-adapters.md)."],
+  "evidence": ["Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
   "dependencies": [
     "P5.14"
   ],

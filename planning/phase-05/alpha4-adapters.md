@@ -44,3 +44,10 @@ Corrections at `81c9e64bbda5229a8921b20b473995d8e1a8bdb5` passed
 [Actions](https://github.com/yom-lang/yom-lang/actions/runs/52515918046)
 (Windows `162472998116`, Linux `162472997240`). These runs exercise
 internal file and lookup adapters, not calls from Yom programs.
+
+Independent re-review **ACCEPT** through `81c9e64`: production arguments,
+Restock, private file/lookup/JSON engines, child fixtures and cancellation
+design, editor snapshots and integration design. At native integration,
+compare Windows injected name matching with OS Unicode case tables.
+Process dispatch remains blocked on cancellable reader approval.
+Full task acceptance dependencies still apply.

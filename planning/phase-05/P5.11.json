@@ -3,7 +3,7 @@
   "phase": 5,
   "title": "Filesystem",
   "status": "in_progress",
-  "evidence": ["Private filesystem adapter passed both hosts at c6f2076 (alpha4-adapters.md).", "FileError transport checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652)."],
+  "evidence": ["Private filesystem adapter independently accepted through 81c9e64 including invalid filename fixes; both hosts passed per alpha4-adapters.md.", "FileError transport checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652)."],
   "parallel_scope": "Owner approved early adapter implementation per alpha4-adapters.md; retain P4 and P5.10 acceptance dependencies.",
   "acceptance_dependencies": ["P5.10"],
   "dependencies": [
@@ -21,7 +21,7 @@
   "inputs": ["ADR-029 tags, local pub fn result signatures and calls"],
   "outputs": ["One merged FileError definition, owned Result[string, FileError] and unit-Ok Result[void, FileError]"],
   "fixtures": ["os_types/app/main.yom: missing and saved; unsupported Result[int, FileError] export fails E2024 before linking"],
-  "unresolved_semantics": ["Host error injection and partial-write simulation are adapter work, outside this checkpoint."],
+  "unresolved_semantics": ["Private adapter includes partial-write simulation. Native error parity and verified bindings remain pending."],
   "scope": [
     "Filesystem",
     "Test file errors and cleanup"
