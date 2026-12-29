@@ -1,0 +1,21 @@
+# Alpha 4 parallel implementation order — 2026-12-29
+
+Owner authorized early parallel implementation on `dx/alpha3`. Keep phase
+and task acceptance dependencies. [Interfaces](alpha4-interfaces.md) govern
+inputs, outputs, errors and fixtures. Each row is a bounded first checkpoint.
+
+| Track | Files | Validation and boundary |
+|---|---|---|
+| P5.13 | Existing files plus `stdlib/std/env.yom`, CLI template, catalog expectations and docs. | Promote the accepted five wrappers into the only production catalog. Retire feature switches. Run `os_env` on both hosts. Lookup is separate. |
+| P5.11 | `crates/yom-mir/src/interpret/fs.rs` | Private Rust file adapter with real temporary files, missing parent, directory, UTF-8/BOM/NUL, exact/over limit, truncation and partial failure. |
+| P5.13 lookup | `crates/yom-mir/src/interpret/env.rs` | Private Rust lookup adapter, invalid names, empty vs absent, child-only environment, native text and host case. |
+| P5.14 | `crates/yom-mir/tests/process_host.rs`, `planning/phase-05/process-host.md` | Native child fixture and cancellation design for review before dispatch. Binary streams, large simultaneous output, nonzero exit, argv, inherited pipe. No shell. |
+| P5.15 | `crates/yom-mir/src/interpret/json.rs` and `interpret/json/**` | Private Rust JSON value engine per ADR-030. All D-A4-3 boundaries and malformed cases. No unsafe Rust. |
+| DX.09/10 project support | `crates/yom-driver/src/editor/project.rs`, `planning/phase-05/editor-project.md` | First implement pure per-source snapshot/overlay and UTF-16 mapping fixtures for already authorized local files. Design explicit trusted-root loader, resolver, CLI and VS Code integration before disk reads. Cover the project editor matrix in alpha4-interfaces. |
+
+Lead wires private modules in `interpret.rs` and `editor.rs`. No host effects
+in analysis. Run `rbuild cargo test --locked -p yom-mir -p yom-driver --lib`,
+`rbuild cargo test --locked -p yom-mir --test process_host`, `rbuild --profile check`
+and dual-host Actions alpha3.yml; add `rbuild --profile editor` for client
+integration. Review native parity before publishing additional operations.
+First application uses decimal settings across two invocations, then JSON.

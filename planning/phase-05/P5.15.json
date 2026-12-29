@@ -2,13 +2,21 @@
   "id": "P5.15",
   "phase": 5,
   "title": "JSON support",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner authorized early JSON implementation per ADR-030 and alpha4-adapters.md. Acceptance still depends on P5.14 and P4.",
+  "allowed_files": ["crates/yom-mir/src/interpret.rs", "crates/yom-mir/src/interpret/json.rs", "crates/yom-mir/src/interpret/json/**", "docs/ADR-030.md"],
+  "inputs": ["UTF-8 JSON text and typed queries per D-A4-3"],
+  "outputs": ["Owned compact values, independent subtrees and exact errors per ADR-030"],
+  "fixtures": ["D-A4-3 malformed, round-trip, typed access and size/depth/node boundaries"],
+  "unresolved_semantics": ["Review native parity and compiler grants before catalog exposure."],
   "evidence": ["Independent re-review accepted D-A4-3 design direction at e3ab9aa. Separate ADR, refined work order and dependency/gate authorization required before implementation."],
   "dependencies": [
     "P5.14"
   ],
   "required_phase_gate": "P4",
   "specifications": [
+    "docs/ADR-030.md",
+    "planning/phase-05/alpha4-adapters.md",
     "planning/phase-05/alpha4-interfaces.md",
     "docs/INTEROP.md",
     "docs/STDLIB.md",
@@ -34,10 +42,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-mir --lib interpret::json",
+    "rbuild --profile check",
+    "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],
   "review_required": true
 }

@@ -4,6 +4,10 @@
   "title": "Environment and arguments",
   "status": "in_progress",
   "evidence": [
+    "cb8173510a82933a3b510692254af8d8b7642278 passed https://github.com/yom-lang/yom-lang/actions/runs/52509706487 (Windows 162452086678, Linux 162452086950). Owner authorized production arguments and early environment lookup.",
+    "cb8173510a82933a3b510692254af8d8b7642278 passed rbuild --profile check (20261229T112102Z-a54d2952e8e9, build_exit=0, job=passed). The local output-filter command reported exit 1.",
+    "Independent implementation re-review ACCEPT at cb8173510a82933a3b510692254af8d8b7642278 for the fixture-only checkpoint. All three findings resolved. Optional follow-up: distinguish invariant purity from non-bool E2020 by asserting the call diagnostic message.",
+    "CHANGES_REQUESTED through 92f8fab: missing contract and forged-MIR negatives; avoid copying valid prefixes of invalid snapshots. cb81735 addresses all three. During correction, rbuild 20261229T111901Z-60f721e60f7e passed all five operations in requires, ensures, invariants and old via intrinsic and wrapper; 20261229T111911Z-4ad1abf72d8a passed 21 verifier tests before adding the empty_args destination swap.",
     "Interpreter stack correction 92f8fabec6c68a4501a525e5b68a3d707028ba65 passed rbuild --profile check (20261229T111040Z-98c7a562d802) and https://github.com/yom-lang/yom-lang/actions/runs/52507976450 (Windows 162446210048, Linux 162446210618), including the 68-wrapper regression, argument fixtures and VS Code smoke tests.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52506245204 at 3e14378d4d068596264124c16cf817644362af27: Linux 162440483512 passed; Windows 162440483097 overflowed the stack in deep_mut_forwarding_chain_propagates_replacement before fixture tests. 92f8fab separates recursive calls from the large instruction frame without reducing the 68-wrapper regression or increasing stack limits.",
     "Fixture-only implementation 3e14378d4d068596264124c16cf817644362af27 passed rbuild --profile check (20261229T110000Z-e80f45ad6c44).",
@@ -14,7 +18,7 @@
     "CLI, startup and EnvError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
     "Arguments storage and interpreter injection e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed independent review, rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
   ],
-  "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. Lead owns the fixture-only argument checkpoint. Production stdlib/std/env.yom requires separate adapter authorization and live parity review. P5.12 and P4 remain required for task acceptance; no completion credit for this slice.",
+  "parallel_scope": "Owner approved production arguments and early lookup implementation per alpha4-adapters.md. P5.12 and P4 remain required for task acceptance.",
   "acceptance_dependencies": ["P5.12"],
   "dependencies": [
     "P5.12"
@@ -28,6 +32,7 @@
     "docs/TOOLCHAIN.md"
   ],
   "allowed_files": [
+    "stdlib/std/env.yom", "crates/yom-cli/templates/new/AGENTS.md",
     "crates/yom-cli/Cargo.toml", "crates/yom-cli/src/main.rs", "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**",
     "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-types/**", "crates/yom-resolve/**",
     "crates/yom-mir/**", "crates/yom-hir/**", "crates/yom-ownership/**",
@@ -37,9 +42,9 @@
     "docs/TYPE_SYSTEM.md", "docs/IR.md", "docs/RUNTIME.md", "docs/TOOLCHAIN.md"
   ],
   "inputs": ["Native argv units, post-source -- delimiter, trusted fixture and malformed catalog/MIR variants per ADR-029"],
-  "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError", "Fixture-only args, empty_args, append, count and at per ADR-029; default catalog rejects import with E2024"],
+  "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError", "Production args, empty_args, append, count and at per ADR-029; no access to private operations outside the trusted module"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled", "ADR-029 acceptance matrix: os_env/env.yom, show.yom, owners.yom, invalid.yom; CLI/driver os_env.rs; catalog and verifier negatives"],
-  "unresolved_semantics": ["env.get and production exposure remain deferred. Require implementation review and separate adapter authorization before extending allowed_files to stdlib/std/env.yom."],
+  "unresolved_semantics": ["Review env.get native parity and nested result grants separately before exposing lookup."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"
@@ -61,7 +66,7 @@
   ],
   "validation_commands": [
     "rbuild --profile check",
-    "rbuild cargo test --locked -p yom-driver -p yom-cli --features yom-cli/env-fixture --lib --test os_env",
+    "rbuild cargo test --locked -p yom-driver -p yom-cli --lib --test os_env",
     "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],
   "review_required": true

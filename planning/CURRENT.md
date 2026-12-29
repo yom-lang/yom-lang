@@ -87,10 +87,19 @@ forwarding test. `92f8fabec6c68a4501a525e5b68a3d707028ba65` separates recursive
 calls from the large instruction handler and passed the remote workspace check
 (`20261229T111040Z-98c7a562d802`) and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52507976450)
 (Windows `162446210048`, Linux `162446210618`), including the original
-68-wrapper test, argument fixtures and VS Code smoke tests. Independent review is pending.
+68-wrapper test, argument fixtures and VS Code smoke tests. Implementation
+review requested additional contract and forged-MIR coverage. `cb81735`
+adds those cases and validates the entire interpreter snapshot before
+copying strings. Independent re-review returned **ACCEPT** at `cb81735`
+for the fixture-only implementation. The final remote workspace check
+passed (`20261229T112102Z-a54d2952e8e9`, `build_exit=0`) as did
+[dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52509706487)
+at `cb8173510a82933a3b510692254af8d8b7642278` (Windows `162452086678`, Linux `162452086950`).
 The [argument example](../docs/stdlib/env.md) passed on Linux via native
 execution, `yom run` and injected interpreter (`20261229T105544Z-1a9093f2d2f1`).
-Production `env.args()` is not yet exposed.
+The owner authorized [five parallel Alpha 4 tracks](phase-05/alpha4-adapters.md)
+on 2026-12-29: production environment and arguments, filesystem, process,
+JSON and project editor support. Implementation is in progress.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
