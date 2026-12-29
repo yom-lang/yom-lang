@@ -287,7 +287,7 @@ fn render_type(ty: Type, resolution: &Resolution, info: &TypeInfo) -> String {
         return canonical.display_name();
     }
     match ty {
-        Type::Primitive(_) | Type::Error => ty.name(),
+        Type::Primitive(_) | Type::Arguments | Type::ProcessOutput | Type::Error => ty.name(),
         Type::Struct(symbol) | Type::Enum(symbol) => resolution
             .symbols()
             .get(symbol)

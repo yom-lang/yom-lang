@@ -3,6 +3,7 @@
 //! and recursion limits to protect host tests.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 
 use yom_hir::{CallTarget, UnaryOp};
 use yom_resolve::SymbolId;
@@ -109,7 +110,7 @@ impl Interpreter {
     pub fn run_main_with_arguments(
         &self,
         module: &VerifiedMir,
-        arguments: &[Vec<u8>],
+        arguments: &[OsString],
     ) -> ExecutionResult {
         self.run_main_with_input_and_details(
             module,
@@ -125,7 +126,7 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
         detail_mode: DetailMode,
-        arguments: &[Vec<u8>],
+        arguments: &[OsString],
     ) -> (ExecutionResult, Option<ContractDetail>) {
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
@@ -546,7 +547,7 @@ enum HeapObject {
     /// without decoding; strict text validation belongs to the
     /// materialization boundary, never to startup.
     Arguments {
-        entries: Vec<Vec<u8>>,
+        entries: Vec<OsString>,
     },
     /// Sealed `ProcessOutput` storage (ADR-029): two independent
     /// byte streams and the child's termination record (`Exited`
@@ -752,6 +753,7 @@ fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     }
 }
 
+#[derive(Debug)]
 enum RunError {
     Trap {
         kind: TrapKind,
@@ -826,7 +828,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         recursion_limit: usize,
         input: Box<dyn std::io::Read + 'i>,
         detail_mode: DetailMode,
-        arguments: &[Vec<u8>],
+        arguments: &[OsString],
     ) -> Self {
         let mut runner = Self {
             module,
@@ -854,7 +856,7 @@ impl<'a, 'i> Runner<'a, 'i> {
     /// executable, exactly as supplied, with no host argv read and
     /// no text validation at startup. An empty injection allocates
     /// nothing and captures no snapshot.
-    fn capture_startup_arguments(&mut self, arguments: &[Vec<u8>]) -> Option<u64> {
+    fn capture_startup_arguments(&mut self, arguments: &[OsString]) -> Option<u64> {
         if arguments.is_empty() {
             return None;
         }
@@ -864,7 +866,7 @@ impl<'a, 'i> Runner<'a, 'i> {
     /// Allocates one sealed `Arguments` container for `entries`:
     /// the container allocation plus one tracked allocation per
     /// owned entry, mirroring native descriptor storage.
-    fn allocate_arguments(&mut self, entries: Vec<Vec<u8>>) -> u64 {
+    fn allocate_arguments(&mut self, entries: Vec<OsString>) -> u64 {
         self.allocations += entries.len() as u64;
         self.allocate(HeapObject::Arguments { entries })
     }
@@ -879,14 +881,14 @@ impl<'a, 'i> Runner<'a, 'i> {
         stderr: Vec<u8>,
         signaled: bool,
         code: i64,
-    ) -> u64 {
+    ) -> Value {
         self.allocations += u64::from(!stdout.is_empty()) + u64::from(!stderr.is_empty());
-        self.allocate(HeapObject::ProcessOutput {
+        Value::ProcessOutput(self.allocate(HeapObject::ProcessOutput {
             stdout,
             stderr,
             signaled,
             code,
-        })
+        }))
     }
 
     fn allocate(&mut self, object: HeapObject) -> u64 {
@@ -997,9 +999,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             }
             Value::Arguments(id) => {
                 let Some(HeapObject::Arguments { entries }) = self.heap.get(id) else {
-                    return Err(RunError::Internal(format!(
-                        "invalid arguments handle {id}"
-                    )));
+                    return Err(RunError::Internal(format!("invalid arguments handle {id}")));
                 };
                 // Deep clone: fresh container and entry storage, so
                 // the copy stays valid after the original is dropped
@@ -1022,8 +1022,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                 };
                 let (stdout, stderr, signaled, code) =
                     (stdout.clone(), stderr.clone(), *signaled, *code);
-                let new_id = self.allocate_process_output(stdout, stderr, signaled, code);
-                Ok(Value::ProcessOutput(new_id))
+                Ok(self.allocate_process_output(stdout, stderr, signaled, code))
             }
         }
     }
@@ -1106,11 +1105,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                 Ok(())
             }
             Value::ProcessOutput(id) => {
-                let Some(HeapObject::ProcessOutput {
-                    stdout,
-                    stderr,
-                    ..
-                }) = self.heap.remove(&id)
+                let Some(HeapObject::ProcessOutput { stdout, stderr, .. }) = self.heap.remove(&id)
                 else {
                     return Err(RunError::Internal(format!(
                         "double drop or invalid process output handle {id}"
@@ -2723,6 +2718,7 @@ impl<'a, 'i> Runner<'a, 'i> {
 mod tests {
     use super::{DetailMode, HeapObject, RunError, Runner, Value};
     use crate::ir::MirModule;
+    use std::ffi::OsString;
     use yom_types::ConstValue;
 
     fn empty_module() -> MirModule {
@@ -2734,7 +2730,7 @@ mod tests {
         }
     }
 
-    fn make_runner<'m>(module: &'m MirModule, arguments: &[Vec<u8>]) -> Runner<'m, 'static> {
+    fn make_runner<'m>(module: &'m MirModule, arguments: &[OsString]) -> Runner<'m, 'static> {
         Runner::with_input(
             module,
             1000,
@@ -2766,7 +2762,7 @@ mod tests {
     #[test]
     fn sealed_arguments_clone_is_independent_and_balanced() {
         let module = empty_module();
-        let injected = vec![b"a b".to_vec(), Vec::new(), "雪".as_bytes().to_vec()];
+        let injected = ["a b", "", "雪"].map(OsString::from);
         let mut runner = make_runner(&module, &injected);
         let snapshot = runner
             .startup_arguments
@@ -2785,7 +2781,7 @@ mod tests {
 
         // Growing the clone's storage leaves the original untouched.
         match runner.heap.get_mut(&clone_id) {
-            Some(HeapObject::Arguments { entries }) => entries[0].push(b'!'),
+            Some(HeapObject::Arguments { entries }) => entries[0].push("!"),
             _ => panic!("cloned arguments object missing"),
         }
         match runner.heap.get(&snapshot) {
@@ -2803,8 +2799,8 @@ mod tests {
         match runner.heap.get(&clone_id) {
             Some(HeapObject::Arguments { entries }) => {
                 assert_eq!(entries.len(), 3);
-                assert_eq!(entries[0], b"a b!".to_vec());
-                assert_eq!(entries[2], "雪".as_bytes().to_vec());
+                assert_eq!(entries[0], "a b!");
+                assert_eq!(entries[2], "雪");
             }
             _ => panic!("cloned arguments object missing"),
         }
@@ -2830,14 +2826,24 @@ mod tests {
 
         // Invalid native units are captured undecoded: startup never
         // rejects them, and release still balances.
-        let mut runner = make_runner(&module, &[vec![0xff, 0xfe]]);
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xff, 0xfe])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xd800, 65])
+        };
+        let mut runner = make_runner(&module, std::slice::from_ref(&invalid));
         let snapshot = runner
             .startup_arguments
             .expect("non-empty injection captures a snapshot");
         match runner.heap.get(&snapshot) {
             Some(HeapObject::Arguments { entries }) => {
                 assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0], vec![0xff, 0xfe]);
+                assert_eq!(entries[0], invalid);
             }
             _ => panic!("snapshot object missing"),
         }
@@ -2852,7 +2858,11 @@ mod tests {
     fn sealed_process_output_clone_is_independent_and_balanced() {
         let module = empty_module();
         let mut runner = make_runner(&module, &[]);
-        let original = runner.allocate_process_output(vec![0, 1, 2], Vec::new(), true, 9);
+        let Value::ProcessOutput(original) =
+            runner.allocate_process_output(vec![0, 1, 2], Vec::new(), true, 9)
+        else {
+            panic!("expected process output");
+        };
         // Container plus the non-empty stdout capacity allocation.
         assert_eq!(runner.allocations, 2);
 
@@ -2907,12 +2917,8 @@ mod tests {
         // and empty streams own no capacity allocation.
         let exited = runner.allocate_process_output(Vec::new(), Vec::new(), false, 2_147_483_648);
         assert_eq!(runner.allocations, runner.deallocations + 1);
-        let cloned = runner
-            .clone_value(&Value::ProcessOutput(exited))
-            .expect("process output clone");
-        runner
-            .drop_value(Value::ProcessOutput(exited))
-            .expect("drop original");
+        let cloned = runner.clone_value(&exited).expect("process output clone");
+        runner.drop_value(exited).expect("drop original");
         runner.drop_value(cloned).expect("drop clone");
         assert_eq!(runner.allocations, runner.deallocations);
         assert!(runner.heap.is_empty());

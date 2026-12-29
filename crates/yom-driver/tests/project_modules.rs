@@ -102,6 +102,62 @@ fn os_results_and_copyable_status_survive_native_module_calls() {
 }
 
 #[test]
+fn inactive_sealed_payloads_are_safe_to_drop_across_native_calls() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/owners.yom");
+    assert_eq!(
+        run_native("os-owners", &path),
+        "invalid arguments\nno output\n"
+    );
+}
+
+#[test]
+fn sealed_owners_are_invalid_after_transfer() {
+    let root = TempDir::new("moved-owners");
+    for name in ["Arguments", "ProcessOutput"] {
+        let source = root.write(
+            "main.yom",
+            &format!(
+                "fn consume(take value: {name}):\n    print(1)\n\n\
+                 fn twice(take value: {name}):\n    consume(move value)\n    consume(move value)\n\n\
+                 fn main():\n    print(0)\n"
+            ),
+        );
+        let checked = check_file(&source);
+        assert!(
+            !checked.internal
+                && checked
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == DiagnosticCode::USE_AFTER_MOVE),
+            "{:?}",
+            checked.diagnostics
+        );
+    }
+}
+
+#[test]
+fn sealed_owners_cannot_be_forged_from_ordinary_values() {
+    let root = TempDir::new("forged-owners");
+    for (name, value) in [("Arguments", "42"), ("ProcessOutput", "buffer_new()")] {
+        let source = root.write(
+            "main.yom",
+            &format!("fn main():\n    let forged: {name} = {value}\n"),
+        );
+        let output = root.join("program");
+        let built = build_file(&source, &output);
+        assert!(!built.internal && built.artifact.is_none() && !output.exists());
+        assert!(
+            built
+                .diagnostics
+                .iter()
+                .any(|d| d.code.as_str() == "E2005" && d.message.contains(name)),
+            "{:?}",
+            built.diagnostics
+        );
+    }
+}
+
+#[test]
 fn non_catalog_os_result_shape_is_rejected_at_project_boundary() {
     let root = TempDir::new("unsupported-os-result");
     root.write("sample/yom.toml", &library_manifest("sample"));

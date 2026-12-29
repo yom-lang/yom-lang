@@ -126,11 +126,7 @@ fn module_with(
     }
 }
 
-fn void_module(
-    params: Vec<LocalId>,
-    locals: Vec<MirLocal>,
-    blocks: Vec<BasicBlock>,
-) -> MirModule {
+fn void_module(params: Vec<LocalId>, locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirModule {
     module_with(
         Vec::new(),
         Vec::new(),
@@ -229,11 +225,20 @@ fn sealed_moves_require_take_and_exact_kind() {
     };
     // An owned (take) sealed value moves like any owned handle.
     assert!(
-        verify_module(&move_module(Type::Arguments, ParamMode::Take, Type::Arguments)).is_ok()
+        verify_module(&move_module(
+            Type::Arguments,
+            ParamMode::Take,
+            Type::Arguments
+        ))
+        .is_ok()
     );
     assert!(
-        verify_module(&move_module(Type::ProcessOutput, ParamMode::Take, Type::ProcessOutput))
-            .is_ok()
+        verify_module(&move_module(
+            Type::ProcessOutput,
+            ParamMode::Take,
+            Type::ProcessOutput
+        ))
+        .is_ok()
     );
     // Borrowed parameters never move out.
     expect_invalid(
@@ -260,7 +265,10 @@ fn sealed_clone_requires_exact_kind() {
     let clone_module = |source_ty: Type, dest_ty: Type| {
         void_module(
             vec![lid(0)],
-            vec![param_local(source_ty, ParamMode::Read), local(dest_ty, false)],
+            vec![
+                param_local(source_ty, ParamMode::Read),
+                local(dest_ty, false),
+            ],
             vec![block(
                 vec![instruction(InstructionKind::Clone {
                     dest: lid(1),
@@ -271,9 +279,7 @@ fn sealed_clone_requires_exact_kind() {
         )
     };
     assert!(verify_module(&clone_module(Type::Arguments, Type::Arguments)).is_ok());
-    assert!(
-        verify_module(&clone_module(Type::ProcessOutput, Type::ProcessOutput)).is_ok()
-    );
+    assert!(verify_module(&clone_module(Type::ProcessOutput, Type::ProcessOutput)).is_ok());
     expect_invalid(
         &clone_module(Type::Arguments, Type::ProcessOutput),
         "type mismatch for local",
@@ -372,10 +378,7 @@ fn sealed_aggregates_are_never_copy() {
     };
     // A forged Copy claim on an aggregate storing a sealed owner is
     // recomputed and rejected; the honest non-Copy layout verifies.
-    expect_invalid(
-        &struct_module(true),
-        "does not match computed copyability",
-    );
+    expect_invalid(&struct_module(true), "does not match computed copyability");
     assert!(verify_module(&struct_module(false)).is_ok());
 
     let enum_module = |copyable: bool| {
@@ -409,10 +412,7 @@ fn sealed_aggregates_are_never_copy() {
             vec![empty_main()],
         )
     };
-    expect_invalid(
-        &enum_module(true),
-        "does not match physical copyability",
-    );
+    expect_invalid(&enum_module(true), "does not match physical copyability");
     assert!(verify_module(&enum_module(false)).is_ok());
 }
 
@@ -437,8 +437,14 @@ fn sealed_borrowed_handles_cannot_be_returned_or_dropped() {
             )],
         )
     };
-    expect_invalid(&return_module(ParamMode::Read), "cannot return borrowed parameter");
-    expect_invalid(&return_module(ParamMode::Mut), "cannot return borrowed parameter");
+    expect_invalid(
+        &return_module(ParamMode::Read),
+        "cannot return borrowed parameter",
+    );
+    expect_invalid(
+        &return_module(ParamMode::Mut),
+        "cannot return borrowed parameter",
+    );
     assert!(verify_module(&return_module(ParamMode::Take)).is_ok());
 
     let drop_module = |mode: ParamMode| {
@@ -451,7 +457,10 @@ fn sealed_borrowed_handles_cannot_be_returned_or_dropped() {
             )],
         )
     };
-    expect_invalid(&drop_module(ParamMode::Read), "cannot drop borrowed parameter");
+    expect_invalid(
+        &drop_module(ParamMode::Read),
+        "cannot drop borrowed parameter",
+    );
     assert!(verify_module(&drop_module(ParamMode::Take)).is_ok());
 }
 
@@ -509,10 +518,8 @@ fn explicit_argument_injection_never_reads_the_host_or_fails_startup() {
     // Injected units — including an empty argument and invalid
     // native text — are captured undecoded and released before the
     // leak check, so the run exits normally with no leak report.
-    let injected = Interpreter::new().run_main_with_arguments(
-        &verified,
-        &[b"a b".to_vec(), Vec::new(), vec![0xff, 0xfe]],
-    );
+    let injected = Interpreter::new()
+        .run_main_with_arguments(&verified, &["a b".into(), "".into(), "雪".into()]);
     assert_eq!(injected.stdout, "ok\n");
     assert_eq!(injected.outcome, ExecutionOutcome::Exited { code: 0 });
 

@@ -20,3 +20,15 @@ pub fn failed() -> ProcessError:
 
 pub fn saved() -> Result[void, FileError]:
     return Result.Ok()
+
+pub fn copy_args(args: Arguments) -> Arguments:
+    return clone(args)
+
+pub fn copy_output(output: ProcessOutput) -> ProcessOutput:
+    return clone(output)
+
+pub fn bad_args() -> Result[Arguments, EnvError]:
+    return Result.Err(EnvError.InvalidText)
+
+pub fn bad_output() -> Result[ProcessOutput, ProcessError]:
+    return Result.Err(ProcessError.Wait)

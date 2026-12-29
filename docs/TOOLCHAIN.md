@@ -44,10 +44,13 @@ exports, undeclared dependencies, ambiguous same-named packages, `std`
 shadowing and import cycles fail with `E2024`. Transitive local dependencies are
 supported. Tests declared in an imported module are not run by `yom test` on
 the entry file; run `yom test` on the library entry directly. Cross-module
-signatures accept primitives, the four [OS enums](ADR-029.md), and reviewed
+signatures accept primitives, the four [OS enums](ADR-029.md), sealed
+`Arguments` and `ProcessOutput` owners, and reviewed
 `Option`/`Result` forms. In particular, local functions can return
-`Result[string, FileError]`, `Result[void, FileError]` and
-`Result[Option[string], EnvError]`. The editor/LSP queries operate on the
+`Result[string, FileError]`, `Result[void, FileError]`,
+`Result[Option[string], EnvError]`, `Result[Arguments, EnvError]` and
+`Result[ProcessOutput, ProcessError]`. Only the runtime can create these
+owners. The editor/LSP queries operate on the
 single open in-memory buffer and do
 not resolve project-local imports in this preview; use `yom check`, `yom build`,
 `yom run` or `yom test` for multi-file projects. The older `yom.json` shape

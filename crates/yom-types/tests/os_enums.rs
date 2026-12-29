@@ -536,8 +536,14 @@ fn sealed_owner_identities_layout_and_ownership() {
     assert_eq!(Type::ProcessOutput.layout(), Some(HANDLE_LAYOUT));
     assert_eq!(slot_layout(Type::Arguments), Ok(HANDLE_LAYOUT));
     assert_eq!(slot_layout(Type::ProcessOutput), Ok(HANDLE_LAYOUT));
-    assert_eq!(Type::Arguments.ownership_category(), OwnershipCategory::Owned);
-    assert_eq!(Type::ProcessOutput.ownership_category(), OwnershipCategory::Owned);
+    assert_eq!(
+        Type::Arguments.ownership_category(),
+        OwnershipCategory::Owned
+    );
+    assert_eq!(
+        Type::ProcessOutput.ownership_category(),
+        OwnershipCategory::Owned
+    );
     assert_eq!(CanonicalType::Arguments.display_name(), "Arguments");
     assert_eq!(CanonicalType::ProcessOutput.display_name(), "ProcessOutput");
 }
@@ -568,8 +574,14 @@ fn sealed_owner_annotations_transport_read_mut_take_and_clone() {
     ));
     assert!(!checked.info.is_copy_type(Type::Arguments));
     assert!(!checked.info.is_copy_type(Type::ProcessOutput));
-    assert_eq!(checked.info.ownership_of(Type::Arguments), OwnershipCategory::Owned);
-    assert_eq!(checked.info.ownership_of(Type::ProcessOutput), OwnershipCategory::Owned);
+    assert_eq!(
+        checked.info.ownership_of(Type::Arguments),
+        OwnershipCategory::Owned
+    );
+    assert_eq!(
+        checked.info.ownership_of(Type::ProcessOutput),
+        OwnershipCategory::Owned
+    );
 }
 
 #[test]
@@ -585,7 +597,10 @@ fn sealed_owner_canonical_forms_nest_in_result_and_option() {
         "    print(1)\n",
     ));
 
-    assert_eq!(checked.info.canonical_type_of(Type::Arguments), Some(CanonicalType::Arguments));
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Arguments),
+        Some(CanonicalType::Arguments)
+    );
     assert_eq!(
         checked.info.canonical_type_of(Type::ProcessOutput),
         Some(CanonicalType::ProcessOutput)
@@ -596,7 +611,9 @@ fn sealed_owner_canonical_forms_nest_in_result_and_option() {
         .enum_by_name("Result[Arguments, EnvError]")
         .expect("Result[Arguments, EnvError] specialization");
     assert_eq!(
-        checked.info.canonical_type_of(Type::Enum(args_result.symbol)),
+        checked
+            .info
+            .canonical_type_of(Type::Enum(args_result.symbol)),
         Some(CanonicalType::Result(
             Box::new(CanonicalType::Arguments),
             Box::new(CanonicalType::Os(OsEnum::EnvError)),
@@ -685,15 +702,23 @@ fn sealed_owner_materialization_round_trips_into_annotations() {
         .resolution
         .symbol_at(spans_of(source, "output")[0])
         .expect("output parameter symbol");
-    assert_eq!(checked.info.symbol_type(output_symbol), Some(Type::ProcessOutput));
-    assert_eq!(checked.info.canonical_type_of(Type::Arguments), Some(CanonicalType::Arguments));
+    assert_eq!(
+        checked.info.symbol_type(output_symbol),
+        Some(Type::ProcessOutput)
+    );
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Arguments),
+        Some(CanonicalType::Arguments)
+    );
 
     let result_info = checked
         .info
         .enum_by_name("Result[Arguments, EnvError]")
         .expect("materialized Result specialization");
     assert_eq!(
-        checked.info.canonical_type_of(Type::Enum(result_info.symbol)),
+        checked
+            .info
+            .canonical_type_of(Type::Enum(result_info.symbol)),
         Some(CanonicalType::Result(
             Box::new(CanonicalType::Arguments),
             Box::new(CanonicalType::Os(OsEnum::EnvError)),
@@ -717,7 +742,10 @@ fn sealed_owners_in_aggregates_have_handle_layout_and_are_not_copy() {
     assert!(!holder.copyable, "a struct with sealed fields is non-Copy");
     assert_eq!(holder.layout, Layout { size: 24, align: 8 });
     let field_types: Vec<Type> = holder.fields.iter().map(|f| f.ty).collect();
-    assert_eq!(field_types, [Type::Arguments, Type::ProcessOutput, Type::int()]);
+    assert_eq!(
+        field_types,
+        [Type::Arguments, Type::ProcessOutput, Type::int()]
+    );
     let offsets: Vec<usize> = holder.fields.iter().map(|f| f.offset).collect();
     assert_eq!(offsets, [0, 8, 16], "sealed fields are handle slots");
     assert!(!checked.info.is_copy_type(Type::Struct(holder.symbol)));
@@ -732,7 +760,10 @@ fn sealed_owners_in_aggregates_have_handle_layout_and_are_not_copy() {
         "    print(1)\n",
     ));
     let stored = checked.info.enum_by_name("Stored").expect("Stored");
-    assert!(!stored.copyable, "an enum carrying a sealed owner is non-Copy");
+    assert!(
+        !stored.copyable,
+        "an enum carrying a sealed owner is non-Copy"
+    );
     assert_eq!(stored.layout, Layout { size: 16, align: 8 });
     assert_eq!(stored.payload_offset, 8);
     assert_eq!(stored.variants[0].payload[0].ty, Type::Arguments);
@@ -819,9 +850,8 @@ fn sealed_owner_bare_names_calls_and_members_are_not_constructors() {
             "expected E2010 in {codes:?} for {source:?}"
         );
     }
-    let (_, checked) = check_ignoring_resolution(
-        "fn main():\n    let args = Arguments(1)\n    print(1)\n",
-    );
+    let (_, checked) =
+        check_ignoring_resolution("fn main():\n    let args = Arguments(1)\n    print(1)\n");
     assert!(
         checked
             .diagnostics
@@ -888,10 +918,7 @@ fn sealed_owner_members_methods_print_and_equality_are_rejected() {
         "E2010",
     );
     expect_any_code(
-        concat!(
-            "fn f(args: Arguments):\n",
-            "    print(args)\n",
-        ),
+        concat!("fn f(args: Arguments):\n", "    print(args)\n",),
         "E2010",
     );
     expect_any_code(

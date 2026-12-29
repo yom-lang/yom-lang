@@ -225,6 +225,8 @@ fn needs_drop_type(ty: Type) -> bool {
         Type::Struct(_)
             | Type::Enum(_)
             | Type::Array { .. }
+            | Type::Arguments
+            | Type::ProcessOutput
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -245,6 +247,7 @@ fn is_copy_type(
         visiting: &mut std::collections::HashSet<(u8, SymbolId)>,
     ) -> bool {
         match ty {
+            Type::Arguments | Type::ProcessOutput => false,
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
@@ -604,6 +607,7 @@ fn display_type(
 ) -> String {
     match ty {
         Type::Primitive(primitive) => primitive.name().to_owned(),
+        Type::Arguments | Type::ProcessOutput => ty.name(),
         Type::Struct(symbol) => structs
             .get(&symbol)
             .map(|structure| structure.name.clone())

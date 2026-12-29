@@ -1145,6 +1145,8 @@ fn canonical_of_local_type(
 ) -> Option<CanonicalType> {
     match ty {
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
+        Type::Arguments => Some(CanonicalType::Arguments),
+        Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
         Type::Enum(symbol) => enum_keys.get(&symbol).cloned(),
         Type::Array { element, length } => match element {
             ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
@@ -1167,6 +1169,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
         CanonicalType::InputError | CanonicalType::Os(_) => true,
+        CanonicalType::Arguments | CanonicalType::ProcessOutput => false,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(**success, CanonicalType::Primitive(Primitive::Void))
@@ -1197,6 +1200,8 @@ fn merged_type_for_canonical(
 ) -> Type {
     match canonical {
         CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
+        CanonicalType::Arguments => Type::Arguments,
+        CanonicalType::ProcessOutput => Type::ProcessOutput,
         CanonicalType::InputError
         | CanonicalType::Os(_)
         | CanonicalType::Option(_)
@@ -1467,7 +1472,7 @@ fn remap_type(ty: &mut Type, map: &dyn Fn(SymbolId) -> SymbolId) {
                 *symbol = map(*symbol);
             }
         }
-        Type::Primitive(_) | Type::Error => {}
+        Type::Primitive(_) | Type::Arguments | Type::ProcessOutput | Type::Error => {}
     }
 }
 
@@ -1807,6 +1812,29 @@ mod tests {
         assert_eq!(errors[0].code.as_str(), "E2024");
         assert!(errors[0].message.contains("std.nope"));
         assert!(sources.is_empty(), "nothing is loaded for unknown modules");
+    }
+
+    #[test]
+    fn owner_results_are_non_copy_across_modules() {
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/os_types/app/owners.yom");
+        let analysis = crate::pipeline::analyze_path(&path);
+        let verified = analysis
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", analysis.diagnostics));
+        for name in [
+            "Result[Arguments, EnvError]",
+            "Result[ProcessOutput, ProcessError]",
+        ] {
+            let mut matching = verified.module().enums.iter().filter(|e| e.name == name);
+            assert!(!matching.next().expect(name).copyable);
+            assert!(matching.next().is_none(), "duplicate {name}");
+        }
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(result.stdout, "invalid arguments\nno output\n");
     }
 
     #[test]

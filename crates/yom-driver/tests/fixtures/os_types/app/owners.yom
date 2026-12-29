@@ -1,0 +1,18 @@
+import sample
+
+fn get_args() -> Result[Arguments, EnvError]:
+    let args = sample.bad_args()?
+    return Result.Ok(sample.copy_args(args))
+
+fn main():
+    match get_args():
+        case Result.Ok(args):
+            print("unexpected arguments")
+        case Result.Err(error):
+            print("invalid arguments")
+    match sample.bad_output():
+        case Result.Ok(output):
+            let copied = sample.copy_output(output)
+            print("unexpected output")
+        case Result.Err(error):
+            print("no output")

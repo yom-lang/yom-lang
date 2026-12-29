@@ -247,7 +247,7 @@ fn build_external_signatures(
                     DiagnosticCode::UNKNOWN_MODULE,
                     format!(
                         "exported function `{}` of `{}` has a type that cannot cross a module boundary; \
-                         use primitive types, OS enums or the supported Option/Result forms",
+                         use primitive types, OS types or the supported Option/Result forms",
                         external.name,
                         module.loaded.dotted_path()
                     ),
@@ -1254,7 +1254,7 @@ fn canonical_enum_keys(info: &TypeInfo) -> HashMap<SymbolId, CanonicalType> {
 /// parameters; returns are primitive, `Option[int]` /
 /// `Option[string]`, or a reviewed `Result[success, InputError]`
 /// (success primitive). ADR-029 also transports the four Copy OS
-/// enums and the reviewed file and environment result shapes. Bundled
+/// enums, sealed owners and the reviewed OS result shapes. Bundled
 /// shape validation (catalog-identity keyed, in `modules.rs`)
 /// rejects such signatures with `E2024` before checking, so this is
 /// fail-closed defense for the trusted catalog only. Which module
@@ -1278,7 +1278,10 @@ fn canonical_external_signature(
     }
     fn is_allowed_param(canonical: &CanonicalType) -> bool {
         match canonical {
-            CanonicalType::Primitive(_) | CanonicalType::Os(_) => true,
+            CanonicalType::Primitive(_)
+            | CanonicalType::Os(_)
+            | CanonicalType::Arguments
+            | CanonicalType::ProcessOutput => true,
             CanonicalType::Option(_) => is_option_int_or_string(canonical),
             CanonicalType::Result(success, error) => {
                 matches!(**success, CanonicalType::Primitive(Primitive::Int))
@@ -1297,7 +1300,10 @@ fn canonical_external_signature(
     }
     let return_type = exporter.canonical_type_of(info.return_type)?;
     let return_ok = match &return_type {
-        CanonicalType::Primitive(_) | CanonicalType::Os(_) => true,
+        CanonicalType::Primitive(_)
+        | CanonicalType::Os(_)
+        | CanonicalType::Arguments
+        | CanonicalType::ProcessOutput => true,
         CanonicalType::Option(_) => is_option_int_or_string(&return_type),
         CanonicalType::Result(success, error) => match &**error {
             CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
@@ -1305,11 +1311,17 @@ fn canonical_external_signature(
                 **success,
                 CanonicalType::Primitive(Primitive::String | Primitive::Void)
             ),
-            CanonicalType::Os(yom_types::OsEnum::EnvError) => matches!(
-                &**success,
-                CanonicalType::Option(inner)
-                    if matches!(**inner, CanonicalType::Primitive(Primitive::String))
-            ),
+            CanonicalType::Os(yom_types::OsEnum::EnvError) => {
+                matches!(**success, CanonicalType::Arguments)
+                    || matches!(
+                        &**success,
+                        CanonicalType::Option(inner)
+                            if matches!(**inner, CanonicalType::Primitive(Primitive::String))
+                    )
+            }
+            CanonicalType::Os(yom_types::OsEnum::ProcessError) => {
+                matches!(**success, CanonicalType::ProcessOutput)
+            }
             _ => false,
         },
         _ => false,

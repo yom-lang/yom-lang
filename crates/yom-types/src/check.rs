@@ -7022,7 +7022,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // `E2006` before the Copy-element check, so a non-Copy enum
         // or sealed repeat reports only the deferred-element error,
         // not `E2016` (B3).
-        if matches!(value_ty, Type::Enum(_) | Type::Arguments | Type::ProcessOutput) {
+        if matches!(
+            value_ty,
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput
+        ) {
             self.error(
                 DiagnosticCode::UNKNOWN_TYPE,
                 "array element type must be a primitive or struct type",
