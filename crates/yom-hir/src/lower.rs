@@ -97,7 +97,9 @@ pub fn lower_module(
         });
     }
     for function in &module.functions {
-        functions.push(lowerer.lower_function(function, None, None)?);
+        if function.type_params.is_empty() {
+            functions.push(lowerer.lower_function(function, None, None)?);
+        }
     }
     for structure in &module.structs {
         let struct_symbol = lowerer.symbol_at(&structure.name, "struct")?;
@@ -115,6 +117,7 @@ pub fn lower_module(
         tests.push(lowerer.lower_test(test)?);
     }
     Ok(HirModule {
+        instances: type_info.generic_instances().to_vec(),
         imports,
         structs,
         enums,
@@ -995,7 +998,10 @@ impl Lowerer<'_> {
                         args: lowered_args,
                     }
                 } else {
-                    let target = self.lower_call_target(callee)?;
+                    let target = match self.type_info.generic_target(expr.span) {
+                        Some(symbol) => CallTarget::Function(symbol),
+                        None => self.lower_call_target(callee)?,
+                    };
                     let mut lowered_args = Vec::with_capacity(args.len());
                     for arg in args {
                         lowered_args.push(self.lower_expr(arg)?);

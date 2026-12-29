@@ -12,6 +12,8 @@ mod literal;
 mod ops;
 mod primitive;
 
+pub use check::{GenericInstance, GenericParameter, MAX_GENERIC_INSTANCES};
+
 pub use check::{
     CanonicalType, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, EnvOp, ExternalFunctionInfo,
     FunctionInfo, INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum, StructFieldInfo,

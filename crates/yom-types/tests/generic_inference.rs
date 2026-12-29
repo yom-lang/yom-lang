@@ -1,4 +1,4 @@
-//! Calls are inferred before the temporary template execution gate.
+//! Inference for executable projections and still-gated template forms.
 
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::lex;
@@ -46,8 +46,8 @@ fn gated(source: &str, count: usize) -> TypeCheckResult {
     checked
 }
 
-fn inferred(source: &str, call: &str, types: &[Type]) {
-    let checked = gated(source, 1);
+fn inferred(source: &str, call: &str, types: &[Type], gates: usize) {
+    let checked = gated(source, gates);
     assert_eq!(
         checked.info.generic_arguments(span(source, call)),
         Some(types)
@@ -62,7 +62,7 @@ fn nested_constructor_and_array_evidence_precedes_literal_defaults() {
         "same(Option.Some(byte()), Option.Some(2))",
     ] {
         let source = format!("{SAME}{byte}fn main():\n    let n = {call}\n");
-        let checked = gated(&source, 1);
+        let checked = gated(&source, 0);
         let option = checked
             .info
             .expr_type(span(&source, "Option.Some(byte())"))
@@ -79,7 +79,7 @@ fn nested_constructor_and_array_evidence_precedes_literal_defaults() {
         "same(2, first([byte(), byte()]))",
     ] {
         let source = format!("{SAME}{first}{byte}fn main():\n    let n = {call}\n");
-        let checked = gated(&source, 2);
+        let checked = gated(&source, 1);
         for expr in [call, "first([byte(), byte()])"] {
             assert_eq!(
                 checked.info.generic_arguments(span(&source, expr)),
@@ -106,13 +106,14 @@ fn partially_known_result_slots_survive_payload_inference() {
     ] {
         let call = format!("accept({value})");
         let source = format!("fn accept[T](x: {pattern}):\n    print(1)\nfn main():\n    {call}\n");
-        inferred(&source, &call, &[ty]);
+        inferred(&source, &call, &[ty], 1);
     }
     let source = "fn pair[T, E](a: Result[T, E], b: Result[T, E]):\n    print(1)\nfn main():\n    pair(Result.Ok(1), Result.Err(true))\n";
     inferred(
         source,
         "pair(Result.Ok(1), Result.Err(true))",
         &[Type::int(), Type::bool()],
+        1,
     );
 }
 
@@ -153,6 +154,7 @@ fn literals_use_result_or_explicit_evidence_before_defaults() {
             &format!("{ID}fn main():\n    let {binding} = {call}\n"),
             call,
             &[ty],
+            0,
         );
     }
     for call in ["same(1, b)", "same(b, 1)"] {
@@ -160,6 +162,7 @@ fn literals_use_result_or_explicit_evidence_before_defaults() {
             &format!("{SAME}fn main():\n    let b: u8 = 2\n    let n = {call}\n"),
             call,
             &[BYTE],
+            0,
         );
     }
 }
@@ -174,8 +177,8 @@ fn nested_calls_get_context_from_concrete_calls_in_either_order() {
     ] {
         let source =
             format!("{SAME}fn byte() -> u8:\n    return 3\nfn main():\n    let n = {call}\n");
-        inferred(&source, call, &[BYTE]);
-        inferred(&source, "same(1, 2)", &[BYTE]);
+        inferred(&source, call, &[BYTE], 0);
+        inferred(&source, "same(1, 2)", &[BYTE], 0);
     }
 }
 
@@ -185,10 +188,10 @@ fn nested_types_and_parameter_order() {
         "fn inspect[E, T](x: Option[Result[T, E]]) -> bool:\n    return true\n",
         "fn use_it(x: Option[Result[u8, bool]]):\n    let ok = inspect(x)\n",
     );
-    inferred(source, "inspect(x)", &[Type::bool(), BYTE]);
+    inferred(source, "inspect(x)", &[Type::bool(), BYTE], 1);
     let source =
         "fn first[T](a: [T; 2]) -> T:\n    return a[0]\nfn f(a: [u8; 2]):\n    let n = first(a)\n";
-    inferred(source, "first(a)", &[BYTE]);
+    inferred(source, "first(a)", &[BYTE], 1);
 }
 
 #[test]
@@ -215,6 +218,7 @@ fn unused_parameter_needs_evidence_and_execution_stays_gated() {
         &format!("{decl}fn main():\n    let n = constant[u8]()\n"),
         "constant[u8]()",
         &[BYTE],
+        1,
     );
     assert!(check(decl).has_errors());
 }

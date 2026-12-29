@@ -844,13 +844,25 @@ pub(crate) fn analyze_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
     );
+    if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
+        let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
+        let mut diagnostics = warnings;
+        diagnostics.push(*error);
+        return Analysis {
+            sources,
+            verified: None,
+            protected_paths: protected_paths.clone(),
+            diagnostics,
+            internal,
+        };
+    }
     let mir = match lower_mir(&merged_hir) {
         Ok(mir) => mir,
         Err(error) => {

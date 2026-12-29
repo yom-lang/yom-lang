@@ -2,7 +2,12 @@
   "id": "P4.03",
   "phase": 4,
   "title": "Monomorphization",
-  "status": "ready",
+  "status": "in_progress",
+  "evidence": [
+    "First slice: private parameter-return templates. rbuild 20261229T215649Z-fc62685d3e05 passed inference with field-doc warnings; added documentation. 20261229T215800Z-39a9047eb917 passed initial driver and inference tests.",
+    "rbuild 20261229T220203Z-7d865bffcf24 passed 9 inference and 4 driver tests including ownership, ordered instance keys, parity and merged limit. Release 20261229T220247Z-b39a9f88290c passed 5 driver tests including ADR-032 measurements (generic-measurements.md). Full workspace check passed 20261229T220351Z-1ef59d18939e.",
+    "Remaining: general template bodies and recursive expansion, contracts, structs/enums and layouts, dual-platform evidence and independent review."
+  ],
   "dependencies": [
     "P4.02"
   ],
@@ -23,6 +28,7 @@
     "Concrete HIR and layout identities with direct targets, bounded expansion diagnostics and instance counters; ordinary verified MIR only"
   ],
   "allowed_files": [
+    "crates/yom-mir/src/lower.rs",
     "crates/yom-driver/src/modules/interactive.rs", "crates/yom-mir/tests/env_modes.rs",
     ".github/workflows/windows-native.yml",
     "planning/phase-04/P4.03.json", "planning/CURRENT.md", "planning/progress.json",

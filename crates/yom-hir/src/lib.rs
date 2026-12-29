@@ -13,8 +13,10 @@ pub use yom_types::{ConstValue, EnumInfo, StructInfo};
 pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, UnaryOp};
 
 mod lower;
+mod monomorphize;
 
 pub use lower::lower_module;
+pub use monomorphize::monomorphize;
 
 /// An import declaration preserved for later module phases.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +30,8 @@ pub struct HirImport {
 /// A module in typed HIR form.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HirModule {
+    /// Checked symbolic bodies and their reserved direct targets, pending merge.
+    pub instances: Vec<yom_types::GenericInstance>,
     /// Imports in source order.
     pub imports: Vec<HirImport>,
     /// Struct definitions in source order.

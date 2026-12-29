@@ -1227,6 +1227,7 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
         span,
     };
     let empty_module = |enums: Vec<HirEnum>| HirModule {
+        instances: Vec::new(),
         imports: Vec::new(),
         structs: Vec::new(),
         enums,

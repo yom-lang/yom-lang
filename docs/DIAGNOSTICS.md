@@ -5,8 +5,10 @@ cannot infer a parameter, supply the expected result type where applicable
 or write all type arguments. If typed arguments disagree, the conflict
 points back to the earlier constraint. A duplicate declaration parameter
 gives `E2003` at the repeat with the first declaration as a related location.
-Until specialization is available, a separate `E2032` at the first
-declaration parameter blocks execution; use a concrete declaration for now.
+`E2032` also rejects declarations outside the [current specialization
+subset](TYPE_SYSTEM.md#first-executable-specializations-p403-in-progress)
+and expansion beyond 4,096 distinct instances. Use a concrete declaration
+for unsupported bodies or reduce the number of distinct type argument lists.
 
 `E0105` (error, `yom new`): the target project directory already exists or the starter project files could not be written; the command exits 1 and leaves no partial project behind. No new compiler semantics are attached to this code.
 

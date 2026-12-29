@@ -25,6 +25,15 @@ use crate::ir::{
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
 /// layout metadata.
 pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
+    if !module.instances.is_empty() {
+        return Err(Box::new(
+            Diagnostic::error(
+                DiagnosticCode::INTERNAL_ERROR,
+                "generic instances must be specialized before MIR lowering",
+            )
+            .with_span(module.span),
+        ));
+    }
     let mut structs = Vec::with_capacity(module.structs.len());
     for structure in &module.structs {
         let field_types: Vec<Type> = structure.fields.iter().map(|field| field.ty).collect();

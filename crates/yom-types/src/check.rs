@@ -1,6 +1,7 @@
 //! Type inference and checking for the Phase 1 foundation.
 
 mod generics;
+pub use generics::{GenericInstance, GenericParameter, MAX_GENERIC_INSTANCES};
 
 use std::collections::{HashMap, HashSet};
 
@@ -1031,6 +1032,8 @@ pub struct EnumInfo {
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
     generic_calls: HashMap<SourceSpan, Vec<Type>>,
+    generic_targets: HashMap<SourceSpan, SymbolId>,
+    instances: Vec<GenericInstance>,
     expr_types: Vec<(SourceSpan, Type)>,
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
@@ -1038,8 +1041,8 @@ pub struct TypeInfo {
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
-    /// Number of compiler-interned `Option[T]`/`Result[T, E]`
-    /// specialization symbols allocated past the resolution symbol
+    /// Number of compiler-interned enum and generic instance/parameter
+    /// symbols allocated past the resolution symbol
     /// table (P3.08/P3.09, ADR-016). The driver adds this to the
     /// resolution table size when merging modules, so synthetic
     /// symbols never collide with another module's offset symbols.
@@ -1047,6 +1050,16 @@ pub struct TypeInfo {
 }
 
 impl TypeInfo {
+    /// Reserved direct target for a checked instantiation request.
+    pub fn generic_target(&self, span: SourceSpan) -> Option<SymbolId> {
+        self.generic_targets.get(&span).copied()
+    }
+
+    /// Unique requests in deterministic first-use order.
+    pub fn generic_instances(&self) -> &[GenericInstance] {
+        &self.instances
+    }
+
     /// Concrete arguments in declaration order for a resolved generic call.
     pub fn generic_arguments(&self, span: SourceSpan) -> Option<&[Type]> {
         self.generic_calls.get(&span).map(Vec::as_slice)
@@ -1109,9 +1122,8 @@ impl TypeInfo {
         self.enums.iter().find(|info| info.name == name)
     }
 
-    /// Returns how many synthetic `Option[T]`/`Result[T, E]` symbols
-    /// were interned past the resolution symbol table while checking
-    /// this module (P3.08/P3.09).
+    /// Returns the full synthetic symbol range after resolution, including
+    /// enum specializations, generic targets and their fresh formals.
     pub fn synthetic_symbol_count(&self) -> usize {
         self.synthetic_symbols
     }
@@ -1408,6 +1420,7 @@ struct FunctionSig {
 
 struct TypeChecker<'a, 'm> {
     generics: HashMap<SymbolId, generics::Signature<'m>>,
+    instance_symbols: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     resolution: &'a Resolution,
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
@@ -1506,6 +1519,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
             generics: HashMap::new(),
+            instance_symbols: HashMap::new(),
             external_signatures: HashMap::new(),
             predicate_helpers: HashSet::new(),
             struct_symbols: HashMap::new(),
@@ -2286,10 +2300,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
         for function in &module.functions {
-            if let Some(first) = function.type_params.first() {
+            if let Some(first) = function.type_params.first()
+                && self
+                    .resolution
+                    .symbol_at(function.name.span)
+                    .and_then(|symbol| self.generics.get(&symbol))
+                    .is_none_or(|sig| sig.checked_body.is_none())
+            {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
-                    "generic function execution is not yet supported; use a concrete function",
+                    "generic execution currently requires a private function returning a parameter of the declared type; use a concrete function here",
                     first.span,
                 );
             }

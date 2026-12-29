@@ -2258,6 +2258,7 @@ pub(crate) fn merge_hir_modules(
     let mut structs = entry.structs;
     let mut enums = entry.enums;
     let mut functions = entry.functions;
+    let mut instances = entry.instances;
     let tests = entry.tests;
     // Fresh synthetic IDs start beyond every ordinary range: the
     // entry range plus each bundled module's full local range.
@@ -2325,6 +2326,7 @@ pub(crate) fn merge_hir_modules(
         }
         structs.append(&mut imported.hir.structs);
         functions.append(&mut imported.hir.functions);
+        instances.append(&mut imported.hir.instances);
         for mut definition in detached_enums {
             if synthetic_locals.contains(&definition.symbol) {
                 continue;
@@ -2347,6 +2349,7 @@ pub(crate) fn merge_hir_modules(
         base += imported.symbol_count;
     }
     let merged = HirModule {
+        instances,
         imports: entry.imports,
         structs,
         enums,
@@ -2626,6 +2629,16 @@ fn build_canonical_enum(
 }
 
 fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
+    for instance in &mut module.instances {
+        instance.template = map(instance.template);
+        instance.target = map(instance.target);
+        for argument in &mut instance.arguments {
+            remap_type(argument, map);
+        }
+        for param in &mut instance.params {
+            param.symbol = map(param.symbol);
+        }
+    }
     for structure in &mut module.structs {
         structure.symbol = map(structure.symbol);
         structure.methods = structure
@@ -3441,6 +3454,7 @@ mod tests {
         }
 
         let entry = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -3449,6 +3463,7 @@ mod tests {
             span: span(),
         };
         let imported = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: vec![HirStruct {
                 symbol: sym(5),
@@ -3561,6 +3576,7 @@ mod tests {
         }
 
         let entry = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -3569,6 +3585,7 @@ mod tests {
             span: span(),
         };
         let imported = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -3721,6 +3738,7 @@ mod tests {
 
         let result_symbol = sym(20);
         let entry = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
@@ -3729,6 +3747,7 @@ mod tests {
             span: span(),
         };
         let imported = HirModule {
+            instances: Vec::new(),
             imports: Vec::new(),
             structs: Vec::new(),
             enums: vec![HirEnum {

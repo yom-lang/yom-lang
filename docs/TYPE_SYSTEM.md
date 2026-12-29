@@ -16,9 +16,38 @@ For a parameter `x: Result[T, string]`, `Result.Ok(1)` supplies `T = int`
 while the signature supplies `string`. A nested constructor contributes
 only its active payload; other slots can be fixed by sibling arguments.
 The completed type still goes through ordinary resource storage checks.
-Template bodies have not yet been specialized or verified. Type checking
-therefore still rejects every generic function declaration (`E2032`),
-even if unused. Generic struct and enum declarations stop at resolution.
+
+### First executable specializations (P4.03, in progress)
+
+Private module functions can return one parameter directly. Each parameter
+and the return type must name a declared type parameter. For example:
+
+```yom
+fn identity[T](x: T) -> T:
+    return x
+
+fn transfer[T](take x: T) -> T:
+    return x
+
+fn main():
+    let n: u8 = identity(7)
+    print(identity(n))
+    let text = "owned"
+    let result_text = transfer(move text)
+    print(result_text)
+```
+
+The two `identity` calls share one `u8` function. Returning a move-only
+value requires ownership: use `take` and pass `move` as in `transfer`.
+The compiler checks the returned parameter's symbolic type before considering
+calls. It reserves one target per declaration and ordered type tuple, then
+substitutes concrete types after module merge. The limit is 4,096 distinct
+instances per program. All emitted bodies pass through ordinary MIR lowering,
+ownership checking and verification.
+
+Other generic bodies, contracts, public templates and generic `main` still
+produce `E2032` even if unused. Generic struct and enum declarations stop
+at resolution.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

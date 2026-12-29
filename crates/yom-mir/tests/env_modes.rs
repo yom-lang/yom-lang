@@ -98,6 +98,7 @@ fn hir_function(
 
 fn hir_module(functions: Vec<HirFunction>) -> HirModule {
     HirModule {
+        instances: Vec::new(),
         imports: Vec::new(),
         structs: Vec::new(),
         enums: Vec::new(),

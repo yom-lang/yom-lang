@@ -1,0 +1,176 @@
+//! Stage 1: concrete instances must pass the same ownership, MIR and
+//! native execution paths as a hand-written concrete function.
+
+use std::fs;
+use std::process::Command;
+use std::time::Instant;
+use yom_driver::{build_file, check_file};
+use yom_hir::{HirModule, monomorphize};
+use yom_mir::{ExecutionOutcome, Interpreter};
+use yom_source::{SourceFile, SourceId};
+
+fn hir(source: &str) -> HirModule {
+    let file = SourceFile::new(SourceId::from_index(0), "generic.yom", source);
+    let lexed = yom_lexer::lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = yom_parser::parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = yom_resolve::resolve_module(&parsed.module);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "{:?}",
+        resolved.diagnostics
+    );
+    let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap()
+}
+
+fn parity(label: &str, source: &str, count: usize, stdout: &str) -> u64 {
+    let mut module = hir(source);
+    if count != 0 {
+        assert!(yom_mir::lower_module(&module).is_err());
+    }
+    assert_eq!(monomorphize(&mut module).unwrap(), count);
+    let mir = yom_mir::lower_module(&module).unwrap();
+    let errors = yom_ownership::validate_module(&mir);
+    assert!(errors.is_empty(), "{errors:?}");
+    let verified = yom_mir::verify_module(&mir).unwrap();
+    let result = Interpreter::new().run_main(&verified);
+    assert!(matches!(
+        result.outcome,
+        ExecutionOutcome::Exited { code: 0 }
+    ));
+    assert_eq!(result.stdout, stdout);
+
+    let dir = std::env::temp_dir().join(format!("yom-generic-{label}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("program.yom");
+    let exe = dir.join(if cfg!(windows) { "out.exe" } else { "out" });
+    fs::write(&path, source).unwrap();
+    let build = build_file(&path, &exe);
+    assert!(!build.has_errors(), "{:?}", build.diagnostics);
+    let native = Command::new(&exe).output().unwrap();
+    assert!(native.status.success(), "{native:?}");
+    assert_eq!(native.stdout, stdout.as_bytes());
+    assert!(native.stderr.is_empty());
+    let bytes = fs::metadata(exe).unwrap().len();
+    fs::remove_dir_all(dir).unwrap();
+    bytes
+}
+
+#[test]
+fn distinct_instances_reuse_direct_targets_and_transfer_owned_values() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn second[A, B](a: A, b: B) -> B:\n    return b\n",
+        "fn transfer[T](take x: T) -> T:\n    return x\n",
+        "fn main():\n",
+        "    print(id(id(7)))\n",
+        "    let n: u8 = id(9)\n    print(id[u8](n))\n",
+        "    print(second(true, 11))\n",
+        "    let s = \"owned\"\n    let t = transfer(move s)\n    print(t)\n",
+    );
+    parity("projection", source, 4, "7\n9\n11\nowned\n");
+}
+
+#[test]
+fn invalid_templates_and_ownership_fail_before_codegen() {
+    let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
+    for (source, code) in [
+        (
+            "fn bad[A, B](a: A) -> B:\n    return a\nfn main():\n    print(1)\n",
+            "E2005",
+        ),
+        (
+            "fn guarded[T](x: T) -> T:\n    requires false\n    return x\nfn main():\n    print(guarded(1))\n",
+            "E2032",
+        ),
+        (
+            "fn transfer[T](take x: T) -> T:\n    return x\nfn main():\n    let s = \"owned\"\n    let t = transfer(move s)\n    print(s)\n",
+            "E2001",
+        ),
+        (
+            "fn borrowed[T](x: T) -> T:\n    return x\nfn main():\n    let s = \"owned\"\n    print(borrowed(s))\n",
+            "E2001",
+        ),
+    ] {
+        fs::write(&path, source).unwrap();
+        let result = check_file(&path);
+        assert!(!result.internal, "{:?}", result.diagnostics);
+        assert!(
+            result.diagnostics.iter().any(|d| d.code.as_str() == code),
+            "{:?}",
+            result.diagnostics
+        );
+    }
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn instance_identity_includes_declaration_and_ordered_arguments() {
+    let source = concat!(
+        "fn left[A, B](a: A, b: B) -> A:\n    return a\n",
+        "fn right[A, B](a: A, b: B) -> B:\n    return b\n",
+        "fn main():\n",
+        "    print(left(1, true))\n    print(right(2, false))\n",
+        "    print(left(true, 3))\n    print(left(4, false))\n",
+    );
+    parity("identity", source, 3, "1\nfalse\ntrue\n4\n");
+}
+
+#[test]
+fn merged_limit_rejects_excess_before_emitting_any_function() {
+    let mut module = hir("fn id[T](x: T) -> T:\n    return x\nfn main():\n    print(id(1))\n");
+    let seed = module.instances[0].clone();
+    let before = module.functions.len();
+    for i in 1..=yom_types::MAX_GENERIC_INSTANCES {
+        let mut instance = seed.clone();
+        instance.template = yom_resolve::SymbolId::from_index(100 + 3 * i);
+        instance.target = yom_resolve::SymbolId::from_index(101 + 3 * i);
+        instance.params[0].symbol = yom_resolve::SymbolId::from_index(102 + 3 * i);
+        module.instances.push(instance);
+    }
+    let error = monomorphize(&mut module).unwrap_err();
+    assert_eq!(error.code.as_str(), "E2032");
+    assert_eq!(module.functions.len(), before);
+    module.instances.pop();
+    assert_eq!(
+        monomorphize(&mut module).unwrap(),
+        yom_types::MAX_GENERIC_INSTANCES
+    );
+}
+
+#[test]
+#[ignore = "manual same-host release measurement, ADR-032"]
+fn specialization_cost() {
+    for (label, header, calls, count) in [
+        ("concrete", "id(x: int) -> int", "id(1)", 0),
+        ("generic", "id[T](x: T) -> T", "id(1)", 1),
+        ("repeated", "id[T](x: T) -> T", "id(id(id(id(1))))", 1),
+        (
+            "distinct",
+            "id[T](x: T) -> T",
+            "id(id(1))\n    let a = id[u8](1)\n    let b = id[i32](1)\n    let c = id[u16](1)",
+            4,
+        ),
+    ] {
+        let source =
+            format!("fn {header}:\n    return x\nfn main():\n    let n = {calls}\n    print(n)\n");
+        let bytes = parity(label, &source, count, "1\n");
+        let template = hir(&source);
+        let mut times = [0; 5];
+        for t in &mut times {
+            let mut module = template.clone();
+            let start = Instant::now();
+            let emitted = monomorphize(&mut module).unwrap();
+            *t = start.elapsed().as_nanos();
+            assert_eq!(emitted, count);
+        }
+        times.sort();
+        println!(
+            "{label}: instances={count}, bytes={bytes}, median_ns={}",
+            times[2]
+        );
+    }
+}
