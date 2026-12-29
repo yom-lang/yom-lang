@@ -42,8 +42,24 @@ value requires ownership: use `take` and pass `move` as in `transfer`.
 The compiler checks the returned parameter's symbolic type before considering
 calls. It reserves one target per declaration and ordered type tuple, then
 substitutes concrete types after module merge. The limit is 4,096 distinct
-instances per program. All emitted bodies pass through ordinary MIR lowering,
-ownership checking and verification.
+instances per program and 64 active expansions. A recursive call to an
+already reserved instance reuses it even at the limit. This bounds compiler
+work, not runtime recursion. All emitted bodies pass through ordinary MIR
+lowering, ownership checking and verification.
+
+Instead of repeating a helper's body (`return x`), a private generic
+function can now forward its parameters to a generic helper:
+
+```yom
+fn wrap[T](x: T) -> T:
+    return identity(x)
+```
+
+The helper may be declared later. Its parameters must use read mode in
+this slice. The ordinary call spelling infers `T`; `identity[T](x)` is
+also valid. A wrapper declaring a different result slot `U` cannot return
+`identity(x)` when `x` has type `T`, even if all current callers happen to
+use `int` for both.
 
 Other generic bodies, contracts, public templates and generic `main` still
 produce `E2032` even if unused. Generic struct and enum declarations stop

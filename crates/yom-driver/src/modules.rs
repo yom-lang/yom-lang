@@ -2632,6 +2632,9 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
     for instance in &mut module.instances {
         instance.template = map(instance.template);
         instance.target = map(instance.target);
+        if let yom_types::GenericReturn::Call { target, .. } = &mut instance.returned {
+            *target = map(*target);
+        }
         for argument in &mut instance.arguments {
             remap_type(argument, map);
         }

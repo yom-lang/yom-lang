@@ -10,7 +10,8 @@
     "Recovery: moved explicit type arguments from every expression to the call variant and isolated grouping recursion from large parser temporaries. Serialized test-only child spawning to prevent transient pipe read-end inheritance. rbuild 20261229T222308Z-3e31c0b437df passed parser/driver/inference targets; 20261229T222430Z-ac65968040bb passed all 11 pipe tests with 16 threads. Full workspace check passed 20261229T222506Z-51a1fe697bf4.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52628235832 at 9982e42197d159a29eca4e622e6254ed066e3dde passed Linux 162859712476, Windows 162859712609 and comparison 162874974359. Windows release MIR unit suite took 867.72s with the echo test last. rbuild 20261229T230206Z-3be776bab682 reproduced extra libtest filter selection via --list.",
     "Exact helper filter and --list regression: rbuild Linux MIR unit tests passed 109/109 debug 20261229T230304Z-bd17a5faf8a6 (3.01s) and release 20261229T230333Z-c13052eb4a5f (2.60s).",
-    "Remaining: general template bodies and recursive expansion, contracts, structs/enums and layouts, dual-platform evidence and independent review."
+    "Forwarding slice: 20261229T230912Z-536dcfb4d6f7 passed six driver tests; four inference assertions failed on changed execution-gate wording. Restored wording and applied remote fmt findings from 20261229T230907Z-9973a7fa7c48. Full rbuild --profile check passed 20261229T231045Z-ebd7204b8694. Covers forward declarations, reordered slots, invalid unused return types, same-key and mutual recursion through verified MIR, terminating depth 64 interpreter/native parity and depth 65 rejection.",
+    "Remaining: general template bodies and type-growing recursion, contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
     "P4.02"
@@ -51,6 +52,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Forwarding slice: private return callee(x, y) over bare symbolic slots and read formals. Check inferred and explicit permutations before use, reject invalid unused calls, verify direct/mutual recursion without executing nonterminating programs, run terminating chains at depth 64 and reject 65. Reserve keys iteratively before following call edges.",
     "Windows gate recovery: verify via libtest --list that empty and partial-name argv select only the MIR process helper; retain byte-exact echo, fixed stderr and exit 7.",
     "Native gate recovery: preserve the 128-level expression budget on Windows debug, exercise explicit calls and indexing; serialize only test child spawning in yom-pipe to isolate inherited handles during concurrent process creation. No pipe runtime changes.",
     "Start with private free functions whose sole statement returns one resolved parameter of matching symbolic type. Keep a diagnostic for unsupported bodies and contracts until checked. Repeated equal keys emit one instance; distinct declared identities and ordered arguments never alias.",

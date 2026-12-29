@@ -75,9 +75,60 @@ fn distinct_instances_reuse_direct_targets_and_transfer_owned_values() {
 }
 
 #[test]
+fn forwarding_uses_symbolic_slots_and_reuses_direct_targets() {
+    let source = concat!(
+        "fn wrap[A, B](a: A, b: B) -> A:\n    return second[B, A](b, a)\n",
+        "fn second[X, Y](x: X, y: Y) -> Y:\n    return y\n",
+        "fn main():\n    print(wrap(7, true))\n    print(second(false, 8))\n",
+    );
+    parity("forward", source, 2, "7\n8\n");
+}
+
+fn chain(depth: usize, last: &str) -> String {
+    let mut source = String::new();
+    for i in 1..depth {
+        source.push_str(&format!(
+            "fn f{i}[T](x: T) -> T:\n    return f{}(x)\n",
+            i + 1
+        ));
+    }
+    source.push_str(&format!(
+        "fn f{depth}[T](x: T) -> T:\n    return {last}\nfn main():\n    print(f1(7))\n"
+    ));
+    source
+}
+
+#[test]
+fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
+    for depth in [1, 2, 64] {
+        let mut module = hir(&chain(depth, "f1(x)"));
+        assert_eq!(monomorphize(&mut module).unwrap(), depth);
+        let mir = yom_mir::lower_module(&module).unwrap();
+        assert!(yom_ownership::validate_module(&mir).is_empty());
+        yom_mir::verify_module(&mir).unwrap();
+    }
+    parity("depth", &chain(64, "x"), 64, "7\n");
+    let path = std::env::temp_dir().join(format!("generic-depth-{}.yom", std::process::id()));
+    fs::write(&path, chain(65, "x")).unwrap();
+    let result = check_file(&path);
+    fs::remove_file(path).unwrap();
+    assert!(!result.internal);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| { d.code.as_str() == "E2032" && d.message.contains("depth exceeds 64") })
+    );
+}
+
+#[test]
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](a: A) -> B:\n    return id(a)\nfn main():\n    print(1)\n",
+            "E2005",
+        ),
         (
             "fn bad[A, B](a: A) -> B:\n    return a\nfn main():\n    print(1)\n",
             "E2005",

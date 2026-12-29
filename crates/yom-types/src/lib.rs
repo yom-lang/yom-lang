@@ -12,7 +12,7 @@ mod literal;
 mod ops;
 mod primitive;
 
-pub use check::{GenericInstance, GenericParameter, MAX_GENERIC_INSTANCES};
+pub use check::{GenericInstance, GenericParameter, GenericReturn, MAX_GENERIC_INSTANCES};
 
 pub use check::{
     CanonicalType, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, EnvOp, ExternalFunctionInfo,

@@ -4,6 +4,21 @@ use super::*;
 
 /// Maximum number of distinct specializations per merged program.
 pub const MAX_GENERIC_INSTANCES: usize = 4096;
+const MAX_EXPANSION_DEPTH: usize = 64;
+
+/// Checked return expression with instance-local parameter indices.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GenericReturn {
+    /// Return one formal directly.
+    Parameter(usize),
+    /// Forward read arguments to a concrete specialization.
+    Call {
+        /// Reserved direct target.
+        target: SymbolId,
+        /// Parameter indices and use spans in call order.
+        args: Vec<(usize, SourceSpan)>,
+    },
+}
 
 /// A symbolic formal with a fresh local identity reserved for the instance.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,8 +48,10 @@ pub struct GenericInstance {
     pub arguments: Vec<Type>,
     /// Formal parameters in declaration order.
     pub params: Vec<GenericParameter>,
-    /// Index of the parameter returned by the checked body.
-    pub returned: usize,
+    /// Index of the result in the ordered type arguments.
+    pub result_index: usize,
+    /// Checked body with concrete call targets.
+    pub returned: GenericReturn,
     /// Original declaration span.
     pub span: SourceSpan,
     /// Original body span.
@@ -49,7 +66,10 @@ pub struct GenericInstance {
 
 #[derive(Clone)]
 pub(super) struct Projection {
-    returned: usize,
+    returned: GenericReturn,
+    // Callee type arguments as indices into the caller's symbolic slots.
+    substitution: Vec<usize>,
+    result_index: usize,
     inputs: Vec<usize>,
     return_span: SourceSpan,
     value_span: SourceSpan,
@@ -116,17 +136,27 @@ impl<'m> TypeChecker<'_, 'm> {
             .map_or(Pattern::Known(Type::void()), |ty| {
                 self.pattern(ty, names, true)
             });
-        let checked_body = self.check_projection(declaration, &inputs, &output);
         self.generics.insert(
             symbol,
             Signature {
                 symbol,
-                checked_body,
+                checked_body: None,
                 declaration,
                 inputs,
                 output,
             },
         );
+    }
+
+    pub(super) fn check_generic_body(&mut self, f: &Function) {
+        let Some(symbol) = self.resolution.symbol_at(f.name.span) else {
+            return;
+        };
+        let Some(sig) = self.generics.get(&symbol).cloned() else {
+            return;
+        };
+        let body = self.check_projection(f, &sig.inputs, &sig.output);
+        self.generics.get_mut(&symbol).unwrap().checked_body = body;
     }
 
     // Compare symbolic slots before any calls are considered: a bad template
@@ -146,14 +176,15 @@ impl<'m> TypeChecker<'_, 'm> {
         let StmtKind::Return { value: Some(value) } = &statement.kind else {
             return None;
         };
-        let ExprKind::Name(id) = &value.kind else {
-            return None;
+        let formal = |expr: &Expr| {
+            let ExprKind::Name(id) = &expr.kind else {
+                return None;
+            };
+            let symbol = self.resolution.symbol_at(id.span)?;
+            f.params
+                .iter()
+                .position(|p| self.resolution.symbol_at(p.name.span) == Some(symbol))
         };
-        let symbol = self.resolution.symbol_at(id.span)?;
-        let returned = f
-            .params
-            .iter()
-            .position(|p| self.resolution.symbol_at(p.name.span) == Some(symbol))?;
         let indices: Vec<_> = inputs
             .iter()
             .map(|p| match p {
@@ -164,12 +195,81 @@ impl<'m> TypeChecker<'_, 'm> {
         let Pattern::Parameter(result) = output else {
             return None;
         };
-        if indices[returned] != *result {
+        let mut substitution = Vec::new();
+        let (returned, actual) = match &value.kind {
+            ExprKind::Call {
+                callee,
+                args,
+                type_args,
+            } => {
+                let ExprKind::Name(name) = &callee.kind else {
+                    return None;
+                };
+                let target = self.resolution.symbol_at(name.span)?;
+                let sig = self.generics.get(&target)?;
+                let Pattern::Parameter(out) = sig.output else {
+                    return None;
+                };
+                if sig.inputs.len() != args.len()
+                    || sig
+                        .declaration
+                        .params
+                        .iter()
+                        .any(|p| p.mode != ParamMode::Read)
+                {
+                    return None;
+                }
+                let mut slots = vec![None; sig.declaration.type_params.len()];
+                if let Some(explicit) = type_args {
+                    if explicit.len() != slots.len() {
+                        return None;
+                    }
+                    for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
+                        if ty.array.is_some() || ty.type_args.is_some() {
+                            return None;
+                        }
+                        *slot = Some(f.type_params.iter().position(|p| p.name == ty.name.name)?);
+                    }
+                }
+                let mut operands = Vec::new();
+                for (pattern, arg) in sig.inputs.iter().zip(args) {
+                    let Pattern::Parameter(i) = pattern else {
+                        return None;
+                    };
+                    let index = formal(arg)?;
+                    operands.push((index, arg.span));
+                    if let Some(previous) = slots[*i].replace(indices[index])
+                        && previous != indices[index]
+                    {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            format!("expected `{}`", f.type_params[previous].name),
+                            arg.span,
+                        );
+                        return None;
+                    }
+                }
+                let actual = *slots[out].get_or_insert(*result);
+                substitution = slots.into_iter().collect::<Option<_>>()?;
+                (
+                    GenericReturn::Call {
+                        target,
+                        args: operands,
+                    },
+                    actual,
+                )
+            }
+            _ => {
+                let index = formal(value)?;
+                (GenericReturn::Parameter(index), indices[index])
+            }
+        };
+        if actual != *result {
             self.error(
                 DiagnosticCode::TYPE_MISMATCH,
                 format!(
                     "expected `{}`, found `{}`",
-                    f.type_params[*result].name, f.type_params[indices[returned]].name
+                    f.type_params[*result].name, f.type_params[actual].name
                 ),
                 value.span,
             );
@@ -177,32 +277,71 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         Some(Projection {
             returned,
+            substitution,
+            result_index: *result,
             inputs: indices,
             return_span: statement.span,
             value_span: value.span,
         })
     }
 
-    fn request_instance(
+    fn request_instance(&mut self, symbol: SymbolId, types: &[Type], span: SourceSpan) {
+        let mut key = (symbol, types.to_vec());
+        let mut call_span = span;
+        let mut parent: Option<usize> = None;
+        for depth in 0..=MAX_EXPANSION_DEPTH {
+            if let Some(&target) = self.instance_symbols.get(&key) {
+                self.link_instance(parent, span, target);
+                return;
+            }
+            if depth == MAX_EXPANSION_DEPTH || self.info.instances.len() >= MAX_GENERIC_INSTANCES {
+                let message = if depth == MAX_EXPANSION_DEPTH {
+                    "generic expansion depth exceeds 64; shorten the generic call chain"
+                } else {
+                    "generic instance limit exceeded; reduce distinct type arguments"
+                };
+                self.error(DiagnosticCode::INVALID_GENERIC, message, call_span);
+                return;
+            }
+            let sig = self.generics[&key.0].clone();
+            let Some(body) = sig.checked_body.as_ref() else {
+                // The unchecked declaration itself receives E2032.
+                return;
+            };
+            let target = self.reserve_instance(&sig, body, &key.1, call_span);
+            self.link_instance(parent, span, target);
+            self.instance_symbols.insert(key.clone(), target);
+            parent = Some(self.info.instances.len() - 1);
+            let GenericReturn::Call { target, .. } = body.returned else {
+                return;
+            };
+            key = (
+                target,
+                body.substitution.iter().map(|&i| key.1[i]).collect(),
+            );
+            call_span = body.value_span;
+        }
+    }
+
+    fn link_instance(&mut self, parent: Option<usize>, span: SourceSpan, target: SymbolId) {
+        if let Some(index) = parent {
+            let GenericReturn::Call { target: edge, .. } = &mut self.info.instances[index].returned
+            else {
+                unreachable!("only a call can demand another instance");
+            };
+            *edge = target;
+        } else {
+            self.info.generic_targets.insert(span, target);
+        }
+    }
+
+    fn reserve_instance(
         &mut self,
         sig: &Signature<'_>,
         body: &Projection,
         types: &[Type],
         span: SourceSpan,
-    ) {
-        let key = (sig.symbol, types.to_vec());
-        if let Some(&target) = self.instance_symbols.get(&key) {
-            self.info.generic_targets.insert(span, target);
-            return;
-        }
-        if self.info.instances.len() >= MAX_GENERIC_INSTANCES {
-            self.error(
-                DiagnosticCode::INVALID_GENERIC,
-                "generic instance limit exceeded; reduce distinct type arguments",
-                span,
-            );
-            return;
-        }
+    ) -> SymbolId {
         let target = SymbolId::from_index(self.next_synthetic);
         self.next_synthetic += 1;
         let f = sig.declaration;
@@ -228,15 +367,15 @@ impl<'m> TypeChecker<'_, 'm> {
             name: f.name.name.clone(),
             arguments: types.to_vec(),
             params,
-            returned: body.returned,
+            result_index: body.result_index,
+            returned: body.returned.clone(),
             span: f.span,
             block_span: f.body.span,
             return_span: body.return_span,
             value_span: body.value_span,
             call_span: span,
         });
-        self.instance_symbols.insert(key, target);
-        self.info.generic_targets.insert(span, target);
+        target
     }
 
     fn pattern(&mut self, ty: &TypeExpr, names: &[Ident], allow_void: bool) -> Pattern {
@@ -476,8 +615,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .any(|d| d.severity == Severity::Error)
         {
-            if let Some(body) = &sig.checked_body {
-                self.request_instance(sig, body, &types, span);
+            if sig.checked_body.is_some() {
+                self.request_instance(sig.symbol, &types, span);
             }
             self.info.generic_calls.insert(span, types);
         }

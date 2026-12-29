@@ -1,7 +1,7 @@
 //! Type inference and checking for the Phase 1 foundation.
 
 mod generics;
-pub use generics::{GenericInstance, GenericParameter, MAX_GENERIC_INSTANCES};
+pub use generics::{GenericInstance, GenericParameter, GenericReturn, MAX_GENERIC_INSTANCES};
 
 use std::collections::{HashMap, HashSet};
 
@@ -2190,6 +2190,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.declare_generic(function);
             }
         }
+        // Forward references and cycles need the complete signature table.
+        for function in &module.functions {
+            if !function.type_params.is_empty() {
+                self.check_generic_body(function);
+            }
+        }
         for structure in &module.structs {
             let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
                 continue;
@@ -2309,7 +2315,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
-                    "generic execution currently requires a private function returning a parameter of the declared type; use a concrete function here",
+                    "generic execution requires a private function returning a parameter or forwarding parameters to a read-only generic call; use a concrete function here",
                     first.span,
                 );
             }

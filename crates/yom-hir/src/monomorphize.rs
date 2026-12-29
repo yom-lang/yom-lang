@@ -1,10 +1,11 @@
 //! Emit concrete functions only after module symbols have been relocated.
 
+use crate::CallTarget;
 use crate::{
     HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirParam, HirStmt, HirStmtKind,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
-use yom_types::MAX_GENERIC_INSTANCES;
+use yom_types::{GenericReturn, MAX_GENERIC_INSTANCES};
 
 /// Materialize each unique request. Returns the number of emitted functions.
 /// No symbolic body or partial expansion may reach MIR.
@@ -44,10 +45,37 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
                 span: p.span,
             });
         }
-        let returned = params.get(instance.returned).ok_or_else(malformed)?;
+        let local = |index: usize, span| {
+            let param = params.get(index).ok_or_else(malformed)?;
+            Ok::<_, Box<Diagnostic>>(HirExpr {
+                kind: HirExprKind::Local(param.symbol),
+                ty: param.ty,
+                span,
+            })
+        };
+        let ty = *instance
+            .arguments
+            .get(instance.result_index)
+            .ok_or_else(malformed)?;
+        let kind = match &instance.returned {
+            GenericReturn::Parameter(index) => {
+                let expr = local(*index, instance.value_span)?;
+                if expr.ty != ty {
+                    return Err(malformed());
+                }
+                expr.kind
+            }
+            GenericReturn::Call { target, args } => HirExprKind::Call {
+                target: CallTarget::Function(*target),
+                args: args
+                    .iter()
+                    .map(|&(i, span)| local(i, span))
+                    .collect::<Result<_, _>>()?,
+            },
+        };
         let value = HirExpr {
-            kind: HirExprKind::Local(returned.symbol),
-            ty: returned.ty,
+            kind,
+            ty,
             span: instance.value_span,
         };
         emitted.push(HirFunction {
