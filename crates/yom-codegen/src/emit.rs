@@ -3591,7 +3591,7 @@ impl<'a> CodegenContext<'a> {
                 "{private} destination `{dest_ty}` is not `buffer`"
             )));
         }
-        let arg = args.get(0).ok_or_else(|| {
+        let arg = args.first().ok_or_else(|| {
             CodegenError::Unsupported(format!(
                 "env operation `{}` is missing argument 0",
                 env_runtime_symbol(op)
@@ -3657,7 +3657,7 @@ impl<'a> CodegenContext<'a> {
                 "{private} destination `{dest_ty}` is not `bool`"
             )));
         }
-        let arg = args.get(0).ok_or_else(|| {
+        let arg = args.first().ok_or_else(|| {
             CodegenError::Unsupported(format!(
                 "env operation `{}` is missing argument 0",
                 env_runtime_symbol(op)
@@ -3724,7 +3724,7 @@ impl<'a> CodegenContext<'a> {
         })?;
         let shell =
             resolve_process_finish_shell(self.mir, local_type(function, dest_local)?, private)?;
-        let arg = args.get(0).ok_or_else(|| {
+        let arg = args.first().ok_or_else(|| {
             CodegenError::Unsupported(format!(
                 "env operation `{}` is missing argument 0",
                 env_runtime_symbol(op)
