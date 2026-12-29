@@ -2,16 +2,25 @@
   "id": "P5.11",
   "phase": 5,
   "title": "Filesystem",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved ADR-029 foundation only, 2026-12-29. FileError canonical identity and module transport; exact files, fixtures and remote checks per ADR-029 checkpoint. No filesystem adapter yet.",
+  "acceptance_dependencies": ["P5.10"],
   "dependencies": [
     "P5.10"
   ],
   "required_phase_gate": "P4",
   "specifications": [
+    "docs/ADR-029.md",
+    "planning/phase-05/alpha4-interfaces.md",
     "docs/INTEROP.md",
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
+  "allowed_files": ["crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-hir/src/lower.rs", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/tests/project_modules.rs", "crates/yom-driver/tests/fixtures/os_types/**", ".github/workflows/alpha3.yml"],
+  "inputs": ["ADR-029 tags, local pub fn result signatures and calls"],
+  "outputs": ["One merged FileError definition, owned Result[string, FileError] and unit-Ok Result[void, FileError]"],
+  "fixtures": ["os_types/app/main.yom: missing and saved; unsupported Result[int, FileError] export fails E2024 before linking"],
+  "unresolved_semantics": ["Host error injection and partial-write simulation are adapter work, outside this checkpoint."],
   "scope": [
     "Filesystem",
     "Test file errors and cleanup"
@@ -32,10 +41,8 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],
   "review_required": true
 }

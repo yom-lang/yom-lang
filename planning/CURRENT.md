@@ -52,8 +52,9 @@ workspace check (`20261229T090737Z-6ea25ec1de78`) and
 F-A4-OS, JSON storage and trusted editor reads with unsaved buffers. See the
 [dependency plan](phase-04/acceleration.md#alpha-4--practical-applications).
 Independent re-review accepted the revised F-A4-OS design direction only.
-Owner authorization, ADR approval, refined work orders and the shared
-compiler foundation precede adapter dispatch. JSON parsing remains pending
+Owner authorized the [early OS foundation](../docs/ADR-029.md) on 2026-12-29.
+CLI forwarding, native startup and canonical errors precede sealed-owner
+integration and adapter dispatch. JSON parsing remains pending
 separate representation review.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29

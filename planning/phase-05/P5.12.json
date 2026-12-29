@@ -3,6 +3,7 @@
   "phase": 5,
   "title": "Paths",
   "status": "pending",
+  "parallel_scope": "ADR-029 design only. Native path cases assigned to future fs adapter in crates/yom-driver/tests/os_fs.rs per alpha4-interfaces.md; lexical std.path unchanged. Require both native hosts and rbuild --profile check.",
   "dependencies": [
     "P5.11"
   ],

@@ -2,16 +2,25 @@
   "id": "P5.13",
   "phase": 5,
   "title": "Environment and arguments",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. EnvError, Arguments reservation, native startup and lossless CLI tail only at first checkpoint. File boundaries, input/output fixtures and remote commands in ADR-029; adapter awaits reviewed owners.",
+  "acceptance_dependencies": ["P5.12"],
   "dependencies": [
     "P5.12"
   ],
   "required_phase_gate": "P4",
   "specifications": [
+    "docs/ADR-029.md",
+    "planning/phase-05/alpha4-interfaces.md",
     "docs/INTEROP.md",
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
+  "allowed_files": ["crates/yom-cli/src/main.rs", "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**", "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-driver/src/linker.rs", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/fixtures/os_types/**"],
+  "inputs": ["Native argv units, post-source -- delimiter, nested option result with EnvError"],
+  "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError"],
+  "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled"],
+  "unresolved_semantics": ["Sealed-owner lowering and interpreter argument access need a separate checkpoint before env.args is exposed."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"
@@ -32,10 +41,8 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild --profile check",
+    "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],
   "review_required": true
 }

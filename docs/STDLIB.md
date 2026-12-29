@@ -1,5 +1,8 @@
 # Stdlib
 
+[ADR-029](ADR-029.md) specifies the early OS foundation. `std.path` remains
+lexical; `std.fs`, `std.env` and `std.process` are targets, not yet imports.
+
 ## Required for Core v0.1
 
 The owner requires **all 21 modules** at the earliest feasible point.

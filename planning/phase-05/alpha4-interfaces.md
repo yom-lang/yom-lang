@@ -1,7 +1,8 @@
 # Alpha 4: OS and JSON interface proposals
 
 Design only. Independent re-review accepted the revised F-A4-OS direction
-on 2026-12-29. Owner authorization and ADR approval remain pending.
+on 2026-12-29. [ADR-029](../../docs/ADR-029.md) records owner authorization
+for the early OS foundation and its first implementation checkpoint.
 See [delivery dependencies](../phase-04/acceleration.md#alpha-4--practical-applications),
 [stdlib](../../docs/STDLIB.md) and [trusted operations](../../docs/ADR-027.md).
 P5.11–15 retain their dependencies and P4 gate. Names below describe proposed
@@ -183,27 +184,47 @@ Defer P5.15 parsing and its public API pending separate representation review.
 No JSON parser is required by the first OS fixture. The following are research
 options only, not part of the proposed OS type set.
 
-Consider one privately owned JSON tree instead of waiting for public generic lists
-and maps, **if** the compiler can carry an opaque owned value across a bundled
-call with verified cleanup. Existing [scalar serialization](../../docs/stdlib/json.md)
-remains usable. A string-only API that reparses the document at every lookup
-would avoid a type but repeat validation and confuse JSON strings with source
-text. A private tree avoids that ambiguity but still needs dynamic storage.
+Preferred research option: reuse the proposed sealed-owner mechanism, not a
+public `buffer`. A caller could build a fake buffer or mutate one after
+validation. A `JsonValue` instead owns immutable bytes and a private index of
+nodes. No integer conversion, exposed backing store or borrowed subviews.
+Only the catalog-bound parser creates a value from text after complete
+validation. Clone and extraction copy independent subtrees. Drop releases
+the index and bytes once. Existing [scalar serialization](../../docs/stdlib/json.md)
+remains usable. This avoids parsing text on each lookup and does not require
+public generic lists/maps.
 
-Proposed `json.parse(text) -> Result[Value, JsonError]`, `json.serialize(value)
--> string`, `json.field(value, key)` and `json.at(value, index)` returning
-owned optional subvalues on a matching container, with a typed wrong-kind
-error. Include checked scalar accessors for configuration. Missing differs
-from present JSON null. Preserve object order and exact number tokens; reject
-duplicate decoded keys, unpaired surrogates, trailing data and invalid syntax
-with a zero-based UTF-8 byte offset. Bound nesting before descending; cover
-parse, traversal, clone, serialization and destruction at the agreed limit.
+Proposed read parameters and owned returns:
+
+```text
+json.parse(text: string) -> Result[JsonValue, JsonError]
+json.serialize(value: JsonValue) -> string
+json.field(value: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]
+json.at(value: JsonValue, index: int) -> Result[Option[JsonValue], JsonError]
+json.as_string(value: JsonValue) -> Result[string, JsonError]
+json.as_int(value: JsonValue) -> Result[int, JsonError]
+json.as_bool(value: JsonValue) -> Result[bool, JsonError]
+json.is_null(value: JsonValue) -> bool
+```
+
+Wrong container or scalar kind returns `WrongKind`. Missing key, negative
+index or past-end index on the right container returns absence. Present null
+is a value. `as_int` accepts integer tokens only, with `OutOfRange` for
+overflow. Emit compact JSON preserving order and exact number tokens.
+Propose limits of 8 MiB input, 64 open containers and 262144 value nodes.
+Check before growth or descent. Proposed Copy errors carrying a zero-based
+UTF-8 byte offset: `InvalidSyntax`, `TrailingData`, `DuplicateKey`,
+`InvalidUnicode`, `LimitExceeded`. Reject initial BOM, unpaired surrogates
+and decoded NUL (not representable in Yom strings). Compare decoded keys;
+report duplicates at the opening quote of the second key. Test all limits
+at and beyond the boundary, including clone, traversal and cleanup on error.
 
 Round-trip `{"name":"雪","items":[null,true,{"n":1.20e+3}]}` by value.
 Reject `{"a":1,"\u0061":2}`, `[1,]` and `{"雪":}` (error at byte 7).
-Review storage, type transport, limits and dependency cost before selecting
-an implementation. If owned transport needs the collections work, leave
-P5.15 pending rather than promising full JSON from scalar serializers.
+Require rejected forged owners, wrong-kind verifier cases, private-op isolation,
+move/clone and allocation parity across both hosts and backends. Review type
+names, tags, escape normalization, limits and transport separately before
+selecting an implementation. ADR-029 does not reserve either JSON name.
 
 ## Project editor follow-up (design only)
 
