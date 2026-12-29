@@ -1149,12 +1149,12 @@ static int phase_timeout(const char *self_path) {
                 (long long)elapsed);
         goto fail_allocs;
     }
-    /* An indefinite pump waits for the remaining sleep and
-     * returns on the exit transition. */
+    /* An indefinite pump waits for the remaining sleep. Closing the
+     * pipes can wake poll before waitpid can observe direct exit. */
     start = yom_monotonic_ns(0, 0);
     accepted = -55;
     if (yom_process_pump(session.child, empty, 0, -1, &accepted) != -1 ||
-        accepted != 0 || yom_process_exited(session.child) != 1) {
+        accepted != 0) {
         goto fail_allocs;
     }
     elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
@@ -1163,7 +1163,8 @@ static int phase_timeout(const char *self_path) {
                 (long long)elapsed);
         goto fail_allocs;
     }
-    if (collect_until_done(session.child, empty, 0, NULL, NULL) != 0) {
+    if (collect_until_done(session.child, empty, 0, NULL, NULL) != 0 ||
+        yom_process_exited(session.child) != 1) {
         goto fail_allocs;
     }
     if (yom_process_finish(session.child, &kind, &detail) != -1 ||
@@ -1228,6 +1229,7 @@ static int phase_early_eof(const char *self_path) {
     yom_buffer_drop(acc_stderr);
     return end_session(&session) != 0 ? 90 : 0;
 fail_allocs:
+    fprintf(stderr, "probe failure: early EOF progression\n");
     yom_buffer_drop(empty);
     yom_buffer_drop(acc_stdout);
     yom_buffer_drop(acc_stderr);
@@ -1255,7 +1257,9 @@ static int phase_descendant(const char *self_path) {
     }
     empty = make_text_buffer("");
     accumulator = yom_buffer_new(9, 9);
-    while (!yom_process_exited(session.child)) {
+    /* Exit may be observed between the stdout read and status poll. */
+    while (!yom_process_exited(session.child) ||
+           yom_buffer_len(accumulator) < (int64_t)(sizeof("direct-exited") - 1)) {
         int32_t status;
         iterations += 1;
         if (iterations > 200) {
@@ -1302,6 +1306,7 @@ static int phase_descendant(const char *self_path) {
     yom_buffer_drop(accumulator);
     return end_session(&session) != 0 ? 90 : 0;
 fail_allocs:
+    fprintf(stderr, "probe failure: descendant progression\n");
     yom_buffer_drop(empty);
     yom_buffer_drop(accumulator);
     (void)end_session(&session);
