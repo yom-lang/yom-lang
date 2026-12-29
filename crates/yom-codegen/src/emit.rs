@@ -12,15 +12,17 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module};
 use cranelift_object::{ObjectModule, ObjectProduct};
 use yom_mir::{
-    BinaryOp, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirFunction,
-    MirModule, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
+    BinaryOp, CallTarget, ConstValue, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
+    MirFunction, MirModule, MirVariant, Operand, Terminator, TerminatorKind, TrapKind, UnaryOp,
 };
 use yom_source::{SourceMap, SourceSpan};
-use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
+use yom_types::{
+    ArrayElement, EnvOp, Layout, Primitive, Type, array_slot_layout, slot_layout,
+};
 
 use crate::abi::{
     RuntimeSymbols, declare_runtime_init, declare_startup_capture, declare_startup_release,
-    machine_type_for_target,
+    machine_type_for_target, validate_env_call,
 };
 use crate::{
     CodegenError, EntryPoint, Target, contract_clause_code, declare_entry, entry_signature,
@@ -1463,6 +1465,15 @@ impl<'a> CodegenContext<'a> {
                 }
                 Ok(())
             }
+            CallTarget::Env(op) => {
+                // ADR-029 argument checkpoint: trusted private env
+                // operations reached only through the verified
+                // `std.env` wrapper identity. Emission is in
+                // `emit_env_call`, keyed by the same `EnvOp`
+                // descriptor table (`modes()`/`signature()`) the
+                // front end and verifier use.
+                self.emit_env_call(builder, function, op, dest, args, span, slots)
+            }
             CallTarget::DiscardResult => {
                 // Acknowledgement only (ADR-019): the argument was
                 // evaluated exactly once by preceding MIR instructions
@@ -2050,6 +2061,266 @@ impl<'a> CodegenContext<'a> {
         }
     }
 
+    /// Emits one trusted env operation (ADR-029 argument checkpoint)
+    /// to its runtime helper (see `abi::env_runtime_symbol`).
+    ///
+    /// Arity, modes and destination presence are validated against
+    /// the single `yom-types` descriptor (`op.modes()` /
+    /// `op.signature(span)`) before any instruction is emitted, and
+    /// each operand/destination local is checked against the
+    /// operation's concrete MIR type. `Args` and `At` build the
+    /// verified enum shells in generated code, transferring the
+    /// owned handle exactly once: a NULL startup handle is exactly
+    /// `Err(EnvError.InvalidText)` and a NULL `at` result is exactly
+    /// `None`; no NULL handle ever becomes a Yom value. `Append`
+    /// passes the `Arguments` handle *value* (never its slot
+    /// address, despite the `mut` mode) and the owned string, which
+    /// the runtime takes ownership of without clone or free, so the
+    /// emptied source slot is cleared defensively and the list
+    /// slot is left live for its normal drop.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_env_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        op: EnvOp,
+        dest: Option<LocalId>,
+        args: &[Operand],
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        validate_env_call(op, span, args.len(), dest.is_some())?;
+        let env_arg = |index: usize| -> Result<&Operand, CodegenError> {
+            args.get(index).ok_or_else(|| {
+                CodegenError::Unsupported(format!(
+                    "env operation `{}` is missing argument {index}",
+                    crate::abi::env_runtime_symbol(op)
+                ))
+            })
+        };
+        let check_operand = |index: usize, expected: Type| -> Result<(), CodegenError> {
+            let actual = operand_type(function, env_arg(index)?)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` argument {index} has type `{actual}`, expected `{expected}`",
+                    crate::abi::env_runtime_symbol(op)
+                )))
+            }
+        };
+        match op {
+            EnvOp::Args => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__env_args` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell = resolve_env_args_shell(self.mir, local_type(function, dest_local)?)?;
+                let (line_value, column_value) =
+                    env_call_location(builder, self.sources, span);
+                let from_startup = self
+                    .module
+                    .declare_func_in_func(self.runtime.arguments_from_startup, builder.func);
+                let call = builder.ins().call(from_startup, &[line_value, column_value]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "yom_arguments_from_startup returned no value".to_owned(),
+                    )
+                })?;
+                // NULL is the one invalid-text outcome: the runtime
+                // validates the whole raw snapshot first, so no
+                // partial list exists on that path.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
+                builder
+                    .ins()
+                    .brif(is_null, failure_block, &[], success_block, &[]);
+                builder.switch_to_block(success_block);
+                let ok_ptr = self.emit_alloc(builder, shell.result_layout, span)?;
+                let ok_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(shell.ok_discriminant));
+                builder.ins().store(MemFlagsData::new(), ok_tag, ok_ptr, 0);
+                let ok_offset = field_offset(shell.ok_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), handle, ok_ptr, ok_offset);
+                store_local(builder, dest_local, slots, ok_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let env_ptr = self.emit_alloc(builder, shell.env_error_layout, span)?;
+                let env_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(shell.invalid_text_discriminant));
+                builder.ins().store(MemFlagsData::new(), env_tag, env_ptr, 0);
+                let err_ptr = self.emit_alloc(builder, shell.result_layout, span)?;
+                let err_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(shell.err_discriminant));
+                builder.ins().store(MemFlagsData::new(), err_tag, err_ptr, 0);
+                let err_offset = field_offset(shell.err_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), env_ptr, err_ptr, err_offset);
+                store_local(builder, dest_local, slots, err_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::EmptyArgs => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__env_empty_args` call has no destination".to_owned(),
+                    )
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::Arguments {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__env_empty_args` destination `{dest_ty}` is not `Arguments`"
+                    )));
+                }
+                let (line_value, column_value) =
+                    env_call_location(builder, self.sources, span);
+                let new_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.arguments_new, builder.func);
+                let call = builder.ins().call(new_fn, &[line_value, column_value]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_arguments_new returned no value".to_owned())
+                })?;
+                store_local(builder, dest_local, slots, handle)
+            }
+            EnvOp::Append => {
+                check_operand(0, Type::Arguments)?;
+                check_operand(1, Type::primitive(Primitive::String))?;
+                let arguments = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::Arguments,
+                    function,
+                    slots,
+                )?;
+                let value = self.emit_operand(
+                    builder,
+                    env_arg(1)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let (line_value, column_value) =
+                    env_call_location(builder, self.sources, span);
+                let append_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.arguments_append, builder.func);
+                builder
+                    .ins()
+                    .call(append_fn, &[arguments, value, line_value, column_value]);
+                // The string moved into the list: retire its slot so
+                // no stale handle survives in the stack slot (the
+                // list itself stays live and is dropped normally).
+                if let Operand::Local(local) = env_arg(1)? {
+                    let zero = builder.ins().iconst(types::I64, 0);
+                    store_local(builder, *local, slots, zero)?;
+                }
+                Ok(())
+            }
+            EnvOp::Count => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__env_count` call has no destination".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::int() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__env_count` destination `{dest_ty}` is not `int`"
+                    )));
+                }
+                check_operand(0, Type::Arguments)?;
+                let arguments = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::Arguments,
+                    function,
+                    slots,
+                )?;
+                let count_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.arguments_count, builder.func);
+                let call = builder.ins().call(count_fn, &[arguments]);
+                let count = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_arguments_count returned no value".to_owned())
+                })?;
+                store_local(builder, dest_local, slots, count)
+            }
+            EnvOp::At => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__env_at` call has no destination".to_owned())
+                })?;
+                let shell = resolve_env_at_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::Arguments)?;
+                check_operand(1, Type::int())?;
+                let arguments = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::Arguments,
+                    function,
+                    slots,
+                )?;
+                let index = self.emit_operand(builder, env_arg(1)?, Type::int(), function, slots)?;
+                let (line_value, column_value) =
+                    env_call_location(builder, self.sources, span);
+                let at_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.arguments_at, builder.func);
+                let call = builder
+                    .ins()
+                    .call(at_fn, &[arguments, index, line_value, column_value]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_arguments_at returned no value".to_owned())
+                })?;
+                // NULL is absence (negative or past-end index); any
+                // hit — including the empty string — is a fresh owned
+                // string that outlives the list.
+                let some_block = builder.create_block();
+                let none_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_null = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
+                builder.ins().brif(is_null, none_block, &[], some_block, &[]);
+                builder.switch_to_block(some_block);
+                let some_ptr = self.emit_alloc(builder, shell.option_layout, span)?;
+                let some_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(shell.some_discriminant));
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), some_tag, some_ptr, 0);
+                let some_offset = field_offset(shell.some_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), handle, some_ptr, some_offset);
+                store_local(builder, dest_local, slots, some_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(none_block);
+                let none_ptr = self.emit_alloc(builder, shell.option_layout, span)?;
+                let none_tag = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(shell.none_discriminant));
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), none_tag, none_ptr, 0);
+                store_local(builder, dest_local, slots, none_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+        }
+    }
+
     fn emit_alloc(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -2395,6 +2666,199 @@ fn array_object_info(element_ty: Type, length: usize) -> Result<(usize, Type), C
         })?
         .size;
     Ok((size, Type::Array { element, length }))
+}
+
+/// Materializes the `(line, column)` `i64` pair passed to the env
+/// runtime helpers that can trap on allocation failure (all but
+/// `Count`), at the operation call's span.
+fn env_call_location(
+    builder: &mut FunctionBuilder,
+    sources: &SourceMap,
+    span: SourceSpan,
+) -> (CraneliftValue, CraneliftValue) {
+    let (line, column) = trap_location(sources, span);
+    (
+        builder.ins().iconst(types::I64, line),
+        builder.ins().iconst(types::I64, column),
+    )
+}
+
+/// Resolved `Result[Arguments, EnvError]` shell facts for
+/// `__env_args` emission (ADR-029): layouts, variant discriminants
+/// and payload offsets, all read from the verified MIR enum metadata
+/// (never from spelling or a codegen-side tag table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EnvArgsShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `EnvError` enum allocation layout.
+    env_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the `Arguments` handle.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `EnvError` shell.
+    err_offset: usize,
+    /// `EnvError.InvalidText` discriminant (tag 1 in the canonical
+    /// layout the verifier enforces).
+    invalid_text_discriminant: u32,
+}
+
+/// Resolved `Option[string]` shell facts for `__env_at` emission
+/// (ADR-029), likewise read from the verified MIR metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EnvAtShell {
+    /// `Option` enum allocation layout.
+    option_layout: Layout,
+    /// `None` variant discriminant stored at offset 0.
+    none_discriminant: u32,
+    /// `Some` variant discriminant stored at offset 0.
+    some_discriminant: u32,
+    /// `Some` payload offset carrying the owned string handle.
+    some_offset: usize,
+}
+
+/// Finds the variant named `name` in a verified enum shell, or an
+/// internal unsupported error naming the missing variant.
+fn env_variant<'a>(
+    enumeration: &'a MirEnum,
+    name: &str,
+    owner: &str,
+) -> Result<&'a MirVariant, CodegenError> {
+    enumeration
+        .variants
+        .iter()
+        .find(|variant| variant.name == name)
+        .ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "{owner} enum `{}` has no `{name}` variant",
+                enumeration.name
+            ))
+        })
+}
+
+/// Returns the single payload field of `variant`, rejecting unit and
+/// multi-field shapes for the env shells.
+fn env_single_payload<'a>(
+    variant: &'a MirVariant,
+    owner: &str,
+) -> Result<&'a MirEnumField, CodegenError> {
+    let [field] = variant.payload.as_slice() else {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} variant `{}` must have exactly one payload field",
+            variant.name
+        )));
+    };
+    Ok(field)
+}
+
+/// Requires `variant` to be a unit variant.
+fn env_unit_variant(variant: &MirVariant, owner: &str) -> Result<(), CodegenError> {
+    if variant.payload.is_empty() {
+        Ok(())
+    } else {
+        Err(CodegenError::Unsupported(format!(
+            "{owner} variant `{}` must be a unit variant",
+            variant.name
+        )))
+    }
+}
+
+/// Resolves the `Result[Arguments, EnvError]` shell for an
+/// `__env_args` destination from verified MIR metadata: `Ok` must
+/// carry exactly one `Arguments` payload, `Err` exactly one
+/// `EnvError` enum payload, and that enum must contain a unit
+/// `InvalidText` variant (the sole failure the startup decode can
+/// produce; `InvalidName` and `Io` are unreachable there).
+fn resolve_env_args_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvArgsShell, CodegenError> {
+    let Type::Enum(result_symbol) = dest_ty else {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_args` destination type `{dest_ty}` is not a Result enum"
+        )));
+    };
+    let result = mir
+        .enums
+        .iter()
+        .find(|enumeration| enumeration.symbol == result_symbol)
+        .ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "missing metadata for result enum {result_symbol}"
+            ))
+        })?;
+    let ok_variant = env_variant(result, "Ok", "`__env_args` result")?;
+    let ok_field = env_single_payload(ok_variant, "`__env_args` result")?;
+    if ok_field.ty != Type::Arguments {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_args` `Ok` payload type `{}` is not `Arguments`",
+            ok_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", "`__env_args` result")?;
+    let err_field = env_single_payload(err_variant, "`__env_args` result")?;
+    let Type::Enum(env_symbol) = err_field.ty else {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_args` `Err` payload type `{}` is not an enum",
+            err_field.ty
+        )));
+    };
+    let env_error = mir
+        .enums
+        .iter()
+        .find(|enumeration| enumeration.symbol == env_symbol)
+        .ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "missing metadata for env error enum {env_symbol}"
+            ))
+        })?;
+    let invalid_text = env_variant(env_error, "InvalidText", "`__env_args` error")?;
+    env_unit_variant(invalid_text, "`__env_args` error")?;
+    Ok(EnvArgsShell {
+        result_layout: result.layout,
+        env_error_layout: env_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+        invalid_text_discriminant: invalid_text.discriminant,
+    })
+}
+
+/// Resolves the `Option[string]` shell for an `__env_at`
+/// destination from verified MIR metadata: `None` must be unit and
+/// `Some` must carry exactly one `string` payload.
+fn resolve_env_at_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvAtShell, CodegenError> {
+    let Type::Enum(option_symbol) = dest_ty else {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_at` destination type `{dest_ty}` is not an Option enum"
+        )));
+    };
+    let option = mir
+        .enums
+        .iter()
+        .find(|enumeration| enumeration.symbol == option_symbol)
+        .ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "missing metadata for option enum {option_symbol}"
+            ))
+        })?;
+    let none_variant = env_variant(option, "None", "`__env_at` option")?;
+    env_unit_variant(none_variant, "`__env_at` option")?;
+    let some_variant = env_variant(option, "Some", "`__env_at` option")?;
+    let some_field = env_single_payload(some_variant, "`__env_at` option")?;
+    if some_field.ty != Type::primitive(Primitive::String) {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_at` `Some` payload type `{}` is not `string`",
+            some_field.ty
+        )));
+    }
+    Ok(EnvAtShell {
+        option_layout: option.layout,
+        none_discriminant: none_variant.discriminant,
+        some_discriminant: some_variant.discriminant,
+        some_offset: some_field.offset,
+    })
 }
 
 fn field_offset(offset: usize) -> Result<i32, CodegenError> {
@@ -2815,7 +3279,8 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{descriptor_bytes, is_heap_type};
+    use super::{descriptor_bytes, is_heap_type, resolve_env_args_shell, resolve_env_at_shell};
+    use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
     use yom_resolve::SymbolId;
     use yom_types::{ArrayElement, Layout, Primitive, Type};
@@ -3105,6 +3570,204 @@ mod tests {
             assert_eq!(read_u32(&bytes, 48), 1, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 52), 0, "{payload_ty}");
             assert_eq!(bytes.len(), 56, "{payload_ty}");
+        }
+    }
+
+    fn env_error_enum(symbol: SymbolId) -> MirEnum {
+        MirEnum {
+            symbol,
+            name: "EnvError".to_owned(),
+            variants: [
+                ("InvalidName", 0),
+                ("InvalidText", 1),
+                ("Io", 2),
+            ]
+            .iter()
+            .map(|(name, discriminant)| MirVariant {
+                name: (*name).to_owned(),
+                discriminant: *discriminant,
+                payload: Vec::new(),
+            })
+            .collect(),
+            copyable: true,
+            payload_offset: 8,
+            layout: Layout { size: 8, align: 4 },
+        }
+    }
+
+    fn args_result_module(
+        ok_ty: Type,
+        err_ty: Type,
+        env_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(40);
+        let env = SymbolId::from_index(41);
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: vec![
+                MirEnum {
+                    symbol: result,
+                    name: "Result".to_owned(),
+                    variants: vec![
+                        MirVariant {
+                            name: "Ok".to_owned(),
+                            discriminant: 0,
+                            payload: vec![MirEnumField { ty: ok_ty, offset: 8 }],
+                        },
+                        MirVariant {
+                            name: "Err".to_owned(),
+                            discriminant: 1,
+                            payload: vec![MirEnumField { ty: err_ty, offset: 8 }],
+                        },
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                env_error.unwrap_or_else(|| env_error_enum(env)),
+            ],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        (module, Type::Enum(result))
+    }
+
+    #[test]
+    fn env_args_shell_reads_ok_err_and_invalid_text_from_metadata() {
+        // Positive (ADR-029): Ok 0 carries `Arguments` @8, Err 1
+        // carries the `EnvError` shell @8, and the startup failure
+        // is `InvalidText` with discriminant 1 inside it.
+        let env = SymbolId::from_index(41);
+        let (module, dest_ty) =
+            args_result_module(Type::Arguments, Type::Enum(env), None);
+        let shell = resolve_env_args_shell(&module, dest_ty).expect("args shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.env_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+        assert_eq!(shell.invalid_text_discriminant, 1);
+    }
+
+    #[test]
+    fn env_args_shell_rejects_forged_result_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that is
+        // not `Arguments` (the `ProcessOutput` swap included), a
+        // non-enum `Err` payload, and an error enum without a unit
+        // `InvalidText` variant all fail before emission.
+        let env = SymbolId::from_index(41);
+        let (module, dest_ty) = args_result_module(Type::Arguments, Type::Enum(env), None);
+        for bad_dest in [Type::Arguments, Type::int()] {
+            let error = resolve_env_args_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_ty in [Type::ProcessOutput, Type::int()] {
+            let (module, dest_ty) =
+                args_result_module(ok_ty, Type::Enum(env), None);
+            let error = resolve_env_args_shell(&module, dest_ty)
+                .expect_err("wrong Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Ok` payload"), "{error}");
+        }
+        let (module, dest_ty) = args_result_module(Type::Arguments, Type::int(), None);
+        let error = resolve_env_args_shell(&module, dest_ty)
+            .expect_err("non-enum Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut missing_text = env_error_enum(env);
+        missing_text.variants.retain(|variant| variant.name != "InvalidText");
+        let (module, dest_ty) =
+            args_result_module(Type::Arguments, Type::Enum(env), Some(missing_text));
+        let error = resolve_env_args_shell(&module, dest_ty)
+            .expect_err("missing InvalidText must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("InvalidText"), "{error}");
+
+        let mut payload_text = env_error_enum(env);
+        payload_text.variants[1].payload = vec![MirEnumField {
+            ty: Type::int(),
+            offset: 8,
+        }];
+        let (module, dest_ty) =
+            args_result_module(Type::Arguments, Type::Enum(env), Some(payload_text));
+        let error = resolve_env_args_shell(&module, dest_ty)
+            .expect_err("payload-carrying InvalidText must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+    }
+
+    fn at_option_module(none_payload: Vec<MirEnumField>, some_ty: Type) -> (MirModule, Type) {
+        let option = SymbolId::from_index(42);
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: vec![MirEnum {
+                symbol: option,
+                name: "Option".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "None".to_owned(),
+                        discriminant: 0,
+                        payload: none_payload,
+                    },
+                    MirVariant {
+                        name: "Some".to_owned(),
+                        discriminant: 1,
+                        payload: vec![MirEnumField { ty: some_ty, offset: 8 }],
+                    },
+                ],
+                copyable: false,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        (module, Type::Enum(option))
+    }
+
+    #[test]
+    fn env_at_shell_reads_none_and_some_string_from_metadata() {
+        // Positive (ADR-029): None 0 is unit, Some 1 carries the
+        // owned `string` handle at offset 8.
+        let (module, dest_ty) =
+            at_option_module(Vec::new(), Type::primitive(Primitive::String));
+        let shell = resolve_env_at_shell(&module, dest_ty).expect("at shell resolves");
+        assert_eq!(shell.option_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.none_discriminant, 0);
+        assert_eq!(shell.some_discriminant, 1);
+        assert_eq!(shell.some_offset, 8);
+    }
+
+    #[test]
+    fn env_at_shell_rejects_forged_option_shapes() {
+        // Negative: a non-enum destination, a payload-carrying
+        // `None`, and a `Some` payload that is not `string` (the
+        // `Arguments` swap included) all fail before emission.
+        let (module, dest_ty) =
+            at_option_module(Vec::new(), Type::primitive(Primitive::String));
+        for bad_dest in [Type::Arguments, Type::int()] {
+            let error = resolve_env_at_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) = at_option_module(
+            vec![MirEnumField {
+                ty: Type::int(),
+                offset: 8,
+            }],
+            Type::primitive(Primitive::String),
+        );
+        let error = resolve_env_at_shell(&module, dest_ty)
+            .expect_err("payload-carrying None must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        for some_ty in [Type::Arguments, Type::int()] {
+            let (module, dest_ty) = at_option_module(Vec::new(), some_ty);
+            let error = resolve_env_at_shell(&module, dest_ty)
+                .expect_err("wrong Some payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Some` payload"), "{error}");
         }
     }
 }

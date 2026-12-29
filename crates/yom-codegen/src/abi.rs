@@ -3,7 +3,8 @@
 use cranelift_codegen::ir::{AbiParam, Type as MachineType, types};
 use cranelift_module::{FuncId, Linkage, Module};
 use cranelift_object::ObjectModule;
-use yom_types::{Primitive, Type};
+use yom_source::SourceSpan;
+use yom_types::{CanonicalType, EnvOp, ExternalFunctionInfo, Primitive, Type};
 
 use crate::CodegenError;
 use crate::target::Target;
@@ -81,6 +82,16 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) encode_utf8: FuncId,
     pub(crate) drop_value: FuncId,
     pub(crate) clone_value: FuncId,
+    // ADR-029 argument checkpoint: the five trusted `EnvOp` runtime
+    // helpers. `arguments_from_startup` is the new startup decode
+    // (`yom_arguments_from_startup`); the other four are the sealed
+    // storage helpers declared here for the first time so generated
+    // code can reach them only through a verified `CallTarget::Env`.
+    pub(crate) arguments_from_startup: FuncId,
+    pub(crate) arguments_new: FuncId,
+    pub(crate) arguments_append: FuncId,
+    pub(crate) arguments_count: FuncId,
+    pub(crate) arguments_at: FuncId,
 }
 
 fn declare_import(
@@ -165,6 +176,138 @@ pub(crate) fn declare_startup_release(
     target: Target,
 ) -> Result<FuncId, CodegenError> {
     declare_import(module, target, "yom_startup_release", &[], None)
+}
+
+/// Returns the runtime C symbol for a trusted environment operation
+/// (ADR-029 argument checkpoint). This is codegen's only name table:
+/// emission and import declaration both key off it, so the two cannot
+/// drift apart.
+///
+/// * `Args` → `yom_arguments_from_startup(L, C) -> Arguments*`; a
+///   NULL result is exactly the invalid-text outcome (the runtime
+///   validates the whole raw startup snapshot first, then converts).
+/// * `EmptyArgs` → `yom_arguments_new(L, C) -> Arguments*`.
+/// * `Append` → `yom_arguments_append(Arguments*, char*, L, C)`.
+/// * `Count` → `yom_arguments_count(Arguments*) -> i64`.
+/// * `At` → `yom_arguments_at(Arguments*, i64, L, C) -> char*`; NULL
+///   is absence (negative or past-end index).
+pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
+    match op {
+        EnvOp::Args => "yom_arguments_from_startup",
+        EnvOp::EmptyArgs => "yom_arguments_new",
+        EnvOp::Append => "yom_arguments_append",
+        EnvOp::Count => "yom_arguments_count",
+        EnvOp::At => "yom_arguments_at",
+    }
+}
+
+/// Returns the machine parameter types of [`env_runtime_symbol`] on
+/// `target`: sealed `Arguments` handles and owned `string` handles
+/// cross as the target's pointer type, while the index and the `L, C`
+/// allocation-trap location pair are plain `i64` (ADR-029).
+pub(crate) fn env_runtime_params(
+    target: Target,
+    op: EnvOp,
+) -> Result<Vec<MachineType>, CodegenError> {
+    let pointer = pointer_machine_type(target).ok_or_else(|| {
+        CodegenError::Unsupported(format!(
+            "env operation `{}` has no pointer machine type on target `{}`",
+            env_runtime_symbol(op),
+            target.triple()
+        ))
+    })?;
+    Ok(match op {
+        EnvOp::Args | EnvOp::EmptyArgs => vec![types::I64, types::I64],
+        EnvOp::Append => vec![pointer, pointer, types::I64, types::I64],
+        EnvOp::Count => vec![pointer],
+        EnvOp::At => vec![pointer, types::I64, types::I64, types::I64],
+    })
+}
+
+/// Returns the machine return type of [`env_runtime_symbol`] on
+/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At`, `i64` for
+/// `Count`, and no result for the in-place `Append`.
+pub(crate) fn env_runtime_return(
+    target: Target,
+    op: EnvOp,
+) -> Result<Option<MachineType>, CodegenError> {
+    let pointer = pointer_machine_type(target).ok_or_else(|| {
+        CodegenError::Unsupported(format!(
+            "env operation `{}` has no pointer machine type on target `{}`",
+            env_runtime_symbol(op),
+            target.triple()
+        ))
+    })?;
+    Ok(match op {
+        EnvOp::Args | EnvOp::EmptyArgs | EnvOp::At => Some(pointer),
+        EnvOp::Count => Some(types::I64),
+        EnvOp::Append => None,
+    })
+}
+
+/// Declares the runtime import for one trusted environment operation
+/// through the single [`env_runtime_symbol`] /
+/// [`env_runtime_params`] / [`env_runtime_return`] table, so the
+/// declared C signature is the emitted signature by construction.
+fn declare_env_import(
+    module: &mut ObjectModule,
+    target: Target,
+    op: EnvOp,
+) -> Result<FuncId, CodegenError> {
+    let params = env_runtime_params(target, op)?;
+    let returns = env_runtime_return(target, op)?;
+    declare_import(module, target, env_runtime_symbol(op), &params, returns)
+}
+
+/// Validates a verified env call's shape against the one descriptor
+/// table in `yom-types` (ADR-029 argument checkpoint): the operand
+/// count and destination presence must match
+/// `op.signature(span)`, and that signature's parameter modes must be
+/// exactly `op.modes()` — codegen keeps no independent mode list.
+/// Returns the signature for the caller's further checks. A mismatch
+/// is an internal [`CodegenError::Unsupported`] (the verifier is
+/// responsible for rejecting forged MIR earlier with `E9000`); no
+/// object is produced for such a call.
+pub(crate) fn validate_env_call(
+    op: EnvOp,
+    span: SourceSpan,
+    args_len: usize,
+    has_dest: bool,
+) -> Result<ExternalFunctionInfo, CodegenError> {
+    let symbol = env_runtime_symbol(op);
+    let modes = op.modes();
+    let signature = op.signature(span);
+    if signature.param_modes.as_slice() != modes {
+        return Err(CodegenError::Unsupported(format!(
+            "env operation `{symbol}` signature modes do not match its descriptor modes"
+        )));
+    }
+    if signature.params.len() != modes.len() || signature.param_names.len() != modes.len() {
+        return Err(CodegenError::Unsupported(format!(
+            "env operation `{symbol}` signature is not parallel to its descriptor modes"
+        )));
+    }
+    if args_len != modes.len() {
+        return Err(CodegenError::Unsupported(format!(
+            "env operation `{symbol}` expects {} argument(s), found {args_len}",
+            modes.len()
+        )));
+    }
+    let returns_value = !matches!(
+        signature.return_type,
+        CanonicalType::Primitive(Primitive::Void)
+    );
+    if returns_value != has_dest {
+        return Err(CodegenError::Unsupported(format!(
+            "env operation `{symbol}` {} a destination",
+            if returns_value {
+                "requires"
+            } else {
+                "must not have"
+            }
+        )));
+    }
+    Ok(signature)
 }
 
 impl RuntimeSymbols {
@@ -365,6 +508,148 @@ impl RuntimeSymbols {
                 &[types::I64, types::I64, types::I64, types::I64],
                 Some(types::I64),
             )?,
+            // ADR-029 argument checkpoint: declared through the one
+            // `EnvOp` ABI table above (symbol, parameter and return
+            // machine types), under the selected target's C calling
+            // convention like every other runtime import.
+            arguments_from_startup: declare_env_import(module, target, EnvOp::Args)?,
+            arguments_new: declare_env_import(module, target, EnvOp::EmptyArgs)?,
+            arguments_append: declare_env_import(module, target, EnvOp::Append)?,
+            arguments_count: declare_env_import(module, target, EnvOp::Count)?,
+            arguments_at: declare_env_import(module, target, EnvOp::At)?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cranelift_codegen::ir::types;
+    use yom_source::{SourceId, SourceSpan};
+    use yom_types::{EnvOp, Primitive};
+
+    use super::{
+        CodegenError, Target, env_runtime_params, env_runtime_return, env_runtime_symbol,
+        pointer_machine_type, validate_env_call,
+    };
+
+    fn span() -> SourceSpan {
+        SourceSpan::from_bounds(SourceId::from_index(0), 0, 0).expect("span")
+    }
+
+    #[test]
+    fn env_runtime_symbols_are_the_reviewed_argument_helpers() {
+        // ADR-029: `Args` is the new startup decode; the other four
+        // are the sealed-storage helpers. No two operations share a
+        // symbol, and no symbol is a pre-existing unrelated helper.
+        let cases = [
+            (EnvOp::Args, "yom_arguments_from_startup"),
+            (EnvOp::EmptyArgs, "yom_arguments_new"),
+            (EnvOp::Append, "yom_arguments_append"),
+            (EnvOp::Count, "yom_arguments_count"),
+            (EnvOp::At, "yom_arguments_at"),
+        ];
+        for (op, symbol) in cases {
+            assert_eq!(env_runtime_symbol(op), symbol);
+        }
+    }
+
+    #[test]
+    fn env_runtime_abi_follows_pointer_and_location_conventions() {
+        // Both described targets are 8-byte pointer targets, so every
+        // handle parameter/return is the target pointer type; `L, C`
+        // and the `At` index are `i64`; `Count` returns `i64` and
+        // `Append` returns nothing.
+        for target in Target::ALL {
+            let pointer = pointer_machine_type(target).expect("pointer type");
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 5] = [
+                (
+                    EnvOp::Args,
+                    &[types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (
+                    EnvOp::EmptyArgs,
+                    &[types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (
+                    EnvOp::Append,
+                    &[pointer, pointer, types::I64, types::I64],
+                    None,
+                ),
+                (EnvOp::Count, &[pointer], Some(types::I64)),
+                (
+                    EnvOp::At,
+                    &[pointer, types::I64, types::I64, types::I64],
+                    Some(pointer),
+                ),
+            ];
+            for (op, params, returns) in cases {
+                assert_eq!(env_runtime_params(target, op).expect("params"), params, "{target}");
+                assert_eq!(
+                    env_runtime_return(target, op).expect("return"),
+                    returns,
+                    "{target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn env_call_validation_accepts_each_descriptor_shape() {
+        // Positive: arity and destination presence follow the one
+        // `yom-types` descriptor (`op.modes()` / `op.signature(span)`)
+        // for every operation, with `Append` the only void result.
+        for op in [
+            EnvOp::Args,
+            EnvOp::EmptyArgs,
+            EnvOp::Append,
+            EnvOp::Count,
+            EnvOp::At,
+        ] {
+            let modes = op.modes();
+            let has_dest = !matches!(op, EnvOp::Append);
+            let signature =
+                validate_env_call(op, span(), modes.len(), has_dest).expect("shape validates");
+            assert_eq!(signature.param_modes.as_slice(), modes);
+            assert_eq!(signature.params.len(), modes.len());
+        }
+        let append = validate_env_call(EnvOp::Append, span(), 2, false).expect("append shape");
+        assert_eq!(
+            append.return_type,
+            yom_types::CanonicalType::Primitive(Primitive::Void)
+        );
+    }
+
+    #[test]
+    fn env_call_validation_rejects_wrong_arity_and_destination() {
+        // Negative: each operation off by one operand, and every
+        // operation with inverted destination presence, is an
+        // internal unsupported error naming the runtime helper (no
+        // object can be produced from such a call).
+        for op in [
+            EnvOp::Args,
+            EnvOp::EmptyArgs,
+            EnvOp::Append,
+            EnvOp::Count,
+            EnvOp::At,
+        ] {
+            let modes = op.modes();
+            let has_dest = !matches!(op, EnvOp::Append);
+            let symbol = env_runtime_symbol(op);
+            for bad_len in [Some(modes.len() + 1), modes.len().checked_sub(1)]
+                .into_iter()
+                .flatten()
+            {
+                let error = validate_env_call(op, span(), bad_len, has_dest)
+                    .expect_err("wrong arity must be rejected");
+                assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+                assert!(error.to_string().contains(symbol), "{error}");
+            }
+            let error = validate_env_call(op, span(), modes.len(), !has_dest)
+                .expect_err("wrong destination presence must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains(symbol), "{error}");
+        }
     }
 }
