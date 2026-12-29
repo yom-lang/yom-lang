@@ -46,6 +46,22 @@ acceptance edges inside an approved gate*, never the gate itself.
 Acceptance scenario: format a file, discover an API, navigate to its
 definition, explain an ownership/contract diagnostic.
 
+### Proposed first delivery after DX.07 (Phase 4)
+
+Use the generated `yom new` starter as the shared fixture. Start the
+following bounded work orders together after independent design review
+and owner approval. These are proposals, not Phase 7 completion credit.
+
+| Work order | Files and interface | Acceptance on Windows and Linux |
+|---|---|---|
+| Format a file | `yom-lexer`, `yom-parser`, `yom-cli`, formatter fixtures. `yom fmt <file>` formats valid source; `--check` only reports differences. | Change `add(2,3)` to `add(2, 3)`; retain comments, blank lines, CRLF/LF, literals, contracts and block structure. Reparse and compare non-trivia tokens before writing. A second pass is byte-identical; syntax errors leave the original intact. |
+| Complete and explain a call | `yom-driver`, `yom-resolve`, `yom-types`, query fixtures. Accept a single in-memory document and revision. Return compiler facts using UTF-8 byte spans, including partial results only for known declarations. | Replace `add(2, 3)` with `ad` inside `main`: offer `add(a: int, b: int) -> int`. After `add(2, ` identify parameter `b`; hover and definition point to the declaration. Shadowing and out-of-scope names must not leak. |
+| VS Code integration | `editors/vscode`, LSP transport and fixtures. Convert byte spans to UTF-16 at the editor boundary. Prototype requests against recorded replies; acceptance depends on the real query provider. | Open, edit, correct and close an unsaved CRLF buffer with an emoji. Discard late diagnostics and completions, clear stale errors, prevent execution in Restricted Mode, and never save or run user code to answer a query. |
+
+First integration joins the query and editor tracks. Formatting can ship
+independently. Use full-buffer analysis first; defer incremental caching
+and automated fixes until measured needs justify them.
+
 **Interface freeze F-A3 (needed before A3-T2/T3 acceptance tracks):** a
 single-file, versioned compiler snapshot for incomplete buffers,
 separate from full incremental analysis. Proposed fields for design

@@ -16,7 +16,9 @@ started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.
 confirmed Windows plain-text recognition and stale PATH
 separately. DX.04's first VSIX passed a Linux installed smoke test.
 On 2026-12-29 the owner reported successful installation and use on the
-Windows laptop. The controlled installed-product matrix is still pending.
+Windows laptop. [Alpha 2 candidate](releases/v0.1.0-alpha.2.md) `d0a1765`
+passed both native CLI clean installs and VSIX packaging. Installed editor
+checks are in testing; independent acceptance and publication are pending.
 The 0.1.1 development extension passed native Windows discovery with
 both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
