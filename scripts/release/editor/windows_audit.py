@@ -1,42 +1,51 @@
 #!/usr/bin/env python3
-"""Early DX.05 ``windows-audit`` harness (Alpha 1, native Windows).
+"""Early DX.05 Windows harness (Alpha 1 CLI, native Windows).
 
 Downloads the pinned, published Alpha 1 Windows archive, verifies its
 SHA-256 against the value recorded in
 ``planning/releases/v0.1.0-alpha.1.md``, installs it per-user at
 ``%LOCALAPPDATA%\\Programs\\Yom`` (the manual DX.06 procedure), updates
 the user PATH, and exercises the *installed* native VS Code with clean
-profiles outside this checkout on ``windows-2025``:
+profiles outside this checkout on ``windows-2025``. Two modes share
+this setup; no sources are built in either mode (no Cargo, no Rust,
+no VSIX -- the development extension is loaded from this checkout):
 
-    plain profile       x stale PATH, refreshed PATH
-    development extension (P3.24, from this checkout) x stale, refreshed
+``--mode audit`` (``windows-audit``, manual dispatch only)
+    plain profile and development extension, each x stale/refreshed
+    PATH. The plain-profile language gap and the stale-PATH discovery
+    gap are classified expected gaps and do not fail the job.
+
+``--mode discovery`` (``windows-discovery``, DX.03 qualification)
+    Development extension only, strict: stale and refreshed PATH must
+    both check cleanly, a valid ``yom.cliPath`` override must win over
+    a decoy PATH entry and a hidden standard install, an invalid
+    override and a missing CLI must cancel with no diagnostics (no
+    silent fallback), and an untrusted workspace must refuse check
+    and run. Any gap fails the job.
 
 "Stale" models a desktop editor launched before the PATH update: the
 VS Code process inherits a PATH without the Yom ``bin`` directory
 although the user PATH registry value already contains it.
 "Refreshed" models restarting the editor afterwards: the process PATH
-is built from the updated user PATH. The development extension
-currently resolves ``yom`` from PATH only, so the stale launch is an
-expected current product gap (DX.03 ``windows-discovery``, deferred);
-a plain profile has no Yom language at all because Alpha 1 shipped no
-editor package. Both gaps are recorded as classified observations and
-do not fail the job. Missing or malformed observations, a checksum
-mismatch, or an unexpected failure with a refreshed PATH do fail it.
+is built from the updated user PATH.
 
-No sources are built (no Cargo, no Rust, no VSIX): the development
-extension is loaded from this checkout exactly as in P3.24, and the
-compiler under test is always the extracted Alpha 1 ``bin\\yom.exe``.
-The in-host probe (``editors/vscode/tests/installed/
+The compiler under test is always the extracted Alpha 1
+``bin\\yom.exe``. The in-host probe (``editors/vscode/tests/installed/
 audit_test_runner.js``) is copied to a neutral directory outside any
 extension tree before each launch so the test host cannot turn the
 plain profile into a development host by adopting a nearby
-``package.json``.
+``package.json``. The VS Code version is the in-host probe's
+``vscode.version`` observation (no ``Code.exe --version`` launch).
+Notification/output-channel message text is not observable through
+the VS Code API; guidance scenarios are judged on the command result
+(cancelled, no diagnostics, no fallback execution).
 
 Standard library only; every subprocess is an argv list, never a shell.
 ``observations.json`` is written even on failure. The pre-existing
 user PATH entry and any pre-existing per-user Yom installation are
 restored afterwards (both are normally absent/owned by the ephemeral
-runner).
+runner); a temporarily hidden installed ``yom.exe`` is restored after
+its launch.
 """
 
 from __future__ import annotations
@@ -76,6 +85,14 @@ SCENARIO_IDS = (
     "development-stale-path",
     "development-refreshed-path",
 )
+DISCOVERY_SCENARIO_IDS = (
+    "development-stale-path",
+    "development-refreshed-path",
+    "development-valid-override",
+    "development-invalid-override",
+    "development-missing-cli",
+    "development-untrusted",
+)
 LAUNCH_TIMEOUT_SECONDS = 240
 
 
@@ -111,6 +128,8 @@ def base_scenario(scenario_id: str, profile: str, path_mode: str) -> dict:
         "durationMs": None,
         "expectedCurrent": "",
         "observedSummary": "not run",
+        "kind": None,
+        "expectedCliPath": None,
         "facts": {},
     }
 
@@ -306,6 +325,11 @@ def launch_vscode(
     work_root: Path,
     audit_root: Path,
     timeout_seconds: int,
+    cli_path: str | None = None,
+    full: bool = False,
+    exercise_run: bool = False,
+    trust_restricted: bool = False,
+    workspace_dir: Path | None = None,
 ) -> dict:
     """Run one clean-profile VS Code test-host launch; return its facts."""
     launch_root = work_root / "profiles" / scenario_id
@@ -314,17 +338,22 @@ def launch_vscode(
     settings_dir = user_data_dir / "User"
     settings_dir.mkdir(parents=True, exist_ok=True)
     extensions_dir.mkdir(parents=True, exist_ok=True)
+    settings = {
+        "telemetry.telemetryLevel": "off",
+        "update.mode": "none",
+        "extensions.autoUpdate": False,
+        "window.restoreWindows": "none",
+    }
+    if cli_path is not None:
+        settings["yom.cliPath"] = cli_path
+    if trust_restricted:
+        # Never prompt for trust: the fixture folder opened by this
+        # launch stays in Restricted Mode, so no modal prompt can
+        # block the headless test host.
+        settings["security.workspace.trust.enabled"] = True
+        settings["security.workspace.trust.startupPrompt"] = "never"
     (settings_dir / "settings.json").write_text(
-        json.dumps(
-            {
-                "telemetry.telemetryLevel": "off",
-                "update.mode": "none",
-                "extensions.autoUpdate": False,
-                "window.restoreWindows": "none",
-            },
-            indent=2,
-        )
-        + "\n",
+        json.dumps(settings, indent=2) + "\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -341,10 +370,13 @@ def launch_vscode(
     env["YOM_AUDIT_FIXTURE_HELLO"] = str(fixture_hello)
     env["YOM_AUDIT_FIXTURE_BAD"] = str(fixture_bad)
     env["YOM_AUDIT_YOM_BIN_DIR"] = str(yom_bin_dir)
-    env["YOM_AUDIT_EXERCISE_FULL"] = "1" if scenario_id == "development-refreshed-path" else "0"
+    env["YOM_AUDIT_EXERCISE_FULL"] = "1" if full else "0"
+    env["YOM_AUDIT_EXERCISE_RUN"] = "1" if exercise_run else "0"
 
-    args = [
-        str(code_exe),
+    args = [str(code_exe)]
+    if workspace_dir is not None:
+        args.append(str(workspace_dir))
+    args += [
         f"--user-data-dir={user_data_dir}",
         f"--extensions-dir={extensions_dir}",
         f"--extensionTestsPath={probe_runner}",
@@ -421,7 +453,8 @@ def launch_vscode(
 # ---------------------------------------------------------------------------
 
 
-def classify_launch(scenario: dict, launch: dict) -> None:
+def _classify_prefix(scenario: dict, launch: dict) -> dict | None:
+    """Record launch bookkeeping; return facts, or None if unusable."""
     scenario["durationMs"] = launch["durationMs"]
     scenario["logName"] = launch["logName"]
     scenario["runnerObservationName"] = launch["runnerObservationName"]
@@ -431,16 +464,49 @@ def classify_launch(scenario: dict, launch: dict) -> None:
             "no runner observation was written"
             + (" (launch timed out)" if launch["timedOut"] else " (VS Code exited early)")
         )
-        return
+        return None
     scenario["facts"] = observation.get("facts") or {}
     if observation.get("status") != "complete":
         scenario["status"] = "failed"
         scenario["observedSummary"] = (
             f"runner reported an internal error: {(observation.get('error') or {}).get('message', 'unknown')}"
         )
-        return
+        return None
     scenario["status"] = "observed"
-    facts = scenario["facts"]
+    return scenario["facts"]
+
+
+def _full_exercise_ok(facts: dict) -> bool:
+    """Refreshed-PATH full exercise: bad.yom E1001 span + hello run."""
+    hello_check = facts.get("helloCheck") or {}
+    hello_run = facts.get("helloRun") or {}
+    bad_diagnostics = (facts.get("badCheck") or {}).get("diagnostics") or []
+    bad_ok = (
+        len(bad_diagnostics) == 1
+        and bad_diagnostics[0].get("code") == "E1001"
+        and bad_diagnostics[0].get("startLine") == 1
+        and bad_diagnostics[0].get("startCharacter") == 17
+        and bad_diagnostics[0].get("endLine") == 1
+        and bad_diagnostics[0].get("endCharacter") == 18
+    )
+    hello_ok = (
+        hello_check.get("attempted") is True
+        and hello_check.get("cancelled") is not True
+        and not hello_check.get("diagnostics")
+    )
+    run_ok = (
+        hello_run.get("attempted") is True
+        and hello_run.get("cancelled") is not True
+        and hello_run.get("exitCode") == 0
+        and hello_run.get("stdout") == HELLO_STDOUT.decode("utf-8")
+    )
+    return hello_ok and bad_ok and run_ok
+
+
+def classify_launch(scenario: dict, launch: dict) -> None:
+    facts = _classify_prefix(scenario, launch)
+    if facts is None:
+        return
     language_id = facts.get("languageId")
     extension_present = facts.get("yomExtensionPresent") is True
     commands = facts.get("yomCommands") or []
@@ -528,27 +594,7 @@ def classify_launch(scenario: dict, launch: dict) -> None:
     )
     bad_check = facts.get("badCheck") or {}
     hello_run = facts.get("helloRun") or {}
-    bad_diagnostics = bad_check.get("diagnostics") or []
-    bad_ok = (
-        len(bad_diagnostics) == 1
-        and bad_diagnostics[0].get("code") == "E1001"
-        and bad_diagnostics[0].get("startLine") == 1
-        and bad_diagnostics[0].get("startCharacter") == 17
-        and bad_diagnostics[0].get("endLine") == 1
-        and bad_diagnostics[0].get("endCharacter") == 18
-    )
-    hello_ok = (
-        hello_check.get("attempted") is True
-        and hello_check.get("cancelled") is not True
-        and not hello_check.get("diagnostics")
-    )
-    run_ok = (
-        hello_run.get("attempted") is True
-        and hello_run.get("cancelled") is not True
-        and hello_run.get("exitCode") == 0
-        and hello_run.get("stdout") == HELLO_STDOUT.decode("utf-8")
-    )
-    if hello_ok and bad_ok and run_ok:
+    if _full_exercise_ok(facts):
         scenario["classification"] = "pass"
         scenario["gapPresent"] = False
         scenario["observedSummary"] = (
@@ -559,6 +605,81 @@ def classify_launch(scenario: dict, launch: dict) -> None:
         scenario["gapPresent"] = None
         scenario["observedSummary"] = (
             f"helloCheck={hello_check!r} badCheck={bad_check!r} helloRun={hello_run!r}"
+        )
+
+
+DISCOVERY_EXPECTED = {
+    "stale": "stale PATH (no Yom bin): the installed CLI is still found and hello.yom checks clean",
+    "refreshed": "refreshed PATH: clean hello check, Unicode E1001 at [1,17)-[1,18), run prints Yom x3",
+    "valid-override": "valid yom.cliPath wins over a decoy PATH yom.exe and a hidden standard install; hello.yom checks clean",
+    "invalid-override": "invalid yom.cliPath cancels with no diagnostics and no silent fallback to the installed CLI",
+    "missing-cli": "no CLI reachable (stale PATH, no override, standard install hidden): check cancels with no diagnostics",
+    "untrusted": "untrusted workspace: isTrusted is false and check and run both cancel without invoking the CLI",
+}
+
+
+def classify_discovery(scenario: dict, launch: dict) -> None:
+    """Strict DX.03 expectations: every unmet expectation fails."""
+    facts = _classify_prefix(scenario, launch)
+    if facts is None:
+        return
+    kind = scenario.get("kind") or "unknown"
+    scenario["expectedCurrent"] = DISCOVERY_EXPECTED.get(kind, "unknown discovery scenario")
+    commands = facts.get("yomCommands") or []
+    if not (
+        facts.get("languageId") == "yom"
+        and facts.get("yomExtensionPresent") is True
+        and "yom.check" in commands
+    ):
+        scenario["classification"] = "unexpected-failure"
+        scenario["gapPresent"] = None
+        scenario["observedSummary"] = (
+            f"development extension not fully registered: languageId={facts.get('languageId')!r}, "
+            f"extensionPresent={facts.get('yomExtensionPresent')!r}, commands={commands!r}"
+        )
+        return
+    hello = facts.get("helloCheck") or {}
+    hello_ok = (
+        hello.get("attempted") is True
+        and hello.get("cancelled") is not True
+        and not hello.get("diagnostics")
+    )
+    cancelled_clean = (
+        hello.get("attempted") is True
+        and hello.get("cancelled") is True
+        and not hello.get("diagnostics")
+    )
+    cli_ok = True
+    if scenario.get("expectedCliPath"):
+        cli = facts.get("cliPath") or {}
+        cli_ok = scenario["expectedCliPath"] in (cli.get("globalValue"), cli.get("machineValue"))
+    run = facts.get("helloRun") or {}
+    if kind in ("stale", "valid-override"):
+        ok = hello_ok and cli_ok
+    elif kind == "refreshed":
+        ok = _full_exercise_ok(facts)
+    elif kind in ("invalid-override", "missing-cli"):
+        ok = cancelled_clean and cli_ok
+    elif kind == "untrusted":
+        ok = (
+            facts.get("isTrusted") is False
+            and cancelled_clean
+            and run.get("attempted") is True
+            and run.get("cancelled") is True
+            and run.get("stdout") in (None, "")
+        )
+    else:
+        ok = False
+    if ok:
+        scenario["classification"] = "pass"
+        scenario["gapPresent"] = False
+        scenario["observedSummary"] = f"strict {kind} expectation met: helloCheck={hello!r}"
+    else:
+        scenario["classification"] = "unexpected-failure"
+        scenario["gapPresent"] = None
+        scenario["observedSummary"] = (
+            f"strict {kind} expectation unmet (cliPathFactOk={cli_ok!r}): "
+            f"helloCheck={hello!r} helloRun={run!r} isTrusted={facts.get('isTrusted')!r}"
         )
 
 
@@ -760,45 +881,15 @@ def run_audit(args: argparse.Namespace, state: dict) -> int:
             direct["observedSummary"] = f"direct CLI invocation failed: {error}"
         add_scenario(state, direct)
 
-        # --- Installed VS Code discovery and version. ---
+        # --- Installed VS Code discovery. Its version is taken from
+        # the in-host probe observations below (vscode.version); no
+        # separate Code.exe --version launch is made. ---
         code_exe = locate_code_exe(args.code_exe)
         state["vscode"] = {
             "exe": str(code_exe) if code_exe else None,
             "version": None,
-            "versionError": None,
+            "versionSource": None,
         }
-        if code_exe is not None:
-            try:
-                version_profile = work_root / "code-version-profile"
-                timeout_seconds = 90
-                version_result = subprocess.run(
-                    [str(code_exe), "--version", f"--user-data-dir={version_profile}"],
-                    env=scenario_env("stale"),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=timeout_seconds,
-                )
-                first_line = (
-                    version_result.stdout.decode("utf-8", "replace").splitlines() or [""]
-                )[0].strip()
-                state["vscode"]["version"] = first_line or None
-                state["vscode"]["versionExitCode"] = version_result.returncode
-                shutil.rmtree(version_profile, ignore_errors=True)
-            except Exception as error:
-                state["vscode"]["versionError"] = f"{type(error).__name__}: {error}"
-            if not state["vscode"]["version"]:
-                # Fallback version source: the installed product.json
-                # next to Code.exe (same source the Linux editor
-                # profile uses for its version marker).
-                product_json = code_exe.parent / "resources" / "app" / "product.json"
-                try:
-                    product = json.loads(product_json.read_text(encoding="utf-8"))
-                    state["vscode"]["version"] = product.get("version")
-                    state["vscode"]["versionCommit"] = product.get("commit")
-                    state["vscode"]["versionSource"] = "product.json"
-                except (OSError, ValueError):
-                    pass
 
         # --- Fixtures outside the checkout, under a path with spaces. ---
         fixture_dir = work_root / "audit fixtures"
@@ -830,41 +921,100 @@ def run_audit(args: argparse.Namespace, state: dict) -> int:
             "developmentExtension": str(development_extension),
         }
 
+        # --- Scenario specs for the selected mode. ---
+        decoy_dir: Path | None = None
+        if args.mode == "discovery":
+            # A PATH-first decoy (where.exe cannot check Yom) plus a
+            # full install copy under a path with spaces as the valid
+            # override target; the installed exe is hidden during the
+            # override and missing-CLI launches (restored in finally).
+            decoy_dir = work_root / "decoy path"
+            decoy_dir.mkdir(parents=True, exist_ok=True)
+            where_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "where.exe"
+            if not where_exe.is_file():
+                fail(f"PATH decoy source not found: {where_exe}")
+            shutil.copyfile(where_exe, decoy_dir / "yom.exe")
+            override_root = work_root / "override install with spaces"
+            if override_root.exists():
+                shutil.rmtree(override_root)
+            shutil.copytree(install_root, override_root)
+            override_exe = str(override_root / "bin" / "yom.exe")
+            invalid_override = str(work_root / "missing override with spaces" / "yom.exe")
+            state["discovery"] = {
+                "decoyYomExe": str(decoy_dir / "yom.exe"),
+                "validOverride": override_exe,
+                "invalidOverride": invalid_override,
+            }
+            dev = {"profile": "development", "development": True}
+            specs = [
+                {**dev, "id": "development-stale-path", "pathMode": "stale", "kind": "stale"},
+                {**dev, "id": "development-refreshed-path", "pathMode": "refreshed", "kind": "refreshed", "full": True},
+                {**dev, "id": "development-valid-override", "pathMode": "stale", "kind": "valid-override", "cliPath": override_exe, "decoy": True, "hideInstalled": True},
+                {**dev, "id": "development-invalid-override", "pathMode": "refreshed", "kind": "invalid-override", "cliPath": invalid_override},
+                {**dev, "id": "development-missing-cli", "pathMode": "stale", "kind": "missing-cli", "hideInstalled": True},
+                {**dev, "id": "development-untrusted", "pathMode": "refreshed", "kind": "untrusted", "trustRestricted": True, "exerciseRun": True, "workspaceDir": fixture_dir},
+            ]
+        else:
+            specs = [
+                {"id": "plain-stale-path", "profile": "plain", "development": False, "pathMode": "stale", "kind": "plain"},
+                {"id": "plain-refreshed-path", "profile": "plain", "development": False, "pathMode": "refreshed", "kind": "plain"},
+                {"id": "development-stale-path", "profile": "development", "development": True, "pathMode": "stale", "kind": "audit-stale"},
+                {"id": "development-refreshed-path", "profile": "development", "development": True, "pathMode": "refreshed", "kind": "audit-refreshed", "full": True},
+            ]
+
         if code_exe is None:
             state["vscode"]["versionError"] = "no installed VS Code Code.exe found"
-            for scenario_id in SCENARIO_IDS:
-                profile, _, path_mode = scenario_id.partition("-")
-                profile = "plain" if profile == "plain" else "development"
-                scenario = base_scenario(scenario_id, profile, path_mode.removesuffix("-path"))
+            for spec in specs:
+                scenario = base_scenario(spec["id"], spec["profile"], spec["pathMode"])
+                scenario["kind"] = spec["kind"]
                 scenario["observedSummary"] = "installed native VS Code not found"
                 add_scenario(state, scenario)
             return 1
 
-        # --- The four clean-profile launches. ---
-        for scenario_id in SCENARIO_IDS:
-            if scenario_id.startswith("plain-"):
-                profile = "plain"
-                is_dev = False
+        # --- The clean-profile launches. ---
+        for spec in specs:
+            scenario = base_scenario(spec["id"], spec["profile"], spec["pathMode"])
+            scenario["kind"] = spec["kind"]
+            if spec.get("cliPath"):
+                scenario["expectedCliPath"] = spec["cliPath"]
+            env = scenario_env(spec["pathMode"])
+            if spec.get("decoy") and decoy_dir is not None:
+                env["PATH"] = str(decoy_dir) + os.pathsep + env.get("PATH", "")
+            hidden_exe = yom_exe.with_name("yom.exe.hidden-by-harness") if spec.get("hideInstalled") else None
+            if hidden_exe is not None:
+                yom_exe.rename(hidden_exe)
+            try:
+                launch = launch_vscode(
+                    code_exe=code_exe,
+                    scenario_id=spec["id"],
+                    profile=spec["profile"],
+                    development_extension=development_extension if spec["development"] else None,
+                    probe_runner=probe_runner,
+                    fixture_hello=fixture_hello,
+                    fixture_bad=fixture_bad,
+                    yom_bin_dir=yom_bin_dir,
+                    base_env=env,
+                    work_root=work_root,
+                    audit_root=audit_root,
+                    timeout_seconds=args.launch_timeout_seconds,
+                    cli_path=spec.get("cliPath"),
+                    full=bool(spec.get("full")),
+                    exercise_run=bool(spec.get("exerciseRun")),
+                    trust_restricted=bool(spec.get("trustRestricted")),
+                    workspace_dir=spec.get("workspaceDir"),
+                )
+            finally:
+                if hidden_exe is not None and hidden_exe.is_file():
+                    hidden_exe.rename(yom_exe)
+            if args.mode == "discovery":
+                classify_discovery(scenario, launch)
             else:
-                profile = "development"
-                is_dev = True
-            path_mode = "stale" if scenario_id.endswith("stale-path") else "refreshed"
-            scenario = base_scenario(scenario_id, profile, path_mode)
-            launch = launch_vscode(
-                code_exe=code_exe,
-                scenario_id=scenario_id,
-                profile=profile,
-                development_extension=development_extension if is_dev else None,
-                probe_runner=probe_runner,
-                fixture_hello=fixture_hello,
-                fixture_bad=fixture_bad,
-                yom_bin_dir=yom_bin_dir,
-                base_env=scenario_env(path_mode),
-                work_root=work_root,
-                audit_root=audit_root,
-                timeout_seconds=args.launch_timeout_seconds,
-            )
-            classify_launch(scenario, launch)
+                classify_launch(scenario, launch)
+            if not state["vscode"].get("version"):
+                observed_version = (scenario.get("facts") or {}).get("vscodeVersion")
+                if observed_version:
+                    state["vscode"]["version"] = observed_version
+                    state["vscode"]["versionSource"] = "in-host probe vscode.version"
             add_scenario(state, scenario)
     finally:
         if user_path_changed:
@@ -915,16 +1065,17 @@ def write_output(output: Path, state: dict, exit_code: int) -> None:
     tmp.replace(output)
     # Guarantee the uploaded log glob matches even when the audit
     # aborted before any VS Code launch produced a log.
+    job_label = str(state.get("job") or "windows-audit")
     logs_dir = output.parent / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     if not any(logs_dir.glob("*.log")):
-        (logs_dir / "windows-audit.log").write_text(
-            f"windows-audit aborted before any VS Code launch; result={state['summary']['status']}\n",
+        (logs_dir / f"{job_label}.log").write_text(
+            f"{job_label} aborted before any VS Code launch; result={state['summary']['status']}\n",
             encoding="utf-8",
         )
     lines = [
         "",
-        "## DX.05 windows-audit (Alpha 1)",
+        f"## DX.05 {job_label} (Alpha 1 CLI)",
         "",
         f"- Result: **{state['summary']['status']}** (exit {exit_code})",
         f"- Source SHA: `{state.get('sourceSha')}`",
@@ -953,11 +1104,11 @@ def write_output(output: Path, state: dict, exit_code: int) -> None:
             pass
     for entry in state["summary"]["scenarios"]:
         print(
-            f"windows-audit {entry['id']}: {entry['status']} "
+            f"{job_label} {entry['id']}: {entry['status']} "
             f"classification={entry['classification']} gap={entry['gapId']}"
         )
-    print(f"windows-audit observations: {output}")
-    print(f"windows-audit result: {state['summary']['status']}")
+    print(f"{job_label} observations: {output}")
+    print(f"{job_label} result: {state['summary']['status']}")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -965,6 +1116,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--code-exe", default=None, help="path to installed Code.exe (auto-detected)")
+    parser.add_argument(
+        "--mode",
+        choices=("audit", "discovery"),
+        default="audit",
+        help="audit: expected-gap-tolerant DX.01 audit; discovery: strict DX.03 qualification",
+    )
     parser.add_argument(
         "--source-sha",
         default=os.environ.get("EXPECTED_SHA") or os.environ.get("GITHUB_SHA"),
@@ -980,7 +1137,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     state: dict = {
         "schemaVersion": 1,
-        "job": "windows-audit",
+        "job": f"windows-{args.mode}",
+        "mode": args.mode,
         "sourceSha": args.source_sha,
         "generatedAt": None,
         "archive": {},

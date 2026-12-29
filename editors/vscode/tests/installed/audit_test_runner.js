@@ -1,18 +1,21 @@
 'use strict';
 
-// DX.05 early windows-audit probe. VS Code loads this file given
-// --extensionTestsPath and calls run(). The harness
-// (scripts/release/editor/windows_audit.py) copies this file to a
-// neutral directory outside any extension tree and launches the
+// DX.05 early Windows probe (audit and discovery modes). VS Code
+// loads this file given --extensionTestsPath and calls run(). The
+// harness (scripts/release/editor/windows_audit.py) copies this file
+// to a neutral directory outside any extension tree and launches the
 // installed VS Code with a clean profile, with and without
 // --extensionDevelopmentPath pointing at editors/vscode, under a
-// stale or a refreshed PATH. This probe never asserts product
-// expectations and never sets yom.cliPath: it records observable
-// facts (language id, extension/command registration, cliPath
-// inspection, process-PATH contents, diagnostics and command
-// results) into the JSON file named by YOM_AUDIT_OBSERVATION, and
-// classification happens in the harness. It rejects only on its own
-// internal errors, after writing an observation with status "error".
+// stale or a refreshed PATH, with an optional harness-written
+// yom.cliPath user setting and, for the untrusted scenario, the
+// fixture folder opened as the workspace with trust prompting
+// disabled. This probe never asserts product expectations: it records
+// observable facts (language id, extension/command registration,
+// cliPath inspection, workspace folders and trust, process-PATH
+// contents, diagnostics and command results) into the JSON file named
+// by YOM_AUDIT_OBSERVATION, and classification happens in the harness.
+// It rejects only on its own internal errors, after writing an
+// observation with status "error".
 //
 // Environment (set by the harness):
 //   YOM_AUDIT_OBSERVATION   absolute path of the observation JSON
@@ -22,10 +25,12 @@
 //   YOM_AUDIT_YOM_BIN_DIR   installed Yom bin directory (fact only;
 //                           never handed to the extension)
 //   YOM_AUDIT_EXERCISE_FULL "1" adds the bad.yom check and hello run
+//   YOM_AUDIT_EXERCISE_RUN  "1" adds the hello run even without FULL
 //
 // Evidence limits: languageId and command registration only. This
-// probe cannot inspect TextMate token scopes or rendered theme
-// colours (no public API), and it does not claim either.
+// probe cannot inspect TextMate token scopes, rendered theme colours
+// or notification/output-channel message text (no public API), and it
+// does not claim any of them.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -115,6 +120,10 @@ async function collectFacts() {
   facts.languageId = helloDoc.languageId;
   facts.uriScheme = helloDoc.uri.scheme;
   facts.isTrusted = vscode.workspace.isTrusted;
+  facts.workspaceFolders = (vscode.workspace.workspaceFolders || []).map(
+    (folder) => folder.uri.fsPath,
+  );
+  facts.localAppData = process.env.LOCALAPPDATA || null;
 
   // The development extension activates on onLanguage:yom; give its
   // commands a bounded chance to register. In a plain profile there
@@ -141,9 +150,9 @@ async function collectFacts() {
     };
   }
 
+  facts.helloRun = { attempted: false, reason: 'yom.run not registered' };
   if (process.env.YOM_AUDIT_EXERCISE_FULL === '1') {
     facts.badCheck = { attempted: false, reason: 'yom.check not registered' };
-    facts.helloRun = { attempted: false, reason: 'yom.run not registered' };
     const badPath = process.env.YOM_AUDIT_FIXTURE_BAD;
     if (!badPath || !fs.existsSync(badPath)) {
       throw new Error(`MISSING FIXTURE: bad fixture not found at ${badPath}`);
@@ -163,16 +172,20 @@ async function collectFacts() {
         diagnostics: serializeDiagnostics(badUri),
       };
     }
-    if (facts.yomCommands.includes('yom.run')) {
-      await vscode.window.showTextDocument(helloDoc);
-      const runResult = await vscode.commands.executeCommand('yom.run');
-      facts.helloRun = {
-        attempted: true,
-        cancelled: Boolean(runResult && runResult.cancelled),
-        exitCode: runResult && typeof runResult.exitCode === 'number' ? runResult.exitCode : null,
-        stdout: runResult && typeof runResult.stdout === 'string' ? runResult.stdout : null,
-      };
-    }
+  }
+  if (
+    (process.env.YOM_AUDIT_EXERCISE_FULL === '1' ||
+      process.env.YOM_AUDIT_EXERCISE_RUN === '1') &&
+    facts.yomCommands.includes('yom.run')
+  ) {
+    await vscode.window.showTextDocument(helloDoc);
+    const runResult = await vscode.commands.executeCommand('yom.run');
+    facts.helloRun = {
+      attempted: true,
+      cancelled: Boolean(runResult && runResult.cancelled),
+      exitCode: runResult && typeof runResult.exitCode === 'number' ? runResult.exitCode : null,
+      stdout: runResult && typeof runResult.stdout === 'string' ? runResult.stdout : null,
+    };
   }
 
   return facts;
@@ -211,7 +224,7 @@ async function run() {
   observation.completedAt = new Date().toISOString();
   writeObservation(observation);
   if (observation.status !== 'complete') {
-    throw new Error(`windows-audit probe failed: ${observation.error.message}`);
+    throw new Error(`windows harness probe failed: ${observation.error.message}`);
   }
 }
 
