@@ -198,8 +198,10 @@ fn report(python: string, worker: string, database: string):
     var args = env.empty_args()
     let unbuffered = "-u"
     env.append(mut args, move unbuffered)
-    env.append(mut args, clone(worker))
-    env.append(mut args, clone(database))
+    let script = clone(worker)
+    let path = clone(database)
+    env.append(mut args, move script)
+    env.append(mut args, move path)
     match process.spawn(python, args):
         case Result.Ok(spawned):
             run_session(move spawned)

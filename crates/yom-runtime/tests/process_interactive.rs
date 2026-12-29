@@ -136,6 +136,7 @@ int32_t yom_process_cancel(void *child, int32_t *kind_out,
                            int64_t *detail_out);
 int32_t yom_process_stdin_closed(const void *child);
 void yom_child_drop(void *child);
+void yom_drop_value(void *payload, const uint8_t *descriptor);
 int64_t yom_live_allocations(void);
 int64_t yom_monotonic_ns(int64_t line, int64_t column);
 
@@ -1056,7 +1057,9 @@ static int section_drop(const char *self_path) {
         return 20;
     }
     start = yom_monotonic_ns(0, 0);
-    yom_child_drop(session.child);
+    /* Exercise the drop-only leaf used for active enum and struct fields. */
+    static const uint8_t child_descriptor[16] = {0, 0, 0, 0, 0, 0, 9};
+    yom_drop_value(session.child, child_descriptor);
     session.child = NULL;
     elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
     yom_buffer_drop(empty);

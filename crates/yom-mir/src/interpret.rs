@@ -4267,7 +4267,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         // child, input, offset, timeout_ms)` -> `Result[int,
         // ProcessError]`. The child operand names its owner by
         // heap id and is mutated in place; the input buffer is
-        // read-only and cloned host-side for the step (the
+        // borrowed directly from the separate buffer heap (the
         // adapter validates offset/timeout before any I/O or
         // chunk replacement). Success allocates only the result
         // shell; the child's latest chunks are untracked host
@@ -4321,17 +4321,17 @@ impl<'a, 'i> Runner<'a, 'i> {
             }
         };
         let input_bytes = match self.heap.get(&buffer_id) {
-            Some(HeapObject::Buffer { bytes, .. }) => bytes.clone(),
+            Some(HeapObject::Buffer { bytes, .. }) => bytes,
             _ => {
                 return Err(RunError::Internal(format!(
                     "invalid buffer handle {buffer_id}"
                 )))
             }
         };
-        let outcome = {
-            let child = self.child_state_mut(child_id, name)?;
-            child.pump(&input_bytes, offset, timeout_ms)
-        };
+        let child = self.children.get_mut(&child_id).ok_or_else(|| {
+            RunError::Internal(format!("`{name}` invalid child handle {child_id}"))
+        })?;
+        let outcome = child.pump(input_bytes, offset, timeout_ms);
         let result_value = match outcome {
             Ok(accepted) => self.process_result_ok(
                 result_symbol,
@@ -6536,7 +6536,7 @@ mod tests {
 
     #[test]
     fn env_get_present_empty_absent_invalid_name_and_invalid_text() {
-        assert_eq!(EnvOp::ALL.len(), 22);
+        assert_eq!(EnvOp::ALL.len(), 32);
         for op in [
             EnvOp::Get,
             EnvOp::ReadText,
@@ -7561,6 +7561,7 @@ mod tests {
 
         let input: &[u8] = b"ping\x00live";
         let capacity = Runner::buffer_clone_capacity(input.len()).expect("capacity");
+        runner.allocations += u64::from(capacity > 0); // backing storage
         let input_id = runner.allocate(HeapObject::Buffer {
             bytes: input.to_vec(),
             capacity,

@@ -3774,7 +3774,7 @@ impl<'a> CodegenContext<'a> {
         builder.switch_to_block(success_block);
         let kind = builder
             .ins()
-            .stack_load(types::I32, types::I32, kind_slot, 0);
+            .stack_load(types::I64, types::I32, kind_slot, 0);
         let exited_block = builder.create_block();
         let signaled_check_block = builder.create_block();
         let signaled_block = builder.create_block();

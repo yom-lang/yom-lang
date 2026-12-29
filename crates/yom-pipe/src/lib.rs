@@ -54,7 +54,9 @@
 //! documented extent, and no other thread touches that pipe end
 //! concurrently (each pipe end has exactly one owner thread).
 
-use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{self, Read};
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(windows)]
@@ -594,7 +596,7 @@ fn set_pipe_nowait(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result
     let succeeded = unsafe {
         SetNamedPipeHandleState(
             handle,
-            PIPE_NOWAIT,
+            &PIPE_NOWAIT,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
         )
@@ -626,7 +628,7 @@ fn set_pipe_nowait(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn windows_try_write(stdin: &ChildStdin, buffer: &[u8]) -> io::Result<TryWriteChunk> {
-    use windows_sys::Win32::System::IO::WriteFile;
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
 
     let count = u32::try_from(buffer.len()).map_err(|_| {
         io::Error::new(

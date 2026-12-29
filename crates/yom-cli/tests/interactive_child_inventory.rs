@@ -132,7 +132,7 @@ fn make_database(python: &Path, dir: &Path) -> PathBuf {
             "import sqlite3, sys\n",
             "conn = sqlite3.connect(sys.argv[1])\n",
             "conn.execute(",
-            "\"CREATE TABLE items (name TEXT NOT NULL, \"",
+            "\"CREATE TABLE items (name TEXT NOT NULL, ",
             "quantity INTEGER NOT NULL, price_cents INTEGER NOT NULL)\")\n",
             "conn.executemany(\n",
             "    \"INSERT INTO items VALUES (?, ?, ?)\",\n",
