@@ -64,7 +64,15 @@ passed independent implementation review, the remote workspace check
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52492347525)
 (Windows `162393384117`, Linux `162393384652`). `yom run` forwards native
 arguments after the source delimiter. Four Copy OS enums cross local module
-boundaries. Sealed storage is in progress; `env.args()` is not yet exposed.
+boundaries.
+
+**Sealed storage:** `e5a851e605b824b7ec0b22d3b24bf8d1d63cce02`
+passed the remote workspace check (`20261229T095759Z-5bfa828b2ec9`) and
+[Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52496187178)
+(Windows `162406357145`, Linux `162406356772`).
+This covers owner storage, module transport and native-unit interpreter
+injection. The proposed [argument bindings](phase-05/alpha4-interfaces.md#next-binding-review-arguments-only)
+still require review; `env.args()` is not yet exposed.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).

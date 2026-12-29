@@ -3,7 +3,10 @@
   "phase": 5,
   "title": "Process execution",
   "status": "in_progress",
-  "evidence": ["Termination and ProcessError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652)."],
+  "evidence": [
+    "Termination and ProcessError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
+    "ProcessOutput storage e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
+  ],
   "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. ProcessError and Termination canonical transport and ProcessOutput reservation. Exact files, fixtures and remote checks per ADR-029 checkpoint; no process adapter yet.",
   "acceptance_dependencies": ["P5.13"],
   "dependencies": [

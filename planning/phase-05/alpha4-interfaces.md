@@ -138,6 +138,33 @@ literal `--`, embedded quotes, trailing backslashes, Unicode, invalid Linux
 bytes and unpaired Windows surrogates. Check repeated calls and early exits.
 Test embedded NUL at the process API, since OS argv cannot represent it.
 
+### Next binding review: arguments only
+
+Proposed first vertical fixture: `yom run show.yom -- "" "a b" 雪 --flag`
+prints `4`, an empty line, `a b`, `雪`, `--flag`, each LF-terminated.
+The same compiled executable and injected interpreter input must agree.
+Use a test-only trusted catalog fixture until the real adapter is approved.
+
+| Only in bundled `std.env` | Parameter modes and result |
+|---|---|
+| `__env_args` | `() -> Result[Arguments, EnvError]` |
+| `__env_empty_args` | `() -> Arguments` |
+| `__env_append` | `(mut Arguments, take string) -> void` |
+| `__env_count` | `(read Arguments) -> int` |
+| `__env_at` | `(read Arguments, int) -> Option[string]` |
+
+Resolve capabilities from the trusted catalog entry, never a source filename
+or user-supplied module name. Verify exact target, parameter modes and result
+identity including payload order. Reject forged targets and substituted owner
+kinds before execution. Keep all five calls out of contract predicates.
+`__env_args` strictly converts the full snapshot before returning success;
+an invalid last argument after valid entries must leave no partial owner.
+Check independent repeated snapshots by appending to only one, dropping it
+and reading the other. `__env_at` returns an independent owned string on
+a hit; test empty string versus absent, including indices -1 and count.
+Require early-return cleanup through `?` and zero live allocations after
+startup release. These bindings are pending review, not catalog permissions.
+
 ### Shared prerequisites and parallel fixtures
 
 The bundled catalog, canonical type translation in `yom-driver/src/modules.rs`,
