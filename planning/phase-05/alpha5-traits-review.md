@@ -13,20 +13,23 @@ decisions, insists on explicit implementations, static monomorphization and
 runtime-enforced contracts, separates documented protocol laws from compiler
 proof, and asks for evidence before claiming anything.
 
-I would adopt it almost entirely, with three cautions and several concrete
-gaps that need an owner decision before implementation:
+I would adopt it almost entirely, with three cautions:
 
 1. **Scope is very large.** Generics + traits + contracts + invariants + seven
    protocols + collections + iteration in one milestone should be delivered as
    the directive's Stages 1–7, keeping a working compiler after each stage.
-2. **Two directive details need an owner decision because they change earlier
-   proposals or existing documented behavior:** supertrait spelling (`extends`
-   vs the earlier `:` proposal), and extending `Display` through `to_string`
-   (currently documented as `int` only).
+   The owner's follow-up decisions (U-5 scoped borrow references, U-6 generic
+   enums/impls, U-7 cross-package transport) expand Alpha 5 further; each
+   needs its own bounded implementation step.
+2. **Two directive details change earlier proposals or existing documented
+   behavior:** supertrait spelling (`extends` vs the earlier `:` proposal),
+   and extending `Display` through `to_string` (currently documented as `int`
+   only). Both are now decided by the owner (U-1, U-8).
 3. **`Iterator[T]` cannot express borrowed iteration under the current type
    system.** Yom has no reference type or lifetime parameters, and the memory
-   model forbids storing borrowed values in aggregates. This is not a code
-   detail; it needs an explicit decision (U-5).
+   model forbids storing borrowed values in aggregates. The owner approved
+   adding scoped borrow references (U-5); the F-A5-ITER ADR must define them
+   before Stage 6 implementation.
 
 ## 2. Repository evidence reviewed
 
@@ -205,13 +208,19 @@ Adopted from the directive:
 - Implementation identity and duplicate detection key:
   `(trait identity, trait type arguments, implementing type)`. Duplicate
   implementations anywhere in the program are errors.
-- Current limitation: user-defined types and traits do not cross project
-  module boundaries yet (TOOLCHAIN.md lines 67–78, `CanonicalType`). See U-7.
+- Cross-package limitation and owner decision: user-defined types and traits do
+  not cross project module boundaries today (TOOLCHAIN.md lines 67–78,
+  `CanonicalType`). The owner approved extending module transport now (U-7) so
+  user structs, enums, traits, impls and generic signatures with bounds can
+  cross packages; coherence and duplicate detection then run whole-program in
+  deterministic dependency-first load order.
 
 ### 4.7 Generic architecture
 
-- Type parameters on functions, structs and traits; inference from arguments
-  and expected types; explicit type application allowed.
+- Type parameters on functions, structs, enums and traits; inference from
+  arguments and expected types; explicit type application allowed.
+- Generic impls over named nominal types or primitives (owner decision U-6);
+  bare blanket impls remain rejected; structural overlap rejection.
 - Type-check generic bodies once against bounds.
 - Monomorphize after module merge and before MIR lowering; each concrete
   instance goes through normal MIR lowering, ownership validation, verifier,
@@ -226,30 +235,30 @@ Adopted from the directive:
 
 | ID | Finding | Evidence | Resolution proposed |
 |---|---|---|---|
-| C-1 | Supertrait syntax `extends` differs from the earlier deliberation's `trait A: B:` spelling. Nothing is implemented or accepted yet. | [alpha5-traits.md](alpha5-traits.md) §4 | U-1: adopt `extends` (owner decision). |
-| C-2 | Earlier deliberation allowed inherent methods to win; the directive requires rejecting collisions. | [alpha5-traits.md](alpha5-traits.md) §6 | U-2: adopt rejection. |
-| C-3 | Reserving the protocol name `Ordered` conflicts with an existing test fixture declaring `struct Ordered:`. | `crates/yom-driver/tests/phase2.rs:2175` | Rename that test fixture; reserve protocol names (U-9). |
-| C-4 | Extending `Display` to `to_string`/`print` changes documented behavior: `to_string(n)` only accepts `int`, and other types including other integer widths are `E2005`. | `docs/LANGUAGE.md` lines 669–672, `docs/TYPE_SYSTEM.md` line 80, `crates/yom-types/src/check.rs:9015,9216` | ADR-032 records the change (owner D-TR-5); update LANGUAGE/TYPE_SYSTEM/CLI docs and add tests. Preserve P3.25 fallback-builtin shadowing. |
-| C-5 | IEEE float equality is not reflexive for `NaN`, and ordering with `NaN` is not a total order. | `docs/ADR-004.md` lines 145–152; `crates/yom-mir/src/interpret.rs:5409–5422`; `crates/yom-codegen/src/emit.rs:1309` | U-3: exclude `float`/`f32`/`f64` from `Equatable`/`Hashable`/`Ordered`; allow `Display` only; leave scalar operators unchanged. |
-| C-6 | Borrowed iteration (`for task in tasks:` over a non-Copy collection without consuming or cloning) cannot be represented: no reference type, no user lifetimes, borrowed values cannot be stored in aggregates or returned. | `docs/MEMORY_MODEL.md` line 7; `crates/yom-types/src/primitive.rs:254`; `crates/yom-mir/src/ir.rs:68,281–307`; `crates/yom-ast/src/lib.rs:371` (no `for` yet) | U-5: keep Alpha 5 `for` to fixed arrays/ranges first; define `Iterator[T]` as owned-state; obtain explicit owner approval before any scoped-borrow extension. |
-| C-7 | Coherence/visibility across dependencies requires user-defined types, traits and impls to cross package boundaries, which current module transport does not support. | `docs/TOOLCHAIN.md` lines 67–78; `crates/yom-types/src/check.rs:234`; `crates/yom-driver/src/modules.rs:2245` | U-7: implement single-package user traits first (plus bundled protocols); extend canonical descriptors in a separately scoped step. |
+| C-1 | Supertrait syntax `extends` differs from the earlier deliberation's `trait A: B:` spelling. Nothing is implemented or accepted yet. | [alpha5-traits.md](alpha5-traits.md) §4 | **Decided (U-1):** adopt `extends` with `+`. |
+| C-2 | Earlier deliberation allowed inherent methods to win; the directive requires rejecting collisions. | [alpha5-traits.md](alpha5-traits.md) §6 | **Decided (U-2):** reject collisions and ambiguous calls. |
+| C-3 | Reserving the protocol name `Ordered` conflicts with an existing test fixture declaring `struct Ordered:`. | `crates/yom-driver/tests/phase2.rs:2175` | **Decided (U-9):** reserve all names; rename that test fixture. |
+| C-4 | Extending `Display` to `to_string`/`print` changes documented behavior: `to_string(n)` only accepts `int`, and other types including other integer widths are `E2005`. | `docs/LANGUAGE.md` lines 669–672, `docs/TYPE_SYSTEM.md` line 80, `crates/yom-types/src/check.rs:9015,9216` | **Decided (U-8):** `print` and `to_string` accept `Display`; update LANGUAGE/TYPE_SYSTEM/CLI docs and add tests. Preserve P3.25 fallback-builtin shadowing. |
+| C-5 | IEEE float equality is not reflexive for `NaN`, and ordering with `NaN` is not a total order. | `docs/ADR-004.md` lines 145–152; `crates/yom-mir/src/interpret.rs:5409–5422`; `crates/yom-codegen/src/emit.rs:1309` | **Decided (U-3):** exclude `float`/`f32`/`f64` from `Equatable`/`Hashable`/`Ordered`; allow `Display` only; leave scalar operators unchanged. |
+| C-6 | Borrowed iteration (`for task in tasks:` over a non-Copy collection without consuming or cloning) cannot be represented: no reference type, no user lifetimes, borrowed values cannot be stored in aggregates or returned. | `docs/MEMORY_MODEL.md` line 7; `crates/yom-types/src/primitive.rs:254`; `crates/yom-mir/src/ir.rs:68,281–307`; `crates/yom-ast/src/lib.rs:371` (no `for` yet) | **Decided (U-5):** add scoped borrow references now; F-A5-ITER ADR must specify them before Stage 6. |
+| C-7 | Coherence/visibility across dependencies requires user-defined types, traits and impls to cross package boundaries, which current module transport does not support. | `docs/TOOLCHAIN.md` lines 67–78; `crates/yom-types/src/check.rs:234`; `crates/yom-driver/src/modules.rs:2245` | **Decided (U-7):** extend module transport now for user types, traits, impls and generic signatures. |
 | C-8 | Protocol method calls on primitives (`a.equals(b)` with `T = int`) are not supported by today's method-call checker: methods exist only on structs/resources. | `crates/yom-types/src/check.rs:8765` method-call rejection; `StructInfo.methods` at `check.rs:971` | Extend call resolution to trait methods on primitive receivers (part of Stage 4); covered in architecture impact. |
-| C-9 | Directive Stage 1 lists generic structs but not generic enums; order of generic impls (e.g. `impl[T: Equatable] Equatable for List[T]`) is not stated. | Directive §13; `docs/PHASES.md` P4.01–P4.03 | U-6: functions, structs and traits in Alpha 5; generic enums and generic impls deferred until needed (unless owner wants them now). |
+| C-9 | Directive Stage 1 lists generic structs but not generic enums; order of generic impls (e.g. `impl[T: Equatable] Equatable for List[T]`) is not stated. | Directive §13; `docs/PHASES.md` P4.01–P4.03 | **Decided (U-6):** include generic enums and generic impls now. |
 | C-10 | `Transfer` and `ShareSafe` are named as compiler-checked traits in the type system doc but have no implementation in the compiler yet. | `docs/TYPE_SYSTEM.md` line 19; no matches in `crates/` | Out of Alpha 5 scope; reserve names only. |
 
-## 6. Unresolved semantic questions for owner approval
+## 6. Owner decisions on the open questions (2026-12-29)
 
-| ID | Question | Recommendation |
+| ID | Question | Owner decision |
 |---|---|---|
-| **U-1** | Supertrait spelling: `extends` (`trait A extends B + C:`) or the earlier `trait A: B:`? | Use `extends`, with `+` between multiple supertraits. |
-| **U-2** | Inherent/trait method name collision: reject at `impl` (directive) or let inherent methods win silently (Rust)? | Reject at `impl` and reject ambiguous calls. No explicit qualification syntax yet. |
-| **U-3** | Floating-point protocol conformance: what policy for `float`/`f32`/`f64`? | Implement none of `Equatable`, `Hashable`, `Ordered` for floats; `Display` yes; keep scalar operators unchanged. Revisit only with an explicit total-order/NaN policy. |
-| **U-4** | Primitive table: do all integer widths (`i8`–`i64`, `u8`–`u64`, `usize`) follow `int`; is `bool` `Ordered`; is `string` `Ordered`? | All integer widths: Equatable/Hashable/Ordered/Display yes. `string`: all four yes (byte-order). `bool`: Equatable/Hashable/Display yes, Ordered no (existing `<` rejects bool). |
-| **U-5** | How do `for` and `Iterator[T]` handle non-Copy collections without consuming or cloning them? | Keep `for` for fixed arrays and ranges first; make `Iterator[T]` an owned-state protocol returning owned `Option[T]`; require explicit consumption or an explicit clone for collections unless a later F-A5-ITER ADR adds a scoped borrow mechanism |
-| **U-6** | Are generic enums and generic `impl` blocks (e.g. `impl[T: Equatable] Equatable for List[T]:`) in Alpha 5? | Functions, structs and traits now; generic enums and generic impls deferred until the concrete protocol/collection stage needs them. |
-| **U-7** | Package locality and cross-package trait/type availability: extend module transport now or keep user traits single-package at first? | Keep Alpha 5 user traits/generic user types within one package plus bundled protocol traits; extend module descriptors in a separately scoped step. |
-| **U-8** | `Display` integration: exactly which builtins change? | `print(x)` and `to_string(x)` accept any `T: Display`; no concatenation or implicit conversion; preserve P3.25 shadowing rules. |
-| **U-9** | Keyword/name reservation policy for `trait`, `impl`, `extends`, `Self` and the nine compiler-known protocol names? | Reserve all; rename the one test fixture `struct Ordered`; document in GRAMMAR/LANGUAGE. |
+| **U-1** | Supertrait spelling: `extends` (`trait A extends B + C:`) or the earlier `trait A: B:`? | **`extends` with `+`.** |
+| **U-2** | Inherent/trait method name collision: reject at `impl` or let inherent methods win silently? | **Reject collisions at `impl` and reject ambiguous calls.** No explicit qualification syntax yet. |
+| **U-3** | Floating-point protocol conformance for `float`/`f32`/`f64`? | **Excluded from `Equatable`, `Hashable`, `Ordered`; `Display` yes; scalar operators unchanged.** |
+| **U-4** | Primitive table for all integer widths, `bool` and `string`? | **All integer widths follow `int`; `string` all four (byte-order); `bool` Equatable/Hashable/Display only; floats Display only.** |
+| **U-5** | How do `for` and `Iterator[T]` handle non-Copy collections without consuming or cloning them? | **Add scoped borrow references now.** The F-A5-ITER ADR must specify them (lexical lifetime, no escape, no storage in aggregates, invalid mutation rejected) before Stage 6 implementation. |
+| **U-6** | Are generic enums and generic `impl` blocks in Alpha 5? | **Include both now.** Generic impls over named nominal types or primitives only; structural overlap rejection (`impl[T] Equatable for Box[T]` overlaps `impl Equatable for Box[int]`). |
+| **U-7** | Package locality and cross-package trait/type availability? | **Extend module transport now** to carry user-defined structs, enums, traits, impls and generic signatures with bounds. |
+| **U-8** | `Display` integration: exactly which builtins change? | **`print(x)` and `to_string(x)` accept any `T: Display`**; no implicit conversion; preserve P3.25 shadowing rules. |
+| **U-9** | Keyword/name reservation policy? | **Reserve all**: `trait`, `impl`, `extends`, `Self` and the nine compiler-known protocol names; rename the test fixture `struct Ordered`. |
 
 ## 7. Architecture impact assessment
 
@@ -266,13 +275,13 @@ runtime) receives concrete MIR only.
 | `yom-ast` | Medium | New declaration nodes for traits and impl blocks; type parameter lists and bounds; `Self` type; trait method signatures with contract clauses (`ast/lib.rs:32`, `:198`). |
 | `yom-parser` | Medium | Parse trait/impl headers, `extends TRAIT + TRAIT`, generic parameter lists, `Self`, trait method signatures; error recovery. |
 | `yom-resolve` | Medium | Symbols for traits, trait methods, type parameters; separate type/value namespaces; impl registry. |
-| `yom-types` | **High** | Extend `Type` (`primitive.rs:254`) for type parameters/instantiated types; extend `TypeExpr.type_args` handling (`ast/lib.rs:32`); trait table and impl table; coherence; generic bound checking; method resolution (generic, concrete, primitive receivers); generic struct layout per instantiation; trait contract validation and effective contract construction; primitive protocol table; `Display` integration in `print`/`to_string` (`check.rs:9015,9216`); new `CanonicalType` entries if cross-package support is added. |
-| `yom-hir` | **High** | Add `HirTrait`, `HirImpl`, type parameters on `HirFunction`/`HirStruct`/`HirEnum`/traits; monomorphization pass (or a dedicated pass in `yom-mir` before lowering); inherited clauses materialized into `HirContractClause` with original spans; resolved trait method targets preserved in `CallTarget`. |
-| `yom-mir` | Medium | Consume only concrete monomorphized HIR; emit effective contract checks and post-substitution invariant checks through existing `lower_function` (`lower.rs:127–299`); no new MIR type for traits needed. `verify.rs` only sees concrete functions. |
-| `yom-ownership` | None for traits; later medium for F-A5-ITER | Validates each concrete instance. A scoped-borrow loop binding would add a new borrowed-local/borrow-region design, which needs its own ADR. |
-| `yom-codegen` | None | Consumes `VerifiedMir` only. |
+| `yom-types` | **High** | Extend `Type` (`primitive.rs:254`) for type parameters/instantiated types and (later) scoped references; extend `TypeExpr.type_args` handling (`ast/lib.rs:32`) to all generic declarations; trait table and impl table; coherence and overlap checking; generic bound checking; method resolution (generic, concrete, primitive receivers); generic struct/enum layout per instantiation; trait contract validation and effective contract construction; primitive protocol table; `Display` integration in `print`/`to_string` (`check.rs:9015,9216`); extend `CanonicalType` (`check.rs:234`) with user-defined type/trait identities, generic arguments and bounds for cross-package transport (U-7). |
+| `yom-hir` | **High** | Add `HirTrait`, `HirImpl`, type parameters on `HirFunction`/`HirStruct`/`HirEnum`/traits; monomorphization pass (or a dedicated pass in `yom-mir` before lowering) covering generic functions, structs, enums, impls and trait dispatch; inherited clauses materialized into `HirContractClause` with original spans; resolved trait method targets preserved in `CallTarget`. |
+| `yom-mir` | Medium | Consume only concrete monomorphized HIR; emit effective contract checks and post-substitution invariant checks through existing `lower_function` (`lower.rs:127–299`); extend invariant emission for generic concrete instances; no new MIR type for traits needed. `verify.rs` only sees concrete functions. |
+| `yom-ownership` | None for traits; **Medium for U-5** | Validates each concrete instance. Scoped borrow references need a new borrow-region/borrowed-local mechanism in MIR/ownership (beyond the temporary call borrows at `crates/yom-mir/src/ir.rs:281–307`); specified by the F-A5-ITER ADR. |
+| `yom-codegen` | None for traits; revisit if scoped references need representation | Consumes `VerifiedMir` only. |
 | `yom-runtime` | None | No new runtime ABI is required for static dispatch. |
-| `yom-driver` | Medium | Insert monomorphization in `pipeline.rs`; extend `merge_hir_modules` (`modules.rs:2245`) to merge traits/impls and remap symbols; formatter token spacing for new keywords (`formatter.rs:33`). |
+| `yom-driver` | Medium | Insert monomorphization in `pipeline.rs`; extend `merge_hir_modules` (`modules.rs:2245`) to merge user structs/enums/traits/impls across packages and remap symbols; extend canonical external signature validation (`TOOLCHAIN.md` lines 67–78); formatter token spacing for new keywords (`formatter.rs:33`). |
 | `yom-diagnostics` | Low | Add codes `E2028`–`E2032` (`code.rs:148` is the last used `E2027`). |
 | `yom-cli`, `yom-tools` | Low | LSP/formatter inherit parser support; docs/help updates. |
 
@@ -281,16 +290,23 @@ runtime) receives concrete MIR only.
 ```text
 Stage 1 (P4.01–P4.03): generic foundation
   AST/parser type params + type args
-  -> yom-types Type::Param, generic checking, inference, generic struct layout
+  -> yom-types Type::Param, generic checking, inference,
+     generic struct/enum layout
   -> HIR type-param metadata + instantiation records
   -> monomorphization pass (post-merge, pre-MIR)
   -> ownership/verifier/native/interpreter parity fixtures
 
 Stage 2 (P4.04–P4.06): trait foundation
-  trait + supertraits + impl parsing, Self
-  -> trait/impl tables, coherence, bounds, method resolution, collision checks
+  trait + supertraits (extends) + impl parsing, Self, generic traits/impls
+  -> trait/impl tables, coherence + overlap, bounds, method resolution,
+     collision checks
   -> monomorphized trait dispatch preserving resolved identities
   -> diagnostics E2028–E2032
+        |
+        v
+Stage 2b (U-7): cross-package transport
+  extend CanonicalType + canonical external signatures + HIR merge to carry
+  user structs/enums/traits/impls, generic args and bounds
         |
         v
 Stage 3 (P4.19–P4.20): contract + invariant integration
@@ -307,7 +323,9 @@ Stage 4: core protocols
         |   (F-A5-COLL ADR; needs Hashable/Ordered)
         v
 Stage 6 (P4.16): iteration
-  F-A5-ITER ADR -> Iterator[T], for-loop lowering, borrowing/mutation limits
+  F-A5-ITER ADR (scoped borrow references, per U-5)
+    -> ref[T]/mut ref[T] in type system and ownership/MIR
+    -> Iterator[T], for-loop lowering, mutation/invalidation limits
         |
         v
 Stage 7: Alpha 5 task-manager acceptance application
@@ -374,11 +392,23 @@ span and message are asserted.
 | Coherence | Foreign trait for foreign type | Diag (orphan rule) |
 | Coherence | Duplicate impl across dependencies | Diag at both sites; no order dependence |
 | Coherence | Impl availability without trait import | Bound satisfied; method call still needs trait in scope |
+| Generic enums/impls | Generic enum payloads of `[T]` monomorphize | Correct layout, drop and interpreter/native parity |
+| Generic enums/impls | Generic impl `impl[T: Equatable] Equatable for Box[T]:` | Works for concrete `Box[int]`; overlap with `impl Equatable for Box[int]` rejected |
+| Generic enums/impls | Bare blanket `impl[T] Equatable for T:` | Rejected |
+| Cross-package transport | Dependency exports user struct/enum/trait and impl | Importer uses the type, satisfies bounds and calls methods; coherence is whole-program |
+| Cross-package transport | Conflicting impls in two packages | Deterministic duplicate diagnostic regardless of load order |
+| Scoped borrows | `for task in tasks:` over non-Copy list | No consume or clone; elements readable through scoped reference |
+| Scoped borrows | Escape attempts (store ref in field, return it, keep after loop) | Rejected; borrow ends on `break`/`return`/`?`/normal completion |
+| Scoped borrows | Structural mutation or replacement while borrowed | Rejected per F-A5-ITER borrow rules |
+| Scoped borrows | Nested loops over the same collection | Follows existing aliasing rules; legal read-only nesting works |
 
 ## 10. Immediate next step
 
-1. Owner decisions on U-1 to U-9 (presented separately).
-2. Finalize `docs/ADR-032.md` with those answers and get owner approval.
+1. Finalize `docs/ADR-032.md` with the recorded owner answers (U-1 to U-9)
+   and obtain owner approval.
+2. Draft the F-A5-COLL and F-A5-ITER ADRs from the same decisions; F-A5-ITER
+   must define scoped borrow references (`ref[T]`/`mut ref[T]` proposal) before
+   Stage 6.
 3. Refine P4.01–P4.06, P4.14–P4.16 and P4.19–P4.20 work orders with the
    exact allowed files, fixtures and validation commands.
 4. Begin Stage 1 and keep every stage's compiler green before moving on.

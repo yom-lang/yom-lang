@@ -5,7 +5,8 @@ the trait foundation used by P4.14–P4.16). Owner decisions were recorded on
 2026-12-29 (see [Decisions](#decisions-owner-2026-12-29)); the next step is
 the F-A5-GEN ADR. Nothing here is implemented or accepted as final syntax yet.
 Follow-up: [ADR-032 draft](../../docs/ADR-032.md) and the
-[directive review](alpha5-traits-review.md).
+[directive review](alpha5-traits-review.md), which record the owner's
+2026-12-29 decisions on the directive questions (U-1 to U-9).
 
 The question: how do we combine Rust's traits, Go's interfaces and Python's
 protocols so that traits stay **simple, safe, easy to read and easy to use**
