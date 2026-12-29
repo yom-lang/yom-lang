@@ -201,13 +201,17 @@ def path_without_dir(path_value: str, directory: Path) -> str:
     return os.pathsep.join(kept)
 
 
-def path_with_dir_from_user(user_path: str, directory: Path) -> tuple[str, bool]:
-    """Refreshed PATH for a restarted editor: the expanded user PATH."""
+def path_with_dir_from_user(inherited: str, user_path: str, directory: Path) -> tuple[str, bool]:
+    """Keep existing tools and append newly visible user PATH entries."""
     target = normalized_dir(str(directory))
-    entries = path_entries(os.path.expandvars(user_path))
-    if any(normalized_dir(e) == target for e in entries):
-        return os.pathsep.join(entries), True
-    return os.pathsep.join([str(directory)] + entries), False
+    entries = path_entries(path_without_dir(inherited, directory))
+    seen = {normalized_dir(entry) for entry in entries}
+    for entry in path_entries(os.path.expandvars(user_path)):
+        key = normalized_dir(entry)
+        if key not in seen:
+            entries.append(entry)
+            seen.add(key)
+    return os.pathsep.join(entries), target in seen
 
 
 def run_direct(
@@ -694,7 +698,7 @@ def run_audit(args: argparse.Namespace, state: dict) -> int:
 
         stale_path = path_without_dir(os.environ.get("PATH", ""), yom_bin_dir)
         refreshed_path, refreshed_from_user_path = path_with_dir_from_user(
-            after_user_path if after_existed else user_path, yom_bin_dir
+            stale_path, after_user_path if after_existed else user_path, yom_bin_dir
         )
         state["cli"]["refreshedPathFromUserPath"] = refreshed_from_user_path
 
@@ -858,7 +862,7 @@ def run_audit(args: argparse.Namespace, state: dict) -> int:
                 base_env=scenario_env(path_mode),
                 work_root=work_root,
                 audit_root=audit_root,
-                timeout_seconds=args.launch_timeout,
+                timeout_seconds=args.launch_timeout_seconds,
             )
             classify_launch(scenario, launch)
             add_scenario(state, scenario)
@@ -956,7 +960,7 @@ def write_output(output: Path, state: dict, exit_code: int) -> None:
     print(f"windows-audit result: {state['summary']['status']}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
@@ -967,9 +971,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--launch-timeout-seconds", type=int, default=LAUNCH_TIMEOUT_SECONDS)
     args = parser.parse_args(argv)
-    if args.launch_timeout < 30:
+    if args.launch_timeout_seconds < 30:
         parser.error("--launch-timeout-seconds must be at least 30")
+    return args
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     state: dict = {
         "schemaVersion": 1,
         "job": "windows-audit",

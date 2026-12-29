@@ -68,6 +68,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check audit startup and PATH handling
+        run: python -B -m unittest discover -s scripts/release/editor
+
       # The harness downloads the pinned Alpha 1 Windows zip, verifies
       # its SHA-256, installs it per-user under
       # %LOCALAPPDATA%\Programs\Yom, updates the user PATH, and runs

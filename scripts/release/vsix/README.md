@@ -126,6 +126,11 @@ subcommand.
 
 ## Usage
 
+Run `verify --contents` from the matching checkout root, or pass
+`--repo <checkout>` to select it. Verification reconstructs the full sidecar
+from the archive and the checkout's `Cargo.toml`. Pass `--source-sha` to
+compare the recorded revision with an independently known commit.
+
 Build (the exact source SHA is recorded; `--expected-version`, when
 given, must match `package.json` or the build fails):
 

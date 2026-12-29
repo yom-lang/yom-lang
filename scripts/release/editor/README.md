@@ -38,7 +38,8 @@ absent from the workflow.
 
   "Stale" models a desktop editor started before the PATH update: the
   user PATH already contains the `bin`, but the editor process
-  inherited the older PATH. "Refreshed" is that editor restarted. The
+  inherited the older PATH. "Refreshed" keeps those system and tool
+  directories and adds the expanded user PATH without duplicates. The
   probe never sets `yom.cliPath`, so discovery is what is measured.
 
 ## Classification

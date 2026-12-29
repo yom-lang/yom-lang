@@ -590,45 +590,7 @@ def build_command(args: argparse.Namespace) -> int:
     sha256 = digest_bytes(zip_bytes)
     vsix_name = f"{info['name']}-{info['version']}.vsix"
     contents_name = f"{info['name']}-{info['version']}.contents.json"
-    schema_version = diagnostic_schema_version(entries)
-
-    contents = {
-        "format": CONTENTS_FORMAT,
-        "status": "provisional",
-        "publication": (
-            "none: personal sideload preview only; "
-            "not a Marketplace or publisher release"
-        ),
-        "source_sha": source_sha,
-        "extension": {
-            "name": info["name"],
-            "publisher": info["publisher"],
-            "version": info["version"],
-            "display_name": info["display_name"],
-            "engines": {"vscode": info["engines_vscode"]},
-        },
-        "cli": {
-            "bundled": False,
-            "workspace_version": workspace_cli_version(repo),
-            "diagnostic_schema_version": schema_version,
-        },
-        "listing": {
-            "display_name": info["display_name"],
-            "description": info["description"],
-            "categories": info["categories"],
-            "tags": info["keywords"],
-        },
-        "vsix": {
-            "file": vsix_name,
-            "sha256": sha256,
-            "size": len(zip_bytes),
-            "compression": "stored",
-        },
-        "files": [
-            {"path": arc, "sha256": digest_bytes(entries[arc]), "size": len(entries[arc])}
-            for arc in sorted(entries)
-        ],
-    }
+    contents = contents_manifest(repo, entries, info, source_sha, vsix_name, sha256, len(zip_bytes))
 
     output_dir = args.output_dir.resolve()
     write_atomic(output_dir / vsix_name, zip_bytes)
@@ -653,7 +615,7 @@ def build_command(args: argparse.Namespace) -> int:
             "warning: source SHA unrecorded; provisional local preview only",
             file=sys.stderr,
         )
-    if schema_version is None:
+    if contents["cli"]["diagnostic_schema_version"] is None:
         print(
             "warning: no SCHEMA_VERSION found in packaged sources; "
             "CLI compatibility recorded as unknown",
@@ -831,7 +793,45 @@ def verify_content_types(entries: dict[str, bytes]) -> None:
         )
 
 
+def contents_manifest(repo, entries, info, source_sha, vsix_name, sha256, size):
+    return {
+        "format": CONTENTS_FORMAT,
+        "status": "provisional",
+        "publication": "none: personal sideload preview only; not a Marketplace or publisher release",
+        "source_sha": source_sha,
+        "extension": {
+            "name": info["name"],
+            "publisher": info["publisher"],
+            "version": info["version"],
+            "display_name": info["display_name"],
+            "engines": {"vscode": info["engines_vscode"]},
+        },
+        "cli": {
+            "bundled": False,
+            "workspace_version": workspace_cli_version(repo),
+            "diagnostic_schema_version": diagnostic_schema_version(entries),
+        },
+        "listing": {
+            "display_name": info["display_name"],
+            "description": info["description"],
+            "categories": info["categories"],
+            "tags": info["keywords"],
+        },
+        "vsix": {
+            "file": vsix_name,
+            "sha256": sha256,
+            "size": size,
+            "compression": "stored",
+        },
+        "files": [
+            {"path": arc, "sha256": digest_bytes(entries[arc]), "size": len(entries[arc])}
+            for arc in sorted(entries)
+        ],
+    }
+
+
 def verify_contents_manifest(
+    repo: Path,
     path: Path,
     entries: dict[str, bytes],
     actual_sha256: str,
@@ -862,43 +862,12 @@ def verify_contents_manifest(
             f"expected source SHA {expected_source_sha!r}"
         )
 
-    extension = contents.get("extension")
-    expected_extension = {
-        "name": info["name"],
-        "publisher": info["publisher"],
-        "version": info["version"],
-        "display_name": info["display_name"],
-        "engines": {"vscode": info["engines_vscode"]},
-    }
-    if extension != expected_extension:
-        fail("contents manifest extension block does not match package.json")
-
-    recorded_vsix = contents.get("vsix")
-    if not isinstance(recorded_vsix, dict):
-        fail("contents manifest must contain a vsix block")
-    if recorded_vsix.get("file") != vsix_name:
-        fail("contents manifest vsix.file does not match the artifact file name")
-    if recorded_vsix.get("sha256") != actual_sha256:
-        fail("contents manifest vsix.sha256 does not match the artifact SHA-256")
-    if recorded_vsix.get("size") != actual_size:
-        fail("contents manifest vsix.size does not match the artifact size")
-
-    files = contents.get("files")
-    if not isinstance(files, list):
-        fail("contents manifest must contain a files list")
-    recorded_files: dict[str, dict] = {}
-    for entry in files:
-        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-            fail("every contents manifest file entry must declare a path")
-        if entry["path"] in recorded_files:
-            fail(f"contents manifest lists {entry['path']} more than once")
-        recorded_files[entry["path"]] = entry
-    if set(recorded_files) != set(entries):
-        fail("contents manifest file list does not match the VSIX entries")
-    for arc, data in sorted(entries.items()):
-        recorded = recorded_files[arc]
-        if recorded.get("sha256") != digest_bytes(data) or recorded.get("size") != len(data):
-            fail(f"contents manifest entry for {arc} does not match the packaged bytes")
+    expected = contents_manifest(
+        repo, entries, info, recorded_sha, vsix_name, actual_sha256, actual_size
+    )
+    # JSON comparison keeps false distinct from 0, and true from schema version 1.
+    if json.dumps(contents, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        fail("contents manifest does not match the artifact or workspace metadata")
     return recorded_sha
 
 
@@ -1009,6 +978,7 @@ def verify_command(args: argparse.Namespace) -> int:
     recorded_source_sha: str | None = None
     if args.contents is not None:
         recorded_source_sha = verify_contents_manifest(
+            args.repo.resolve(),
             args.contents.resolve(),
             entries,
             actual_sha256,
@@ -1058,6 +1028,7 @@ def main(argv: list[str] | None = None) -> int:
         "verify", help="fail-closed verification of a produced VSIX artifact"
     )
     verify_parser.add_argument("--vsix", required=True, type=Path, help="VSIX file to verify")
+    verify_parser.add_argument("--repo", type=Path, default=Path.cwd(), help="source checkout for Cargo.toml (default: current directory)")
     verify_parser.add_argument("--contents", type=Path, help="contents manifest JSON")
     verify_parser.add_argument(
         "--checksum", type=Path, help="SHA256SUMS.txt for the artifact"

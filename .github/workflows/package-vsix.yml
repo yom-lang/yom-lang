@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/package-vsix.yml
+      - Cargo.toml
       - editors/vscode/package.json
       - editors/vscode/.vscodeignore
       - editors/vscode/README.md

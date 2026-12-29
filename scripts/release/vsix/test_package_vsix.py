@@ -188,7 +188,32 @@ class PackageVsixTests(unittest.TestCase):
         return result
 
     def verify(self, vsix: Path, *extra: str) -> subprocess.CompletedProcess:
-        return run_packager("verify", "--vsix", str(vsix), *extra)
+        return run_packager("verify", "--repo", str(self.repo), "--vsix", str(vsix), *extra)
+
+    def test_sidecar_metadata_and_workspace_version_must_match(self) -> None:
+        cargo = self.repo / "Cargo.toml"
+        cargo.write_text('[workspace.package]\nversion = "0.1.0"\n', encoding="utf-8")
+        self.build_ok()
+        vsix = self.out / "yom-0.1.0.vsix"
+        sidecar = self.out / "yom-0.1.0.contents.json"
+        original = sidecar.read_text(encoding="utf-8")
+        for block, key, value in [
+            ("listing", "description", "different"),
+            ("cli", "bundled", True),
+            ("cli", "diagnostic_schema_version", True),
+            ("vsix", "compression", "deflated"),
+            (None, "publication", "published"),
+        ]:
+            with self.subTest(block=block, key=key):
+                contents = json.loads(original)
+                target = contents[block] if block else contents
+                target[key] = value
+                sidecar.write_text(json.dumps(contents), encoding="utf-8")
+                self.assertNotEqual(self.verify(vsix, "--contents", str(sidecar)).returncode, 0)
+        sidecar.write_text(original, encoding="utf-8")
+        self.assertEqual(self.verify(vsix, "--contents", str(sidecar)).returncode, 0)
+        cargo.write_text('[workspace.package]\nversion = "0.2.0"\n', encoding="utf-8")
+        self.assertNotEqual(self.verify(vsix, "--contents", str(sidecar)).returncode, 0)
 
     def test_clean_build_is_reproducible_and_excludes_test_tooling(self) -> None:
         self.build_ok()
@@ -395,8 +420,8 @@ class PackageVsixTests(unittest.TestCase):
 
         real_package = json.loads(entries["extension/package.json"].decode("utf-8"))
         stem = f"{real_package['name']}-{real_package['version']}"
-        verified = self.verify(
-            candidates[0],
+        verified = run_packager(
+            "verify", "--repo", str(REPO_ROOT), "--vsix", str(candidates[0]),
             "--contents",
             str(real_out / f"{stem}.contents.json"),
             "--checksum",
