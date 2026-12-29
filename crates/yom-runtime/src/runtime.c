@@ -1207,12 +1207,7 @@ YomArguments *yom_arguments_clone(const YomArguments *arguments,
     }
     copy = yom_arguments_new(line, column);
     for (index = 0; index < arguments->length; index += 1) {
-        char *value = arguments->items[index];
-        /* A NULL slot can only occur in a partially initialized shell;
-         * preserve the index with an owned empty string instead of
-         * shifting later elements. */
-        char *cloned = value == NULL ? yom_string_new("", 0, line, column)
-                                     : yom_string_clone(value, line, column);
+        char *cloned = yom_string_clone(arguments->items[index], line, column);
         yom_arguments_append(copy, cloned, line, column);
     }
     return copy;
@@ -1260,16 +1255,11 @@ int64_t yom_arguments_count(const YomArguments *arguments) {
 
 char *yom_arguments_at(const YomArguments *arguments, int64_t index,
                        int64_t line, int64_t column) {
-    char *value;
     if (arguments == NULL || index < 0 ||
         (uint64_t)index >= arguments->length) {
         return NULL;
     }
-    value = arguments->items[index];
-    if (value == NULL) {
-        return yom_string_new("", 0, line, column);
-    }
-    return yom_string_clone(value, line, column);
+    return yom_string_clone(arguments->items[index], line, column);
 }
 
 typedef struct {
@@ -1288,14 +1278,17 @@ YomProcessOutput *yom_process_output_new(YomBuffer *stdout_buffer,
     if (stdout_buffer == NULL || stderr_buffer == NULL) {
         yom_trap(6, line, column);
     }
+    if (stdout_buffer == stderr_buffer ||
+        (termination_kind != 0 && termination_kind != 1)) {
+        fputs("invalid process output representation\n", stderr);
+        yom_fatal_terminate();
+    }
     output = (YomProcessOutput *)yom_alloc(sizeof(YomProcessOutput),
                                            _Alignof(YomProcessOutput), line,
                                            column);
     output->stdout_buffer = stdout_buffer;
     output->stderr_buffer = stderr_buffer;
-    /* Kind is a flag in the Termination order: 0 Exited, nonzero
-     * normalized to 1 Signaled, like the other runtime flag inputs. */
-    output->termination_kind = termination_kind == 0 ? 0 : 1;
+    output->termination_kind = termination_kind;
     output->termination_value = termination_value;
     return output;
 }
@@ -1311,20 +1304,13 @@ void yom_process_output_drop(YomProcessOutput *output) {
 
 YomProcessOutput *yom_process_output_clone(const YomProcessOutput *output,
                                            int64_t line, int64_t column) {
-    YomProcessOutput *copy;
     if (output == NULL) {
         return NULL;
     }
-    copy = (YomProcessOutput *)yom_alloc(sizeof(YomProcessOutput),
-                                         _Alignof(YomProcessOutput), line,
-                                         column);
-    copy->stdout_buffer =
-        yom_buffer_clone(output->stdout_buffer, line, column);
-    copy->stderr_buffer =
-        yom_buffer_clone(output->stderr_buffer, line, column);
-    copy->termination_kind = output->termination_kind;
-    copy->termination_value = output->termination_value;
-    return copy;
+    return yom_process_output_new(
+        yom_buffer_clone(output->stdout_buffer, line, column),
+        yom_buffer_clone(output->stderr_buffer, line, column),
+        output->termination_kind, output->termination_value, line, column);
 }
 
 YomBuffer *yom_process_output_stdout(const YomProcessOutput *output,

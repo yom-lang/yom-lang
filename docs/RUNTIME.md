@@ -75,6 +75,12 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   `yom_buffer_len`, `yom_buffer_clone`, `yom_buffer_drop`, `yom_buffer_reserve`)
   with geometric capacity growth, checked capacity arithmetic, bounds-checked
   `get`, matching deallocation and allocation-failure traps.
+- [ADR-029](ADR-029.md) sealed owners use 8-byte handle slots and 16-byte
+  leaf descriptors: kind `6` owns the argument vector and its strings;
+  kind `7` owns two distinct byte buffers plus an exit or signal tag and
+  signed 64-bit status. Clones and accessor results own independent storage.
+  The startup snapshot is separate: it preserves native units after argv[0]
+  until release before leak checking. Test entries capture an empty list.
 - Self-contained type descriptors emitted by codegen for recursive
   `yom_clone_value` and `yom_drop_value`. Descriptor struct field offsets and
   array strides use the checked physical handle-slot storage layout from
