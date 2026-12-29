@@ -21,7 +21,10 @@
 //! helpers (`yom_arguments_*`, `yom_process_output_*`; ADR-029 sealed
 //! storage checkpoint: tracked `Arguments`/`ProcessOutput` containers
 //! reached from generated code only through descriptor clone/drop
-//! leaves 6/7 in this checkpoint), and descriptor-driven aggregate
+//! leaves 6/7 in this checkpoint, plus `yom_arguments_from_startup`,
+//! which strictly validates the whole raw snapshot before allocating
+//! and returns NULL with no partial list on invalid text), and
+//! descriptor-driven aggregate
 //! clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
 //! consistently; the Linux build keeps `libyom_runtime.a`.
@@ -336,6 +339,7 @@ mod tests {
             b"yom_string_concat".as_slice(),
             b"yom_buffer_new".as_slice(),
             b"yom_buffer_push".as_slice(),
+            b"yom_arguments_from_startup".as_slice(),
             b"yom_arguments_new".as_slice(),
             b"yom_arguments_drop".as_slice(),
             b"yom_arguments_clone".as_slice(),

@@ -61,6 +61,13 @@
  *     `yom_process_output_*`) are the storage boundary future reviewed
  *     private operations will use; they perform no host effects (no
  *     environment, file or process access) and hold no live OS handle.
+ *     `yom_arguments_from_startup` is the one operation in that family
+ *     that reads the raw startup snapshot above: it strictly validates
+ *     every captured unit sequence before allocating anything, returns
+ *     NULL (the caller's `Err(EnvError.InvalidText)` signal) on any
+ *     invalid sequence without creating a partial list, and otherwise
+ *     returns a fresh owned `Arguments` list of decoded UTF-8 strings,
+ *     including for a zero-entry snapshot.
  *     Every allocation goes through `yom_alloc`/`yom_free`, so clones,
  *     growth, accessors and drops balance in the leak counters exactly
  *     like strings and buffers (see the sealed-storage section below
@@ -1165,7 +1172,11 @@ YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
  * vector (1 new items array, freeing the old array when one existed;
  * capacity starts at 4 and doubles, overflow traps as kind 6);
  * `yom_arguments_clone` 1 container plus one string per element (plus
- * the same growth churn); `yom_arguments_at` 1 string on a hit, 0 on
+ * the same growth churn); `yom_arguments_from_startup` creates no
+ * allocation at all when validation fails, and on success accounts
+ * exactly like `yom_arguments_new` plus one fresh string and append
+ * per snapshot element (1 container, plus the items array once the
+ * first element grows it); `yom_arguments_at` 1 string on a hit, 0 on
  * absence; drops free each string/buffer, the items array when
  * allocated, and the container. `yom_process_output_new` 1 container
  * (buffers transferred); clone/accessors mirror `yom_buffer_clone`
@@ -1260,6 +1271,181 @@ char *yom_arguments_at(const YomArguments *arguments, int64_t index,
         return NULL;
     }
     return yom_string_clone(arguments->items[index], line, column);
+}
+
+#if defined(_MSC_VER)
+/*
+ * Strict UTF-16 validation for one captured argument. A high surrogate
+ * is valid only as the first half of a pair; a low surrogate is valid
+ * only as the second half. A zero unit inside the counted length is an
+ * embedded NUL and is rejected (lengths come from
+ * `yom_startup_unit_length`, so the CRT terminator unit at the end is
+ * never counted as data). No replacement character is substituted and
+ * no normalization is applied anywhere in this decode.
+ */
+static int yom_startup_arguments_wide_valid(const YomStartupUnit *unit,
+                                            uint64_t length) {
+    uint64_t index = 0;
+    while (index < length) {
+        uint16_t first = (uint16_t)unit[index];
+        if (first == 0) {
+            return 0;
+        }
+        if (first >= 0xD800 && first <= 0xDBFF) {
+            uint16_t second;
+            if (index + 1 >= length) {
+                return 0;
+            }
+            second = (uint16_t)unit[index + 1];
+            if (second < 0xDC00 || second > 0xDFFF) {
+                return 0;
+            }
+            index += 2;
+            continue;
+        }
+        if (first >= 0xDC00 && first <= 0xDFFF) {
+            return 0;
+        }
+        index += 1;
+    }
+    return 1;
+}
+
+/*
+ * Encode one already-validated wide argument as a fresh owned UTF-8
+ * string. The byte length is computed over exactly the same scalar
+ * walk as the validation pass above, so the conversion cannot fail
+ * partway with an invalid-text outcome: the only failure here is the
+ * ordinary allocation trap at the caller's line/column.
+ */
+static char *yom_startup_arguments_wide_string(const YomStartupUnit *unit,
+                                               uint64_t length,
+                                               int64_t line,
+                                               int64_t column) {
+    uint64_t utf8_length = 0;
+    uint64_t index = 0;
+    uint64_t offset = 0;
+    char *result;
+    if (length > (SIZE_MAX - 1) / 3) {
+        yom_trap(6, line, column);
+    }
+    while (index < length) {
+        uint16_t first = (uint16_t)unit[index];
+        if (first >= 0xD800 && first <= 0xDBFF) {
+            utf8_length += 4;
+            index += 2;
+        } else if (first < 0x80) {
+            utf8_length += 1;
+            index += 1;
+        } else if (first < 0x800) {
+            utf8_length += 2;
+            index += 1;
+        } else {
+            utf8_length += 3;
+            index += 1;
+        }
+    }
+    result = yom_string_new(NULL, utf8_length, line, column);
+    index = 0;
+    while (index < length) {
+        uint16_t first = (uint16_t)unit[index];
+        uint32_t scalar;
+        if (first >= 0xD800 && first <= 0xDBFF) {
+            uint16_t second = (uint16_t)unit[index + 1];
+            scalar = 0x10000u + (((uint32_t)first - 0xD800u) << 10) +
+                     ((uint32_t)second - 0xDC00u);
+            index += 2;
+        } else {
+            scalar = (uint32_t)first;
+            index += 1;
+        }
+        if (scalar < 0x80u) {
+            result[offset] = (char)scalar;
+            offset += 1;
+        } else if (scalar < 0x800u) {
+            result[offset] = (char)(0xC0u | (scalar >> 6));
+            result[offset + 1] = (char)(0x80u | (scalar & 0x3Fu));
+            offset += 2;
+        } else if (scalar < 0x10000u) {
+            result[offset] = (char)(0xE0u | (scalar >> 12));
+            result[offset + 1] = (char)(0x80u | ((scalar >> 6) & 0x3Fu));
+            result[offset + 2] = (char)(0x80u | (scalar & 0x3Fu));
+            offset += 3;
+        } else {
+            result[offset] = (char)(0xF0u | (scalar >> 18));
+            result[offset + 1] = (char)(0x80u | ((scalar >> 12) & 0x3Fu));
+            result[offset + 2] = (char)(0x80u | ((scalar >> 6) & 0x3Fu));
+            result[offset + 3] = (char)(0x80u | (scalar & 0x3Fu));
+            offset += 4;
+        }
+    }
+    result[offset] = '\0';
+    return result;
+}
+#endif
+
+/*
+ * Decode the raw startup snapshot into a fresh owned `Arguments` list
+ * (ADR-029 argument bindings checkpoint). Internal C ABI for the
+ * future reviewed `env.args()` operation: the caller maps a NULL
+ * return to exactly `Err(EnvError.InvalidText)` and a non-NULL return
+ * to `Ok`, including a zero-entry snapshot; no I/O occurs in either
+ * case, so `EnvError.Io` and `EnvError.InvalidName` are unreachable
+ * here.
+ *
+ * Atomicity: the entire snapshot is validated first and nothing is
+ * allocated until every sequence is known valid, so an invalid first,
+ * middle or last argument returns NULL with no container, items array
+ * or string created and the allocation counters untouched. Linux
+ * sequences must be strict UTF-8 (`yom_valid_utf8_payload`: no
+ * overlong forms, no encoded surrogates, nothing above U+10FFFF, no
+ * truncated or stray continuations, no NUL byte); Windows sequences
+ * must be strict UTF-16 as validated above. Lengths exclude the CRT
+ * terminator, which is never data. The snapshot itself is only read,
+ * never freed or modified, so repeated calls observe the same raw
+ * units and each successful call builds an independent container with
+ * fresh strings; the generated wrapper still releases the snapshot
+ * separately before its leak check. Allocation failure after
+ * validation traps through `yom_alloc`/`yom_arguments_append` at
+ * (line, column) like every other allocation here and never returns
+ * a partial list.
+ */
+YomArguments *yom_arguments_from_startup(int64_t line, int64_t column) {
+    YomArguments *arguments;
+    uint64_t index;
+    for (index = 0; index < yom_startup_arg_count; index += 1) {
+        const YomStartupUnit *unit = yom_startup_items[index];
+        uint64_t length;
+        if (unit == NULL) {
+            return NULL;
+        }
+        length = yom_startup_unit_length(unit);
+#if defined(_MSC_VER)
+        if (!yom_startup_arguments_wide_valid(unit, length)) {
+            return NULL;
+        }
+#else
+        if (!yom_valid_utf8_payload((const unsigned char *)unit, length)) {
+            return NULL;
+        }
+#endif
+    }
+    arguments = yom_arguments_new(line, column);
+    for (index = 0; index < yom_startup_arg_count; index += 1) {
+        const YomStartupUnit *unit = yom_startup_items[index];
+        uint64_t length = yom_startup_unit_length(unit);
+        char *value;
+#if defined(_MSC_VER)
+        value = yom_startup_arguments_wide_string(unit, length, line, column);
+#else
+        if (length > SIZE_MAX - 1) {
+            yom_trap(6, line, column);
+        }
+        value = yom_string_new((const char *)unit, length, line, column);
+#endif
+        yom_arguments_append(arguments, value, line, column);
+    }
+    return arguments;
 }
 
 typedef struct {
