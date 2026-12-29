@@ -508,7 +508,7 @@ enum Value {
         length: usize,
     },
     /// Owned sealed `Arguments` handle (ADR-029): an ordered vector
-    /// of native argument units, excluding the executable.
+    /// of owned, validated strings, separate from raw startup units.
     Arguments(u64),
     /// Owned sealed `ProcessOutput` handle (ADR-029): independent
     /// stdout/stderr byte streams plus a termination record.

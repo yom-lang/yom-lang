@@ -71,8 +71,9 @@ passed independent review, the remote workspace check (`20261229T095759Z-5bfa828
 [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52496187178)
 (Windows `162406357145`, Linux `162406356772`).
 This covers owner storage, module transport and native-unit interpreter
-injection. Before live operations, match interpreter allocation counts to
-native argument array growth and both process stream containers.
+injection. Independent review accepted the allocation-count correction at
+`bac244a` for argument array growth and both process stream containers.
+All 13 focused tests passed (`20261229T101147Z-2992c18418f5`).
 The proposed [argument bindings](phase-05/alpha4-interfaces.md#next-binding-review-arguments-only)
 still require review; `env.args()` is not yet exposed.
 

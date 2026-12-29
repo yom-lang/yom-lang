@@ -4,6 +4,7 @@
   "title": "Process execution",
   "status": "in_progress",
   "evidence": [
+    "Independent review accepted bac244a: 3/4/5 allocations per output or clone with 0/1/2 nonempty streams and balanced drop passed rbuild 20261229T101147Z-2992c18418f5.",
     "Termination and ProcessError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
     "ProcessOutput storage e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed independent review, rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
   ],
@@ -24,7 +25,7 @@
   "inputs": ["Termination.Exited(2147483648), Termination.Signaled(9), ProcessError.Launch"],
   "outputs": ["Copyable canonical status with int payload, exact ProcessError tags"],
   "fixtures": ["os_types/app/main.yom: 2147483648, -9, 2147483648 and launch; wrong constructor payload rejected"],
-  "unresolved_semantics": ["Before private bindings: in yom-mir/src/interpret.rs count both stream containers. Expect 3/4/5 allocations per output or clone with 0/1/2 nonempty streams and balanced drop via rbuild cargo test --locked -p yom-mir --lib.", "Review cancellable reader implementation and descendant-held pipes separately at adapter dispatch."],
+  "unresolved_semantics": ["Review cancellable reader implementation and descendant-held pipes separately at adapter dispatch."],
   "scope": [
     "Process execution",
     "Capture output and exit status"
