@@ -7,6 +7,16 @@
 //! for one call, carry no runtime effect, and are independent of the
 //! earlier source-operand holds enforced by the checker and the
 //! ownership pass.
+//!
+//! The trusted `std.env` intrinsics (ADR-029 argument-bindings
+//! checkpoint) use these same helpers with the parameter modes from
+//! `yom_types::EnvOp::modes`: `env.append` emits `BorrowMut` for its
+//! `mut` slot 0 and no marker for its `take` slot 1, `env.count` and
+//! `env.at` emit `Borrow` for the shared `Arguments` slot 0 (and no
+//! marker for `at`'s scalar slot 1), and `env.args`/`env.empty_args`
+//! emit none. [`expected_borrows`] keeps its `(args, param_types,
+//! param_modes)` API unchanged so the verifier can project the
+//! descriptor signature through it exactly like a user signature.
 
 use yom_hir::ParamMode;
 use yom_types::{Primitive, Type};
@@ -46,7 +56,9 @@ pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
 /// and projected receivers); `Read` is a shared `Borrow` only for
 /// handle-typed local operands; `Take` transfers ownership and is
 /// never marked. A non-local operand can carry no local marker
-/// (existing call checks reject the cases that require one).
+/// (existing call checks reject the cases that require one). The
+/// `std.env` intrinsics follow the same rule slot by slot from
+/// `EnvOp::modes` (see the module docs).
 pub(crate) fn borrow_marker(
     arg_index: usize,
     mode: ParamMode,
@@ -76,7 +88,10 @@ pub(crate) fn borrow_marker(
 /// Expected start markers for a user call, in argument order, from
 /// the resolved callee signature and the call operands as written.
 /// Extra operands beyond the signature contribute no marker (the
-/// arity error stands on its own).
+/// arity error stands on its own). For a `std.env` intrinsic the
+/// caller passes the descriptor's parameter types with
+/// `EnvOp::modes` as the modes, projecting the one descriptor
+/// signature through this same helper.
 pub(crate) fn expected_borrows(
     args: &[Operand],
     param_types: &[Type],

@@ -34,10 +34,14 @@
 //! container, an ordinary `mut` call argument whose slot the
 //! callee may replace, or a `mut self`/`buffer_push` target whose
 //! contents the callee may replace) expires every view that
-//! depends on the affected local or on one of its roots. A plain
-//! owner local itself is not a view, so it stays usable after a
-//! mutating call through it, and a fresh load from it after the
-//! call is a new, live view. `Borrow`/`BorrowMut`/`EndBorrow`
+//! depends on the affected local or on one of its roots. The
+//! trusted `std.env` intrinsics (ADR-029) follow the same rule from
+//! `EnvOp::modes`: `append`'s `mut` slot 0 and `take` slot 1
+//! replace/consume (its `mut` argument may be replaced through the
+//! ordinary call path), while the read slots of `count`/`at` leave
+//! views live. A plain owner local itself is not a view, so it
+//! stays usable after a mutating call through it, and a fresh load
+//! from it after the call is a new, live view. `Borrow`/`BorrowMut`/`EndBorrow`
 //! markers are not uses and have no effect here: `EndBorrow` ends
 //! only the callee access window (P3.02), not the projection's
 //! lifetime, which ends when its owner is lost.
@@ -58,7 +62,10 @@
 //! distinct local operands of one reachable `Call` are rejected with
 //! `E9000` at the call when their alias sets intersect and at least
 //! one operand is exclusive (`Mut`, `MutReceiver` or `Take` in the
-//! resolved signature, or argument 0 of `buffer_push`). A view that
+//! resolved signature — for `std.env` intrinsics, in
+//! `EnvOp::modes`, so both `append` operands are exclusive and the
+//! read operands of `count`/`at` never are — or argument 0 of
+//! `buffer_push`). A view that
 //! merely exists but is not an operand of the call is not a
 //! conflict, read/read pairs and disjoint roots stay valid, and
 //! unknown signatures, operands beyond the signature and invalid
@@ -267,8 +274,10 @@ fn alias_set(state: &BorrowState, index: usize) -> BTreeSet<usize> {
 ///
 /// Exclusive means a resolved `Mut`, `MutReceiver` or `Take`
 /// parameter (note `Take` counts here even though
-/// `ParamMode::is_exclusive` excludes it for slot copy-back), or
-/// argument 0 of `buffer_push`. Unknown callee signatures,
+/// `ParamMode::is_exclusive` excludes it for slot copy-back), a
+/// `Mut`/`Take` slot of a `std.env` intrinsic in `EnvOp::modes`
+/// (both `append` operands; the `count`/`at` reads never count),
+/// or argument 0 of `buffer_push`. Unknown callee signatures,
 /// operands beyond the signature, non-local operands and invalid
 /// local ids are skipped safely; the structural verifier reports
 /// those separately. At most one diagnostic is emitted per call,
@@ -310,6 +319,24 @@ fn check_exclusive_aliases(
             for (index, arg) in args.iter().enumerate() {
                 if let Some(local_index) = operand_local_index(function, arg) {
                     operands.push((index, local_index, index == 0));
+                }
+            }
+        }
+        CallTarget::Env(op) => {
+            // Trusted `std.env` intrinsics (ADR-029): exclusivity
+            // comes from the one descriptor table, exactly as for a
+            // resolved user signature. `append`'s `mut`/`take`
+            // operands are exclusive; `count`/`at` reads are not.
+            for (index, arg) in args.iter().enumerate() {
+                let Some(mode) = op.modes().get(index).copied() else {
+                    continue;
+                };
+                let exclusive = matches!(
+                    mode,
+                    ParamMode::Mut | ParamMode::MutReceiver | ParamMode::Take
+                );
+                if let Some(local_index) = operand_local_index(function, arg) {
+                    operands.push((index, local_index, exclusive));
                 }
             }
         }
@@ -473,17 +500,26 @@ pub(super) fn check_instruction(
                 derived_rejection(object_index, "enum unpack object", diagnostics);
             }
         }
-        InstructionKind::Call {
-            target: CallTarget::Function(symbol),
-            args,
-            ..
-        } => {
-            if let Some(signature) = signatures.get(symbol) {
+        InstructionKind::Call { target, args, .. } => {
+            // Resolved parameter modes for the two call shapes that
+            // carry them: a user function by symbol, and a trusted
+            // `std.env` intrinsic from `EnvOp::modes` (ADR-029), so
+            // a derived handle fed to `append`'s `mut`/`take`
+            // operands is rejected exactly like a derived `mut`/
+            // `take` user argument, while its reads stay readable.
+            let modes: Option<&[ParamMode]> = match target {
+                CallTarget::Function(symbol) => {
+                    signatures.get(symbol).map(|signature| signature.param_modes.as_slice())
+                }
+                CallTarget::Env(op) => Some(op.modes()),
+                _ => None,
+            };
+            if let Some(modes) = modes {
                 for (index, arg) in args.iter().enumerate() {
                     // `MutReceiver` is deliberately exempt: the
                     // receiver slot is never replaced, and
                     // projected receivers are valid lowering.
-                    let context = match signature.param_modes.get(index).copied() {
+                    let context = match modes.get(index).copied() {
                         Some(ParamMode::Take) => "take call argument",
                         Some(ParamMode::Mut) => "mut call argument",
                         _ => continue,
@@ -908,6 +944,24 @@ pub(super) fn apply_transition(
                     kill_local(state, &mut kill, arg_index);
                 }
             }
+            CallTarget::Env(op) => {
+                // Trusted `std.env` intrinsics (ADR-029): the
+                // ordinary `mut`/`take` transition from
+                // `EnvOp::modes`. `append`'s `mut` slot may be
+                // replaced through the call path and its `take`
+                // slot is consumed, so views loaded from either
+                // operand expire; the read slots of `count`/`at`
+                // leave views of the list live across the call.
+                for (index, arg) in args.iter().enumerate() {
+                    let replaces = matches!(
+                        op.modes().get(index).copied(),
+                        Some(ParamMode::Take | ParamMode::Mut | ParamMode::MutReceiver)
+                    );
+                    if replaces && let Some(arg_index) = operand_local_index(function, arg) {
+                        kill_local(state, &mut kill, arg_index);
+                    }
+                }
+            }
             _ => {}
         },
         _ => {}
@@ -1015,4 +1069,251 @@ pub(super) fn analyze(
         }
     }
     states
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{BasicBlock, MirLocal};
+    use yom_source::SourceId;
+    use yom_types::{EnvOp, Primitive};
+
+    // Local indices shared by the Env cases below.
+    const ARGS: usize = 0;
+    const VALUE: usize = 1;
+    const DEST: usize = 2;
+    const HOLDER: usize = 3;
+    const VIEW: usize = 4;
+
+    fn test_span() -> SourceSpan {
+        SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("valid span")
+    }
+
+    fn test_local(ty: Type, name: &str, mutable: bool) -> MirLocal {
+        MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(test_span()),
+            mutable,
+            is_param: false,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        }
+    }
+
+    fn test_function() -> MirFunction {
+        MirFunction {
+            symbol: Some(SymbolId::from_index(900)),
+            name: "env_modes".to_owned(),
+            params: Vec::new(),
+            locals: vec![
+                test_local(Type::Arguments, "args", true),
+                test_local(Type::primitive(Primitive::String), "value", false),
+                test_local(Type::int(), "dest", false),
+                test_local(Type::int(), "holder", false),
+                test_local(Type::int(), "view", false),
+            ],
+            blocks: vec![BasicBlock {
+                instructions: Vec::new(),
+                terminator: Terminator {
+                    kind: TerminatorKind::Return { value: None },
+                    span: test_span(),
+                },
+                span: test_span(),
+            }],
+            return_type: Type::void(),
+            span: test_span(),
+            destruction_hook_for: None,
+        }
+    }
+
+    fn test_state(roots: &[(usize, &[usize])], expired: &[usize]) -> BorrowState {
+        let mut state = BorrowState::new(5);
+        for (local, local_roots) in roots {
+            state.roots[*local] = local_roots.iter().copied().collect();
+        }
+        for local in expired {
+            state.expired[*local] = true;
+        }
+        state
+    }
+
+    fn env_call(op: EnvOp, dest: Option<usize>, args: &[usize]) -> InstructionKind {
+        InstructionKind::Call {
+            dest: dest.map(LocalId::from_index),
+            target: CallTarget::Env(op),
+            args: args
+                .iter()
+                .map(|arg| Operand::Local(LocalId::from_index(*arg)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn env_append_expires_views_of_mut_and_take_but_reads_do_not() {
+        let function = test_function();
+        let structs: HashMap<SymbolId, MirStruct> = HashMap::new();
+        let enums: HashMap<SymbolId, MirEnum> = HashMap::new();
+        let maps = NominalMaps {
+            structs: &structs,
+            enums: &enums,
+        };
+        let signatures = HashMap::new();
+        // A view of both `append` operands expires across the call:
+        // the `mut` slot may be replaced and the `take` slot is
+        // consumed, exactly as for user `mut`/`take` arguments.
+        let mut state = test_state(&[(VIEW, &[ARGS, VALUE])], &[]);
+        apply_transition(
+            &function,
+            maps,
+            &signatures,
+            &mut state,
+            &env_call(EnvOp::Append, None, &[ARGS, VALUE]),
+        );
+        assert!(state.expired[VIEW], "{state:?}");
+        // The read slots of `count`/`at` leave a view of the list
+        // live across the call.
+        let mut state = test_state(&[(VIEW, &[ARGS])], &[]);
+        apply_transition(
+            &function,
+            maps,
+            &signatures,
+            &mut state,
+            &env_call(EnvOp::Count, Some(DEST), &[ARGS]),
+        );
+        assert!(!state.expired[VIEW], "{state:?}");
+        assert_eq!(state.roots_of(VIEW), &BTreeSet::from([ARGS]));
+        let mut state = test_state(&[(VIEW, &[ARGS])], &[]);
+        apply_transition(
+            &function,
+            maps,
+            &signatures,
+            &mut state,
+            &env_call(EnvOp::At, Some(DEST), &[ARGS, VIEW]),
+        );
+        assert!(!state.expired[VIEW], "{state:?}");
+    }
+
+    #[test]
+    fn env_derived_mut_and_take_operands_are_rejected_but_reads_are_not() {
+        let function = test_function();
+        let structs: HashMap<SymbolId, MirStruct> = HashMap::new();
+        let enums: HashMap<SymbolId, MirEnum> = HashMap::new();
+        let maps = NominalMaps {
+            structs: &structs,
+            enums: &enums,
+        };
+        let signatures = HashMap::new();
+        // A derived string fed to `append`'s `take` slot, like a
+        // derived `take` user argument.
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::Append, None, &[ARGS, VALUE]),
+            &test_state(&[(VALUE, &[HOLDER])], &[]),
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("take call argument")),
+            "{diagnostics:?}"
+        );
+        // A derived list fed to `append`'s `mut` slot, like a
+        // derived ordinary `mut` user argument.
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::Append, None, &[ARGS, VALUE]),
+            &test_state(&[(ARGS, &[HOLDER])], &[]),
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("mut call argument")),
+            "{diagnostics:?}"
+        );
+        // A read of a still-live derived list is fine...
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::Count, Some(DEST), &[ARGS]),
+            &test_state(&[(ARGS, &[HOLDER])], &[]),
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        // ...but an already-expired one is reported at the use.
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::Count, Some(DEST), &[ARGS]),
+            &test_state(&[], &[ARGS]),
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.message.contains("expired borrowed projection")
+                    && diagnostic.message.contains("call argument")
+            }),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn env_exclusive_aliases_follow_the_descriptor_modes() {
+        let function = test_function();
+        let structs: HashMap<SymbolId, MirStruct> = HashMap::new();
+        let enums: HashMap<SymbolId, MirEnum> = HashMap::new();
+        let maps = NominalMaps {
+            structs: &structs,
+            enums: &enums,
+        };
+        let signatures = HashMap::new();
+        // Both `append` operands are exclusive, so distinct locals
+        // aliasing the same root conflict in one call.
+        let aliased = test_state(&[(ARGS, &[HOLDER]), (VALUE, &[HOLDER])], &[]);
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::Append, None, &[ARGS, VALUE]),
+            &aliased,
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("conflicting exclusive")),
+            "{diagnostics:?}"
+        );
+        // Both `at` operands are reads, so aliasing between them
+        // is not an exclusive conflict.
+        let aliased_reads = test_state(&[(ARGS, &[HOLDER]), (VIEW, &[HOLDER])], &[]);
+        let mut diagnostics = Vec::new();
+        check_instruction(
+            &function,
+            maps,
+            &signatures,
+            &env_call(EnvOp::At, Some(DEST), &[ARGS, VIEW]),
+            &aliased_reads,
+            test_span(),
+            &mut diagnostics,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
 }

@@ -3219,6 +3219,34 @@ impl<'a> FunctionLowerer<'a> {
             .find(|function| function.symbol == symbol)
             .map(|function| function.params.iter().map(|param| param.mode).collect())
             .ok_or_else(|| self.internal(span, format!("call to unknown function {symbol}")))?;
+        self.lower_call_with_modes(target, &callee_modes, args, result_ty, span)
+    }
+
+    /// The shared P3.01/P3.02 call lowering for a target whose
+    /// parameter modes are known without a callee body: user
+    /// functions (modes from the resolved declaration) and the
+    /// trusted `std.env` intrinsics (modes from
+    /// [`yom_types::EnvOp::modes`], ADR-029 argument-bindings
+    /// checkpoint). Both project the same signature into the
+    /// ordinary call window — `BorrowMut`/`Borrow` markers before
+    /// the call and matching `EndBorrow`s after, a `take` argument
+    /// moved once into a fresh temporary the call consumes, a `mut`
+    /// argument passed as the caller's own slot, and a read
+    /// argument as an ordinary (scalar-snapshotted) operand — so
+    /// `env.append(mut args, move value)` leaves the list slot and
+    /// its caller cleanup untouched while retiring `value`, and
+    /// `env.count`/`env.at` only read theirs. Operand and result
+    /// types come from the checked HIR expressions, exactly as for
+    /// user calls; arity and type agreement with the descriptor
+    /// are the checker's and verifier's business.
+    fn lower_call_with_modes(
+        &mut self,
+        target: CallTarget,
+        callee_modes: &[ParamMode],
+        args: &[HirExpr],
+        result_ty: Type,
+        span: SourceSpan,
+    ) -> Result<Option<Operand>, Box<Diagnostic>> {
         let mut operands = Vec::with_capacity(args.len());
         let mut take_temps: Vec<LocalId> = Vec::new();
         let mut markers = Vec::new();
@@ -3347,6 +3375,15 @@ impl<'a> FunctionLowerer<'a> {
     ) -> Result<Option<Operand>, Box<Diagnostic>> {
         if matches!(target, CallTarget::Function(_)) {
             return self.lower_function_call(target, args, result_ty, span);
+        }
+        if let CallTarget::Env(op) = target {
+            // Trusted `std.env` intrinsics (ADR-029): the ordinary
+            // function-call mode path with the descriptor modes, so
+            // the explicit `mut`/`move` argument wrappers the
+            // fixture wrappers forward are honoured (and a wrapper
+            // on a read parameter is rejected) exactly as for user
+            // calls, before the builtin path below rejects wrappers.
+            return self.lower_call_with_modes(target, op.modes(), args, result_ty, span);
         }
         for arg in args {
             if matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)) {

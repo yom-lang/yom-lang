@@ -1245,7 +1245,7 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     span,
                     match target {
-                        CallTarget::Function(_) => "call argument",
+                        CallTarget::Function(_) | CallTarget::Env(_) => "call argument",
                         CallTarget::Print => "print argument",
                         _ => "builtin argument",
                     },
@@ -1266,9 +1266,18 @@ fn apply_instruction(
             // argument through a read-only parameter is rejected.
             // Valid lowering moves take arguments into a temporary
             // first, so this also covers direct hand-written MIR.
-            if let CallTarget::Function(symbol) = target
-                && let Some(modes) = param_modes.get(symbol)
-            {
+            // The trusted `std.env` intrinsics (ADR-029) resolve
+            // their modes from the one descriptor table instead of a
+            // callee body and then take this identical path:
+            // `append`'s `mut` list slot stays live and mutable-
+            // checked, its `take` string slot is consumed, and the
+            // `count`/`at` reads do neither.
+            let call_modes: Option<Vec<ParamMode>> = match target {
+                CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
+                CallTarget::Env(op) => Some(op.modes().to_vec()),
+                _ => None,
+            };
+            if let Some(modes) = &call_modes {
                 // Duplicate/destination conflicts are validated before
                 // any take marking below (review R2.2, mirroring the
                 // verifier): one local may not appear twice in a call
@@ -1695,7 +1704,7 @@ mod tests {
     };
     use yom_resolve::SymbolId;
     use yom_source::{SourceId, SourceSpan};
-    use yom_types::{Layout, Type};
+    use yom_types::{ConstValue, EnvOp, Layout, Type};
 
     #[test]
     fn implicit_copy_diagnostic_uses_struct_name() {
@@ -2279,6 +2288,240 @@ mod tests {
                     && diagnostic.message.contains("inconsistent mode metadata")
             }),
             "{diagnostics:?}"
+        );
+    }
+
+    fn env_test_local(
+        ty: Type,
+        name: &str,
+        mutable: bool,
+        is_param: bool,
+        param_mode: ParamMode,
+        is_borrowed: bool,
+    ) -> MirLocal {
+        let span = SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("valid span");
+        MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(span),
+            mutable,
+            is_param,
+            is_borrowed,
+            param_mode,
+        }
+    }
+
+    fn env_main_module(
+        params: Vec<LocalId>,
+        locals: Vec<MirLocal>,
+        instructions: Vec<Instruction>,
+    ) -> MirModule {
+        let span = SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("valid span");
+        MirModule {
+            enums: Vec::new(),
+            structs: Vec::new(),
+            functions: vec![MirFunction {
+                symbol: Some(SymbolId::from_index(0)),
+                name: "main".to_owned(),
+                params,
+                locals,
+                blocks: vec![BasicBlock {
+                    instructions,
+                    terminator: Terminator {
+                        kind: TerminatorKind::Return { value: None },
+                        span,
+                    },
+                    span,
+                }],
+                return_type: Type::void(),
+                span,
+                destruction_hook_for: None,
+            }],
+            tests: Vec::new(),
+        }
+    }
+
+    fn env_call(op: EnvOp, dest: Option<usize>, args: Vec<Operand>) -> Instruction {
+        inst(InstructionKind::Call {
+            dest: dest.map(LocalId::from_index),
+            target: CallTarget::Env(op),
+            args,
+        })
+    }
+
+    fn env_local(index: usize) -> Operand {
+        Operand::Local(LocalId::from_index(index))
+    }
+
+    #[test]
+    fn env_append_consumes_the_take_value_but_not_the_mut_list() {
+        let string_ty = Type::primitive(yom_types::Primitive::String);
+        // 0 `args`, 1 `value`, 2 `count`, 3 `after`.
+        let locals = vec![
+            env_test_local(Type::Arguments, "args", true, false, ParamMode::Read, false),
+            env_test_local(string_ty, "value", false, false, ParamMode::Read, false),
+            env_test_local(Type::int(), "count", false, false, ParamMode::Read, false),
+            env_test_local(string_ty, "after", false, false, ParamMode::Read, false),
+        ];
+        let build = |use_value_after: bool| {
+            let mut instructions = vec![
+                env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(1),
+                    value: "x".to_owned(),
+                }),
+                inst(InstructionKind::BorrowMut {
+                    arg_index: 0,
+                    local: LocalId::from_index(0),
+                }),
+                env_call(EnvOp::Append, None, vec![env_local(0), env_local(1)]),
+                inst(InstructionKind::EndBorrow {
+                    arg_index: 0,
+                    local: LocalId::from_index(0),
+                }),
+                // The list is still live and readable after the
+                // `mut`/`take` call.
+                env_call(EnvOp::Count, Some(2), vec![env_local(0)]),
+            ];
+            if use_value_after {
+                instructions.push(inst(InstructionKind::Copy {
+                    dest: LocalId::from_index(3),
+                    source: env_local(1),
+                }));
+            }
+            env_main_module(Vec::new(), locals.clone(), instructions)
+        };
+        // Clean: no diagnostic at all once the taken value is not
+        // read again.
+        let clean = validate_module(&build(false));
+        assert!(clean.is_empty(), "{clean:?}");
+        // Reading the taken string afterwards is E2001 in the
+        // ordinary take-transfer wording.
+        let diagnostics = validate_module(&build(true));
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic.message.contains("`value`")
+                    && diagnostic.message.contains("in copy")
+            }),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn env_call_mode_violations_are_rejected_in_ownership() {
+        let string_ty = Type::primitive(yom_types::Primitive::String);
+        let args_local = |mutable: bool, is_param: bool, mode: ParamMode| {
+            env_test_local(Type::Arguments, "args", mutable, is_param, mode, false)
+        };
+        let value_local = |is_borrowed: bool| {
+            env_test_local(string_ty, "value", false, false, ParamMode::Read, is_borrowed)
+        };
+        // Through an immutable plain binding: E2004 wording.
+        let immutable = validate_module(&env_main_module(
+            Vec::new(),
+            vec![args_local(false, false, ParamMode::Read), value_local(false)],
+            vec![
+                env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(1),
+                    value: "x".to_owned(),
+                }),
+                env_call(EnvOp::Append, None, vec![env_local(0), env_local(1)]),
+            ],
+        ));
+        assert!(
+            immutable.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT
+                    && diagnostic.message.contains("cannot mutably borrow immutable binding")
+            }),
+            "{immutable:?}"
+        );
+        // Through a read parameter: also E2004 wording.
+        let read_param = validate_module(&env_main_module(
+            vec![LocalId::from_index(0)],
+            vec![
+                args_local(false, true, ParamMode::Read),
+                value_local(false),
+            ],
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(1),
+                    value: "x".to_owned(),
+                }),
+                env_call(EnvOp::Append, None, vec![env_local(0), env_local(1)]),
+            ],
+        ));
+        assert!(
+            read_param.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::IMMUTABLE_ASSIGNMENT
+                    && diagnostic
+                        .message
+                        .contains("cannot mutably borrow read-only parameter")
+            }),
+            "{read_param:?}"
+        );
+        // A borrowed view as the `take` value: E2001 take wording.
+        let borrowed_take = validate_module(&env_main_module(
+            Vec::new(),
+            vec![
+                args_local(true, false, ParamMode::Read),
+                value_local(true),
+            ],
+            vec![
+                env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(1),
+                    value: "x".to_owned(),
+                }),
+                env_call(EnvOp::Append, None, vec![env_local(0), env_local(1)]),
+            ],
+        ));
+        assert!(
+            borrowed_take.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic.message.contains("into a take parameter")
+            }),
+            "{borrowed_take:?}"
+        );
+        // A non-local `mut` operand.
+        let nonlocal = validate_module(&env_main_module(
+            Vec::new(),
+            vec![args_local(true, false, ParamMode::Read), value_local(false)],
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(1),
+                    value: "x".to_owned(),
+                }),
+                env_call(
+                    EnvOp::Append,
+                    None,
+                    vec![Operand::Const(ConstValue::Int(0)), env_local(1)],
+                ),
+            ],
+        ));
+        assert!(
+            nonlocal.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::INVALID_CALL
+                    && diagnostic.message.contains("must be a local binding")
+            }),
+            "{nonlocal:?}"
+        );
+        // One local in both exclusive slots of one call.
+        let duplicate = validate_module(&env_main_module(
+            Vec::new(),
+            vec![args_local(true, false, ParamMode::Read), value_local(false)],
+            vec![
+                env_call(EnvOp::EmptyArgs, Some(0), Vec::new()),
+                env_call(EnvOp::Append, None, vec![env_local(0), env_local(0)]),
+            ],
+        ));
+        assert!(
+            duplicate.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::CONFLICTING_BORROW
+                    && diagnostic.message.contains("conflicting arguments for `args`")
+            }),
+            "{duplicate:?}"
         );
     }
 }
