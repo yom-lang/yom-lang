@@ -117,6 +117,8 @@ mkdir -p "$WORK_DIR/user-data/User"
 cat > "$WORK_DIR/user-data/User/settings.json" <<'EOF'
 {
   "telemetry.telemetryLevel": "off",
+  "editor.insertSpaces": false,
+  "editor.tabSize": 2,
   "update.mode": "none",
   "extensions.autoUpdate": false,
   "window.restoreWindows": "none"

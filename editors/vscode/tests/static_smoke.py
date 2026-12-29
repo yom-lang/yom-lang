@@ -87,6 +87,11 @@ def check_package():
         check((ROOT / config_path).is_file(),
               "language configuration file exists")
 
+    defaults = contributes.get("configurationDefaults", {}).get("[yom]", {})
+    check(defaults.get("editor.insertSpaces") is True
+          and defaults.get("editor.tabSize") == 4
+          and defaults.get("editor.detectIndentation") is False,
+          "Yom defaults to four spaces even for a new file")
     grammars = contributes.get("grammars", [])
     check(len(grammars) == 1 and grammars[0].get("scopeName") == "source.yom",
           "grammar scopeName is source.yom")

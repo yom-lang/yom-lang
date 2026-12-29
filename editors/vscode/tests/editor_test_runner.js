@@ -412,6 +412,16 @@ async function run() {
       '        ',
       'the else if snippet indents its block body by exactly eight spaces at a four-space cursor'
     );
+    await vscode.commands.executeCommand('leaveSnippet');
+    assert.ok(await elseIfSnippet.editor.edit((edit) => {
+      edit.insert(new vscode.Position(1, 0),
+        '    let condition = true\n    if not condition:\n        print(0)\n');
+      edit.insert(elseIfSnippet.doc.lineAt(2).range.end, 'print(1)');
+    }));
+    const expanded = await vscode.commands.executeCommand('yom.check');
+    assert.ok(expanded && !expanded.cancelled && !expanded.parseError);
+    assert.equal(elseIfSnippet.doc.isDirty, false);
+    assert.deepEqual(vscode.languages.getDiagnostics(elseIfSnippet.doc.uri), []);
     await insertContributedSnippet(
       spacedDir,
       'len',
@@ -468,6 +478,14 @@ async function run() {
       return vscode.languages.getDiagnostics(badUri).some((d) => String(d.code) === 'E1001');
     });
 
+    // Closing a split must not discard the surviving view's diagnostic.
+    await vscode.window.showTextDocument(badDoc, { viewColumn: vscode.ViewColumn.Beside });
+    const countViews = () => vscode.window.visibleTextEditors.filter(e => e.document === badDoc).length;
+    await waitFor('two views of bad.yom', () => countViews() === 2);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await waitFor('original view remains', () => countViews() === 1);
+    assert.equal(String(vscode.languages.getDiagnostics(badUri)[0]?.code), 'E1001');
+
     // Closing the document clears its diagnostics (and invalidates
     // any late check for it). The document is saved/clean here, so
     // closing cannot raise a save prompt. Observe the tab-close
@@ -510,6 +528,8 @@ async function run() {
     fs.writeFileSync(indentPath, 'fn main():\n', 'utf8');
     const indentDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(indentPath));
     const indentEditor = await vscode.window.showTextDocument(indentDoc);
+    assert.equal(indentEditor.options.insertSpaces, true);
+    assert.equal(indentEditor.options.tabSize, 4);
     indentEditor.selection = new vscode.Selection(
       new vscode.Position(0, 10),
       new vscode.Position(0, 10)
@@ -525,6 +545,23 @@ async function run() {
       /^ {4}$/,
       'a new line after "fn main():" is indented by four spaces'
     );
+
+    const nestedPath = path.join(spacedDir, 'nested.yom');
+    fs.writeFileSync(nestedPath, 'fn main():\n    match value:\n        case Message.Quit: # stop\n');
+    const nested = await vscode.workspace.openTextDocument(vscode.Uri.file(nestedPath));
+    const view = await vscode.window.showTextDocument(nested);
+    const end = nested.lineAt(2).range.end;
+    view.selection = new vscode.Selection(end, end);
+    await vscode.commands.executeCommand('editor.action.insertLineAfter');
+    await waitFor('nested case body indentation', () => nested.lineAt(3).text === ' '.repeat(12), 5000);
+    await vscode.commands.executeCommand('type', { text: '(' });
+    await waitFor('paired parentheses', () => nested.lineAt(3).text.trim() === '()', 5000);
+    await vscode.commands.executeCommand('editor.action.commentLine');
+    await waitFor('Yom line comment', () => /^ +#\s*\(\)$/.test(nested.lineAt(3).text), 5000);
+    await vscode.commands.executeCommand('editor.action.commentLine');
+    await waitFor('Yom uncomment', () => nested.lineAt(3).text.trim() === '()', 5000);
+    await vscode.commands.executeCommand('editor.action.outdentLines');
+    await waitFor('dedent to case level', () => nested.lineAt(3).text === '        ()', 5000);
 
     // Enter after an already four-space indented `else if` header
     // indents the new line by exactly eight spaces in total.
