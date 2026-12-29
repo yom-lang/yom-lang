@@ -6,8 +6,9 @@ at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference independently accepted
 at `2a81cd1`. [P4.03](phase-04/P4.03.json) is in progress. Private templates
 can return a parameter or forward parameters to a read-only generic call.
 Recursive calls reuse reserved instances. Contracts can check concrete
-primitive parameters and results. Predicates over symbolic values, general
-bodies and nominal generic layouts remain gated.
+primitive parameters and results. Conditional bodies support assertions,
+early returns and concrete expressions. Predicates over symbolic values,
+general bodies and nominal generic layouts remain gated.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

@@ -61,6 +61,23 @@ also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.
 
+Instead of writing a separate selection function for each type, use
+ordinary branches and return a parameter on each path:
+
+```yom
+fn choose[T](take a: T, take b: T, first: bool) -> T:
+    if first:
+        return a
+    return b
+```
+
+`choose(move a, move b, false)` transfers **both** owned inputs. It returns
+the second and drops the first. Nested `if`/`else`, `assert` and early
+returns use the same spelling as in concrete functions. Conditions and
+computed return expressions currently use concrete primitive types. The
+checker verifies every branch before specialization, even in an unused
+function. An early return still runs the function's postconditions.
+
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check
 for every type of item, keep the check on its concrete quantity:

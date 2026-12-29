@@ -34,6 +34,31 @@ pub struct HirInstance {
     pub request: yom_types::GenericInstance,
     /// Clauses in declaration order, with original source spans.
     pub contracts: Vec<HirContractClause>,
+    /// Branches whose parameter returns still need concrete types.
+    pub block: Option<TemplateBlock>,
+}
+
+/// Template control flow. Concrete expressions are ordinary typed HIR;
+/// parameter references get their types only after relocation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateBlock {
+    /// Original suite location.
+    pub span: SourceSpan,
+    /// Source-ordered statements and locations.
+    pub statements: Vec<(SourceSpan, TemplateStmt)>,
+}
+
+/// A statement in a checked template.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TemplateStmt {
+    /// Return a formal by declaration index, at the indicated use site.
+    Parameter(usize, SourceSpan),
+    /// Return a concrete expression.
+    Return(HirExpr),
+    /// Check an assertion.
+    Assert(HirExpr),
+    /// Conditional control flow.
+    If(HirExpr, TemplateBlock, Option<TemplateBlock>),
 }
 
 /// A module in typed HIR form.

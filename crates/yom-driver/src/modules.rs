@@ -2631,9 +2631,29 @@ fn build_canonical_enum(
     }
 }
 
+fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> SymbolId) {
+    use yom_hir::TemplateStmt;
+    for (_, stmt) in &mut block.statements {
+        match stmt {
+            TemplateStmt::Parameter(..) => {}
+            TemplateStmt::Return(expr) | TemplateStmt::Assert(expr) => remap_expr(expr, map),
+            TemplateStmt::If(condition, yes, no) => {
+                remap_expr(condition, map);
+                remap_template(yes, map);
+                if let Some(no) = no {
+                    remap_template(no, map);
+                }
+            }
+        }
+    }
+}
+
 fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
     for pending in &mut module.instances {
         let instance = &mut pending.request;
+        if let Some(block) = &mut pending.block {
+            remap_template(block, map);
+        }
         if let Some(result) = &mut instance.result_symbol {
             *result = map(*result);
         }

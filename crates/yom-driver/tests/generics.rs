@@ -122,6 +122,24 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn conditional_returns_preserve_ownership_and_concrete_checks() {
+    let source = concat!(
+        "fn choose[T](take a: T, take b: T, first: bool) -> T:\n",
+        "    if first:\n        return a\n    return b\n",
+        "fn adjust[T](x: T, n: int) -> int:\n",
+        "    ensures result >= 0\n    assert n >= 0\n",
+        "    if n > 0:\n        if n > 5:\n            return n + 1\n",
+        "        return n - 1\n    else:\n        return 0\n",
+        "fn main():\n    let a = \"a\"\n    let b = \"b\"\n",
+        "    print(choose(move a, move b, false))\n",
+        "    let c = \"c\"\n    let d = \"d\"\n",
+        "    print(choose(move c, move d, true))\n",
+        "    print(adjust(true, 7))\n    print(adjust(false, 4))\n    print(adjust(1, 0))\n",
+    );
+    parity("branches", source, 3, "b\nc\n8\n3\n0\n");
+}
+
+#[test]
 fn generic_contracts_use_concrete_parameters_across_instances() {
     let source = concat!(
         "fn guarded[T](x: T, n: int) -> T:\n",
@@ -137,6 +155,18 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[A, B](a: A, b: B, flag: bool) -> A:\n    if flag:\n        return a\n    return b\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](x: T, flag: bool) -> T:\n    if flag:\n        return x\nfn main():\n    print(0)\n",
+            "E2009",
+        ),
+        (
+            "fn bad[T](x: T, n: int) -> T:\n    if n:\n        return x\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
         (
             "fn bad[T](x: T, n: int) -> T:\n    requires n\n    return x\nfn main():\n    print(1)\n",
             "E2012",

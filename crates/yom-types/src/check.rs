@@ -2192,12 +2192,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.declare_generic(function);
             }
         }
-        // Forward references and cycles need the complete signature table.
-        for function in &module.functions {
-            if !function.type_params.is_empty() {
-                self.check_generic_body(function);
-            }
-        }
         for structure in &module.structs {
             let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
                 continue;
@@ -2252,8 +2246,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.validate_default_expansion(module);
 
         for function in &module.functions {
-            if !function.type_params.is_empty() && !function.contracts.is_empty() {
-                self.check_generic_contracts(function);
+            if !function.type_params.is_empty() {
+                self.check_generic_body(function);
             }
         }
 
@@ -2323,7 +2317,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
-                    "generic execution requires a private function returning a parameter or forwarding parameters to a read-only generic call; use a concrete function here",
+                    "generic execution supports private functions with parameter returns, concrete expressions, conditions or a forwarding call; use a concrete function here",
                     first.span,
                 );
             }

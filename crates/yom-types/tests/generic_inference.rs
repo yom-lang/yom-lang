@@ -210,7 +210,7 @@ fn conflicts_keep_the_first_constraint_location() {
 }
 
 #[test]
-fn unused_parameter_needs_evidence_and_execution_stays_gated() {
+fn unused_parameter_needs_evidence_even_for_a_constant_body() {
     let decl = "fn constant[T]() -> int:\n    return 1\n";
     let checked = check(&format!("{decl}fn main():\n    let n = constant()\n"));
     assert!(checked.diagnostics[0].message.contains("cannot infer `T`"));
@@ -218,9 +218,9 @@ fn unused_parameter_needs_evidence_and_execution_stays_gated() {
         &format!("{decl}fn main():\n    let n = constant[u8]()\n"),
         "constant[u8]()",
         &[BYTE],
-        1,
+        0,
     );
-    assert!(check(decl).has_errors());
+    assert!(!check(decl).has_errors());
 }
 
 #[test]

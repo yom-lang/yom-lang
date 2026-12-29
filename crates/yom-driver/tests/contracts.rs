@@ -430,6 +430,17 @@ fn private_generic_contracts_relocate_with_their_module() {
 }
 
 #[test]
+fn early_generic_return_checks_postconditions() {
+    let source = concat!(
+        "fn adjust[T](x: T, n: int) -> int:\n",
+        "    ensures result >= 0\n",
+        "    if n == 0:\n        return n - 1\n    return n\n",
+        "fn main():\n    print(adjust(true, 0))\n",
+    );
+    assert_native_contract_failure(source, "early", "", "postcondition", "adjust", 2, 5);
+}
+
+#[test]
 fn generic_contract_failures_keep_declaration_names_and_spans() {
     let header = concat!(
         "fn forward[T](x: T, n: int) -> int:\n    return checked(x, n)\n",

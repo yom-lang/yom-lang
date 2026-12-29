@@ -38,8 +38,8 @@ impl GenericSlot {
 /// Checked return expression with instance-local parameter indices.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GenericReturn {
-    /// Return one formal directly.
-    Parameter(usize),
+    /// Structured returns and conditions lowered from the checked block.
+    Block,
     /// Forward read arguments to a concrete specialization.
     Call {
         /// Reserved direct target.
@@ -187,21 +187,16 @@ impl<'m> TypeChecker<'_, 'm> {
             return;
         };
         let body = self.check_projection(f, &sig.inputs, &sig.output);
+        if let Some(body) = &body {
+            self.check_generic_contracts(f, body);
+        }
         self.generics.get_mut(&symbol).unwrap().checked_body = body;
     }
 
-    pub(super) fn check_generic_contracts(&mut self, f: &Function) {
-        let Some(body) = self
-            .resolution
-            .symbol_at(f.name.span)
-            .and_then(|id| self.generics.get(&id))
-            .and_then(|sig| sig.checked_body.clone())
-        else {
-            return;
-        };
-        let result = body.result.resolve(&[]);
+    fn begin_template(&mut self, f: &Function, inputs: &[GenericSlot], result: GenericSlot) {
+        let result = result.resolve(&[]);
         self.begin_context(result.unwrap_or(Type::Error), None);
-        for (param, slot) in f.params.iter().zip(body.inputs) {
+        for (param, slot) in f.params.iter().zip(inputs) {
             if let Some(id) = self.resolution.symbol_at(param.name.span) {
                 self.current_param_modes.insert(id, param.mode);
                 if let Some(ty) = slot.resolve(&[]) {
@@ -209,8 +204,13 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
+    }
+
+    fn check_generic_contracts(&mut self, f: &Function, body: &Projection) {
+        let fixed_result = body.result.resolve(&[]).is_some();
         for clause in &f.contracts {
-            if clause.selector.is_some() || !self.fixed_predicate(&clause.expr, result.is_some()) {
+            if clause.selector.is_some() || !self.fixed_expression(&clause.expr, Some(fixed_result))
+            {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
                     "use a concrete scalar parameter or result in this generic contract",
@@ -224,8 +224,8 @@ impl<'m> TypeChecker<'_, 'm> {
 
     // Only operations independent of the substitution are available before
     // bounds. The ordinary checker still enforces purity, old and bool rules.
-    fn fixed_predicate(&self, expr: &Expr, fixed_result: bool) -> bool {
-        let fixed = |expr| self.fixed_predicate(expr, fixed_result);
+    fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
+        let fixed = |expr| self.fixed_expression(expr, contract);
         match &expr.kind {
             ExprKind::BoolLit(_)
             | ExprKind::IntLit(_)
@@ -235,12 +235,13 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.resolution.symbol_at(name.span).is_some_and(|id| {
                     match self.resolution.symbols().get(id).map(|s| s.kind) {
                         Some(SymbolKind::Parameter) => self.info.symbol_type(id).is_some(),
-                        Some(SymbolKind::Result) => fixed_result,
+                        Some(SymbolKind::Result) => contract == Some(true),
                         _ => false,
                     }
                 })
             }
-            ExprKind::Unary { operand, .. } | ExprKind::Old(operand) => fixed(operand),
+            ExprKind::Unary { operand, .. } => fixed(operand),
+            ExprKind::Old(operand) => contract.is_some() && fixed(operand),
             ExprKind::Binary { left, right, .. } => fixed(left) && fixed(right),
             ExprKind::Call {
                 callee,
@@ -249,6 +250,64 @@ impl<'m> TypeChecker<'_, 'm> {
             } => self.is_checked_predicate_helper_call(callee) && args.iter().all(fixed),
             _ => false,
         }
+    }
+
+    fn formal_index(&self, f: &Function, expr: &Expr) -> Option<usize> {
+        let ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        let id = self.resolution.symbol_at(name.span)?;
+        f.params
+            .iter()
+            .position(|p| self.resolution.symbol_at(p.name.span) == Some(id))
+    }
+
+    fn check_template_block(
+        &mut self,
+        block: &Block,
+        f: &Function,
+        inputs: &[GenericSlot],
+        result: GenericSlot,
+    ) -> Option<()> {
+        for statement in &block.statements {
+            match &statement.kind {
+                StmtKind::Return { value: Some(expr) } => {
+                    if let Some(ty) = result.resolve(&[])
+                        && self.fixed_expression(expr, None)
+                    {
+                        self.infer_expr(expr, Some(ty));
+                        continue;
+                    }
+                    let i = self.formal_index(f, expr)?;
+                    if inputs[i] != result {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            "return a parameter matching the declared result type",
+                            expr.span,
+                        );
+                    }
+                }
+                StmtKind::Assert { condition } | StmtKind::If { condition, .. } => {
+                    if !self.fixed_expression(condition, None) {
+                        return None;
+                    }
+                    self.infer_expr(condition, Some(Type::bool()));
+                    if let StmtKind::If {
+                        then_block,
+                        else_block,
+                        ..
+                    } = &statement.kind
+                    {
+                        self.check_template_block(then_block, f, inputs, result)?;
+                        if let Some(other) = else_block {
+                            self.check_template_block(other, f, inputs, result)?;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(())
     }
 
     // Compare symbolic slots before any calls are considered: a bad template
@@ -262,32 +321,50 @@ impl<'m> TypeChecker<'_, 'm> {
         if f.is_pub || f.name.name == "main" {
             return None;
         }
-        let [statement] = f.body.statements.as_slice() else {
-            return None;
-        };
-        let StmtKind::Return { value: Some(value) } = &statement.kind else {
-            return None;
-        };
-        let formal = |expr: &Expr| {
-            let ExprKind::Name(id) = &expr.kind else {
-                return None;
-            };
-            let symbol = self.resolution.symbol_at(id.span)?;
-            f.params
-                .iter()
-                .position(|p| self.resolution.symbol_at(p.name.span) == Some(symbol))
-        };
         let indices = inputs
             .iter()
             .map(GenericSlot::from_pattern)
             .collect::<Option<Vec<_>>>()?;
         let result = GenericSlot::from_pattern(output)?;
+        self.begin_template(f, &indices, result);
+        if let [statement] = f.body.statements.as_slice()
+            && let StmtKind::Return { value: Some(value) } = &statement.kind
+            && let ExprKind::Call { callee, .. } = &value.kind
+            && !self.is_checked_predicate_helper_call(callee)
+        {
+            return self.check_forwarding(f, indices, result, statement.span, value);
+        }
+        self.check_template_block(&f.body, f, &indices, result)?;
+        if !block_always_returns(&f.body) {
+            self.error(
+                DiagnosticCode::MISSING_RETURN,
+                "not all paths return a value",
+                f.name.span,
+            );
+        }
+        Some(Projection {
+            returned: GenericReturn::Block,
+            substitution: Vec::new(),
+            result,
+            inputs: indices,
+            return_span: f.body.span,
+            value_span: f.body.span,
+        })
+    }
+
+    fn check_forwarding(
+        &mut self,
+        f: &Function,
+        indices: Vec<GenericSlot>,
+        result: GenericSlot,
+        return_span: SourceSpan,
+        value: &Expr,
+    ) -> Option<Projection> {
         let describe = |slot| match slot {
             GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
             GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
         };
-        let mut substitution = Vec::new();
-        let (returned, actual) = match &value.kind {
+        let (returned, actual, substitution) = match &value.kind {
             ExprKind::Call {
                 callee,
                 args,
@@ -323,7 +400,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 let mut operands = Vec::new();
                 for (pattern, arg) in sig.inputs.iter().zip(args) {
-                    let index = formal(arg)?;
+                    let index = self.formal_index(f, arg)?;
                     operands.push((index, arg.span));
                     let expected = match GenericSlot::from_pattern(pattern)? {
                         GenericSlot::Parameter(i) => slots[i].replace(indices[index]),
@@ -344,19 +421,16 @@ impl<'m> TypeChecker<'_, 'm> {
                     GenericSlot::Parameter(i) => *slots[i].get_or_insert(result),
                     fixed => fixed,
                 };
-                substitution = slots.into_iter().collect::<Option<_>>()?;
                 (
                     GenericReturn::Call {
                         target,
                         args: operands,
                     },
                     actual,
+                    slots.into_iter().collect::<Option<_>>()?,
                 )
             }
-            _ => {
-                let index = formal(value)?;
-                (GenericReturn::Parameter(index), indices[index])
-            }
+            _ => return None,
         };
         if actual != result {
             self.error(
@@ -375,7 +449,7 @@ impl<'m> TypeChecker<'_, 'm> {
             substitution,
             result,
             inputs: indices,
-            return_span: statement.span,
+            return_span,
             value_span: value.span,
         })
     }

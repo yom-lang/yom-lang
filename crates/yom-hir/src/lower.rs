@@ -140,9 +140,15 @@ pub fn lower_module(
             lowerer.instance_locals.insert(id, fresh);
         }
         let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        let block = if matches!(request.returned, yom_types::GenericReturn::Block) {
+            Some(lowerer.template_block(&function.body, request)?)
+        } else {
+            None
+        };
         instances.push(crate::HirInstance {
             request: request.clone(),
             contracts,
+            block,
         });
     }
     Ok(HirModule {
@@ -210,6 +216,53 @@ struct Lowerer<'a> {
 }
 
 impl Lowerer<'_> {
+    fn template_block(
+        &mut self,
+        block: &Block,
+        request: &yom_types::GenericInstance,
+    ) -> Result<crate::TemplateBlock, Box<Diagnostic>> {
+        use crate::TemplateStmt;
+        let mut statements = Vec::new();
+        for stmt in &block.statements {
+            let kind = match &stmt.kind {
+                StmtKind::Return { value: Some(expr) } => {
+                    if let ExprKind::Name(name) = &expr.kind {
+                        let id = self.symbol_at(name, "template parameter")?;
+                        let index = request
+                            .params
+                            .iter()
+                            .position(|p| self.instance_locals.get(&id) == Some(&p.symbol))
+                            .ok_or_else(|| {
+                                self.internal(expr.span, "missing template parameter")
+                            })?;
+                        TemplateStmt::Parameter(index, expr.span)
+                    } else {
+                        TemplateStmt::Return(self.lower_expr(expr)?)
+                    }
+                }
+                StmtKind::Assert { condition } => TemplateStmt::Assert(self.lower_expr(condition)?),
+                StmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => TemplateStmt::If(
+                    self.lower_expr(condition)?,
+                    self.template_block(then_block, request)?,
+                    else_block
+                        .as_ref()
+                        .map(|b| self.template_block(b, request))
+                        .transpose()?,
+                ),
+                _ => return Err(self.internal(stmt.span, "unexpected generic statement")),
+            };
+            statements.push((stmt.span, kind));
+        }
+        Ok(crate::TemplateBlock {
+            span: block.span,
+            statements,
+        })
+    }
+
     fn internal(&self, span: SourceSpan, message: impl Into<String>) -> Box<Diagnostic> {
         Box::new(
             Diagnostic::error(

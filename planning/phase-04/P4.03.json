@@ -17,6 +17,7 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52633249965 at cf4b644d148b600f3fff18cd273a4d386b56049e: Windows 162876625388 passed in 14m09s (108 MIR unit tests in 7.32s debug, 2.27s release versus 867.72s prior release). Linux 162876625701 and comparison 162889476393 cancelled.",
     "Forwarding https://github.com/yom-lang/yom-lang/actions/runs/52635156279 at 537d4d0005779aa95640b4926a377da81c120e80 passed Linux 162882999117 (10m22s), Windows 162882999655 (13m58s) and observation comparison 162890148523.",
     "Concrete contract workspace gate passed 20261229T232855Z-57504b501992. Added qualified dependency name and cross-module regression. First queued debug job 20261229T233022Z-75d45da2a15a selected zero tests; confirmed one relocation test passed in debug 20261229T233556Z-6161c3264d88 and release 20261229T233107Z-b821da1600e3.",
+    "Conditional bodies: rbuild 20261229T234006Z-57fb808b4c46 passed 50 debug tests (18 driver contract, 8 generic, 15 type contract, 9 inference). Applied remote formatting from 20261229T234110Z-ffa8a7c05808 and shared formal lookup.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
