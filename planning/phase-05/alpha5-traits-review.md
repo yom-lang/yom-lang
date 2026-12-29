@@ -2,7 +2,7 @@
 
 Review of the owner's "Alpha 5 Trait Design Review and Implementation
 Directive" against the repository as of 2026-12-29. Design only: no compiler
-behavior is changed. The companion draft ADR is
+behavior is changed by this review. The companion approved ADR is
 [docs/ADR-032.md](../../docs/ADR-032.md); the original deliberation is
 [alpha5-traits.md](alpha5-traits.md).
 
@@ -411,11 +411,10 @@ span and message are asserted.
 
 ## 10. Immediate next step
 
-1. Finalize `docs/ADR-032.md` with the recorded owner answers (U-1 to U-9)
-   and obtain owner approval.
+1. Owner approved `docs/ADR-032.md` at `f9a1f4c` and authorized Stage 1.
 2. Draft the F-A5-COLL and F-A5-ITER ADRs from the same decisions; F-A5-ITER
    must define compiler-tracked scoped borrows for the approved loop forms before
    Stage 6.
 3. Refine P4.01–P4.06, P4.14–P4.16 and P4.19–P4.20 work orders with the
    exact allowed files, fixtures and validation commands.
-4. Begin Stage 1 and keep every stage's compiler green before moving on.
+4. Follow [Stage 1 progress](../CURRENT.md) and keep every stage's compiler green.

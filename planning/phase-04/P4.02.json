@@ -8,16 +8,34 @@
   ],
   "required_phase_gate": "P3",
   "specifications": [
+    "docs/ADR-032.md",
+    "docs/CONTRACTS.md",
     "docs/MEMORY_MODEL.md",
     "docs/TYPE_SYSTEM.md",
     "docs/RUNTIME.md",
     "docs/STDLIB.md"
   ],
+  "allowed_files": [
+    "planning/phase-04/P4.02.json", "docs/TYPE_SYSTEM.md",
+    "crates/yom-types/src/lib.rs", "crates/yom-types/src/generic.rs",
+    "crates/yom-types/tests/generic_inference.rs", "crates/yom-types/src/check.rs",
+    "crates/yom-types/src/check/generics.rs", "crates/yom-resolve/src/resolve.rs",
+    "crates/yom-resolve/tests/resolution.rs", "crates/yom-parser/src/parser.rs",
+    "crates/yom-parser/src/expr.rs", "crates/yom-ast/src/lib.rs"
+  ],
+  "inputs": ["Resolved signature patterns, explicit arguments when supplied, actual argument types or contextual numeric literals, optional expected result"],
+  "outputs": ["Declaration-ordered type substitutions or deterministic conflict, arity, range or ambiguity errors with constraint origins"],
+  "fixtures": [
+    "crates/yom-types/tests/generic_inference.rs: identity(1) default int and expected u8; repeated T with typed u8 in both orders; overflow; missing T; explicit T; int vs i64; nested applications, nominal identities and array lengths",
+    "Checker integration: infer named calls with result context, preserve generic execution gate, reject unsupported operations before lowering"
+  ],
   "scope": [
+    "First isolate type constraints from value evaluation. Match concrete evidence before literal defaults. Never infer by searching implementations. Then integrate source calls; do not mark complete on solver tests alone.",
     "Generic type inference",
     "Infer or reject ambiguous type arguments"
   ],
   "out_of_scope": [
+    "Generating executable specializations (P4.03), trait bound lookup (P4.04-06), implicit conversions and cloning",
     "Unrelated work packages",
     "Unapproved semantic changes"
   ],
@@ -33,10 +51,8 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-types --test generic_inference",
+    "rbuild --profile check"
   ],
   "review_required": true
 }

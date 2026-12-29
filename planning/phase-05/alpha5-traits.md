@@ -1,12 +1,10 @@
 # Alpha 5: trait deliberation (F-A5-GEN)
 
-Design only. This is the proposal stage for P4.04–P4.06 and P4.19–P4.20 (and
-the trait foundation used by P4.14–P4.16). Owner decisions were recorded on
-2026-12-29 (see [Decisions](#decisions-owner-2026-12-29)); the next step is
-the F-A5-GEN ADR. Nothing here is implemented or accepted as final syntax yet.
-Follow-up: [ADR-032 draft](../../docs/ADR-032.md) and the
-[directive review](alpha5-traits-review.md), which record the owner's
-2026-12-29 decisions on the directive questions (U-1 to U-9).
+Design history for P4.04–P4.06, P4.19–P4.20 and the foundation for
+P4.14–P4.16. The owner approved [ADR-032](../../docs/ADR-032.md) at
+`f9a1f4c` and confirmed `trait` over `interface`. The same word covers small
+method sets and compiler-derived properties like `Copy`. See the
+[directive review](alpha5-traits-review.md) for decisions U-1 to U-9.
 
 The question: how do we combine Rust's traits, Go's interfaces and Python's
 protocols so that traits stay **simple, safe, easy to read and easy to use**
@@ -246,9 +244,8 @@ algorithms and containers.
 | **D-TR-5** | Which protocol traits ship for Alpha 5? | **Ship all of: `Copy`/`Clone` (existing), `Equatable`, `Hashable`, `Ordered`, `Iterator[T]` and `Display`.** |
 | **D-TR-6** | Generic traits (`trait Iterator[T]:`)? | **Allow trait generics** using the same `[T]` syntax as generic structs/functions. |
 
-Next: F-A5-GEN ADR from this document, then P4.01 (generic type parameters)
-and the dependent F-A5-COLL / F-A5-ITER ADRs. P5.13/P5.14/P5.15 and the P4
-gate remain separate ledger items.
+See [current work](../CURRENT.md) for implementation status. F-A5-COLL and
+F-A5-ITER require separate ADRs.
 
 ## Proposed first acceptance fixtures
 
