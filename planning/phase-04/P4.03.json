@@ -8,12 +8,40 @@
   ],
   "required_phase_gate": "P3",
   "specifications": [
+    "docs/ADR-032.md",
+    "docs/CONTRACTS.md",
+    "planning/phase-05/alpha5-traits-review.md",
     "docs/MEMORY_MODEL.md",
     "docs/TYPE_SYSTEM.md",
     "docs/RUNTIME.md",
     "docs/STDLIB.md"
   ],
+  "inputs": [
+    "Resolved template identities, declaration-ordered substitutions from P4.02, typed bodies, contract and invariant spans, merged module symbol map"
+  ],
+  "outputs": [
+    "Concrete HIR and layout identities with direct targets, bounded expansion diagnostics and instance counters; ordinary verified MIR only"
+  ],
+  "allowed_files": [
+    "planning/phase-04/P4.03.json", "planning/CURRENT.md", "planning/progress.json",
+    "docs/TYPE_SYSTEM.md", "docs/GRAMMAR.md", "docs/CONTRACTS.md", "docs/DIAGNOSTICS.md",
+    "crates/yom-ast/src/lib.rs", "crates/yom-parser/src/expr.rs", "crates/yom-parser/src/parser.rs",
+    "crates/yom-resolve/src/resolve.rs", "crates/yom-resolve/tests/resolution.rs",
+    "crates/yom-types/src/check.rs", "crates/yom-types/src/check/generics.rs",
+    "crates/yom-types/src/primitive.rs", "crates/yom-types/src/layout.rs", "crates/yom-types/src/lib.rs",
+    "crates/yom-types/tests/generic_inference.rs",
+    "crates/yom-hir/src/lib.rs", "crates/yom-hir/src/lower.rs", "crates/yom-hir/src/monomorphize.rs",
+    "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs",
+    "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
+  ],
+  "fixtures": [
+    "crates/yom-driver/tests/generics.rs: identity[int], identity[u8], repeated and nested calls, same-instance recursion, expanding recursion, invalid unused body, move-only take and use-after-move, failing requires and ensures with original spans",
+    "Pair[A, B] and Choice[T]: distinct concrete field and payload layouts, invariant failures, rejection of invalid resource storage, direct and recursive layout cycles",
+    "Concrete baseline, generic equivalent, repeated identical calls and growing distinct type sets; record instance counts, median of five warm pass timings and native executable byte deltas per ADR-032"
+  ],
   "scope": [
+    "Check templates once before enabling execution. Keep gates on unsupported forms. Instantiate after merge_hir_modules and before lower_mir; remap identities, preserve clauses and require ownership plus verification for every emitted instance.",
+    "Before implementation record deterministic depth and instance budgets, boundary fixtures and the approved Windows/Linux debug/release parity job matrix. Cross-package generic transport belongs to Stage 2b.",
     "Monomorphization",
     "Generate correct specializations"
   ],
@@ -33,10 +61,10 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets -- -D warnings",
-    "cargo test --workspace",
-    "cargo build --workspace"
+    "rbuild cargo test --locked -p yom-types --test generic_inference",
+    "rbuild cargo test --locked -p yom-driver --test generics",
+    "rbuild cargo test --locked --release -p yom-driver --test generics",
+    "rbuild --profile check"
   ],
   "review_required": true
 }
