@@ -1,4 +1,4 @@
-# DX.05 early Windows harness (`windows-audit` + `windows-discovery`)
+# DX.05 editor harnesses (`windows-audit` + `windows-discovery` + installed)
 
 `windows_audit.py` is the harness behind the early Windows jobs in
 [`.github/workflows/editor.yml`](../../../.github/workflows/editor.yml).
@@ -15,10 +15,23 @@ Exactly one job runs per dispatch (no redundant second editor job):
   It qualifies only an integrated DX.03 revision (on the pre-DX.03
   extension the stale-PATH and override scenarios fail by design).
 
-Neither job is the final DX.05 installed-product qualification.
-No sources are built in either mode — no Cargo/Rust, no VSIX: the
+Neither early job is the final DX.05 installed-product qualification.
+No sources are built in either early mode — no Cargo/Rust, no VSIX: the
 compiler under test is always the extracted Alpha 1 `bin\yom.exe`,
 and the extension is the development extension from the checkout.
+
+The **final installed qualification** (`installed-linux` /
+`installed-windows` / `installed-compare`, manual dispatch
+`mode=installed` only) is implemented by `installed_hosts.py`. It
+builds nothing in the host jobs: it consumes the candidate CLI archive
+and VSIX from completed `release.yml` / `package-vsix.yml` runs named
+by the `cli_run_id` / `vsix_run_id` dispatch inputs (missing run ids
+fail closed), verifies both runs' `headSha` equals the dispatched
+SHA, discovers attempt-suffixed artifact names, and verifies the
+downloaded bytes against the runs' published `SHA256SUMS.txt`
+manifests. The compare job then gates on both hosts' observations and
+the shared candidate identity (source SHA, VSIX SHA-256, CLI/VSIX
+versions). See "Installed-product qualification" below.
 
 ## Shared setup
 
@@ -109,3 +122,82 @@ The artifact contains `observations.json` (hashes, host/VS Code
 versions, per-scenario facts and classification) and the per-launch
 VS Code logs. Do not run this locally: builds and validation are
 remote-only (`AGENTS.md`). There is no local counterpart to these jobs.
+
+## Installed-product qualification (`mode=installed`, strict)
+
+`installed_hosts.py` has three subcommands (stdlib only, argv lists,
+never a shell):
+
+- `fetch` — `gh run view`/`gh api .../artifacts`/`gh run download`
+  (`GH_TOKEN` with `actions: read`). Artifact names are selected by
+  highest attempt suffix, never assumed to be attempt 1.
+- `run` — one native host (`--host linux|windows`). Manually installs
+  the candidate archive: Windows `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`
+  plus the bin directory on the real user PATH (registry value backed
+  up and restored, as in the early harness); Linux
+  `$HOME/.local/opt/yom/bin/yom` with the bin directory on the launched
+  processes' PATH (the ephemeral runner has no persistent user PATH to
+  rewrite). Verifies `--version`/`VERSION`/archive and VSIX name
+  versions agree. Installs the exact VSIX — and a tiny probe VSIX
+  packaged from `editors/vscode/tests/installed/qualification/` — into
+  fresh profiles outside the checkout via `code --install-extension`,
+  then launches ordinary VS Code (`--user-data-dir`/`--extensions-dir`,
+  `--disable-gpu`, `--disable-telemetry`, `--disable-crash-reporter`;
+  no `--extensionDevelopmentPath`/`--extensionTestsPath` anywhere).
+  The probe activates `onStartupFinished`, records installed extension
+  identity/version/`extensionPath`, commands, language ids,
+  diagnostics, command results and host facts to its env-named JSON,
+  and the harness terminates the process tree. Fresh profiles disable
+  the workspace-trust prompt feature so trusted scenarios are
+  deterministic headlessly; the untrusted scenario re-enables it with
+  `startupPrompt: never` and a fixture workspace folder.
+- `compare` — loads both hosts' observations and fails on missing/
+  failed evidence, differing source SHA / VSIX SHA-256 / CLI version /
+  VSIX version, any unmet required scenario, or absent/tampered theme
+  screenshots. Run/job URLs, hashes and tool/editor versions are
+  recorded in both observation files and the compare step summary.
+
+| Scenario (both hosts unless noted) | Strict expectation |
+|---|---|
+| `installed-full-exercise` (refreshed PATH) | `yom new` under a path with spaces; `src/main.yom` opens as `yom`; installed `examples/hello.yom` clean; CRLF+Unicode `@` gives exactly `E1001` at [1,17)-[1,18); correction+save clears; explicit Run prints `Yom` ×3; explicit Test passes `addition`; explicit Build succeeds with no developer shell (`INCLUDE`/`LIB`/`cl` absent on Windows, `cc` present on Linux; build returns an output path and the harness launches that executable directly, argv-only, printing `Yom` ×3); all seven installed `examples/core/*.yom` open as `yom` and check clean; snippet insertion from the Yom provider, four-space indentation despite tab-preferring user settings, and save-triggered check proven check-only from the Yom output channel (no run/build/test invocations on save) |
+| `installed-stale-path` (Windows) | VS Code process PATH lacks the Yom bin; Check still finds `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` |
+| `installed-valid-override` | Standard install hidden; `yom.cliPath` points at a copied CLI under a path with spaces; observed setting plus clean Check prove the override |
+| `installed-missing-cli` | Stale PATH, standard install hidden, no override: Check cancels, no diagnostics, no crash |
+| `installed-missing-linker` | `YOM_CC` names an absent path in the editor host env: Check succeeds; Run succeeds via interpreter **or** reports `E0106` (see note); Build — and Test when it links — exit 1 with `E0106` in stderr/output, no build artifact, no Problems entries, subsequent Check recovers |
+| `installed-untrusted` | Restricted Mode: `isTrusted=false`, `yom` recognised, Check/Run cancel with no diagnostics/output |
+| `installed-save-failure` | Read-only source edited dirty in memory: Check/Run/Build/Test cancel, disk unchanged, still dirty, no diagnostics |
+| `installed-uninstall-reinstall` | Install → Check works → `code --uninstall-extension yom-language.yom` → extension gone, `.yom` no longer `yom`, commands absent → reinstall same VSIX (same SHA) → recognised, Check works. The CLI stays installed |
+| `installed-theme-light` / `installed-theme-dark` | Fresh installed launches of a syntax-rich `.yom` under Default Light/Dark Modern; the probe signals screenshot-ready and holds; the harness captures the real window (Linux: Xvfb + ImageMagick `import`; Windows: PowerShell/System.Drawing `CopyFromScreen`) and uploads the PNG. Unavailable capture is recorded as a gap and fails the scenario — probe/API facts never substitute for visible rendering |
+
+Every scenario records duration (cold = first launch on the host,
+warm = later launches) plus editor/tool versions, checksums and
+candidate identities. Observations are written even on failure.
+
+**Missing-linker Run note (semantics to confirm at review):** the
+assignment expected Run to succeed via the interpreter with `YOM_CC`
+absent. In this tree `yom run` first builds natively
+(`crates/yom-cli` `run_run` → `build_file`), and the accepted DX.03
+editor smoke (`editors/vscode/tests/editor_test_runner.js`) asserts
+Run/Build/Test all exit 1 with `E0106` under a missing linker. The
+classifier therefore accepts either recorded Run outcome — exit 0
+printing `Yom` ×3 (interpreter) or exit 1 with `E0106` (native-link
+run) — and records which occurred, while Build (and a linking Test)
+must report `E0106`. No outcome is fabricated.
+
+Dispatch (Lead, from the candidate SHA; first run `release.yml` and
+`package-vsix.yml` at that SHA and note their run ids):
+
+```powershell
+gh workflow run editor.yml --ref <candidate-branch> -f mode=installed `
+  -f cli_run_id=<release-run-id> -f vsix_run_id=<package-vsix-run-id>
+gh run watch <run-id> --exit-status
+gh run download <run-id> -n editor-installed-compare-<attempt> -D $env:TEMP\yom-installed-compare
+```
+
+Validate the YAML/harness remotely before a full dispatch (never
+locally):
+
+```powershell
+rbuild go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.10 -shellcheck= -pyflakes= .github/workflows/editor.yml
+rbuild python -B -m unittest discover -s scripts/release/editor
+```

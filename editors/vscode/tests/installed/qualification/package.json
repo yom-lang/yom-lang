@@ -1,0 +1,31 @@
+{
+  "name": "yom-installed-qualification-probe",
+  "displayName": "Yom Installed Qualification Probe",
+  "description": "DX.05 final installed-product probe: records observable facts from an ordinary VS Code launch and writes them to the JSON path named by YOM_INSTALLED_OBSERVATION. Test tooling only; never shipped with the Yom extension.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Testing"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "The DX.05 probe must also run in Restricted Mode to record that the Yom language is recognised while Yom commands refuse to run."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "yomInstalledQualification.ping",
+        "title": "Yom Installed Qualification Probe: Ping"
+      }
+    ]
+  }
+}

@@ -1,10 +1,11 @@
-name: Editor hosts (DX.05 early Windows audit + DX.03 discovery)
+name: Editor hosts (DX.05 early audit/discovery + final installed qualification)
 
-# Early DX.05 scope: two standalone jobs, exactly one of which runs in
-# any dispatch (no redundant second editor job). Both install the
-# pinned, published Alpha 1 Windows archive (hash verified by the
-# harness) and exercise the installed native VS Code with clean
-# profiles on windows-2025. Neither builds sources.
+# DX.05 scope: the two early standalone Windows jobs below (exactly one
+# early job runs in any audit/discovery dispatch) plus, on explicit
+# manual dispatch, the final strict installed-product qualification.
+# The early jobs install the pinned Alpha 1 Windows archive (hash
+# verified by the harness) and exercise the installed native VS Code
+# with clean profiles on windows-2025. Neither early job builds sources.
 #
 # - `windows-audit` (manual dispatch, mode=audit only): the original
 #   DX.01 audit -- plain profile versus the P3.24 development
@@ -15,21 +16,41 @@ name: Editor hosts (DX.05 early Windows audit + DX.03 discovery)
 #   and refreshed PATH must both succeed, a valid user override must
 #   win, invalid override and missing CLI must refuse without fallback,
 #   and an untrusted workspace must not invoke the CLI.
-#
-# Deferred on purpose: the final packaged-VSIX clean installs and the
-# Linux comparison job (DX.05 final, after DX.04).
+# - `installed-linux` / `installed-windows` (manual dispatch,
+#   mode=installed only, DX.05 final): consume the candidate CLI
+#   archive and VSIX from the release.yml and package-vsix.yml runs
+#   named by cli_run_id/vsix_run_id at this dispatch's SHA (artifact
+#   names/checksums discovered and verified; headSha must equal the
+#   dispatched SHA, missing run ids fail closed). No compiler or VSIX
+#   is built in these jobs. Each host installs the archive manually
+#   (documented per-user layout), installs the exact VSIX into fresh
+#   profiles outside the checkout, and runs the strict scenario matrix
+#   in scripts/release/editor/installed_hosts.py. `installed-compare`
+#   then gates on both hosts' observations and shared candidate
+#   identity (source SHA, VSIX SHA-256, versions).
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Which early Windows editor job to run
+        description: Which editor job(s) to run
         required: true
         type: choice
         default: discovery
         options:
           - discovery
           - audit
+          - installed
+      cli_run_id:
+        description: Installed mode only — release.yml run id that produced the candidate CLI archives at this SHA (required, fails closed when empty)
+        required: false
+        default: ''
+        type: string
+      vsix_run_id:
+        description: Installed mode only — package-vsix.yml run id that produced the candidate VSIX at this SHA (required, fails closed when empty)
+        required: false
+        default: ''
+        type: string
   pull_request:
     paths:
       - .github/workflows/editor.yml
@@ -221,3 +242,332 @@ jobs:
             ${{ runner.temp }}/yom-windows-discovery/observations.json
             ${{ runner.temp }}/yom-windows-discovery/logs/*.log
           if-no-files-found: error
+
+  installed-linux:
+    name: Installed qualification (Linux)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'installed' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+      CLI_RUN_ID: ${{ inputs.cli_run_id }}
+      VSIX_RUN_ID: ${{ inputs.vsix_run_id }}
+    steps:
+      - name: Require candidate run ids (fail closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CLI_RUN_ID}" ]; then
+            echo "installed mode requires cli_run_id (the release.yml run at ${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+          if [ -z "${VSIX_RUN_ID}" ]; then
+            echo "installed mode requires vsix_run_id (the package-vsix.yml run at ${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Check harness startup and PATH handling
+        run: python -B -m unittest discover -s scripts/release/editor
+
+      # Fetch discovers the attempt-suffixed artifact names on the two
+      # candidate runs, verifies both headSha values equal EXPECTED_SHA,
+      # verifies the CLI archive/VSIX bytes against the published
+      # SHA256SUMS.txt files those runs uploaded, and exports
+      # CANDIDATE_* (paths, hashes, versions) via $GITHUB_ENV.
+      - name: Fetch candidate CLI and VSIX artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -B scripts/release/editor/installed_hosts.py fetch \
+            --cli-run-id "${CLI_RUN_ID}" \
+            --vsix-run-id "${VSIX_RUN_ID}" \
+            --expected-sha "${EXPECTED_SHA}" \
+            --platform linux-x86_64 \
+            --dest "${RUNNER_TEMP}/candidate" \
+            --manifest "${RUNNER_TEMP}/candidate/candidate.json"
+
+      - name: Install screenshot and display tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth imagemagick
+
+      - name: Locate VS Code
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v code >/dev/null 2>&1; then
+            echo "CODE_EXECUTABLE=$(command -v code)" >> "${GITHUB_ENV}"
+          else
+            mkdir -p "${RUNNER_TEMP}/vscode-download"
+            curl -fsSL 'https://update.code.visualstudio.com/1.151.1/linux-x64/stable' \
+              -o "${RUNNER_TEMP}/vscode.tar.gz"
+            tar -xzf "${RUNNER_TEMP}/vscode.tar.gz" -C "${RUNNER_TEMP}/vscode-download"
+            echo "CODE_EXECUTABLE=${RUNNER_TEMP}/vscode-download/VSCode-linux-x64/code" >> "${GITHUB_ENV}"
+          fi
+          echo "code executable: ${CODE_EXECUTABLE:-pending}" >> "${GITHUB_STEP_SUMMARY}"
+
+      # Strict installed qualification: candidate CLI installed by the
+      # manual Linux layout, exact VSIX installed into fresh profiles
+      # outside the checkout, ordinary VS Code launches driven by the
+      # installed probe. Writes observations.json even on failure.
+      - name: Run installed qualification (Linux)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B scripts/release/editor/installed_hosts.py run \
+            --host linux \
+            --code-executable "${CODE_EXECUTABLE}" \
+            --vsix-path "${CANDIDATE_VSIX_PATH}" \
+            --vsix-sha256 "${CANDIDATE_VSIX_SHA256}" \
+            --cli-archive "${CANDIDATE_CLI_ARCHIVE}" \
+            --cli-sha256 "${CANDIDATE_CLI_SHA256}" \
+            --expected-version "${CANDIDATE_VERSION}" \
+            --source-sha "${EXPECTED_SHA}" \
+            --work-dir "${RUNNER_TEMP}/yom-installed-linux-work" \
+            --output "${RUNNER_TEMP}/yom-installed-linux/observations.json"
+
+      - name: Upload Linux installed observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-installed-linux-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/yom-installed-linux/observations.json
+            ${{ runner.temp }}/yom-installed-linux/logs/*.log
+            ${{ runner.temp }}/yom-installed-linux/runner-observations/*.json
+            ${{ runner.temp }}/yom-installed-linux/screenshots/*.png
+            ${{ runner.temp }}/candidate/candidate.json
+          if-no-files-found: error
+
+  installed-windows:
+    name: Installed qualification (Windows)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'installed' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+      CLI_RUN_ID: ${{ inputs.cli_run_id }}
+      VSIX_RUN_ID: ${{ inputs.vsix_run_id }}
+    steps:
+      - name: Require candidate run ids (fail closed)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${CLI_RUN_ID}" ]; then
+            echo "installed mode requires cli_run_id (the release.yml run at ${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+          if [ -z "${VSIX_RUN_ID}" ]; then
+            echo "installed mode requires vsix_run_id (the package-vsix.yml run at ${EXPECTED_SHA})" >&2
+            exit 1
+          fi
+
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Check harness startup and PATH handling
+        run: python -B -m unittest discover -s scripts/release/editor
+
+      - name: Fetch candidate CLI and VSIX artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python -B scripts/release/editor/installed_hosts.py fetch \
+            --cli-run-id "${CLI_RUN_ID}" \
+            --vsix-run-id "${VSIX_RUN_ID}" \
+            --expected-sha "${EXPECTED_SHA}" \
+            --platform windows-x86_64 \
+            --dest "${RUNNER_TEMP}/candidate" \
+            --manifest "${RUNNER_TEMP}/candidate/candidate.json"
+
+      - name: Locate VS Code code.cmd
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Microsoft VS Code\bin\code.cmd'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Microsoft VS Code\bin\code.cmd')
+          )
+          $codeCmd = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (!$codeCmd) {
+            $zip = Join-Path $env:RUNNER_TEMP 'vscode.zip'
+            $dir = Join-Path $env:RUNNER_TEMP 'vscode'
+            Invoke-WebRequest 'https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir
+            $codeExe = Join-Path $dir 'Code.exe'
+            $signature = Get-AuthenticodeSignature -FilePath $codeExe
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Invalid Visual Studio Code signature'
+            }
+            $codeCmd = Join-Path $dir 'bin\code.cmd'
+          }
+          if (!(Test-Path -LiteralPath $codeCmd)) { throw "code.cmd not found: $codeCmd" }
+          "CODE_EXECUTABLE=$codeCmd" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "code.cmd: $codeCmd" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Run installed qualification (Windows)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'yom-installed-windows-work'
+          $output = Join-Path $env:RUNNER_TEMP 'yom-installed-windows\observations.json'
+          python -B scripts/release/editor/installed_hosts.py run `
+            --host windows `
+            --code-executable $env:CODE_EXECUTABLE `
+            --vsix-path $env:CANDIDATE_VSIX_PATH `
+            --vsix-sha256 $env:CANDIDATE_VSIX_SHA256 `
+            --cli-archive $env:CANDIDATE_CLI_ARCHIVE `
+            --cli-sha256 $env:CANDIDATE_CLI_SHA256 `
+            --expected-version $env:CANDIDATE_VERSION `
+            --source-sha $env:EXPECTED_SHA `
+            --work-dir $work `
+            --output $output
+
+      - name: Upload Windows installed observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-installed-windows-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/yom-installed-windows/observations.json
+            ${{ runner.temp }}/yom-installed-windows/logs/*.log
+            ${{ runner.temp }}/yom-installed-windows/runner-observations/*.json
+            ${{ runner.temp }}/yom-installed-windows/screenshots/*.png
+            ${{ runner.temp }}/candidate/candidate.json
+          if-no-files-found: error
+
+  installed-compare:
+    name: Installed comparison (Linux + Windows)
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mode == 'installed' }}
+    needs: [installed-linux, installed-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      EXPECTED_SHA: ${{ github.sha }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Download installed host observations
+        uses: actions/download-artifact@v7
+        with:
+          pattern: editor-installed-*-${{ github.run_attempt }}
+          path: installed-artifacts
+          merge-multiple: false
+
+      - name: Record host job URLs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            > installed-artifacts/host-jobs.json || echo '{"jobs": []}' > installed-artifacts/host-jobs.json
+
+      - name: Compare installed observations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B scripts/release/editor/installed_hosts.py compare \
+            --linux-observations "installed-artifacts/editor-installed-linux-${{ github.run_attempt }}/observations.json" \
+            --windows-observations "installed-artifacts/editor-installed-windows-${{ github.run_attempt }}/observations.json" \
+            --jobs-json installed-artifacts/host-jobs.json \
+            --output installed-artifacts/compare.json
+
+      - name: Upload compare report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-installed-compare-${{ github.run_attempt }}
+          path: installed-artifacts/compare.json
+          if-no-files-found: warn
