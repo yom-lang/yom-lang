@@ -69,6 +69,111 @@ pub struct FunctionInfo {
     pub return_type: Type,
 }
 
+/// One of the four compiler-provided OS enums (ADR-029): the closed
+/// error/termination identities shared by the `std.fs`, `std.env` and
+/// `std.process` catalog signatures. Each is a distinct Copy enum
+/// recognized by identity (never spelling alone); tags start at 0 in
+/// the order [`OsEnum::variants`] lists, and only `Termination`
+/// variants carry a payload (`Exited(int)` / `Signaled(int)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OsEnum {
+    /// `FileError`: `InvalidPath`, `NotFound`, `PermissionDenied`,
+    /// `InvalidText`, `TooLarge`, `Io` (all unit variants).
+    FileError,
+    /// `EnvError`: `InvalidName`, `InvalidText`, `Io` (all unit).
+    EnvError,
+    /// `ProcessError`: `InvalidPath`, `InvalidArgument`, `Launch`,
+    /// `Capture`, `Wait` (all unit).
+    ProcessError,
+    /// `Termination`: `Exited(int)`, `Signaled(int)`.
+    Termination,
+}
+
+impl OsEnum {
+    /// All four compiler-provided OS enums.
+    pub const ALL: [OsEnum; 4] = [
+        OsEnum::FileError,
+        OsEnum::EnvError,
+        OsEnum::ProcessError,
+        OsEnum::Termination,
+    ];
+
+    /// Returns the source spelling of this OS enum type.
+    pub fn name(self) -> &'static str {
+        match self {
+            OsEnum::FileError => "FileError",
+            OsEnum::EnvError => "EnvError",
+            OsEnum::ProcessError => "ProcessError",
+            OsEnum::Termination => "Termination",
+        }
+    }
+
+    /// Returns this enum's variant names in tag order (tags start
+    /// at 0): `FileError` is `InvalidPath, NotFound,
+    /// PermissionDenied, InvalidText, TooLarge, Io`; `EnvError` is
+    /// `InvalidName, InvalidText, Io`; `ProcessError` is
+    /// `InvalidPath, InvalidArgument, Launch, Capture, Wait`;
+    /// `Termination` is `Exited, Signaled`.
+    pub fn variants(self) -> &'static [&'static str] {
+        match self {
+            OsEnum::FileError => &FILE_ERROR_VARIANTS,
+            OsEnum::EnvError => &ENV_ERROR_VARIANTS,
+            OsEnum::ProcessError => &PROCESS_ERROR_VARIANTS,
+            OsEnum::Termination => &TERMINATION_VARIANTS,
+        }
+    }
+}
+
+/// The `FileError` variant names in tag order (ADR-029).
+const FILE_ERROR_VARIANTS: [&str; 6] = [
+    "InvalidPath",
+    "NotFound",
+    "PermissionDenied",
+    "InvalidText",
+    "TooLarge",
+    "Io",
+];
+
+/// The `EnvError` variant names in tag order (ADR-029).
+const ENV_ERROR_VARIANTS: [&str; 3] = ["InvalidName", "InvalidText", "Io"];
+
+/// The `ProcessError` variant names in tag order (ADR-029).
+const PROCESS_ERROR_VARIANTS: [&str; 5] = [
+    "InvalidPath",
+    "InvalidArgument",
+    "Launch",
+    "Capture",
+    "Wait",
+];
+
+/// The `Termination` variant names in tag order (ADR-029); both
+/// carry one `int` payload.
+const TERMINATION_VARIANTS: [&str; 2] = ["Exited", "Signaled"];
+
+/// Returns the OS enum named `name`, if `name` is one of the four
+/// compiler-provided OS enum spellings (ADR-029).
+fn os_enum_from_name(name: &str) -> Option<OsEnum> {
+    OsEnum::ALL.into_iter().find(|os| os.name() == name)
+}
+
+/// Returns whether `name` is one of the two reserved sealed-owner
+/// type names `Arguments` / `ProcessOutput` (ADR-029). Those types
+/// are not represented by this checkpoint: the names are reserved
+/// against declaration and direct type use, and neither buffers nor
+/// integers can construct them.
+fn is_reserved_sealed_os_type(name: &str) -> bool {
+    matches!(name, "Arguments" | "ProcessOutput")
+}
+
+/// Returns the payload type of `os`'s variant at `tag`: `int` for
+/// both `Termination` variants, empty for every other variant.
+fn os_variant_payload(os: OsEnum, _tag: usize) -> Vec<Type> {
+    match os {
+        OsEnum::Termination => vec![Type::int()],
+        OsEnum::FileError | OsEnum::EnvError | OsEnum::ProcessError => Vec::new(),
+    }
+}
+
 /// A symbol-independent canonical type descriptor (ADR-020, P3.23):
 /// the semantic identity of a compiler-known type, used to carry a
 /// bundled module's exported signature into its importer without ever
@@ -80,6 +185,8 @@ pub enum CanonicalType {
     Primitive(Primitive),
     /// The compiler-provided `InputError` unit enum (no payloads).
     InputError,
+    /// One of the four compiler-provided OS enums (ADR-029).
+    Os(OsEnum),
     /// `Option[T]` keyed by its canonical payload.
     Option(Box<CanonicalType>),
     /// `Result[T, E]` keyed by its canonical ordered payload pair.
@@ -94,6 +201,7 @@ impl CanonicalType {
         match self {
             Self::Primitive(primitive) => primitive.name().to_owned(),
             Self::InputError => "InputError".to_owned(),
+            Self::Os(os) => os.name().to_owned(),
             Self::Option(payload) => format!("Option[{}]", payload.display_name()),
             Self::Result(success, error) => {
                 format!(
@@ -283,8 +391,9 @@ impl TypeInfo {
     /// type checked in this module, if it has one (ADR-020, P3.23).
     ///
     /// Primitives, fixed arrays of primitives, and the compiler-known
-    /// enums (`InputError`, `Option[T]`, `Result[T, E]`, keyed
-    /// structurally by kind and recursively canonical payloads) have
+    /// enums (`InputError`, the ADR-029 OS enums, `Option[T]`,
+    /// `Result[T, E]`, keyed structurally by kind and recursively
+    /// canonical payloads) have
     /// canonical forms; user structs/enums and arrays of them do not,
     /// because their identity is the declaring module's symbol, never
     /// an exporter-local number another checker could reuse. This is
@@ -640,6 +749,10 @@ struct TypeChecker<'a, 'm> {
     /// The one compiler-provided `InputError` enum symbol (ADR-020),
     /// interned on demand like the specializations above.
     input_error_symbol: Option<SymbolId>,
+    /// The compiler-provided OS enum symbols (ADR-029), each interned
+    /// on demand like `InputError` above; at most one symbol per
+    /// [`OsEnum`] identity in this checker.
+    os_enum_symbols: HashMap<OsEnum, SymbolId>,
     /// First synthetic symbol index (the resolution table size).
     synthetic_base: usize,
     /// Next synthetic symbol index to allocate.
@@ -676,6 +789,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             result_intern: HashMap::new(),
             result_pair_by_symbol: HashMap::new(),
             input_error_symbol: None,
+            os_enum_symbols: HashMap::new(),
             synthetic_base: resolution.symbols().len(),
             next_synthetic: resolution.symbols().len(),
         }
@@ -800,7 +914,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // struct/enum declaration of that name is `E2023` before any
         // ordinary type lookup could be shadowed by it. Fields,
         // methods, locals and functions keep their ordinary meaning.
-        if name.name == "InputError" {
+        // The four OS enums and the two sealed-owner names
+        // `Arguments` / `ProcessOutput` are reserved the same way
+        // (ADR-029): existing programs declaring such types must
+        // rename them.
+        if name.name == "InputError"
+            || os_enum_from_name(&name.name).is_some()
+            || is_reserved_sealed_os_type(&name.name)
+        {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
                 format!(
@@ -1785,6 +1906,55 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 return Type::Error;
             }
             return self.intern_input_error(ty.span);
+        }
+        // Compiler-provided OS enums (ADR-029): available in type
+        // position everywhere, even without imports, and reserved
+        // against struct/enum declarations (`E2023` above) before
+        // ordinary lookup, so no user type shadows them here. Like
+        // `InputError`, they take no type arguments.
+        if let Some(os) = os_enum_from_name(&ty.name.name) {
+            if let Some(args) = &ty.type_args {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`{}` does not take type arguments, found {}; \
+                         write `{}` as the type",
+                        os.name(),
+                        args.len(),
+                        os.name()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self.intern_os_enum(os, ty.span);
+        }
+        // Reserved sealed-owner names (ADR-029): `Arguments` and
+        // `ProcessOutput` are compiler-provided sealed handles, not
+        // user types. This checkpoint represents neither as a `Type`,
+        // so a direct type use is rejected here; a declaration is
+        // already `E2023` above, and neither buffers nor integers
+        // can construct them.
+        if is_reserved_sealed_os_type(&ty.name.name) {
+            if let Some(args) = &ty.type_args {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+            }
+            self.error(
+                DiagnosticCode::UNKNOWN_TYPE,
+                format!(
+                    "`{}` is a reserved sealed type name and cannot be \
+                     declared or used as an ordinary type; obtain it \
+                     from the compiler-provided OS operations",
+                    ty.name.name
+                ),
+                ty.span,
+            );
+            return Type::Error;
         }
         if let Some(args) = &ty.type_args {
             for arg in args {
@@ -3649,7 +3819,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     || (self.is_result_fallback_name(&arm.enum_name)
                         && self.result_pair(expected).is_some())
                     || (self.is_input_error_fallback_name(&arm.enum_name)
-                        && self.is_input_error_symbol(expected)))
+                        && self.is_input_error_symbol(expected))
+                    || matches!(
+                        self.os_fallback_enum_name(&arm.enum_name),
+                        Some(os) if self.os_enum_of_symbol(expected) == Some(os)
+                    ))
             {
                 qualifier = Some(expected);
             }
@@ -4277,7 +4451,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     && (self.enum_construction_symbol(object).is_some()
                         || self.option_fallback_ident(object).is_some()
                         || self.result_fallback_ident(object).is_some()
-                        || self.input_error_fallback_ident(object).is_some())
+                        || self.input_error_fallback_ident(object).is_some()
+                        || self.os_fallback_enum(object).is_some())
                 {
                     for arg in args {
                         self.check_borrow_overlaps_expr(arg);
@@ -5000,6 +5175,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.input_error_fallback_ident(object).is_some() {
                     return Some(0);
                 }
+                if let Some(os) = self.os_fallback_enum(object) {
+                    return os
+                        .variants()
+                        .iter()
+                        .enumerate()
+                        .find(|(_, variant)| **variant == field.name.as_str())
+                        .map(|(tag, _)| os_variant_payload(os, tag).len());
+                }
                 if self.result_fallback_ident(object).is_some() {
                     return match field.name.as_str() {
                         // A `void`-success `Ok` is unit (arity 0); the
@@ -5097,6 +5280,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 if self.input_error_fallback_ident(object).is_some() {
                     let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
+                if let Some(os) = self.os_fallback_enum(object) {
+                    let enum_symbol = match self.intern_os_enum(os, object.span) {
                         Type::Enum(symbol) => symbol,
                         _ => return Type::Error,
                     };
@@ -5528,6 +5719,46 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.input_error_symbol == Some(symbol)
     }
 
+    /// Returns the OS enum when `object` is exactly a fallback OS
+    /// enum name (ADR-029), under the same true-absence rule as
+    /// [`Self::input_error_fallback_ident`]: a lexical binding named
+    /// `FileError`/`EnvError`/`ProcessError`/`Termination` (local,
+    /// parameter, match binding, module function or import
+    /// qualifier) wins and is never reinterpreted.
+    fn os_fallback_enum(&self, object: &Expr) -> Option<OsEnum> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.os_fallback_enum_name(ident)
+    }
+
+    /// Returns the OS enum `ident` denotes as a fallback name:
+    /// exact spelling, no resolved symbol at all, and no user
+    /// struct/enum type of that name (such a declaration is
+    /// separately rejected `E2023`). Shared by construction
+    /// detection here and the `match` qualifier check in
+    /// [`Self::check_match`], whose names are bare identifiers
+    /// rather than expressions.
+    fn os_fallback_enum_name(&self, ident: &Ident) -> Option<OsEnum> {
+        let os = os_enum_from_name(&ident.name)?;
+        self.is_fallback_name(ident, os.name()).then_some(os)
+    }
+
+    /// Returns the OS enum identity interned as `symbol` in this
+    /// checker, if any.
+    fn os_enum_of_symbol(&self, symbol: SymbolId) -> Option<OsEnum> {
+        self.os_enum_symbols
+            .iter()
+            .find(|(_, recorded)| **recorded == symbol)
+            .map(|(os, _)| *os)
+    }
+
+    /// Returns whether `symbol` is this module's interned enum for
+    /// `os`.
+    fn is_os_enum_symbol(&self, symbol: SymbolId) -> bool {
+        self.os_enum_of_symbol(symbol).is_some()
+    }
+
     /// Returns whether `ident` is the fallback `Option` name (ADR-016):
     /// spelled `Option`, with **no resolved symbol at all** in
     /// resolution, and no user struct/enum type of that name. True
@@ -5600,6 +5831,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.option_payload(symbol).is_some()
             || self.result_pair(symbol).is_some()
             || self.is_input_error_symbol(symbol)
+            || self.is_os_enum_symbol(symbol)
     }
 
     /// Readable type name using the early nominal table, for naming
@@ -5639,8 +5871,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
             Type::Enum(symbol) => {
-                if self.is_input_error_symbol(symbol) {
-                    // Unit variants only: always Copy (ADR-020).
+                if self.is_input_error_symbol(symbol) || self.is_os_enum_symbol(symbol) {
+                    // Unit variants, or `Termination`'s `int`
+                    // payloads: always Copy (ADR-020, ADR-029).
                     true
                 } else if let Some(payload) = self.option_payload(symbol) {
                     self.synthetic_copyable(payload)
@@ -5892,6 +6125,29 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         ty
     }
 
+    /// Interns the one compiler-provided enum for `os` (ADR-029):
+    /// `FileError`/`EnvError`/`ProcessError` are unit variants in
+    /// the reviewed tag order, and `Termination` is
+    /// `Exited(int)`/`Signaled(int)`, hence every OS enum is Copy.
+    /// Synthesized on demand alongside `InputError`; there is no
+    /// source declaration anywhere.
+    fn intern_os_enum(&mut self, os: OsEnum, span: SourceSpan) -> Type {
+        if let Some(symbol) = self.os_enum_symbols.get(&os).copied() {
+            return Type::Enum(symbol);
+        }
+        let variants = os
+            .variants()
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| ((*name).to_owned(), tag as u32, os_variant_payload(os, tag)))
+            .collect();
+        let ty = self.intern_synthetic_enum(os.name().to_owned(), variants, span);
+        if let Type::Enum(symbol) = ty {
+            self.os_enum_symbols.insert(os, symbol);
+        }
+        ty
+    }
+
     /// Materializes a canonical type descriptor (ADR-020) with this
     /// checker's own interners, so an imported signature and a local
     /// annotation of the same semantic type share one symbol. Nested
@@ -5901,6 +6157,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         match canonical {
             CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
             CanonicalType::InputError => self.intern_input_error(span),
+            CanonicalType::Os(os) => self.intern_os_enum(*os, span),
             CanonicalType::Option(payload) => {
                 let payload_ty = self.materialize_canonical(payload, span);
                 self.intern_option(payload_ty, span)
@@ -6794,6 +7051,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if let Some(os) = self.os_fallback_enum_name(ident) {
+                let example = match os {
+                    OsEnum::Termination => "Termination.Exited(0)".to_owned(),
+                    _ => format!("{}.{}", os.name(), os.variants()[0]),
+                };
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` alone is not a value; construct a variant \
+                         such as `{example}` (the type `{}` needs \
+                         no import)",
+                        os.name(),
+                        os.name()
+                    ),
+                    ident.span,
+                );
+            }
             // Resolution should have reported other missing names; keep
             // the checker usable on partial resolution tables.
             return Type::Error;
@@ -7303,6 +7577,19 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, args, span, false);
                 }
+                // `FileError.Variant(...)` / `Termination.Exited(...)`
+                // construction (ADR-029): ordinary construction
+                // against the one synthesized enum, so payload arity
+                // is `E2010`, payload types are `E2005` and unknown
+                // variants are `E2022` exactly as for a declared enum.
+                if let Some(os) = self.os_fallback_enum(object) {
+                    let enum_symbol = match self.intern_os_enum(os, object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
                 // `qualifier.export(args...)` on an imported module is an
                 // ordinary direct call to the exported function, never a
                 // method call with the module as a receiver (ADR-015).
@@ -7480,6 +7767,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     DiagnosticCode::INVALID_CALL,
                     "`InputError` alone is not callable; construct a variant \
                      such as `InputError.Io`",
+                    ident.span,
+                );
+            }
+            if let Some(os) = self.os_fallback_enum_name(ident) {
+                let example = match os {
+                    OsEnum::Termination => "Termination.Exited(0)".to_owned(),
+                    _ => format!("{}.{}", os.name(), os.variants()[0]),
+                };
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` alone is not callable; construct a variant \
+                         such as `{example}`",
+                        os.name()
+                    ),
                     ident.span,
                 );
             }
@@ -7903,6 +8205,23 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
                 })
             {
                 return Some(CanonicalType::InputError);
+            }
+            for os in OsEnum::ALL {
+                if info.name == os.name()
+                    && info.variants.len() == os.variants().len()
+                    && info.variants.iter().enumerate().all(|(tag, actual)| {
+                        actual.name == os.variants()[tag]
+                            && actual.discriminant as usize == tag
+                            && actual
+                                .payload
+                                .iter()
+                                .map(|field| field.ty)
+                                .collect::<Vec<_>>()
+                                == os_variant_payload(os, tag)
+                    })
+                {
+                    return Some(CanonicalType::Os(os));
+                }
             }
             if info.name.starts_with("Option[")
                 && info.variants.len() == 2

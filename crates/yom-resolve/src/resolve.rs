@@ -892,9 +892,26 @@ impl Resolver {
             // `InputError`), so only true absence reaches here and
             // records nothing; the checker synthesizes the one
             // nominal `InputError` enum on demand.
+            //
+            // Compiler-known OS enum fallbacks (ADR-029): the same
+            // true-absence rule for the `FileError`, `EnvError`,
+            // `ProcessError` and `Termination` qualifiers. A visible
+            // binding of any of those spellings (local, parameter,
+            // match binding, module function or import qualifier)
+            // keeps its ordinary meaning above, so only true absence
+            // reaches here and records nothing; the checker
+            // synthesizes the one nominal enum per identity on
+            // demand. The sealed-owner names `Arguments` /
+            // `ProcessOutput` are deliberately not fallbacks here:
+            // they have no constructor syntax at this checkpoint, so
+            // an unshadowed use stays an ordinary undefined name.
             None if ident.name == "Option"
                 || ident.name == "Result"
-                || ident.name == "InputError" => {}
+                || ident.name == "InputError"
+                || ident.name == "FileError"
+                || ident.name == "EnvError"
+                || ident.name == "ProcessError"
+                || ident.name == "Termination" => {}
             // Trusted private operation (ADR-020): only with the
             // explicit capability for this module, and only after the
             // lexical lookup above failed, so a user declaration of
