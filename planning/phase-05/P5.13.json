@@ -4,6 +4,7 @@
   "title": "Environment and arguments",
   "status": "in_progress",
   "evidence": [
+    "Independent design re-review accepted all six corrections at 57e2e75 for the fixture-only compiler checkpoint.",
     "bac244acab6958e81e11374168a47e3682670c3b passed rbuild 20261229T101238Z-72252a42d8ef and https://github.com/yom-lang/yom-lang/actions/runs/52498575963 (Windows 162414355413, Linux 162414354706).",
     "Independent review accepted bac244a: raw startup snapshot separated from validated owners; native array growth, clone and drop counts at 0/1/4/5/8/9 entries passed rbuild 20261229T101147Z-2992c18418f5.",
     "CLI, startup and EnvError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
@@ -27,14 +28,14 @@
     "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-types/**", "crates/yom-resolve/**",
     "crates/yom-mir/**", "crates/yom-hir/**", "crates/yom-ownership/**",
     "crates/yom-driver/Cargo.toml", "crates/yom-driver/src/linker.rs", "crates/yom-driver/tests/**",
-    "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/editor.rs",
+    "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/editor.rs",
     ".github/workflows/alpha3.yml", "docs/ADR-029.md", "docs/STDLIB.md", "docs/stdlib/env.md",
-    "docs/TYPE_SYSTEM.md", "docs/IR.md", "docs/RUNTIME.md", "docs/TOOLCHAIN.md", "stdlib/std/env.yom"
+    "docs/TYPE_SYSTEM.md", "docs/IR.md", "docs/RUNTIME.md", "docs/TOOLCHAIN.md"
   ],
   "inputs": ["Native argv units, post-source -- delimiter, trusted fixture and malformed catalog/MIR variants per ADR-029"],
   "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError", "Fixture-only args, empty_args, append, count and at per ADR-029; default catalog rejects import with E2024"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled", "ADR-029 acceptance matrix: os_env/env.yom, show.yom, owners.yom, invalid.yom; CLI/driver os_env.rs; catalog and verifier negatives"],
-  "unresolved_semantics": ["Initial binding design changes requested. Revised ADR-029 checkpoint awaits independent re-review. env.get and production exposure remain deferred."],
+  "unresolved_semantics": ["env.get and production exposure remain deferred. Require implementation review and separate adapter authorization before extending allowed_files to stdlib/std/env.yom."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"

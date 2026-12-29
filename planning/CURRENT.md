@@ -79,7 +79,8 @@ All 13 focused tests passed (`20261229T101147Z-2992c18418f5`).
 (Windows `162414355413`, Linux `162414354706`).
 The proposed [argument bindings](phase-05/alpha4-interfaces.md#next-binding-review-arguments-only)
 received **CHANGES_REQUESTED**. The revised [ADR-029 checkpoint](../docs/ADR-029.md#argument-bindings-checkpoint-proposed-pending-independent-review)
-awaits re-review; `env.args()` is not yet exposed.
+passed independent design re-review at `57e2e75`. Fixture-only compiler
+implementation is in progress; production `env.args()` is not yet exposed.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
