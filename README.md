@@ -17,6 +17,10 @@ included and known limitations; and [AI agent guide](docs/AI_AGENTS.md)
 (bundled as `AGENTS.md` in the release archive) for rules and documentation
 references used by coding agents. `yom new <DIRECTORY>` creates a starter
 project with its own `AGENTS.md` referencing the installed documentation.
+Alpha 1 included no editor package — the [VS Code extension
+README](editors/vscode/README.md) describes the development extension
+and the provisional Alpha 2 manual-install procedure (no published
+VSIX or Marketplace listing yet).
 
 ## Start here
 

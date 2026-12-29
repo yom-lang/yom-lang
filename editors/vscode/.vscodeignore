@@ -3,3 +3,6 @@ tests/**
 **/*.py
 **/*.sh
 **/*.map
+*.vsix
+node_modules/**
+package-lock.json

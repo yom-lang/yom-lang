@@ -5,10 +5,12 @@ and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
 journey. Start Windows setup and discovery work at kickoff. Reproduce on
 `windows-2025` in Actions; run Linux in parallel. Both hosts must pass.
 
-**Next: Alpha 2 — five parallel starts.** [DX.01 audit](phase-04/DX.01.json),
+**In progress: Alpha 2 — five parallel tracks.** [DX.01 audit](phase-04/DX.01.json),
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
-are ready for scoped dispatch. Use the [parallel plan](phase-04/parallel.md)
+started from `c787232` in isolated worktrees. DX.01 needs native Windows
+observations from DX.05. DX.04's first VSIX is a provisional package.
+Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.
 Alpha 2 starts with making `.yom` files recognizable in an ordinary VS Code installation.
