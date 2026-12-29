@@ -230,25 +230,20 @@ impl<'m> TypeChecker<'_, 'm> {
         {
             return Type::Error;
         }
+        let before = self.diagnostics.len();
         for (arg, param) in args.iter().zip(&function.params) {
             self.check_argument_mode(arg, param.mode, &param.name.name, name);
         }
         // Type evidence only: no argument is evaluated or checked twice.
         // Typed operands precede contextual constructions and numeric defaults.
-        for priority in 0..=2 {
-            for (arg, pattern) in args.iter().zip(&sig.inputs) {
-                if self.evidence_priority(unwrap_argument(arg)) != priority {
-                    continue;
-                }
-                let context = if priority == 0 {
-                    None
-                } else {
-                    self.substitute(pattern, &bindings, arg.span)
-                };
-                let actual = self.infer_expr(arg, context);
-                if !self.constrain(pattern, actual, arg.span, &mut bindings) {
-                    return Type::Error;
-                }
+        let mut operands: Vec<_> = args.iter().zip(&sig.inputs).collect();
+        operands.sort_by_cached_key(|(arg, _)| self.evidence_priority(unwrap_argument(arg)));
+        for (arg, pattern) in operands {
+            let context = self.substitute(pattern, &bindings, arg.span);
+            let actual = self.infer_expr_inner(arg, context);
+            self.info.record_expr(arg.span, actual);
+            if !self.constrain(pattern, actual, arg.span, &mut bindings) {
+                return Type::Error;
             }
         }
         let mut types = Vec::with_capacity(names.len());
@@ -269,7 +264,11 @@ impl<'m> TypeChecker<'_, 'm> {
         let output = self
             .substitute(&sig.output, &bindings, span)
             .unwrap_or(Type::Error);
-        if !output.is_error() {
+        if !output.is_error()
+            && !self.diagnostics[before..]
+                .iter()
+                .any(|d| d.severity == Severity::Error)
+        {
             self.info.generic_calls.insert(span, types);
         }
         output
@@ -279,18 +278,42 @@ impl<'m> TypeChecker<'_, 'm> {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
-            ExprKind::Call { callee, .. } if callee.type_args.is_some() => 0,
-            ExprKind::Call { callee, .. }
-                if matches!(&callee.kind, ExprKind::Name(id)
-            if self.resolution.symbol_at(id.span).is_some_and(|s| self.signatures.contains_key(&s))) =>
-            {
-                0
+            ExprKind::Call { callee, args } => {
+                let ExprKind::Name(id) = &callee.kind else {
+                    return 1;
+                };
+                let Some(sig) = self
+                    .resolution
+                    .symbol_at(id.span)
+                    .and_then(|symbol| self.generics.get(&symbol))
+                else {
+                    return 0;
+                };
+                if callee.type_args.is_some() || matches!(sig.output, Pattern::Known(_)) {
+                    return 0;
+                }
+                // A nested return parameter has the strongest evidence of
+                // its matching inputs, not necessarily that of the first.
+                if let Pattern::Parameter(result) = sig.output {
+                    return sig
+                        .inputs
+                        .iter()
+                        .zip(args)
+                        .filter(|(p, _)| matches!(p, Pattern::Parameter(i) if *i == result))
+                        .map(|(_, arg)| self.evidence_priority(unwrap_argument(arg)))
+                        .min()
+                        .unwrap_or(3);
+                }
+                1
             }
-            ExprKind::Call { .. }
-            | ExprKind::ArrayLit(_)
-            | ExprKind::ArrayRepeat { .. }
-            | ExprKind::Binary { .. } => 1,
-            ExprKind::Member { object, .. } if self.option_fallback_ident(object).is_some() => 2,
+            ExprKind::ArrayLit(elements) => elements
+                .iter()
+                .map(|e| self.evidence_priority(e))
+                .min()
+                .unwrap_or(3),
+            ExprKind::ArrayRepeat { value, .. } => self.evidence_priority(value),
+            ExprKind::Binary { .. } => 1,
+            ExprKind::Member { object, .. } if self.option_fallback_ident(object).is_some() => 3,
             _ => 0,
         }
     }

@@ -63,7 +63,12 @@ fn literals_use_result_or_explicit_evidence_before_defaults() {
 
 #[test]
 fn nested_calls_get_context_from_concrete_calls_in_either_order() {
-    for call in ["same(same(1, 2), byte())", "same(byte(), same(1, 2))"] {
+    for call in [
+        "same(same(1, 2), byte())",
+        "same(byte(), same(1, 2))",
+        "same(same(1, 2), same(3, byte()))",
+        "same(same(byte(), 3), same(1, 2))",
+    ] {
         let source =
             format!("{SAME}fn byte() -> u8:\n    return 3\nfn main():\n    let n = {call}\n");
         inferred(&source, call, &[BYTE]);

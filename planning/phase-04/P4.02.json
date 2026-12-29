@@ -2,7 +2,13 @@
   "id": "P4.02",
   "phase": 4,
   "title": "Generic type inference",
-  "status": "testing",
+  "status": "review",
+  "evidence": [
+    "P4.01 accepted at a9dd7e1. rbuild 20261229T210403Z-09043d56f1a4 passed 22 parser/resolver tests including expanded struct and enum negatives.",
+    "Workspace all-target check 20261229T210542Z-a636dead3bd0 passed. Source inference tests passed 20261229T210636Z-52232b47a1b1 and 20261229T210842Z-5ac7447f8e43. Full rbuild --profile check passed 20261229T210913Z-0c7a9d018948.",
+    "After adding nested generic sibling evidence in both orders, all six inference tests passed 20261229T211624Z-7293e4e33e58. Full rbuild --profile check passed 20261229T211653Z-83e052dcc8dd.",
+    "Readability: let n: u8 = identity[u8](1) becomes let n: u8 = identity(1). The annotation supplies the type once; brackets are needed only for missing evidence. No conversion or ownership change. Generic execution is still blocked pending P4.03 template checking and specialization."
+  ],
   "dependencies": [
     "P4.01"
   ],

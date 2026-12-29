@@ -2,7 +2,8 @@
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
-at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference is underway. Execution remains gated.
+at `a9dd7e1`. [P4.02](phase-04/P4.02.json) call inference passed the remote
+workspace check and awaits independent review. Execution remains gated.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
