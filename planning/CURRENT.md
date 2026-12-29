@@ -25,14 +25,16 @@ both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.
-**Alpha 3 completed:** [DX.08](phase-04/DX.08.json) formatter,
-[DX.09](phase-04/DX.09.json) compiler queries and
-[DX.10](phase-04/DX.10.json) live VS Code integration were approved on
-2026-12-29 and independently accepted at `d7f756a`.
-`rbuild --profile check` (`20261229T060909Z-6d1b0f066cf1`),
-`rbuild --profile editor` (`20261229T061519Z-9bc417b13611`) and
-[Windows/Linux Actions run 52462661146](https://github.com/yom-lang/yom-lang/actions/runs/52462661146)
-passed. Alpha 3 packaging awaits owner approval for publication.
+**Alpha 3 published:** [Yom v0.1.0-alpha.3](https://github.com/yom-lang/yom-lang/releases/tag/v0.1.0-alpha.3)
+was published on 2026-12-29 with owner approval, targeting `7bdcc47`.
+[DX.08](phase-04/DX.08.json) formatter, [DX.09](phase-04/DX.09.json)
+compiler queries and [DX.10](phase-04/DX.10.json) live VS Code integration
+were independently accepted at `d7f756a`. `rbuild --profile check`
+(`20261229T060909Z-6d1b0f066cf1`), `rbuild --profile editor`
+(`20261229T061519Z-9bc417b13611`) and
+[Windows/Linux Actions run 52464482160](https://github.com/yom-lang/yom-lang/actions/runs/52464482160)
+passed. All four published assets were downloaded and verified against
+SHA-256. See the [release record](releases/v0.1.0-alpha.3.md).
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).

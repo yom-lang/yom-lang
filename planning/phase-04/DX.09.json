@@ -2,7 +2,7 @@
   "id":"DX.09","phase":4,"title":"Compiler queries for unsaved text","status":"completed",
   "review":"Independent consolidated review ACCEPT at d7f756a after method-target and brace-depth corrections; all 13 editor tests passed.",
   "evidence":[
-    "Integrated f0be951 and contract hover. All 13 editor tests passed in 20261229T060701Z-a9bd02c64557, including same-named methods on two structs and struct-literal signature commas. Workspace check passed in 20261229T060909Z-6d1b0f066cf1. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165."
+    "Integrated f0be951 and contract hover. All 13 editor tests passed in 20261229T060701Z-a9bd02c64557, including same-named methods on two structs and struct-literal signature commas. Workspace check passed in 20261229T060909Z-6d1b0f066cf1. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165. Published in Yom v0.1.0-alpha.3 on 2026-12-29: https://github.com/yom-lang/yom-lang/releases/tag/v0.1.0-alpha.3."
   ],
   "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
   "specifications":["planning/phase-04/acceleration.md","docs/CONTRACTS.md"],

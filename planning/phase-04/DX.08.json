@@ -2,7 +2,7 @@
   "id":"DX.08","phase":4,"title":"Single-file formatter","status":"completed",
   "review":"Independent consolidated review ACCEPT at d7f756a after the stale-state, method-query and test-gap corrections.",
   "evidence":[
-    "Integrated 7c80bf3 at c33ff25. rbuild --profile check passed fmt, workspace clippy, build and all workspace tests in 20261229T060909Z-6d1b0f066cf1; rbuild --profile editor passed in 20261229T061519Z-9bc417b13611. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165."
+    "Integrated 7c80bf3 at c33ff25. rbuild --profile check passed fmt, workspace clippy, build and all workspace tests in 20261229T060909Z-6d1b0f066cf1; rbuild --profile editor passed in 20261229T061519Z-9bc417b13611. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165. Published in Yom v0.1.0-alpha.3 on 2026-12-29: https://github.com/yom-lang/yom-lang/releases/tag/v0.1.0-alpha.3."
   ],
   "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
   "specifications":["docs/TOOLCHAIN.md","planning/phase-04/acceleration.md"],
