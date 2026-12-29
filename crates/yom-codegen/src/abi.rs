@@ -1116,8 +1116,16 @@ mod tests {
                 (EnvOp::ProcessCloseStdin, &[pointer], Some(types::I32)),
                 (EnvOp::ProcessExited, &[pointer], Some(types::I32)),
                 (EnvOp::ProcessDone, &[pointer], Some(types::I32)),
-                (EnvOp::ProcessFinish, &[pointer, pointer, pointer], Some(types::I32)),
-                (EnvOp::ProcessCancel, &[pointer, pointer, pointer], Some(types::I32)),
+                (
+                    EnvOp::ProcessFinish,
+                    &[pointer, pointer, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessCancel,
+                    &[pointer, pointer, pointer],
+                    Some(types::I32),
+                ),
                 (EnvOp::ProcessStdinClosed, &[pointer], Some(types::I32)),
             ];
             for (op, params, returns) in cases {
@@ -1382,17 +1390,13 @@ mod tests {
             (
                 EnvOp::ProcessFinish,
                 vec![child.clone()],
-                result(yom_types::CanonicalType::Os(
-                    yom_types::OsEnum::Termination,
-                )),
+                result(yom_types::CanonicalType::Os(yom_types::OsEnum::Termination)),
                 true,
             ),
             (
                 EnvOp::ProcessCancel,
                 vec![child.clone()],
-                result(yom_types::CanonicalType::Os(
-                    yom_types::OsEnum::Termination,
-                )),
+                result(yom_types::CanonicalType::Os(yom_types::OsEnum::Termination)),
                 true,
             ),
             (
@@ -1403,8 +1407,7 @@ mod tests {
             ),
         ];
         for (op, params, returns, child_is_mut) in cases {
-            let signature =
-                validate_env_call(op, span(), params.len(), true).expect("child shape");
+            let signature = validate_env_call(op, span(), params.len(), true).expect("child shape");
             assert_eq!(signature.params, params, "{op:?}");
             assert_eq!(signature.return_type, returns, "{op:?}");
             assert_eq!(signature.param_modes.as_slice(), op.modes(), "{op:?}");

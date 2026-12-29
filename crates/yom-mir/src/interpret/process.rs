@@ -737,11 +737,7 @@ impl Drop for InteractiveChild {
     }
 }
 
-fn pump_attempt_read(
-    reader: &mut PipeReader,
-    eof: &mut bool,
-    sink: &mut Vec<u8>,
-) -> (bool, bool) {
+fn pump_attempt_read(reader: &mut PipeReader, eof: &mut bool, sink: &mut Vec<u8>) -> (bool, bool) {
     let mut buffer = [0u8; PUMP_CHUNK_BYTES];
     match reader.try_read_chunk(&mut buffer) {
         Ok(TryReadChunk::Data(count)) => {
@@ -764,10 +760,7 @@ fn pump_attempt_read(
 /// of `run`; a pipe-setup failure after a successful spawn kills
 /// and reaps the direct child before reporting `Capture` (or
 /// `Wait`, which keeps precedence).
-pub(super) fn spawn(
-    executable: &str,
-    args: &[String],
-) -> Result<InteractiveChild, ProcessError> {
+pub(super) fn spawn(executable: &str, args: &[String]) -> Result<InteractiveChild, ProcessError> {
     spawn_inner(executable, args, Box::new(RealWaitProvider))
 }
 
@@ -802,20 +795,17 @@ fn spawn_inner(
         Err(_) => return Err(ProcessError::Launch),
     };
 
-    let (stdin, stdout, stderr) = match (
-        child.stdin.take(),
-        child.stdout.take(),
-        child.stderr.take(),
-    ) {
-        (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
-        (stdin, stdout, stderr) => {
-            drop((stdin, stdout, stderr));
-            return match kill_and_reap(&mut child, &mut *provider) {
-                Ok(_) => Err(ProcessError::Capture),
-                Err(error) => Err(error),
-            };
-        }
-    };
+    let (stdin, stdout, stderr) =
+        match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+            (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+            (stdin, stdout, stderr) => {
+                drop((stdin, stdout, stderr));
+                return match kill_and_reap(&mut child, &mut *provider) {
+                    Ok(_) => Err(ProcessError::Capture),
+                    Err(error) => Err(error),
+                };
+            }
+        };
     let writer = match PipeWriter::from_stdin(stdin) {
         Ok(writer) => writer,
         Err(_) => {
@@ -2031,7 +2021,13 @@ mod tests {
 
         // Pumping at the input length on closed stdin writes zero
         // and keeps draining until done.
-        pump_until_done(&mut child, input, &mut offset, &mut stdout_total, &mut stderr_total);
+        pump_until_done(
+            &mut child,
+            input,
+            &mut offset,
+            &mut stdout_total,
+            &mut stderr_total,
+        );
         assert!(contains_subslice(&stdout_total, input), "{stdout_total:?}");
         assert_eq!(stderr_total, b"stdin-eof");
         assert!(child.exited() && child.done() && child.stdin_closed());
@@ -2068,7 +2064,9 @@ mod tests {
         let mut stdout_total = Vec::new();
         let mut stderr_total = Vec::new();
         while !contains_subslice(&stdout_total, input) {
-            let accepted = child.pump(input, offset, 1_000).expect("pump delivers/echoes");
+            let accepted = child
+                .pump(input, offset, 1_000)
+                .expect("pump delivers/echoes");
             offset += accepted;
             stdout_total.extend_from_slice(child.stdout_chunk());
             stderr_total.extend_from_slice(child.stderr_chunk());
@@ -2081,8 +2079,16 @@ mod tests {
                 Some(ProcessError::InvalidArgument),
                 "offset {bad_offset}, timeout {bad_timeout}"
             );
-            assert_eq!(child.stdout_chunk(), kept_stdout.as_slice(), "no replacement");
-            assert_eq!(child.stderr_chunk(), kept_stderr.as_slice(), "no replacement");
+            assert_eq!(
+                child.stdout_chunk(),
+                kept_stdout.as_slice(),
+                "no replacement"
+            );
+            assert_eq!(
+                child.stderr_chunk(),
+                kept_stderr.as_slice(),
+                "no replacement"
+            );
         }
         // Boundary offsets 0 and length are accepted.
         assert!(child.pump(input, input.len() as i64, 0).is_ok());
@@ -2124,7 +2130,9 @@ mod tests {
         assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
         // Still usable: input flows, echo returns, then cancel.
         let input: &[u8] = b"still-live";
-        let accepted = child.pump(input, 0, 1_000).expect("pump after premature finish");
+        let accepted = child
+            .pump(input, 0, 1_000)
+            .expect("pump after premature finish");
         assert!(accepted > 0);
         let termination = child.cancel().expect("cancel live echo child");
         #[cfg(unix)]
@@ -2156,7 +2164,11 @@ mod tests {
         #[cfg(windows)]
         assert_eq!(termination, Termination::Exited(1));
         assert!(child.exited() && child.done() && child.stdin_closed());
-        assert_eq!(child.stdout_chunk(), kept.as_slice(), "chunks survive cancel");
+        assert_eq!(
+            child.stdout_chunk(),
+            kept.as_slice(),
+            "chunks survive cancel"
+        );
         assert_eq!(child.cancel().err(), Some(ProcessError::InvalidArgument));
         assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
     }
@@ -2185,9 +2197,18 @@ mod tests {
             Some(ProcessError::InvalidArgument),
             "premature finish while EOF is pending"
         );
-        pump_until_done(&mut child, b"", &mut offset, &mut stdout_total, &mut stderr_total);
+        pump_until_done(
+            &mut child,
+            b"",
+            &mut offset,
+            &mut stdout_total,
+            &mut stderr_total,
+        );
         assert!(contains_subslice(&stdout_total, b"direct-child-exited"));
-        assert_eq!(child.finish().expect("finish after EOF"), Termination::Exited(0));
+        assert_eq!(
+            child.finish().expect("finish after EOF"),
+            Termination::Exited(0)
+        );
     }
 
     #[test]
@@ -2280,7 +2301,10 @@ mod tests {
             stderr_total.starts_with(&expected_stderr),
             "stderr pattern arrives intact"
         );
-        assert!(stderr_total.ends_with(b"read:65536"), "child read all input");
+        assert!(
+            stderr_total.ends_with(b"read:65536"),
+            "child read all input"
+        );
         assert_eq!(
             child.finish().expect("pressure finish"),
             Termination::Exited(0)
@@ -2306,12 +2330,9 @@ mod tests {
         // The owner stays unfinalized (Wait), and a retry cancel
         // observes the cached-by-std status and finalizes.
         let provider = Box::new(ReapThenFailProvider { calls: 0, reaps: 0 });
-        let mut child = spawn_with_provider(
-            &child_executable(),
-            &child_args("sleep", &[]),
-            provider,
-        )
-        .expect("interactive child spawns");
+        let mut child =
+            spawn_with_provider(&child_executable(), &child_args("sleep", &[]), provider)
+                .expect("interactive child spawns");
         assert_eq!(child.cancel().err(), Some(ProcessError::Wait));
         assert!(child.stdin_closed(), "cancel closed the pipes first");
         assert!(

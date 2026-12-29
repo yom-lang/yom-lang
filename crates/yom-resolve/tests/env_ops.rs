@@ -800,7 +800,8 @@ fn process_child_ops_bind_as_shared_builtins_only_with_capability() {
         .filter(|code| code.as_str() == "E2002")
         .count();
     assert_eq!(
-        undefined, 11,
+        undefined,
+        11,
         "eleven ungranted child uses are eleven E2002s: {:?}",
         codes(&ungranted)
     );

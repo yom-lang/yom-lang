@@ -1158,10 +1158,7 @@ fn child_identity_layout_and_ownership() {
     assert!(!Type::Child.is_printable());
     assert_eq!(Type::Child.layout(), Some(HANDLE_LAYOUT));
     assert_eq!(slot_layout(Type::Child), Ok(HANDLE_LAYOUT));
-    assert_eq!(
-        Type::Child.ownership_category(),
-        OwnershipCategory::Owned
-    );
+    assert_eq!(Type::Child.ownership_category(), OwnershipCategory::Owned);
     assert_eq!(CanonicalType::Child.display_name(), "Child");
 }
 
@@ -1328,10 +1325,7 @@ fn child_in_aggregates_has_handle_layout_and_is_never_array_element() {
 
     // Direct arrays are rejected by annotation, literal and repeat,
     // and `Child` takes no type arguments, like the other owners.
-    expect_any_code(
-        "fn f(values: [Child; 2]) -> int:\n    return 0\n",
-        "E2006",
-    );
+    expect_any_code("fn f(values: [Child; 2]) -> int:\n    return 0\n", "E2006");
     expect_any_code(
         concat!(
             "fn f(child: Child) -> int:\n",
@@ -1381,9 +1375,8 @@ fn child_cannot_be_forged_substituted_printed_or_constructed() {
     // Bare-name construction syntax is rejected like the other
     // sealed owners (resolution leaves the name undefined; the
     // checker reports the sealed-construction diagnostic).
-    let (_, checked) = check_ignoring_resolution(
-        "fn main():\n    let child = Child(1)\n    print(1)\n",
-    );
+    let (_, checked) =
+        check_ignoring_resolution("fn main():\n    let child = Child(1)\n    print(1)\n");
     assert!(
         checked
             .diagnostics

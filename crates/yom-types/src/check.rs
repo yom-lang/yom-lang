@@ -664,9 +664,12 @@ impl EnvOp {
             | EnvOp::ProcessRunStreamed
             | EnvOp::ProcessSpawn => &[ParamMode::Read, ParamMode::Read],
             EnvOp::ProcessRunWithLimit => &[ParamMode::Read, ParamMode::Read, ParamMode::Read],
-            EnvOp::ProcessPump => {
-                &[ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
-            }
+            EnvOp::ProcessPump => &[
+                ParamMode::Mut,
+                ParamMode::Read,
+                ParamMode::Read,
+                ParamMode::Read,
+            ],
             EnvOp::ProcessCloseStdin | EnvOp::ProcessFinish | EnvOp::ProcessCancel => {
                 &[ParamMode::Mut]
             }
@@ -1561,14 +1564,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     if !visiting.insert((0, symbol)) {
                         return false;
                     }
-                    let found = checker
-                        .info
-                        .struct_by_symbol(symbol)
-                        .is_some_and(|info| {
-                            info.fields
-                                .iter()
-                                .any(|field| contains(checker, field.ty, visiting))
-                        });
+                    let found = checker.info.struct_by_symbol(symbol).is_some_and(|info| {
+                        info.fields
+                            .iter()
+                            .any(|field| contains(checker, field.ty, visiting))
+                    });
                     visiting.remove(&(0, symbol));
                     found
                 }
@@ -1579,8 +1579,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     let found = if let Some(payload) = checker.option_payload(symbol) {
                         contains(checker, payload, visiting)
                     } else if let Some((ok_ty, err_ty)) = checker.result_pair(symbol) {
-                        contains(checker, ok_ty, visiting)
-                            || contains(checker, err_ty, visiting)
+                        contains(checker, ok_ty, visiting) || contains(checker, err_ty, visiting)
                     } else if let Some(variants) = checker.synthetic_enum_payloads.get(&symbol) {
                         variants
                             .iter()

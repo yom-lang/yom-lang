@@ -4,6 +4,9 @@
   "title": "Process execution",
   "status": "in_progress",
   "evidence": [
+    "615fd5c53a0bb9f7931dd21156ea9b46a084ef39 passed focused Linux driver os_process, CLI interactive_child_inventory, MIR interpret::tests and seven Core variant checks in 20261229T171229Z-56d234a44399. SQLite ran via MIR, yom run and built executable. Windows-sys feature enabled; lockfile regeneration 20261229T170821Z-5bd569aae8d1 changed only unrelated syn/proc-macro2 patch versions, so existing pins retained.",
+    "ADR-031 interface independently accepted. Interactive implementation under review. At 729e9891fa5f2b2c0be0797aeff21ef4e0aceb37, https://github.com/yom-lang/yom-lang/actions/runs/52570120473 failed Windows 162659695159 (pipe bindings) and Linux 162659695914. Workspace 20261229T165849Z-7a9effb05373 found fixture, accounting and codegen failures. Corrections in 615fd5c.",
+    "Native Linux 20261229T165011Z-3d0ab70d6173 exposed broken-stdin SIGPIPE and InvalidPath collision. All 16 interactive and production probes passed 20261229T165215Z-5d2b48fbc36a after corrections in 0a17847. Independent native review requested further failure-path and deadline coverage.",
     "Independent re-review accepted code and FFI through bc153dc with no blocking findings. Both jobs of the requested final CI run 52558782622 passed. Formal task completion awaits P5.13 and the P4 gate.",
     "bc153dcd62ce1e333e550f95abcb3e9011aa67bb passed rbuild --profile check 20261229T155910Z-4103e732a1ba and https://github.com/yom-lang/yom-lang/actions/runs/52558782622 (Windows 162620158419, Linux 162620158896). Includes reader failure injection, native NUL rejection, Windows handle isolation, UNC validation and final pipe draining.",
     "Process implementation 478178d6b0d0b24505244389f54594c91dc7b2fb passed workspace 20261229T155214Z-3879127afaba. Compiler and runtime jobs passed at c6447281860900232a4cccc326e010595f14f2f8 in https://github.com/yom-lang/yom-lang/actions/runs/52556611596 (Linux 162612624849 passed, Windows 162612624224 failed later in VS Code fixture cleanup). Review accepted the scoped FFI invariants and requested corrections to native validation, Windows draining and failure-path coverage.",
@@ -55,6 +58,7 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
+    "rbuild cargo test --locked -p yom-runtime --test process_interactive --test process_production",
     "rbuild cargo test --locked -p yom-driver os_process",
     "rbuild cargo test --locked -p yom-cli --test interactive_child_inventory",
     "rbuild cargo test --locked -p yom-mir --test process_host",

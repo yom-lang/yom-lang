@@ -1234,9 +1234,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let value = value.clone();
                 Ok(self.allocate_json_value(value))
             }
-            Value::Child(_) => Err(RunError::Internal(
-                "`Child` is never cloneable".to_owned(),
-            )),
+            Value::Child(_) => Err(RunError::Internal("`Child` is never cloneable".to_owned())),
         }
     }
 
@@ -3211,24 +3209,12 @@ impl<'a, 'i> Runner<'a, 'i> {
             EnvOp::ProcessPump => {
                 self.exec_process_pump(function, locals, dest, values, modes, name)
             }
-            EnvOp::ProcessStdoutChunk => self.exec_process_child_chunk(
-                function,
-                locals,
-                dest,
-                values,
-                modes,
-                name,
-                false,
-            ),
-            EnvOp::ProcessStderrChunk => self.exec_process_child_chunk(
-                function,
-                locals,
-                dest,
-                values,
-                modes,
-                name,
-                true,
-            ),
+            EnvOp::ProcessStdoutChunk => {
+                self.exec_process_child_chunk(function, locals, dest, values, modes, name, false)
+            }
+            EnvOp::ProcessStderrChunk => {
+                self.exec_process_child_chunk(function, locals, dest, values, modes, name, true)
+            }
             EnvOp::ProcessCloseStdin => {
                 self.exec_process_close_stdin(function, locals, dest, values, modes, name)
             }
@@ -4066,9 +4052,9 @@ impl<'a, 'i> Runner<'a, 'i> {
         child_id: u64,
         name: &str,
     ) -> Result<&mut process::InteractiveChild, RunError> {
-        self.children.get_mut(&child_id).ok_or_else(|| {
-            RunError::Internal(format!("`{name}` invalid child handle {child_id}"))
-        })
+        self.children
+            .get_mut(&child_id)
+            .ok_or_else(|| RunError::Internal(format!("`{name}` invalid child handle {child_id}")))
     }
 
     /// Allocates the `Ok(payload)` shell of a validated process
@@ -4141,9 +4127,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             )));
         }
         let mut variant_indices = [0usize; 2];
-        for (slot, (variant_name, tag)) in [("Exited", 0u32), ("Signaled", 1u32)]
-            .iter()
-            .enumerate()
+        for (slot, (variant_name, tag)) in [("Exited", 0u32), ("Signaled", 1u32)].iter().enumerate()
         {
             let index = Self::checked_os_error_variant(&info, variant_name, *tag)?;
             let payload = &info.variants[index].payload;
@@ -4173,10 +4157,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             variant_index: variant_indices[slot],
             fields: vec![Value::Int(code)],
         });
-        Value::Enum {
-            id,
-            ty: symbol,
-        }
+        Value::Enum { id, ty: symbol }
     }
 
     #[inline(never)]
@@ -4241,13 +4222,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let payload = self.allocate_child(child);
                 self.process_result_ok(result_symbol, ok_index, Some(payload))
             }
-            Err(error) => self.process_result_err(
-                result_symbol,
-                err_index,
-                error_symbol,
-                &error_info,
-                error,
-            )?,
+            Err(error) => {
+                self.process_result_err(result_symbol, err_index, error_symbol, &error_info, error)?
+            }
         };
         Self::write_local(locals, dest_local, result_value)?;
         Ok(())
@@ -4303,9 +4280,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         let child_id = Self::child_id(child_value, name)?;
         let Some(Value::Buffer(buffer_id)) = values.get(1) else {
-            return Err(RunError::Internal(format!(
-                "`{name}` needs a buffer input"
-            )));
+            return Err(RunError::Internal(format!("`{name}` needs a buffer input")));
         };
         let buffer_id = *buffer_id;
         let offset = match values.get(2) {
@@ -4314,18 +4289,14 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         let timeout_ms = match values.get(3) {
             Some(Value::Int(timeout_ms)) => *timeout_ms,
-            _ => {
-                return Err(RunError::Internal(format!(
-                    "`{name}` needs an int timeout"
-                )))
-            }
+            _ => return Err(RunError::Internal(format!("`{name}` needs an int timeout"))),
         };
         let input_bytes = match self.heap.get(&buffer_id) {
             Some(HeapObject::Buffer { bytes, .. }) => bytes,
             _ => {
                 return Err(RunError::Internal(format!(
                     "invalid buffer handle {buffer_id}"
-                )))
+                )));
             }
         };
         let child = self.children.get_mut(&child_id).ok_or_else(|| {
@@ -4333,18 +4304,12 @@ impl<'a, 'i> Runner<'a, 'i> {
         })?;
         let outcome = child.pump(input_bytes, offset, timeout_ms);
         let result_value = match outcome {
-            Ok(accepted) => self.process_result_ok(
-                result_symbol,
-                ok_index,
-                Some(Value::Int(accepted)),
-            ),
-            Err(error) => self.process_result_err(
-                result_symbol,
-                err_index,
-                error_symbol,
-                &error_info,
-                error,
-            )?,
+            Ok(accepted) => {
+                self.process_result_ok(result_symbol, ok_index, Some(Value::Int(accepted)))
+            }
+            Err(error) => {
+                self.process_result_err(result_symbol, err_index, error_symbol, &error_info, error)?
+            }
         };
         Self::write_local(locals, dest_local, result_value)?;
         Ok(())
@@ -4441,13 +4406,9 @@ impl<'a, 'i> Runner<'a, 'i> {
         };
         let result_value = match outcome {
             Ok(()) => self.process_result_ok(result_symbol, ok_index, None),
-            Err(error) => self.process_result_err(
-                result_symbol,
-                err_index,
-                error_symbol,
-                &error_info,
-                error,
-            )?,
+            Err(error) => {
+                self.process_result_err(result_symbol, err_index, error_symbol, &error_info, error)?
+            }
         };
         Self::write_local(locals, dest_local, result_value)?;
         Ok(())
@@ -4555,13 +4516,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                 );
                 self.process_result_ok(result_symbol, ok_index, Some(payload))
             }
-            Err(error) => self.process_result_err(
-                result_symbol,
-                err_index,
-                error_symbol,
-                &error_info,
-                error,
-            )?,
+            Err(error) => {
+                self.process_result_err(result_symbol, err_index, error_symbol, &error_info, error)?
+            }
         };
         Self::write_local(locals, dest_local, result_value)?;
         Ok(())
@@ -7510,23 +7467,22 @@ mod tests {
         let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
         let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
         let close_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_CLOSE_RESULT_SYMBOL));
-        let finish_result_ty =
-            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let finish_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
         let function = env_function(vec![
-            env_local(spawn_result_ty),                      // 0 spawn result
-            env_local(Type::Child),                          // 1 child alias
-            env_local(pump_result_ty),                       // 2 pump result
-            env_local(Type::primitive(Primitive::Buffer)),   // 3 chunk buffer
-            env_local(Type::bool()),                         // 4 exited
-            env_local(Type::bool()),                         // 5 done
-            env_local(Type::bool()),                         // 6 stdin_closed
-            env_local(close_result_ty),                      // 7 close result
-            env_local(finish_result_ty),                     // 8 finish result
-            env_local(Type::primitive(Primitive::String)),   // 9 executable
-            env_local(Type::Arguments),                      // 10 args
-            env_local(Type::primitive(Primitive::Buffer)),   // 11 input
-            env_local(Type::int()),                          // 12 offset
-            env_local(Type::int()),                          // 13 timeout
+            env_local(spawn_result_ty),                    // 0 spawn result
+            env_local(Type::Child),                        // 1 child alias
+            env_local(pump_result_ty),                     // 2 pump result
+            env_local(Type::primitive(Primitive::Buffer)), // 3 chunk buffer
+            env_local(Type::bool()),                       // 4 exited
+            env_local(Type::bool()),                       // 5 done
+            env_local(Type::bool()),                       // 6 stdin_closed
+            env_local(close_result_ty),                    // 7 close result
+            env_local(finish_result_ty),                   // 8 finish result
+            env_local(Type::primitive(Primitive::String)), // 9 executable
+            env_local(Type::Arguments),                    // 10 args
+            env_local(Type::primitive(Primitive::Buffer)), // 11 input
+            env_local(Type::int()),                        // 12 offset
+            env_local(Type::int()),                        // 13 timeout
         ]);
         let mut locals: Vec<Option<Value>> = vec![None; 14];
         let local = |index: usize| Operand::Local(LocalId::from_index(index));
@@ -7584,8 +7540,7 @@ mod tests {
                 vec![local(1), local(11), local(12), local(13)],
             )
             .expect("pump delivers input");
-            let (variant, fields) =
-                heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+            let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("pump result"));
             assert_eq!(variant, 0, "Ok pump");
             let accepted = match fields.as_slice() {
                 [Value::Int(accepted)] => *accepted,
@@ -7603,10 +7558,8 @@ mod tests {
                 vec![local(1)],
             )
             .expect("stdout chunk copy");
-            stdout_total.extend_from_slice(&buffer_bytes(
-                &runner,
-                locals[3].as_ref().expect("chunk"),
-            ));
+            stdout_total
+                .extend_from_slice(&buffer_bytes(&runner, locals[3].as_ref().expect("chunk")));
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
         }
         while !stdout_total
@@ -7633,10 +7586,8 @@ mod tests {
                 vec![local(1)],
             )
             .expect("stdout chunk copy");
-            stdout_total.extend_from_slice(&buffer_bytes(
-                &runner,
-                locals[3].as_ref().expect("chunk"),
-            ));
+            stdout_total
+                .extend_from_slice(&buffer_bytes(&runner, locals[3].as_ref().expect("chunk")));
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
         }
 
@@ -7646,8 +7597,15 @@ mod tests {
             (5, EnvOp::ProcessDone),
             (6, EnvOp::ProcessStdinClosed),
         ] {
-            env_call(&mut runner, &function, &mut locals, Some(dest), op, vec![local(1)])
-                .expect("query before close");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(dest),
+                op,
+                vec![local(1)],
+            )
+            .expect("query before close");
             assert_eq!(locals[dest], Some(Value::Bool(false)));
             runner.drop_value(take_local(&mut locals, dest)).unwrap();
         }
@@ -7663,8 +7621,7 @@ mod tests {
                 vec![local(1)],
             )
             .expect("close stdin");
-            let (variant, fields) =
-                heap_enum(&runner, locals[7].as_ref().expect("close result"));
+            let (variant, fields) = heap_enum(&runner, locals[7].as_ref().expect("close result"));
             assert_eq!(variant, 0, "Ok close");
             assert!(fields.is_empty(), "unit Ok");
             runner.drop_value(take_local(&mut locals, 7)).unwrap();
@@ -7703,10 +7660,8 @@ mod tests {
                 vec![local(1)],
             )
             .expect("stderr chunk");
-            stderr_total.extend_from_slice(&buffer_bytes(
-                &runner,
-                locals[3].as_ref().expect("chunk"),
-            ));
+            stderr_total
+                .extend_from_slice(&buffer_bytes(&runner, locals[3].as_ref().expect("chunk")));
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
             env_call(
                 &mut runner,
@@ -7723,12 +7678,16 @@ mod tests {
                 break;
             }
         }
-        assert!(stdout_total
-            .windows(input.len())
-            .any(|window| window == input));
-        assert!(stderr_total
-            .windows(b"stdin-eof".len())
-            .any(|window| window == b"stdin-eof"));
+        assert!(
+            stdout_total
+                .windows(input.len())
+                .any(|window| window == input)
+        );
+        assert!(
+            stderr_total
+                .windows(b"stdin-eof".len())
+                .any(|window| window == b"stdin-eof")
+        );
 
         // Chunk copies survive finalization unchanged.
         env_call(
@@ -7765,8 +7724,15 @@ mod tests {
             (5, EnvOp::ProcessDone),
             (6, EnvOp::ProcessStdinClosed),
         ] {
-            env_call(&mut runner, &function, &mut locals, Some(dest), op, vec![local(1)])
-                .expect("flag after finish");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(dest),
+                op,
+                vec![local(1)],
+            )
+            .expect("flag after finish");
             assert_eq!(locals[dest], Some(Value::Bool(true)));
             runner.drop_value(take_local(&mut locals, dest)).unwrap();
         }
@@ -7797,8 +7763,15 @@ mod tests {
             (8, EnvOp::ProcessCancel, vec![local(1)]),
         ] {
             locals[12] = Some(Value::Int(0));
-            env_call(&mut runner, &function, &mut locals, Some(dest), op, operands)
-                .expect("typed invalid mutation");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(dest),
+                op,
+                operands,
+            )
+            .expect("typed invalid mutation");
             let (variant, fields) =
                 heap_enum(&runner, locals[dest].as_ref().expect("error result"));
             assert_eq!(variant, 1, "Err");
@@ -7824,20 +7797,19 @@ mod tests {
         let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
         let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
         let close_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_CLOSE_RESULT_SYMBOL));
-        let finish_result_ty =
-            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let finish_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
         let function = env_function(vec![
-            env_local(spawn_result_ty),                      // 0
-            env_local(pump_result_ty),                       // 1
-            env_local(Type::primitive(Primitive::Buffer)),   // 2
-            env_local(Type::bool()),                         // 3 (unused dest)
-            env_local(close_result_ty),                      // 4
-            env_local(finish_result_ty),                     // 5
-            env_local(Type::primitive(Primitive::String)),   // 6 executable
-            env_local(Type::Arguments),                      // 7 args
-            env_local(Type::Child),                          // 8 child
-            env_local(Type::int()),                          // 9 offset
-            env_local(Type::int()),                          // 10 timeout
+            env_local(spawn_result_ty),                    // 0
+            env_local(pump_result_ty),                     // 1
+            env_local(Type::primitive(Primitive::Buffer)), // 2
+            env_local(Type::bool()),                       // 3 (unused dest)
+            env_local(close_result_ty),                    // 4
+            env_local(finish_result_ty),                   // 5
+            env_local(Type::primitive(Primitive::String)), // 6 executable
+            env_local(Type::Arguments),                    // 7 args
+            env_local(Type::Child),                        // 8 child
+            env_local(Type::int()),                        // 9 offset
+            env_local(Type::int()),                        // 10 timeout
         ]);
         let mut locals: Vec<Option<Value>> = vec![None; 11];
         let local = |index: usize| Operand::Local(LocalId::from_index(index));
@@ -7947,7 +7919,10 @@ mod tests {
             ),
             "needs a child",
         );
-        assert_eq!(runner.allocations, baseline, "forged calls allocate nothing");
+        assert_eq!(
+            runner.allocations, baseline,
+            "forged calls allocate nothing"
+        );
         assert_eq!(runner.deallocations, 0);
 
         // The real child is untouched and cancellable, which also

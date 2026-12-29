@@ -748,7 +748,9 @@ fn trusted_process_child_calls_lower_to_env_targets_with_written_modes() {
             "pump input argument {index} stays a plain read"
         );
     }
-    for call in [&calls[0], &calls[2], &calls[3], &calls[5], &calls[6], &calls[9]] {
+    for call in [
+        &calls[0], &calls[2], &calls[3], &calls[5], &calls[6], &calls[9],
+    ] {
         for arg in &call.args {
             assert!(
                 !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),

@@ -3219,9 +3219,7 @@ impl<'a> CodegenContext<'a> {
             }
             EnvOp::ProcessPump => {
                 let dest_local = dest.ok_or_else(|| {
-                    CodegenError::Unsupported(
-                        "`__process_pump` call has no destination".to_owned(),
-                    )
+                    CodegenError::Unsupported("`__process_pump` call has no destination".to_owned())
                 })?;
                 let shell = resolve_process_result_shell(
                     self.mir,
@@ -3284,10 +3282,9 @@ impl<'a> CodegenContext<'a> {
                     .ins()
                     .brif(is_success, success_block, &[], failure_block, &[]);
                 builder.switch_to_block(success_block);
-                let accepted =
-                    builder
-                        .ins()
-                        .stack_load(types::I64, types::I64, out_slot, 0);
+                let accepted = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
                 let result_ptr = self.emit_result_with_payload(
                     builder,
                     shell.result_layout,
@@ -3299,12 +3296,8 @@ impl<'a> CodegenContext<'a> {
                 store_local(builder, dest_local, slots, result_ptr)?;
                 builder.ins().jump(continuation, &[]);
                 builder.switch_to_block(failure_block);
-                let error_ptr = self.emit_error_shell(
-                    builder,
-                    shell.process_error_layout,
-                    status,
-                    span,
-                )?;
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
                 let result_ptr = self.emit_result_with_payload(
                     builder,
                     shell.result_layout,
@@ -3327,10 +3320,8 @@ impl<'a> CodegenContext<'a> {
                         "`__process_close_stdin` call has no destination".to_owned(),
                     )
                 })?;
-                let shell = resolve_process_close_stdin_shell(
-                    self.mir,
-                    local_type(function, dest_local)?,
-                )?;
+                let shell =
+                    resolve_process_close_stdin_shell(self.mir, local_type(function, dest_local)?)?;
                 check_operand(0, Type::Child)?;
                 // ADR-031: the `mut child` handle *value*, never
                 // its slot address; the child stays live in its
@@ -3369,12 +3360,8 @@ impl<'a> CodegenContext<'a> {
                 store_local(builder, dest_local, slots, result_ptr)?;
                 builder.ins().jump(continuation, &[]);
                 builder.switch_to_block(failure_block);
-                let error_ptr = self.emit_error_shell(
-                    builder,
-                    shell.process_error_layout,
-                    status,
-                    span,
-                )?;
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
                 let result_ptr = self.emit_result_with_payload(
                     builder,
                     shell.result_layout,
@@ -3735,11 +3722,8 @@ impl<'a> CodegenContext<'a> {
         let dest_local = dest.ok_or_else(|| {
             CodegenError::Unsupported(format!("{private} call has no destination"))
         })?;
-        let shell = resolve_process_finish_shell(
-            self.mir,
-            local_type(function, dest_local)?,
-            private,
-        )?;
+        let shell =
+            resolve_process_finish_shell(self.mir, local_type(function, dest_local)?, private)?;
         let arg = args.get(0).ok_or_else(|| {
             CodegenError::Unsupported(format!(
                 "env operation `{}` is missing argument 0",
@@ -3835,8 +3819,7 @@ impl<'a> CodegenContext<'a> {
         builder.switch_to_block(unknown_block);
         self.emit_runtime_trap(builder, span, TrapKind::Unreachable)?;
         builder.switch_to_block(failure_block);
-        let error_ptr =
-            self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
+        let error_ptr = self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
         let result_ptr = self.emit_result_with_payload(
             builder,
             shell.result_layout,
@@ -5235,8 +5218,7 @@ fn resolve_process_finish_shell(
     let result = mir_enum_for_type(mir, dest_ty, &result_owner)?;
     let ok_variant = env_variant(result, "Ok", &result_owner)?;
     let ok_field = env_single_payload(ok_variant, &result_owner)?;
-    let termination =
-        resolve_termination_shell(mir, ok_field.ty, &format!("{op} `Ok` payload"))?;
+    let termination = resolve_termination_shell(mir, ok_field.ty, &format!("{op} `Ok` payload"))?;
     let err_variant = env_variant(result, "Err", &result_owner)?;
     let err_field = env_single_payload(err_variant, &result_owner)?;
     let process_error = mir_enum_for_type(mir, err_field.ty, &format!("{op} `Err` payload"))?;
@@ -7547,11 +7529,8 @@ mod tests {
         // tag. The spawn shell is the run-family shell with a
         // `Child` payload, nothing else differs.
         let process = SymbolId::from_index(81);
-        let (module, dest_ty) = process_result_module(
-            vec![payload_field(Type::Child)],
-            Type::Enum(process),
-            None,
-        );
+        let (module, dest_ty) =
+            process_result_module(vec![payload_field(Type::Child)], Type::Enum(process), None);
         let shell = resolve_process_spawn_shell(&module, dest_ty).expect("spawn shell resolves");
         assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
@@ -7648,15 +7627,10 @@ mod tests {
         // discriminant equal to its runtime `i32` tag.
         let term = SymbolId::from_index(91);
         let process = SymbolId::from_index(92);
-        let (module, dest_ty) = finish_result_module(
-            Type::Enum(term),
-            Type::Enum(process),
-            None,
-            None,
-        );
+        let (module, dest_ty) =
+            finish_result_module(Type::Enum(term), Type::Enum(process), None, None);
         for op in ["`__process_finish`", "`__process_cancel`"] {
-            let shell = resolve_process_finish_shell(&module, dest_ty, op)
-                .expect("finish shell");
+            let shell = resolve_process_finish_shell(&module, dest_ty, op).expect("finish shell");
             assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
             assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
             assert_eq!(shell.ok_discriminant, 0);
@@ -7672,13 +7646,10 @@ mod tests {
 
         // `process_result_module` interns its `ProcessError` at
         // symbol 81.
-        let (module, dest_ty) = process_result_module(
-            Vec::new(),
-            Type::Enum(SymbolId::from_index(81)),
-            None,
-        );
-        let shell = resolve_process_close_stdin_shell(&module, dest_ty)
-            .expect("close shell resolves");
+        let (module, dest_ty) =
+            process_result_module(Vec::new(), Type::Enum(SymbolId::from_index(81)), None);
+        let shell =
+            resolve_process_close_stdin_shell(&module, dest_ty).expect("close shell resolves");
         assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
         assert_eq!(shell.ok_discriminant, 0);
@@ -7707,12 +7678,8 @@ mod tests {
 
         let mut retagged = termination_enum(term);
         retagged.variants[1].discriminant = 7;
-        let (module, dest_ty) = finish_result_module(
-            Type::Enum(term),
-            Type::Enum(process),
-            Some(retagged),
-            None,
-        );
+        let (module, dest_ty) =
+            finish_result_module(Type::Enum(term), Type::Enum(process), Some(retagged), None);
         let error = resolve_process_finish_shell(&module, dest_ty, "`__process_finish`")
             .expect_err("re-tagged Signaled must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
@@ -7729,11 +7696,8 @@ mod tests {
             vec![payload_field(Type::int())],
             vec![payload_field(Type::Child)],
         ] {
-            let (module, dest_ty) = process_result_module(
-                ok_payload,
-                Type::Enum(SymbolId::from_index(81)),
-                None,
-            );
+            let (module, dest_ty) =
+                process_result_module(ok_payload, Type::Enum(SymbolId::from_index(81)), None);
             let error = resolve_process_close_stdin_shell(&module, dest_ty)
                 .expect_err("payload-carrying close Ok must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
@@ -7845,7 +7809,10 @@ mod tests {
         assert!(!type_contains_child(&module, Type::Struct(plain)));
         assert!(!type_contains_child(&module, Type::Struct(recursive)));
         assert!(!type_contains_child(&module, Type::int()));
-        assert!(!type_contains_child(&module, Type::primitive(Primitive::String)));
+        assert!(!type_contains_child(
+            &module,
+            Type::primitive(Primitive::String)
+        ));
         assert!(!type_contains_child(&module, Type::ProcessOutput));
         assert!(!type_contains_child(&module, Type::JsonValue));
     }

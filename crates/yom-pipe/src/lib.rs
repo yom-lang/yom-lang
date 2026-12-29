@@ -249,8 +249,9 @@ impl PipeReader {
                     return Ok(TryReadChunk::WouldBlock);
                 }
                 PeekAvailable::Data(count) => {
-                    let limit =
-                        buffer.len().min(usize::try_from(count).unwrap_or(usize::MAX));
+                    let limit = buffer
+                        .len()
+                        .min(usize::try_from(count).unwrap_or(usize::MAX));
                     match self.inner_read(&mut buffer[..limit]) {
                         Ok(0) => return Ok(TryReadChunk::Eof),
                         Ok(read) => return Ok(TryReadChunk::Data(read)),

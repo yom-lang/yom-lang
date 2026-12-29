@@ -380,7 +380,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     );
     assert_eq!(
         EnvOp::ProcessPump.modes(),
-        &[ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
+        &[
+            ParamMode::Mut,
+            ParamMode::Read,
+            ParamMode::Read,
+            ParamMode::Read
+        ]
     );
     assert_eq!(EnvOp::ProcessStdoutChunk.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::ProcessStderrChunk.modes(), &[ParamMode::Read]);
@@ -667,7 +672,10 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(spawn.param_modes, [ParamMode::Read, ParamMode::Read]);
     assert_eq!(
         spawn.return_type,
-        CanonicalType::Result(Box::new(CanonicalType::Child), Box::new(process_error.clone())),
+        CanonicalType::Result(
+            Box::new(CanonicalType::Child),
+            Box::new(process_error.clone())
+        ),
         "ProcessSpawn returns exactly Result[Child, ProcessError]"
     );
 
@@ -684,7 +692,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(pump.param_names, ["child", "input", "offset", "timeout_ms"]);
     assert_eq!(
         pump.param_modes,
-        [ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
+        [
+            ParamMode::Mut,
+            ParamMode::Read,
+            ParamMode::Read,
+            ParamMode::Read
+        ]
     );
     assert_eq!(
         pump.return_type,

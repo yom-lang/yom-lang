@@ -131,8 +131,9 @@ and its FFI through `bc153dc`. The implementation passed the Linux workspace
 (`20261229T155910Z-4103e732a1ba`, `bc153dc`) and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52558782622)
 (Windows `162620158419`, Linux `162620158896`). `process.run` captures without
 a fixed byte cutoff, `run_with_limit` opts into a per-stream budget and
-`run_streamed` forwards both streams live. Programmatic chunk consumption
-and interactive stdin remain design work.
+`run_streamed` forwards both streams live. [Interactive children](../docs/ADR-031.md)
+and the [SQLite report](../examples/sqlite_inventory/README.md) are integrated
+and in validation. [P5.14](phase-05/P5.14.json) tracks review and host evidence.
 
 Production `env.get`, `fs.read_text` and `fs.write_text` are implemented across
 compiler, interpreter and native runtime and **accepted** by independent review
