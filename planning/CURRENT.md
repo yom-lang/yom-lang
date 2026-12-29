@@ -132,8 +132,16 @@ and its FFI through `bc153dc`. The implementation passed the Linux workspace
 (Windows `162620158419`, Linux `162620158896`). `process.run` captures without
 a fixed byte cutoff, `run_with_limit` opts into a per-stream budget and
 `run_streamed` forwards both streams live. [Interactive children](../docs/ADR-031.md)
-and the [SQLite report](../examples/sqlite_inventory/README.md) are integrated
-and in validation. [P5.14](phase-05/P5.14.json) tracks review and host evidence.
+and the [SQLite report](../examples/sqlite_inventory/README.md) passed
+independent review. The report sends three requests to one Python worker
+and checks its exit status. [P5.14](phase-05/P5.14.json) tracks process
+evidence; the [Alpha 4 record](releases/v0.1.0-alpha.4.md) tracks release checks.
+GitHub prerelease
+[`v0.1.0-alpha.4`](https://github.com/yom-lang/yom-lang/releases/tag/v0.1.0-alpha.4)
+was published on 2026-12-29T18:21:45Z from
+`7dc48580c5c3d205961945476c742c90131f89eb` after Windows/Linux compiler CI,
+native conformance and installed-editor qualification passed. Formal
+P5.14 completion still awaits P5.13 and the P4 gate.
 
 Production `env.get`, `fs.read_text` and `fs.write_text` are implemented across
 compiler, interpreter and native runtime and **accepted** by independent review
