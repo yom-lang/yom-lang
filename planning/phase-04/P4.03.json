@@ -6,6 +6,8 @@
   "evidence": [
     "First slice: private parameter-return templates. rbuild 20261229T215649Z-fc62685d3e05 passed inference with field-doc warnings; added documentation. 20261229T215800Z-39a9047eb917 passed initial driver and inference tests.",
     "rbuild 20261229T220203Z-7d865bffcf24 passed 9 inference and 4 driver tests including ownership, ordered instance keys, parity and merged limit. Release 20261229T220247Z-b39a9f88290c passed 5 driver tests including ADR-032 measurements (generic-measurements.md). Full workspace check passed 20261229T220351Z-1ef59d18939e.",
+    "Native conformance 8ce4916cb44921b96d06439d2d8e51b76c577090: https://github.com/yom-lang/yom-lang/actions/runs/52624752693 Windows job 162847918641 failed debug parser depth tests (stack overflow); Linux 162847918916 failed try_write_to_exited_child_reports_closed (Written(13)). Both passed the generic execution fixture; release skipped.",
+    "Recovery: moved explicit type arguments from every expression to the call variant and isolated grouping recursion from large parser temporaries. Serialized test-only child spawning to prevent transient pipe read-end inheritance. rbuild 20261229T222308Z-3e31c0b437df passed parser/driver/inference targets; 20261229T222430Z-ac65968040bb passed all 11 pipe tests with 16 threads. Full workspace check passed 20261229T222506Z-51a1fe697bf4.",
     "Remaining: general template bodies and recursive expansion, contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
@@ -28,6 +30,9 @@
     "Concrete HIR and layout identities with direct targets, bounded expansion diagnostics and instance counters; ordinary verified MIR only"
   ],
   "allowed_files": [
+    "crates/yom-parser/tests/common/mod.rs", "crates/yom-parser/tests/expressions.rs",
+    "crates/yom-parser/tests/generics.rs", "crates/yom-resolve/src/query.rs",
+    "crates/yom-pipe/src/lib.rs",
     "crates/yom-mir/src/lower.rs",
     "crates/yom-driver/src/modules/interactive.rs", "crates/yom-mir/tests/env_modes.rs",
     ".github/workflows/windows-native.yml",
@@ -43,6 +48,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Native gate recovery: preserve the 128-level expression budget on Windows debug, exercise explicit calls and indexing; serialize only test child spawning in yom-pipe to isolate inherited handles during concurrent process creation. No pipe runtime changes.",
     "Start with private free functions whose sole statement returns one resolved parameter of matching symbolic type. Keep a diagnostic for unsupported bodies and contracts until checked. Repeated equal keys emit one instance; distinct declared identities and ordered arguments never alias.",
     "Limit to 4096 distinct instances per merged program and 64 active expansion levels (inclusive); test limits and one beyond, checking reuse before either limit. Same-key recursion is a reference, not expansion.",
     "Approved Actions windows-native.yml native matrix: ubuntu-24.04 x86_64-unknown-linux-gnu and windows-2025 x86_64-pc-windows-msvc. Exercise interpreter and native generic fixtures in debug and release, record head SHA, run URL and job IDs before acceptance.",

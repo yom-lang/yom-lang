@@ -733,28 +733,29 @@ mod tests {
         }
     }
 
+    // Parallel spawns can briefly inherit another child's read end between
+    // fork and exec, even with CLOEXEC. Serialize pipe creation through
+    // spawn's return, so waiting for the intended child really closes the
+    // last reader. The children and all I/O still run concurrently.
+    static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn spawn_child(mode: &str) -> std::process::Child {
-        Command::new(std::env::current_exe().expect("current exe"))
-            .arg("pipe_child_entry")
-            .arg("--nocapture")
-            .arg("--")
-            .arg(CHILD_MAGIC)
-            .arg(mode)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("child spawns")
+        spawn_with_stdin(mode, Stdio::null())
     }
 
     fn spawn_duplex_child(mode: &str) -> std::process::Child {
+        spawn_with_stdin(mode, Stdio::piped())
+    }
+
+    fn spawn_with_stdin(mode: &str, stdin: Stdio) -> std::process::Child {
+        let _guard = SPAWN.lock().expect("test spawn lock");
         Command::new(std::env::current_exe().expect("current exe"))
             .arg("pipe_child_entry")
             .arg("--nocapture")
             .arg("--")
             .arg(CHILD_MAGIC)
             .arg(mode)
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
