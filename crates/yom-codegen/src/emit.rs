@@ -18,10 +18,13 @@ use yom_mir::{
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{ArrayElement, Layout, Primitive, Type, array_slot_layout, slot_layout};
 
-use crate::abi::{RuntimeSymbols, declare_runtime_init, machine_type_for_target};
+use crate::abi::{
+    RuntimeSymbols, declare_runtime_init, declare_startup_capture, declare_startup_release,
+    machine_type_for_target,
+};
 use crate::{
-    CodegenError, EntryPoint, Target, contract_clause_code, declare_main, is_entry_int_type,
-    main_signature, signature_for_function, trap_code, trap_location, trap_user_code,
+    CodegenError, EntryPoint, Target, contract_clause_code, declare_entry, entry_signature,
+    is_entry_int_type, signature_for_function, trap_code, trap_location, trap_user_code,
 };
 
 /// Per-function emission state threaded through terminator emission.
@@ -222,7 +225,7 @@ impl<'a> CodegenContext<'a> {
                     ));
                 }
                 let main_id = self.function_ids[index];
-                self.emit_entry_wrapper(main_id, Some(main.return_type))?;
+                self.emit_entry_wrapper(main_id, Some(main.return_type), true)?;
             }
             EntryPoint::Test(index) => {
                 let Some(test) = mir.tests.get(index) else {
@@ -236,7 +239,7 @@ impl<'a> CodegenContext<'a> {
                     ));
                 }
                 let test_id = self.test_ids[index];
-                self.emit_entry_wrapper(test_id, None)?;
+                self.emit_entry_wrapper(test_id, None, false)?;
             }
             EntryPoint::None => {}
         }
@@ -247,9 +250,10 @@ impl<'a> CodegenContext<'a> {
         &mut self,
         callee_id: FuncId,
         callee_return: Option<Type>,
+        capture_program_args: bool,
     ) -> Result<(), CodegenError> {
-        let main_id = declare_main(&mut self.module, self.target)?;
-        let signature = main_signature(&self.module, self.target);
+        let entry_id = declare_entry(&mut self.module, self.target)?;
+        let signature = entry_signature(&self.module, self.target);
         let mut context = self.module.make_context();
         context.func.signature = signature;
         let mut builder_context = FunctionBuilderContext::new();
@@ -258,19 +262,45 @@ impl<'a> CodegenContext<'a> {
             let entry = builder.create_block();
             builder.switch_to_block(entry);
             builder.append_block_params_for_function_params(entry);
+            let entry_params = builder.block_params(entry).to_vec();
+            let (argc, argv) = match entry_params.as_slice() {
+                [argc, argv] => (*argc, *argv),
+                _ => {
+                    return Err(CodegenError::Unsupported(
+                        "native entry wrapper must have `argc` and `argv` parameters".to_owned(),
+                    ));
+                }
+            };
             // ADR-026 (Windows only): `yom_runtime_init()` is the FIRST
-            // call in every generated main/test wrapper, before the callee
-            // (whose direct `puts` calls count as I/O) or any other
-            // runtime helper runs, so the CRT streams are in binary mode
-            // before any translated I/O. Declared lazily here so Linux
-            // objects and Windows library objects (`EntryPoint::None`)
-            // carry no such import. Linux wrappers call the callee directly.
+            // call in every generated main/test wrapper, before startup
+            // capture, the callee (whose direct `puts` calls count as
+            // I/O) or any other I/O-capable runtime helper runs, so the
+            // CRT streams are in binary mode before any translated I/O.
+            // Declared lazily here so Linux objects and Windows library
+            // objects (`EntryPoint::None`) carry no such import. Linux
+            // wrappers declare no init import and go straight to capture.
             if self.target == Target::WindowsX86_64 {
                 let target = self.target;
                 let init_id = declare_runtime_init(&mut self.module, target)?;
                 let init_ref = self.module.declare_func_in_func(init_id, builder.func);
                 builder.ins().call(init_ref, &[]);
             }
+            // ADR-029: snapshot the raw native arguments (excluding
+            // argv[0], inside the runtime) before the callee runs, with
+            // no decoding at startup. Main wrappers pass the OS
+            // argc/argv through; test wrappers pass `(0, NULL)` so a
+            // test entry always observes an empty argument list even
+            // though its CRT entry point receives the usual argv[0].
+            // Capture performs no I/O, so on Windows the binary-mode
+            // stream initialization above still precedes translated I/O.
+            let capture_id = declare_startup_capture(&mut self.module, self.target)?;
+            let capture_ref = self.module.declare_func_in_func(capture_id, builder.func);
+            let (mut capture_argc, mut capture_argv) = (argc, argv);
+            if !capture_program_args {
+                capture_argc = builder.ins().iconst(types::I32, 0);
+                capture_argv = builder.ins().iconst(types::I64, 0);
+            }
+            builder.ins().call(capture_ref, &[capture_argc, capture_argv]);
             let callee_ref = self.module.declare_func_in_func(callee_id, builder.func);
             let call = builder.ins().call(callee_ref, &[]);
             let exit_code = match callee_return {
@@ -286,6 +316,13 @@ impl<'a> CodegenContext<'a> {
                     builder.ins().ireduce(types::I32, value)
                 }
             };
+            // ADR-029: release the startup snapshot before the leak
+            // check so its tracked allocations never count as a user
+            // leak. A callee trap aborts without reaching here, under
+            // the existing no-cleanup-on-abort policy.
+            let release_id = declare_startup_release(&mut self.module, self.target)?;
+            let release_ref = self.module.declare_func_in_func(release_id, builder.func);
+            builder.ins().call(release_ref, &[]);
             let check_leaks = self
                 .module
                 .declare_func_in_func(self.runtime.check_leaks, builder.func);
@@ -295,7 +332,7 @@ impl<'a> CodegenContext<'a> {
             builder.finalize(self.target_config);
         }
         self.module
-            .define_function(main_id, &mut context)
+            .define_function(entry_id, &mut context)
             .map_err(|error| CodegenError::Module(error.to_string()))
     }
 

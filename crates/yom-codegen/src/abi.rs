@@ -123,6 +123,39 @@ pub(crate) fn declare_runtime_init(
     declare_import(module, target, "yom_runtime_init", &[], None)
 }
 
+/// Declares the raw startup snapshot capture import (ADR-029).
+///
+/// The runtime archive provides the definition: on Linux
+/// `void yom_startup_capture(int argc, char **argv)`, on Windows MSVC
+/// `void yom_startup_capture(int argc, wchar_t **argv)` — both are the
+/// machine signature `(i32, pointer)` declared here through the
+/// selected target's C calling convention. Emission declares it
+/// lazily, only while building a native entry wrapper (the same
+/// discipline as [`declare_runtime_init`]), so `EntryPoint::None`
+/// library objects carry no startup reference. This checkpoint emits
+/// no calls to the `yom_startup_count`/`yom_startup_at`/
+/// `yom_startup_length` accessors: the snapshot is captured and
+/// released around the Yom callee, but no public Yom builtin reads it
+/// yet.
+pub(crate) fn declare_startup_capture(
+    module: &mut ObjectModule,
+    target: Target,
+) -> Result<FuncId, CodegenError> {
+    declare_import(module, target, "yom_startup_capture", &[types::I32, types::I64], None)
+}
+
+/// Declares the snapshot release import (ADR-029):
+/// `void yom_startup_release(void)`, freeing every tracked allocation
+/// the capture made. Declared lazily beside
+/// [`declare_startup_capture`], only for entry wrappers, where it is
+/// called after a normal callee return and before `yom_check_leaks`.
+pub(crate) fn declare_startup_release(
+    module: &mut ObjectModule,
+    target: Target,
+) -> Result<FuncId, CodegenError> {
+    declare_import(module, target, "yom_startup_release", &[], None)
+}
+
 impl RuntimeSymbols {
     /// Declares the minimal runtime and libc helper imports.
     pub(crate) fn declare(module: &mut ObjectModule, target: Target) -> Result<Self, CodegenError> {

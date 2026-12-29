@@ -31,6 +31,24 @@
  *     through the shared yom_fatal_terminate helper: abort() on Linux,
  *     _exit(1) on MSVC (no UCRT abort dialog or status 3). They never
  *     return, and no Yom cleanup runs on this path.
+ *   - Startup argument snapshot (ADR-029, internal C ABI only; no Yom
+ *     builtin calls it): the generated Linux `main(argc, argv)` or
+ *     Windows `wmain(argc, wide argv)` wrapper calls
+ *     `yom_startup_capture(argc, argv)` before the Yom callee (after
+ *     `yom_runtime_init` on Windows), copying each native argument
+ *     after argv[0] into tracked owned storage.
+ *     `yom_startup_count`, `yom_startup_at` and `yom_startup_length`
+ *     read that raw snapshot (pointers valid only until release or
+ *     recapture; NULL/`-1` out of range, length in native units:
+ *     bytes on Linux, wchar_t units on Windows) and
+ *     `yom_startup_release` frees it. The wrapper calls release after
+ *     a normal callee return and before `yom_check_leaks`, so startup
+ *     storage never counts as a user leak; a trap/abort skips release
+ *     under the existing no-cleanup-on-abort policy. No decoding or
+ *     validation happens at startup: invalid Linux bytes and unpaired
+ *     Windows surrogates are preserved raw for the later strict
+ *     `env.args()` decode, and test entries capture `(0, NULL)` so
+ *     they always observe an empty snapshot.
  */
 
 #if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
@@ -42,6 +60,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #if defined(_MSC_VER)
 #include <fcntl.h>
 #include <io.h>
@@ -606,6 +625,112 @@ void yom_check_leaks(void) {
         fflush(stderr);
         yom_fatal_terminate();
     }
+}
+
+/*
+ * Raw owned startup argument snapshot (ADR-029). This is internal C
+ * ABI between the generated native entry wrapper and this runtime;
+ * it is not a Yom builtin and generated Yom code does not call the
+ * accessors in this checkpoint. `YomStartupUnit` is the host's native
+ * argument unit: bytes (`char`) on Linux, wide units (`wchar_t`) on
+ * MSVC, so one definition serves both entry ABIs. The state is
+ * process-global and single-threaded by construction: capture runs
+ * once in the generated wrapper before any Yom code, and release runs
+ * on its normal-return path before the leak check. OS argv slots
+ * cannot contain an embedded NUL, so each copied unit sequence is
+ * NUL-terminated exactly like its source. A NULL slot (never produced
+ * by either OS for `0 <= i < argc`, but defended against here)
+ * becomes an owned empty unit so indices stay aligned, and
+ * `argc <= 1` or a NULL argv yields the empty snapshot. Copying uses
+ * the tracked allocator, so a snapshot of N arguments accounts for
+ * live allocations until release (one array plus one allocation per
+ * argument; zero arguments allocate nothing); allocation failure
+ * traps through the ordinary allocation-failure path at line 0,
+ * column 0, since startup has no Yom source span.
+ */
+#if defined(_MSC_VER)
+typedef wchar_t YomStartupUnit;
+#else
+typedef char YomStartupUnit;
+#endif
+
+static YomStartupUnit **yom_startup_items = NULL;
+static uint64_t yom_startup_arg_count = 0;
+
+static uint64_t yom_startup_unit_length(const YomStartupUnit *unit) {
+    uint64_t length = 0;
+    if (unit == NULL) {
+        return 0;
+    }
+    while (unit[length] != 0) {
+        length += 1;
+    }
+    return length;
+}
+
+void yom_startup_release(void) {
+    uint64_t index;
+    for (index = 0; index < yom_startup_arg_count; index += 1) {
+        yom_free(yom_startup_items[index]);
+    }
+    yom_free(yom_startup_items);
+    yom_startup_items = NULL;
+    yom_startup_arg_count = 0;
+}
+
+void yom_startup_capture(int argc, YomStartupUnit **argv) {
+    uint64_t count;
+    uint64_t index;
+    /* Re-capture replaces any previous snapshot without leaking it. */
+    yom_startup_release();
+    if (argc <= 1 || argv == NULL) {
+        return;
+    }
+    count = (uint64_t)argc - 1;
+    if (count > SIZE_MAX / sizeof(YomStartupUnit *)) {
+        yom_trap(6, 0, 0);
+    }
+    yom_startup_items = (YomStartupUnit **)yom_alloc(
+        count * (uint64_t)sizeof(YomStartupUnit *), _Alignof(YomStartupUnit *),
+        0, 0);
+    yom_startup_arg_count = count;
+    for (index = 0; index < count; index += 1) {
+        YomStartupUnit *source = argv[(size_t)index + 1];
+        uint64_t length = yom_startup_unit_length(source);
+        uint64_t bytes;
+        YomStartupUnit *copy;
+        if (length > SIZE_MAX / sizeof(YomStartupUnit) - 1) {
+            yom_trap(6, 0, 0);
+        }
+        bytes = (length + 1) * (uint64_t)sizeof(YomStartupUnit);
+        copy = (YomStartupUnit *)yom_alloc(bytes, _Alignof(YomStartupUnit), 0,
+                                           0);
+        if (length > 0) {
+            memcpy(copy, source,
+                   (size_t)(length * (uint64_t)sizeof(YomStartupUnit)));
+        }
+        copy[length] = 0;
+        yom_startup_items[index] = copy;
+    }
+}
+
+int64_t yom_startup_count(void) {
+    return (int64_t)yom_startup_arg_count;
+}
+
+const YomStartupUnit *yom_startup_at(int64_t index) {
+    if (index < 0 || (uint64_t)index >= yom_startup_arg_count) {
+        return NULL;
+    }
+    return yom_startup_items[index];
+}
+
+int64_t yom_startup_length(int64_t index) {
+    const YomStartupUnit *unit = yom_startup_at(index);
+    if (unit == NULL) {
+        return -1;
+    }
+    return (int64_t)yom_startup_unit_length(unit);
 }
 
 /* Phase 2 owned string helpers. Strings are NUL-terminated char payloads. */

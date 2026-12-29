@@ -286,7 +286,10 @@ fn ensure_output_is_distinct(
 /// separate arguments (never shell-joined, so paths with spaces stay
 /// single arguments), then `/link` options that disable incremental
 /// linking, select a console subsystem, suppress debug/PDB output
-/// files, and require the x64 machine type.
+/// files, require the x64 machine type, and select
+/// `wmainCRTStartup` explicitly (ADR-029) so the wide CRT startup —
+/// not the narrow `mainCRTStartup` — calls the generated `wmain`
+/// with wide argument units.
 fn linker_args(target: Target, object: &Path, archive: &Path, output: &Path) -> Vec<OsString> {
     if target == Target::WindowsX86_64 {
         let mut fe_output = OsString::from("/Fe");
@@ -302,6 +305,7 @@ fn linker_args(target: Target, object: &Path, archive: &Path, output: &Path) -> 
             OsString::from("/SUBSYSTEM:CONSOLE"),
             OsString::from("/DEBUG:NONE"),
             OsString::from("/MACHINE:X64"),
+            OsString::from("/ENTRY:wmainCRTStartup"),
         ]
     } else {
         vec![
@@ -517,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_linker_args_use_cl_mt_console_without_incremental_linking() {
+    fn windows_linker_args_use_cl_mt_console_wmain_entry_without_incremental_linking() {
         let output = Path::new("dir with spaces/.hello.tmp-7.exe");
         let args = linker_args(
             Target::WindowsX86_64,
@@ -540,6 +544,7 @@ mod tests {
                 OsString::from("/SUBSYSTEM:CONSOLE"),
                 OsString::from("/DEBUG:NONE"),
                 OsString::from("/MACHINE:X64"),
+                OsString::from("/ENTRY:wmainCRTStartup"),
             ]
         );
     }

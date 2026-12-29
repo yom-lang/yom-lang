@@ -38,12 +38,17 @@ use yom_types::{Primitive, Type};
 /// Which entry point wrapper (if any) to emit alongside the Yom functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntryPoint {
-    /// Emit a C-ABI `main` that calls the Yom function named `main`.
+    /// Emit the native entry wrapper (`main(argc, argv)` on Linux,
+    /// `wmain(argc, wide argv)` on Windows) that captures the raw
+    /// startup argument snapshot (ADR-029) and calls the Yom function
+    /// named `main`. The Yom function itself stays parameterless.
     Main,
-    /// Emit a C-ABI `main` that calls the test body at this index in
-    /// `MirModule::tests` order.
+    /// Emit the native entry wrapper that calls the test body at this
+    /// index in `MirModule::tests` order. Test wrappers capture an
+    /// empty snapshot, so test entries always observe no arguments.
     Test(usize),
-    /// Emit only the Yom functions and test bodies without a `main` wrapper.
+    /// Emit only the Yom functions and test bodies without a native
+    /// entry wrapper (and without any startup/runtime-init import).
     None,
 }
 
@@ -108,7 +113,7 @@ impl std::error::Error for CodegenError {}
 /// Cranelift `opt_level=speed`.
 /// On an unsupported host it fails with
 /// [`CodegenError::UnsupportedTarget`] and produces no artifact. `entry`
-/// selects the optional C-ABI `main` wrapper; `sources` is used only to
+/// selects the optional native entry wrapper; `sources` is used only to
 /// map trap spans to 1-based line/column locations for runtime fatal
 /// messages. The API accepts only [`VerifiedMir`], so unverified MIR
 /// cannot reach codegen.
@@ -221,8 +226,8 @@ pub(crate) fn verify_object_format_matches(
 /// Maps a target descriptor's calling convention to Cranelift's.
 ///
 /// This is the single place where the descriptor's convention becomes
-/// effective: every signature codegen builds (Yom functions, the C `main`
-/// wrapper and runtime imports) takes its `call_conv` from here.
+/// effective: every signature codegen builds (Yom functions, the native
+/// entry wrapper and runtime imports) takes its `call_conv` from here.
 pub(crate) const fn call_conv_for_target(target: Target) -> CallConv {
     match target.calling_convention() {
         CallingConvention::SystemV => CallConv::SystemV,
@@ -335,27 +340,50 @@ pub(crate) fn signature_for_function(
     Ok(signature)
 }
 
-/// Builds the C-ABI `main() -> i32` wrapper signature for `target`.
-pub(crate) fn main_signature(
+/// The exported native entry symbol for `target` (ADR-029): Linux
+/// programs export C `main`, Windows MSVC programs export `wmain` so
+/// the wide CRT startup passes wide argument units. The Yom-level
+/// `fn main()` signature is unchanged (no parameters, `void` or
+/// `int` return); only this generated wrapper crosses the OS boundary.
+pub(crate) const fn native_entry_symbol(target: Target) -> &'static str {
+    match target {
+        Target::LinuxX86_64 => "main",
+        Target::WindowsX86_64 => "wmain",
+    }
+}
+
+/// Builds the native entry wrapper signature for `target` (ADR-029):
+/// `int main(int argc, char **argv)` on Linux, `int wmain(int argc,
+/// wchar_t **argv)` on Windows — machine parameters `(i32, pointer)`
+/// and an `i32` return through the target's C calling convention.
+/// The Windows CRT also passes a third environment argument in a
+/// register the two-parameter signature simply never reads.
+pub(crate) fn entry_signature(
     module: &ObjectModule,
     target: Target,
 ) -> cranelift_codegen::ir::Signature {
     let mut signature = module.make_signature();
     signature.call_conv = call_conv_for_target(target);
+    for machine in [cranelift_codegen::ir::types::I32, cranelift_codegen::ir::types::I64] {
+        signature
+            .params
+            .push(cranelift_codegen::ir::AbiParam::new(machine));
+    }
     signature.returns.push(cranelift_codegen::ir::AbiParam::new(
         cranelift_codegen::ir::types::I32,
     ));
     signature
 }
 
-/// Declares an exported C `main` wrapper in `module` for `target`.
-pub(crate) fn declare_main(
+/// Declares the exported native entry wrapper in `module` for
+/// `target` under [`native_entry_symbol`].
+pub(crate) fn declare_entry(
     module: &mut ObjectModule,
     target: Target,
 ) -> Result<cranelift_module::FuncId, CodegenError> {
-    let signature = main_signature(module, target);
+    let signature = entry_signature(module, target);
     module
-        .declare_function("main", Linkage::Export, &signature)
+        .declare_function(native_entry_symbol(target), Linkage::Export, &signature)
         .map_err(|error| CodegenError::Module(error.to_string()))
 }
 
@@ -424,9 +452,15 @@ mod tests {
     use yom_types::{Primitive, Type};
 
     use super::{
-        CodegenError, Target, abi, call_conv_for_target, verify_isa_matches_target,
-        verify_object_format_matches,
+        CodegenError, Target, abi, call_conv_for_target, native_entry_symbol,
+        verify_isa_matches_target, verify_object_format_matches,
     };
+
+    #[test]
+    fn native_entry_symbols_are_main_on_linux_and_wmain_on_windows() {
+        assert_eq!(native_entry_symbol(Target::LinuxX86_64), "main");
+        assert_eq!(native_entry_symbol(Target::WindowsX86_64), "wmain");
+    }
 
     #[test]
     fn calling_conventions_come_from_the_descriptor() {

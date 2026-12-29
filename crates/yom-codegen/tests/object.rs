@@ -49,6 +49,25 @@ fn assert_host_object(bytes: &[u8]) {
     }
 }
 
+/// Asserts the host entry symbol is present: `main` on Linux, `wmain`
+/// on Windows (the Windows object also contains the substring `main`
+/// inside `yom_fn_main`, so only `wmain` distinguishes the entry there;
+/// symmetrically the Linux object must not export `wmain` at all).
+fn assert_entry_symbol(bytes: &[u8]) {
+    let Some(host) = Target::host() else {
+        panic!("unsupported host: no object may be emitted");
+    };
+    match host {
+        Target::LinuxX86_64 => {
+            assert!(contains_bytes(bytes, b"main"), "Linux entry must export main");
+            assert!(!contains_bytes(bytes, b"wmain"), "Linux entry must not export wmain");
+        }
+        Target::WindowsX86_64 => {
+            assert!(contains_bytes(bytes, b"wmain"), "Windows entry must export wmain");
+        }
+    }
+}
+
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -61,7 +80,7 @@ fn emits_host_object_for_minimal_main_function() {
     let artifact = emit_object(&verified, EntryPoint::Main, &sources).expect("object emits");
     assert_host_object(&artifact.bytes);
     assert!(contains_bytes(&artifact.bytes, b"yom_fn_main"));
-    assert!(contains_bytes(&artifact.bytes, b"main"));
+    assert_entry_symbol(&artifact.bytes);
 }
 
 #[test]
@@ -214,6 +233,69 @@ fn host_objects_emit_repeatedly_with_the_host_format() {
         // contract asserted here.
         assert_eq!(first.bytes, second.bytes);
     }
+}
+
+#[test]
+fn main_and_test_wrappers_reference_startup_capture_and_release() {
+    // ADR-029: both entry wrappers capture the raw snapshot before the
+    // callee and release it before the leak check; the release/check
+    // ordering itself is by construction in `emit_entry_wrapper` and
+    // is exercised end-to-end by the runtime startup probes.
+    let (sources, verified) = verified_with_sources("fn main():\n    print(\"hi\")\n");
+    let main_object = emit_object(&verified, EntryPoint::Main, &sources).expect("main object");
+    assert_host_object(&main_object.bytes);
+    assert_entry_symbol(&main_object.bytes);
+    for symbol in [
+        b"yom_startup_capture".as_slice(),
+        b"yom_startup_release".as_slice(),
+        b"yom_check_leaks".as_slice(),
+    ] {
+        assert!(
+            contains_bytes(&main_object.bytes, symbol),
+            "main wrapper must reference {}",
+            String::from_utf8_lossy(symbol)
+        );
+    }
+
+    let (sources, verified) = verified_with_sources(concat!(
+        "test \"one\":\n",
+        "    assert 1 == 1\n",
+    ));
+    let test_object = emit_object(&verified, EntryPoint::Test(0), &sources).expect("test object");
+    assert_host_object(&test_object.bytes);
+    assert_entry_symbol(&test_object.bytes);
+    assert!(
+        contains_bytes(&test_object.bytes, b"yom_startup_capture"),
+        "test wrapper must reference yom_startup_capture"
+    );
+    assert!(
+        contains_bytes(&test_object.bytes, b"yom_startup_release"),
+        "test wrapper must reference yom_startup_release"
+    );
+}
+
+#[test]
+fn library_object_references_no_startup_or_entry_wrapper() {
+    let (sources, verified) = verified_with_sources(concat!(
+        "fn main():\n",
+        "    print(\"hi\")\n",
+        "test \"one\":\n",
+        "    assert 1 == 1\n",
+    ));
+    let artifact = emit_object(&verified, EntryPoint::None, &sources).expect("library object");
+    assert_host_object(&artifact.bytes);
+    assert!(
+        !contains_bytes(&artifact.bytes, b"yom_startup_capture"),
+        "EntryPoint::None must not reference yom_startup_capture"
+    );
+    assert!(
+        !contains_bytes(&artifact.bytes, b"yom_startup_release"),
+        "EntryPoint::None must not reference yom_startup_release"
+    );
+    assert!(
+        !contains_bytes(&artifact.bytes, b"wmain"),
+        "EntryPoint::None must not export a native entry wrapper"
+    );
 }
 
 #[test]

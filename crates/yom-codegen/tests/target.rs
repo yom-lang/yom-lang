@@ -182,7 +182,17 @@ fn host_target_emits_with_the_descriptor_format() {
         .expect("host target emits");
     assert_descriptor_format(host, &artifact.bytes);
     assert!(contains_bytes(&artifact.bytes, b"yom_fn_main"));
-    assert!(contains_bytes(&artifact.bytes, b"main"));
+    if host == Target::WindowsX86_64 {
+        assert!(
+            contains_bytes(&artifact.bytes, b"wmain"),
+            "Windows entry must export wmain (ADR-029)"
+        );
+    } else {
+        assert!(
+            contains_bytes(&artifact.bytes, b"main"),
+            "Linux entry must export main (ADR-029)"
+        );
+    }
 }
 
 #[test]

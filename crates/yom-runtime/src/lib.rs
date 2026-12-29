@@ -12,7 +12,11 @@
 //! `yom_contract_trap_details` (ADR-025, P3.33), `yom_assert_int`
 //! (ADR-027, P3.40)), the Phase 2 allocator
 //! and leak-check interface (`yom_alloc`, `yom_free`, `yom_alloc_count`,
-//! `yom_free_count`, `yom_live_allocations`, `yom_check_leaks`), owned
+//! `yom_free_count`, `yom_live_allocations`, `yom_check_leaks`), the raw
+//! owned startup argument snapshot (ADR-029: `yom_startup_capture`,
+//! `yom_startup_count`, `yom_startup_at`, `yom_startup_length`,
+//! `yom_startup_release`, an internal C ABI between the generated
+//! `main`/`wmain` wrapper and this shim, not a Yom builtin), owned
 //! string helpers, dynamic buffer helpers and descriptor-driven
 //! aggregate clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
@@ -22,8 +26,11 @@
 //! the driver can reject a mismatched selected target before linking.
 //!
 //! No Rust `unsafe` is used in this crate. C ABI invariants are documented in
-//! `src/runtime.c`: scalar arguments and a compiler-owned NUL-terminated
-//! function-name string pointer for contract diagnostics. Fatal helpers flush
+//! `src/runtime.c`: scalar arguments, a compiler-owned NUL-terminated
+//! function-name string pointer for contract diagnostics, and (ADR-029)
+//! the CRT-owned native argv pointer array the generated entry wrapper
+//! hands to `yom_startup_capture`, which copies it into owned storage.
+//! Fatal helpers flush
 //! stdout/stderr and terminate immediately through the one shared C
 //! helper: `abort()` on Linux, `_exit(1)` on MSVC (ADR-026).
 //!
@@ -307,6 +314,11 @@ mod tests {
             b"yom_free_count".as_slice(),
             b"yom_live_allocations".as_slice(),
             b"yom_check_leaks".as_slice(),
+            b"yom_startup_capture".as_slice(),
+            b"yom_startup_count".as_slice(),
+            b"yom_startup_at".as_slice(),
+            b"yom_startup_length".as_slice(),
+            b"yom_startup_release".as_slice(),
             b"yom_string_new".as_slice(),
             b"yom_int_to_string".as_slice(),
             b"yom_monotonic_ns".as_slice(),
