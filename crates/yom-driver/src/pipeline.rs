@@ -11,10 +11,10 @@ use yom_hir::lower_module as lower_hir;
 use yom_lexer::lex;
 use yom_mir::{VerifiedMir, lower_module as lower_mir, verify_module};
 use yom_ownership::{validate_module as validate_ownership, validate_result_handling};
-use yom_parser::parse;
+use yom_parser::{ParseResult, parse};
 use yom_resolve::{
-    ImportedModule, ModuleExport, SymbolId, resolve_module, resolve_module_with_imports,
-    resolve_module_with_trusted_ops,
+    ImportedModule, ModuleExport, Resolution, SymbolId, resolve_module,
+    resolve_module_with_imports, resolve_module_with_trusted_ops,
 };
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
@@ -132,7 +132,7 @@ pub(crate) struct Analysis {
 pub(crate) fn analyze_path(path: &Path) -> Analysis {
     let mut sources = SourceMap::new();
     match sources.load_file(path) {
-        Ok(id) => analyze_loaded(sources, id),
+        Ok(id) => analyze_loaded_with_path(sources, id, Some(path)),
         Err(error) => Analysis {
             sources,
             verified: None,
@@ -147,7 +147,136 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
 /// The editor (`crate::editor`) reuses this entry point on an
 /// in-memory buffer so query diagnostics are exactly the compiler's,
 /// with no file access and no execution.
-pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
+pub(crate) fn analyze_loaded(sources: SourceMap, id: SourceId) -> Analysis {
+    analyze_loaded_with_path(sources, id, None)
+}
+
+struct PreparedModule {
+    loaded: crate::modules::LoadedModule,
+    resolution: Resolution,
+    info: yom_types::TypeInfo,
+    enum_keys: HashMap<SymbolId, CanonicalType>,
+}
+
+fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
+    prepared
+        .loaded
+        .parsed
+        .module
+        .functions
+        .iter()
+        .filter(|function| function.is_pub)
+        .filter_map(|function| {
+            prepared
+                .resolution
+                .symbol_at(function.name.span)
+                .map(|symbol| ModuleExport {
+                    name: function.name.name.clone(),
+                    symbol,
+                    span: function.name.span,
+                })
+        })
+        .collect()
+}
+
+fn import_bindings(parsed: &ParseResult, prepared: &[PreparedModule]) -> Vec<ImportedModule> {
+    parsed
+        .module
+        .imports
+        .iter()
+        .filter_map(|import| {
+            let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
+            prepared
+                .iter()
+                .find(|module| module.loaded.path == path)
+                .map(|module| ImportedModule {
+                    path,
+                    exports: public_exports(module),
+                })
+        })
+        .collect()
+}
+
+fn build_external_signatures(
+    resolution: &Resolution,
+    prepared: &[PreparedModule],
+) -> Result<HashMap<SymbolId, ExternalFunctionInfo>, Box<Diagnostic>> {
+    let mut external_signatures: HashMap<SymbolId, ExternalFunctionInfo> = HashMap::new();
+    for external in resolution.external_functions() {
+        let Some(module) = prepared
+            .iter()
+            .find(|module| module.loaded.path == external.module_path)
+        else {
+            return Err(Box::new(internal_diagnostic(format!(
+                "placeholder for `{}` names an unloaded module",
+                external.name
+            ))));
+        };
+        let Some(info) = module.info.function_info(external.export_symbol) else {
+            return Err(Box::new(internal_diagnostic(format!(
+                "exported function `{}` of `{}` has no checked signature",
+                external.name,
+                module.loaded.dotted_path()
+            ))));
+        };
+        let export_span = module
+            .loaded
+            .parsed
+            .module
+            .functions
+            .iter()
+            .find(|function| {
+                module.resolution.symbol_at(function.name.span) == Some(external.export_symbol)
+            })
+            .map(|function| function.name.span)
+            .unwrap_or(module.loaded.parsed.module.span);
+        let Some(canonical) = canonical_external_signature(info, &module.info, export_span) else {
+            if module.loaded.bundled {
+                return Err(Box::new(internal_diagnostic(format!(
+                    "exported function `{}` of `{}` has an unsupported signature shape",
+                    external.name,
+                    module.loaded.dotted_path()
+                ))));
+            }
+            return Err(Box::new(
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "exported function `{}` of `{}` has a type that cannot cross a module boundary; \
+                         use primitive types or the supported Option/Result forms",
+                        external.name,
+                        module.loaded.dotted_path()
+                    ),
+                )
+                .with_span(export_span),
+            ));
+        };
+        external_signatures.insert(external.symbol, canonical);
+    }
+    Ok(external_signatures)
+}
+
+fn materialize_enums(prepared: &[PreparedModule]) -> Vec<(CanonicalType, SourceSpan)> {
+    let mut materialize = Vec::new();
+    for module in prepared {
+        for (symbol, canonical) in &module.enum_keys {
+            let span = module
+                .info
+                .enum_by_symbol(*symbol)
+                .and_then(|info| info.variants.first())
+                .map(|variant| variant.span)
+                .unwrap_or(module.loaded.parsed.module.span);
+            materialize.push((canonical.clone(), span));
+        }
+    }
+    materialize
+}
+
+fn analyze_loaded_with_path(
+    mut sources: SourceMap,
+    id: SourceId,
+    entry_path: Option<&Path>,
+) -> Analysis {
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,
@@ -177,17 +306,12 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             internal: false,
         };
     }
-    // Bundled imports (ADR-015): load the distinct modules the entry
-    // requests from the explicit catalog into separate source-map
-    // entries. Unknown paths fail here with `E2024` and no fallback;
-    // each bundled source then goes through the ordinary pipeline in
-    // its own namespace before the entry is resolved against its
-    // public exports.
-    let bundled = match crate::modules::load_bundled_modules(
-        &mut sources,
-        &parsed,
-        crate::modules::BUNDLED_MODULES,
-    ) {
+    // Bundled and project-local imports (ADR-010, ADR-015): each module
+    // gets its own source-map entry and namespace. The loader returns
+    // dependencies before their importers, so every external signature is
+    // checked before an importer needs it. Unknown paths fail with `E2024`
+    // and no current-directory fallback.
+    let modules = match crate::modules::load_project_modules(&mut sources, &parsed, entry_path) {
         Ok(loaded) => loaded,
         Err(diagnostics) => {
             return Analysis {
@@ -205,23 +329,21 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     // must reach the final outcome even on success. Carry them
     // alongside every subsequent stage's diagnostics.
     let mut warnings: Vec<Diagnostic> = Vec::new();
-
-    struct Prepared {
-        loaded: crate::modules::LoadedModule,
-        resolution: yom_resolve::Resolution,
-        info: yom_types::TypeInfo,
-        /// Canonical identity of each compiler-known enum in this
-        /// exporter, keyed by exporter-local symbol (ADR-020).
-        enum_keys: HashMap<SymbolId, CanonicalType>,
-    }
-    let mut prepared: Vec<Prepared> = Vec::with_capacity(bundled.len());
-    for loaded in bundled {
+    let mut prepared: Vec<PreparedModule> = Vec::with_capacity(modules.len());
+    for loaded in modules {
+        let bindings = import_bindings(&loaded.parsed, &prepared);
         // Trusted private operations bind only under the catalog
         // capability carried by this loaded module (ADR-020).
-        let resolved = if loaded.trusted_ops.is_empty() {
+        let resolved = if loaded.bundled {
+            if loaded.trusted_ops.is_empty() {
+                resolve_module(&loaded.parsed.module)
+            } else {
+                resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+            }
+        } else if loaded.parsed.module.imports.is_empty() {
             resolve_module(&loaded.parsed.module)
         } else {
-            resolve_module_with_trusted_ops(&loaded.parsed.module, loaded.trusted_ops)
+            resolve_module_with_imports(&loaded.parsed.module, &bindings)
         };
         if resolved.has_errors() {
             let mut diagnostics = warnings;
@@ -234,7 +356,32 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
             };
         }
         warnings.extend(resolved.diagnostics);
-        let checked = check_module(&loaded.parsed.module, &resolved.resolution);
+        let external_signatures = match build_external_signatures(&resolved.resolution, &prepared) {
+            Ok(signatures) => signatures,
+            Err(diagnostic) => {
+                let internal = diagnostic.code.is_internal();
+                let mut diagnostics = warnings;
+                diagnostics.push(*diagnostic);
+                return Analysis {
+                    sources,
+                    verified: None,
+                    diagnostics,
+                    internal,
+                };
+            }
+        };
+        let materialize = materialize_enums(&prepared);
+        let checked =
+            if loaded.bundled || (external_signatures.is_empty() && materialize.is_empty()) {
+                check_module(&loaded.parsed.module, &resolved.resolution)
+            } else {
+                check_module_with_external_canonical(
+                    &loaded.parsed.module,
+                    &resolved.resolution,
+                    &external_signatures,
+                    &materialize,
+                )
+            };
         if checked.has_errors() {
             let mut diagnostics = warnings;
             diagnostics.extend(checked.diagnostics);
@@ -247,7 +394,7 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         }
         warnings.extend(checked.diagnostics);
         let enum_keys = canonical_enum_keys(&checked.info);
-        prepared.push(Prepared {
+        prepared.push(PreparedModule {
             loaded,
             resolution: resolved.resolution,
             info: checked.info,
@@ -255,7 +402,7 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         });
     }
 
-    // Every bundled declaration span must carry that module's own
+    // Every imported declaration span must carry that module's own
     // source identity: separate files are never concatenated or mixed.
     for prepared in &prepared {
         let identity_ok = prepared
@@ -269,7 +416,7 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         if !identity_ok {
             let mut diagnostics = warnings;
             diagnostics.push(internal_diagnostic(format!(
-                "bundled module `{}` lost its source identity",
+                "imported module `{}` lost its source identity",
                 prepared.loaded.dotted_path()
             )));
             return Analysis {
@@ -281,31 +428,8 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
         }
     }
 
-    // Public exports of each bundled module, by exporter-local symbol.
-    let bindings: Vec<ImportedModule> = prepared
-        .iter()
-        .map(|prepared| ImportedModule {
-            path: prepared.loaded.path.clone(),
-            exports: prepared
-                .loaded
-                .parsed
-                .module
-                .functions
-                .iter()
-                .filter(|function| function.is_pub)
-                .filter_map(|function| {
-                    prepared
-                        .resolution
-                        .symbol_at(function.name.span)
-                        .map(|symbol| ModuleExport {
-                            name: function.name.name.clone(),
-                            symbol,
-                            span: function.name.span,
-                        })
-                })
-                .collect(),
-        })
-        .collect();
+    // Public exports of each imported module, by exporter-local symbol.
+    let bindings = import_bindings(&parsed, &prepared);
 
     let resolved = resolve_module_with_imports(&parsed.module, &bindings);
     if resolved.has_errors() {
@@ -324,87 +448,33 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     // use to the exporter's checked signature (for type checking) and,
     // after the entry module is checked, to its merged global symbol
     // (for HIR/MIR). Offsets follow the same order
-    // `merge_hir_modules` applies: entry table first, then each bundled
-    // table in load order. Interned `Option[T]`/`Result[T, E]`
+    // `merge_hir_modules` applies: entry table first, then each imported
+    // table in dependency-first load order. Interned `Option[T]`/`Result[T, E]`
     // specializations (ADR-016) allocate synthetic symbols past each
     // module's resolution table, so each module's merged range is its
     // resolution size plus its synthetic count; otherwise an
     // entry-module specialization symbol could collide with the
-    // first bundled module's symbols.
+    // first imported module's symbols.
     let entry_symbol_count = resolved.resolution.symbols().len();
-    // Materialize every compiler-known enum of every loaded bundled
-    // module in the entry checker (ADR-020), so included bodies of
-    // even an unused import have merge targets and share the entry's
-    // `InputError`/`Result` specializations.
-    let mut materialize: Vec<(CanonicalType, SourceSpan)> = Vec::new();
-    for prepared in &prepared {
-        for (symbol, canonical) in &prepared.enum_keys {
-            let span = prepared
-                .info
-                .enum_by_symbol(*symbol)
-                .and_then(|info| info.variants.first())
-                .map(|variant| variant.span)
-                .unwrap_or(prepared.loaded.parsed.module.span);
-            materialize.push((canonical.clone(), span));
+    // Materialize every compiler-known enum of every loaded module in the
+    // entry checker (ADR-020), so included bodies of even an unused import
+    // have merge targets and share the entry's `InputError`/`Result`
+    // specializations.
+    let materialize = materialize_enums(&prepared);
+    let external_signatures = match build_external_signatures(&resolved.resolution, &prepared) {
+        Ok(signatures) => signatures,
+        Err(diagnostic) => {
+            let internal = diagnostic.code.is_internal();
+            let mut diagnostics = warnings;
+            diagnostics.push(*diagnostic);
+            return Analysis {
+                sources,
+                verified: None,
+                diagnostics,
+                internal,
+            };
         }
-    }
-    let mut external_signatures: HashMap<SymbolId, ExternalFunctionInfo> = HashMap::new();
-    for external in resolved.resolution.external_functions() {
-        let Some(prepared) = prepared
-            .iter()
-            .find(|prepared| prepared.loaded.path == external.module_path)
-        else {
-            let mut diagnostics = warnings;
-            diagnostics.push(internal_diagnostic(format!(
-                "placeholder for `{}` names an unloaded module",
-                external.name
-            )));
-            return Analysis {
-                sources,
-                verified: None,
-                diagnostics,
-                internal: true,
-            };
-        };
-        let Some(info) = prepared.info.function_info(external.export_symbol) else {
-            let mut diagnostics = warnings;
-            diagnostics.push(internal_diagnostic(format!(
-                "exported function `{}` of `{}` has no checked signature",
-                external.name,
-                prepared.loaded.dotted_path()
-            )));
-            return Analysis {
-                sources,
-                verified: None,
-                diagnostics,
-                internal: true,
-            };
-        };
-        // Exported signatures cross checkers only in canonical form
-        // (ADR-020): never an exporter-local enum symbol.
-        let export_span = bindings
-            .iter()
-            .flat_map(|module| module.exports.iter())
-            .find(|export| export.name == external.name && export.symbol == external.export_symbol)
-            .map(|export| export.span)
-            .unwrap_or(prepared.loaded.parsed.module.span);
-        let Some(canonical) = canonical_external_signature(info, &prepared.info, export_span)
-        else {
-            let mut diagnostics = warnings;
-            diagnostics.push(internal_diagnostic(format!(
-                "exported function `{}` of `{}` has an unsupported signature shape",
-                external.name,
-                prepared.loaded.dotted_path()
-            )));
-            return Analysis {
-                sources,
-                verified: None,
-                diagnostics,
-                internal: true,
-            };
-        };
-        external_signatures.insert(external.symbol, canonical);
-    }
+    };
 
     let checked = check_module_with_external_canonical(
         &parsed.module,
@@ -456,6 +526,14 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     };
     let mut bundled_hirs = Vec::with_capacity(prepared.len());
     for prepared in &prepared {
+        let mut module_external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
+        for external in prepared.resolution.external_functions() {
+            let base = bases[&external.module_path];
+            module_external_targets.insert(
+                external.symbol,
+                SymbolId::from_index(base + external.export_symbol.index()),
+            );
+        }
         match lower_hir(
             &prepared.loaded.parsed.module,
             &prepared.resolution,
@@ -467,6 +545,7 @@ pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
                 symbol_count: prepared.resolution.symbols().len()
                     + prepared.info.synthetic_symbol_count(),
                 enum_keys: prepared.enum_keys.clone(),
+                external_targets: module_external_targets,
             }),
             Err(error) => {
                 let mut diagnostics = warnings;

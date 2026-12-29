@@ -11,9 +11,12 @@ __DOCS_SECTION__
 - `README.md` — quick commands for this project.
 - `AGENTS.md` — this guide.
 
-This preview compiles single-file programs; `src/main.yom` is the program
-entry point. Keep new behavior covered by `test "...":` declarations in the
-same source file unless the project owner asks for another layout.
+`src/main.yom` is the program entry point. Single-file projects need no
+manifest; to add local project modules, create a `yom.toml` with
+`[dependencies]` path entries and use `import name` (see the installed
+`TOOLCHAIN.md` and `ADR-010.md`). Keep new behavior covered by
+`test "...":` declarations in the same source file unless the project owner
+asks for another layout.
 
 ## Commands
 
@@ -73,8 +76,9 @@ above.
   example `import std.math`, `import std.string`, `import std.io`,
   `import std.convert` or `import std.testing`. The preview exposes 18
   modules; check `STDLIB.md`, `stdlib/*.md` and `DIAGNOSTICS.md` for exact
-  signatures and failure behavior. `std.env`, `std.fs` and `std.process` are
-  not available yet.
+  signatures and failure behavior. Project-local imports use the nearest
+  `yom.toml` `[dependencies]` path entries and never search the current
+  directory. `std.env`, `std.fs` and `std.process` are not available yet.
 - Diagnostics use stable codes such as `E2001` (use after move), `E2005`
   (type mismatch), `E2010` (invalid call), `E2025` (unhandled Result) and
   `E2024` (unknown module/export). Read the full diagnostic and the referenced
@@ -91,6 +95,6 @@ above.
    tests, delete `requires`/`ensures` checks or use `discard_result` to hide a
    real failure.
 4. If a feature is missing (for example file I/O, `std.env`, `std.process`,
-   user modules, generics or async), report that limitation and ask the owner
-   instead of inventing syntax or bypassing the compiler.
+   generics or async), report that limitation and ask the owner instead of
+   inventing syntax or bypassing the compiler.
 5. Do not edit installed Yom documentation; treat it as read-only reference.

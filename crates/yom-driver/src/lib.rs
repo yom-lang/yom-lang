@@ -18,6 +18,7 @@ pub(crate) mod modules;
 #[cfg(any(windows, test))]
 mod msvc;
 mod pipeline;
+mod project;
 pub mod target;
 mod test_runner;
 

@@ -297,6 +297,31 @@ silently for the starter. `yom test` runs the starter's declared
 `add(2, 3)`), and `yom fmt --check` reports whether formatting is needed
 without writing.
 
+### Split a program across local files
+
+Single-file projects need no manifest. To import another Yom project, create
+`yom.toml` at the project root:
+
+```toml
+schema_version = 1
+
+[package]
+name = "calculator"
+version = "0.1.0"
+entry = "src/main.yom"
+
+[dependencies]
+arithmetic = { path = "../arithmetic" }
+```
+
+The `../arithmetic` folder is a Yom project with its own `yom.toml`,
+`name = "arithmetic"`, and an `entry` such as `src/lib.yom`. Its `pub fn add`
+functions are then available as `arithmetic.add(...)` from `import arithmetic`.
+Paths resolve from the manifest that declares them (relative or absolute), and
+missing/private modules, cycles and undeclared dependencies are reported as
+`E2024` rather than falling back to the current directory. `import std.NAME`
+continues to load bundled standard-library modules.
+
 You can also run the packaged examples from your install folder:
 
 ```powershell

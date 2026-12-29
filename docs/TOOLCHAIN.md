@@ -6,6 +6,47 @@ Run `yom fmt src/main.yom` to format one file in place. For example, `add(2,3)` 
 
 `yom lsp` serves editors over standard input and output. It analyzes the full unsaved text of each open document separately. The client sends full replacements with increasing versions and discards replies for obsolete versions. Positions are UTF-16; compiler spans remain UTF-8 bytes. The current features are live diagnostics, completion, hover, go to definition, signature help and document formatting. References and rename remain later phases. Editor queries do not save or run programs.
 
+### Project manifests and local modules (Alpha 4 preview)
+
+Single-file programs still need no manifest. To import another Yom project, place
+`yom.toml` at the project root:
+
+```toml
+schema_version = 1
+
+[package]
+name = "calculator"
+version = "0.1.0"
+entry = "src/main.yom"
+
+[dependencies]
+arithmetic = { path = "../arithmetic" }
+```
+
+The dependency folder is another Yom project whose `yom.toml` has
+`name = "arithmetic"` (the dependency name must match) and an `entry` naming
+its exported source file, for example `src/lib.yom`. The importing source uses
+the dependency name as its qualifier:
+
+```yom
+import arithmetic
+
+fn main():
+    print(arithmetic.add(2, 3))
+```
+
+`import std.NAME` remains the bundled standard-library catalog. Local imports
+are resolved only from the nearest ancestor `yom.toml`, with paths relative to
+the manifest that declares them (absolute paths are also accepted); there is no
+working-directory or environment fallback. Dependencies are loaded
+deterministically, `pub fn` exports are visible across modules, and private
+exports, undeclared dependencies, `std` shadowing and import cycles fail with
+`E2024`. Transitive local dependencies are supported. Tests declared in an
+imported module are not run by `yom test` on the entry file; run `yom test` on
+the library entry directly. Cross-module signatures currently use the supported
+primitive and reviewed `Option`/`Result` forms. The older `yom.json` shape below
+is still not loaded.
+
 `yom.json` manifest example (not loaded by this preview):
 ```json
 {"schema_version":1,"name":"hello","version":"0.1.0","entry":"src/main.yom","dependencies":{}}

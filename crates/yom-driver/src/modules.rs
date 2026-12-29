@@ -13,6 +13,8 @@
 //! special-cases a module's operations.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_hir::{
@@ -91,6 +93,8 @@ pub(crate) struct LoadedModule {
     pub source_id: SourceId,
     /// Catalog trusted-operation capability for this module (ADR-020).
     pub trusted_ops: &'static [TrustedPrivateOp],
+    /// Whether this module came from the compiler's bundled catalog.
+    pub bundled: bool,
 }
 
 impl LoadedModule {
@@ -116,6 +120,7 @@ pub(crate) fn catalog_dotted_paths(catalog: &[BundledModuleSource]) -> String {
 /// occurrence in source order, with no fallback of any kind. Lexer,
 /// parser and shape-validation failures in a bundled source are
 /// reported with that source's own spans.
+#[cfg(test)]
 pub(crate) fn load_bundled_modules(
     sources: &mut SourceMap,
     entry: &ParseResult,
@@ -156,36 +161,270 @@ pub(crate) fn load_bundled_modules(
 
     let mut loaded = Vec::with_capacity(requested.len());
     for source_module in requested {
-        let source_id = sources.add_file(source_module.display_name, source_module.source);
+        loaded.push(load_bundled_module(sources, source_module)?);
+    }
+    Ok(loaded)
+}
+
+fn load_bundled_module(
+    sources: &mut SourceMap,
+    source_module: &BundledModuleSource,
+) -> Result<LoadedModule, Vec<Diagnostic>> {
+    let source_id = sources.add_file(source_module.display_name, source_module.source);
+    let file = sources
+        .file(source_id)
+        .expect("freshly added bundled source")
+        .clone();
+    let lexed = lex(&file);
+    if lexed.has_errors() {
+        return Err(lexed.diagnostics);
+    }
+    let parsed = parse(&lexed.tokens);
+    if parsed.has_errors() {
+        return Err(parsed.diagnostics);
+    }
+    let dotted = source_module.path.join(".");
+    let shape_errors = validate_bundled_module(&dotted, &parsed);
+    if !shape_errors.is_empty() {
+        return Err(shape_errors);
+    }
+    Ok(LoadedModule {
+        path: source_module
+            .path
+            .iter()
+            .map(|part| (*part).to_owned())
+            .collect(),
+        parsed,
+        source_id,
+        trusted_ops: source_module.trusted_ops,
+        bundled: true,
+    })
+}
+
+/// Loads every bundled and project-local module reachable from `entry`.
+///
+/// Project modules come only from `[dependencies]` entries in the nearest
+/// `yom.toml` governing each source file; there is no current-directory
+/// fallback. Modules are returned in dependency-first order with cycles
+/// rejected before checking.
+pub(crate) fn load_project_modules(
+    sources: &mut SourceMap,
+    entry: &ParseResult,
+    entry_path: Option<&Path>,
+) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
+    let entry_manifest = match entry_path {
+        Some(path) => match crate::project::load_project_for_entry(path) {
+            Ok(manifest) => manifest,
+            Err(message) => {
+                return Err(vec![Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    message,
+                )]);
+            }
+        },
+        None => None,
+    };
+    let mut loaded: Vec<LoadedModule> = Vec::new();
+    let mut loaded_by_key: HashMap<String, usize> = HashMap::new();
+    let mut stack: Vec<(PathBuf, String)> = Vec::new();
+    if let Some(path) = entry_path
+        && let Ok(canonical) = fs::canonicalize(path)
+    {
+        stack.push((
+            canonical,
+            entry_manifest
+                .as_ref()
+                .map(|manifest| manifest.package_name.clone())
+                .unwrap_or_else(|| path.display().to_string()),
+        ));
+    }
+    load_imports(
+        sources,
+        entry,
+        entry_manifest.as_ref(),
+        &mut loaded,
+        &mut loaded_by_key,
+        &mut stack,
+    )?;
+    Ok(loaded)
+}
+
+fn load_imports(
+    sources: &mut SourceMap,
+    parsed: &ParseResult,
+    manifest: Option<&crate::project::Manifest>,
+    loaded: &mut Vec<LoadedModule>,
+    loaded_by_key: &mut HashMap<String, usize>,
+    stack: &mut Vec<(PathBuf, String)>,
+) -> Result<(), Vec<Diagnostic>> {
+    for import in &parsed.module.imports {
+        let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
+        let dotted = path.join(".");
+        if path.first().map(String::as_str) == Some("std") {
+            let Some(source_module) = BUNDLED_MODULES
+                .iter()
+                .find(|candidate| candidate.path == path.as_slice())
+            else {
+                return Err(vec![Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "unknown module `{dotted}`; bundled modules are: {}; \
+                         declare a local dependency in [dependencies] of yom.toml to import project modules",
+                        catalog_dotted_paths(BUNDLED_MODULES)
+                    ),
+                )
+                .with_span(import.span)]);
+            };
+            let key = format!("std:{dotted}");
+            if loaded_by_key.contains_key(&key) {
+                continue;
+            }
+            let module = load_bundled_module(sources, source_module)?;
+            loaded_by_key.insert(key, loaded.len());
+            loaded.push(module);
+            continue;
+        }
+
+        let Some(manifest) = manifest else {
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "unknown module `{dotted}`; no `yom.toml` manifest was found for this source file; \
+                     declare a local dependency in [dependencies] or import a bundled std module"
+                ),
+            )
+            .with_span(import.span)]);
+        };
+        if path.len() != 1 {
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "unknown module `{dotted}`; project dependencies are imported by one name from `{}`: {}",
+                    manifest.path.display(),
+                    manifest.dependency_names()
+                ),
+            )
+            .with_span(import.span)]);
+        }
+        let name = &path[0];
+        let Some(dependency) = manifest.dependency(name) else {
+            return Err(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "unknown module `{dotted}`; `{}` declares dependencies: {}; \
+                     add `{name} = {{ path = \"..\" }}` to [dependencies]",
+                        manifest.path.display(),
+                        manifest.dependency_names()
+                    ),
+                )
+                .with_span(import.span),
+            ]);
+        };
+        let dependency_manifest_path = dependency.path.join("yom.toml");
+        let dependency_manifest = match crate::project::load_manifest(&dependency_manifest_path) {
+            Ok(manifest) => manifest,
+            Err(message) => {
+                return Err(vec![
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: {message}",
+                            manifest.path.display()
+                        ),
+                    )
+                    .with_span(import.span),
+                ]);
+            }
+        };
+        if dependency_manifest.package_name != *name {
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "local dependency `{name}` declared in `{}` resolves to package `{}` at `{}`; \
+                     the dependency name must match [package] name",
+                    manifest.path.display(),
+                    dependency_manifest.package_name,
+                    dependency_manifest.root.display()
+                ),
+            )
+            .with_span(import.span)]);
+        }
+        let canonical = match fs::canonicalize(&dependency_manifest.entry) {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(vec![
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "local dependency `{name}` entry `{}` cannot be read: {error}",
+                            dependency_manifest.entry.display()
+                        ),
+                    )
+                    .with_span(import.span),
+                ]);
+            }
+        };
+        if let Some(position) = stack.iter().position(|(path, _)| *path == canonical) {
+            let mut cycle: Vec<String> = stack[position..]
+                .iter()
+                .map(|(_, module_name)| module_name.clone())
+                .collect();
+            cycle.push(name.clone());
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "import cycle detected: {}; project modules must not import each other cyclically",
+                    cycle.join(" -> ")
+                ),
+            )
+            .with_span(import.span)]);
+        }
+        let key = canonical.to_string_lossy().into_owned();
+        if loaded_by_key.contains_key(&key) {
+            continue;
+        }
+        let source_id = match sources.load_file(&dependency_manifest.entry) {
+            Ok(id) => id,
+            Err(error) => {
+                return Err(vec![
+                    Diagnostic::from_source_error(&error).with_span(import.span),
+                ]);
+            }
+        };
         let file = sources
             .file(source_id)
-            .expect("freshly added bundled source")
+            .expect("freshly loaded dependency source")
             .clone();
         let lexed = lex(&file);
         if lexed.has_errors() {
             return Err(lexed.diagnostics);
         }
-        let parsed = parse(&lexed.tokens);
-        if parsed.has_errors() {
-            return Err(parsed.diagnostics);
+        let parsed_dependency = parse(&lexed.tokens);
+        if parsed_dependency.has_errors() {
+            return Err(parsed_dependency.diagnostics);
         }
-        let dotted = source_module.path.join(".");
-        let shape_errors = validate_bundled_module(&dotted, &parsed);
-        if !shape_errors.is_empty() {
-            return Err(shape_errors);
-        }
+        stack.push((canonical, dependency_manifest.package_name.clone()));
+        let loaded_result = load_imports(
+            sources,
+            &parsed_dependency,
+            Some(&dependency_manifest),
+            loaded,
+            loaded_by_key,
+            stack,
+        );
+        stack.pop();
+        loaded_result?;
+        loaded_by_key.insert(key, loaded.len());
         loaded.push(LoadedModule {
-            path: source_module
-                .path
-                .iter()
-                .map(|part| (*part).to_owned())
-                .collect(),
-            parsed,
+            path: vec![name.clone()],
+            parsed: parsed_dependency,
             source_id,
-            trusted_ops: source_module.trusted_ops,
+            trusted_ops: &[],
+            bundled: false,
         });
     }
-    Ok(loaded)
+    Ok(())
 }
 
 /// The one reviewed `std.io` signature (ADR-020).
@@ -635,6 +874,9 @@ pub(crate) struct BundledHir {
     /// merge remaps these structurally instead of by offset; source
     /// declarations are absent from this map and keep offset mapping.
     pub enum_keys: HashMap<SymbolId, CanonicalType>,
+    /// Placeholder symbols in this module mapped to their already-offset
+    /// target symbols in the merged program.
+    pub external_targets: HashMap<SymbolId, SymbolId>,
 }
 
 /// Merges imported HIR modules into the entry module (ADR-015,
@@ -729,7 +971,11 @@ pub(crate) fn merge_hir_modules(
         // or freshly emitted exactly once) are not appended again;
         // source declarations are remapped and appended below.
         let detached_enums = std::mem::take(&mut imported.hir.enums);
+        let external_targets = &imported.external_targets;
         remap_hir_module(&mut imported.hir, &|symbol| {
+            if let Some(target) = external_targets.get(&symbol) {
+                return *target;
+            }
             local_map
                 .get(&symbol)
                 .copied()
@@ -758,9 +1004,8 @@ pub(crate) fn merge_hir_modules(
             }
             enums.push(definition);
         }
-        // Bundled sources declare no tests (shape validation), so there
-        // is nothing to append; keep the entry's test list untouched.
-        debug_assert!(imported.hir.tests.is_empty());
+        // Imported module tests are not part of the entry test run; keep
+        // the entry's test list untouched.
         base += imported.symbol_count;
     }
     HirModule {
@@ -1842,6 +2087,7 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                external_targets: HashMap::new(),
             }],
             &HashMap::new(),
         );
@@ -1978,6 +2224,7 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                external_targets: HashMap::new(),
             }],
             &HashMap::new(),
         );
@@ -2149,6 +2396,7 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys,
+                external_targets: HashMap::new(),
             }],
             &HashMap::new(),
         );
