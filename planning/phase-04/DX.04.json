@@ -2,7 +2,7 @@
   "id": "DX.04",
   "phase": 4,
   "title": "Package a versioned Yom VSIX",
-  "status": "ready",
+  "status": "in_progress",
   "dependencies": ["P3.24"],
   "acceptance_dependencies": ["DX.02", "DX.03"],
   "parallel_scope": "Prototype packaging on P3.24 immediately. Own shared manifest integration for DX.02 and DX.03 before their review. Require both acceptances and the DX.06 copy freeze before final packaging. Rebuild the VSIX on candidate revision changes under planning/phase-04/parallel.md.",

@@ -2,7 +2,7 @@
   "id": "DX.07",
   "phase": 4,
   "title": "Baseline usability and review Alpha 2 distribution readiness",
-  "status": "ready",
+  "status": "in_progress",
   "dependencies": ["P3.37"],
   "acceptance_dependencies": ["DX.06"],
   "parallel_scope": "Start measurement protocol, reporting templates and future dependency proposals immediately. Only measure final delivery against the accepted integrated packages and tutorial.",

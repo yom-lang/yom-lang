@@ -2,7 +2,7 @@
   "id": "DX.05",
   "phase": 4,
   "title": "Verify packaged editor and CLI on both native hosts",
-  "status": "ready",
+  "status": "in_progress",
   "dependencies": ["P3.21", "P3.24"],
   "acceptance_dependencies": ["DX.04"],
   "parallel_scope": "Own editor.yml windows-audit and windows-discovery as early independent jobs per planning/phase-04/parallel.md. Start windows-audit on Alpha 1 at kickoff without DX.01 or a VSIX. Prepare Linux concurrently. Early results qualify only DX.01 and DX.03. Rerun both installed hosts against the same final VSIX and matching CLI archives after every candidate change.",
