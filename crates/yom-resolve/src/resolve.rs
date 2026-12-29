@@ -439,6 +439,38 @@ impl Resolver {
         }
     }
 
+    // Until substitution is implemented, even an unused parameter must
+    // prevent a generic declaration from reaching concrete lowering.
+    fn check_type_params(&mut self, params: &[Ident]) {
+        let Some(first) = params.first() else {
+            return;
+        };
+        let mut seen = HashMap::new();
+        for param in params {
+            if let Some(previous) = seen.insert(&param.name, param.span) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::DUPLICATE_NAME,
+                        format!("duplicate type parameter `{}`", param.name),
+                    )
+                    .with_span(param.span)
+                    .with_related(RelatedDiagnostic::new(
+                        "first declared here",
+                        Some(previous),
+                    )),
+                );
+                return;
+            }
+        }
+        self.diagnostics.push(
+            Diagnostic::error(
+                DiagnosticCode::INVALID_GENERIC,
+                "generic declarations are not yet supported; use a concrete declaration",
+            )
+            .with_span(first.span),
+        );
+    }
+
     fn resolve_module(&mut self, module: &Module) {
         // Module scope (depth 1) holds the builtin, all functions, and is the
         // outer scope seen from function/test scopes.
@@ -464,6 +496,7 @@ impl Resolver {
         // Predeclare structs, their methods, and module functions so calls can
         // refer forward and recurse.
         for structure in &module.structs {
+            self.check_type_params(&structure.type_params);
             self.declare(&structure.name, SymbolKind::Struct, false, true);
             for method in &structure.methods {
                 let symbol = self.resolution.symbols_mut().insert(
@@ -477,9 +510,11 @@ impl Resolver {
             }
         }
         for enumeration in &module.enums {
+            self.check_type_params(&enumeration.type_params);
             self.declare(&enumeration.name, SymbolKind::Enum, false, true);
         }
         for function in &module.functions {
+            self.check_type_params(&function.type_params);
             self.declare(&function.name, SymbolKind::Function, false, true);
         }
 

@@ -1,5 +1,10 @@
 # Type System
 
+[ADR-032](ADR-032.md) defines the Alpha 5 generics and `trait` design.
+P4.01 preserves ordered declaration parameters and rejects duplicates.
+Until substitution and monomorphization are available, resolution rejects
+generic declarations (`E2032`), even when the body never uses the parameter.
+
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
 [ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte

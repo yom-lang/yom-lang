@@ -29,6 +29,22 @@ fn resolve(source: &str) -> ResolveOutput {
     resolve_module(&parse_source(source))
 }
 
+#[test]
+fn generic_headers_never_silently_become_concrete() {
+    for source in [
+        "fn constant[T]() -> int:\n    return 1\n",
+        "struct Box[T]:\n    value: int\n",
+        "enum Choice[T]:\n    Empty\n",
+    ] {
+        assert_eq!(codes(&resolve(source)), ["E2032"]);
+    }
+    let source = "fn bad[T, T]():\n    print(1)\n";
+    let output = resolve(source);
+    assert_eq!(codes(&output), ["E2003"]);
+    let first = spans_of(source, "T")[0];
+    assert_eq!(output.diagnostics[0].related[0].span, Some(first));
+}
+
 fn spans_of(source: &str, needle: &str) -> Vec<SourceSpan> {
     let mut spans = Vec::new();
     let mut offset = 0;

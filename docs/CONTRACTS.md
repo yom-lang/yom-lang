@@ -1,5 +1,9 @@
 # Native Design by Contract
 
+[ADR-032](ADR-032.md#contracts-on-traits) defines the P4 effective contract:
+direct and generic calls share the implementation's checks. P4.01 only
+parses declaration parameters; it enables no new contract operations.
+
 Status: adopted design direction; staged implementation, subject to phase-gate review. ADR-002 governs contracts; ADR-001 remains authoritative for ownership.
 
 ## Function contracts (P1)

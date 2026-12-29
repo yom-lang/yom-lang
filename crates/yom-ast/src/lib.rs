@@ -125,6 +125,8 @@ impl Module {
 /// P3.11/ADR-021).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructDecl {
+    /// Type parameters in declaration order (empty for resources).
+    pub type_params: Vec<Ident>,
     /// Whether the struct is marked `pub`.
     pub is_pub: bool,
     /// Whether this is a `resource` declaration rather than an ordinary
@@ -145,6 +147,8 @@ pub struct StructDecl {
 /// A nominal enum declaration (P3.06, ADR-012).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumDecl {
+    /// Type parameters in declaration order.
+    pub type_params: Vec<Ident>,
     /// Whether the enum is marked `pub`.
     pub is_pub: bool,
     /// The enum name.
@@ -266,6 +270,8 @@ pub struct ContractClause {
 /// A function declaration and its body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Function {
+    /// Type parameters in declaration order (empty for methods).
+    pub type_params: Vec<Ident>,
     /// Whether the function is marked `pub`.
     pub is_pub: bool,
     /// The function name.
@@ -747,6 +753,7 @@ mod tests {
             span: span(26, 48),
         };
         let function = Function {
+            type_params: Vec::new(),
             is_pub: true,
             name,
             params: vec![param],

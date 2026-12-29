@@ -146,6 +146,8 @@ impl DiagnosticCode {
     /// `Result.Err:`) names an unknown tag, or the enclosing function
     /// does not return a compiler-known `Result[T, E]` (ADR-025, P3.32).
     pub const INVALID_RESULT_SELECTOR: Self = Self::new("E2027");
+    /// Invalid or unsupported generic use (ADR-032).
+    pub const INVALID_GENERIC: Self = Self::new("E2032");
 
     /// Internal compiler error: malformed MIR rejected by the verifier.
     pub const INVALID_MIR: Self = Self::new("E9000");
@@ -213,7 +215,7 @@ mod tests {
         assert_eq!(unique.len(), PHASE_0_CATALOG.len());
     }
 
-    const PHASE_1_CATALOG: [DiagnosticCode; 49] = [
+    const PHASE_1_CATALOG: [DiagnosticCode; 50] = [
         DiagnosticCode::MISSING_ENTRY_POINT,
         DiagnosticCode::OUTPUT_ALIASES_SOURCE,
         DiagnosticCode::PROJECT_CREATION_FAILED,
@@ -262,6 +264,7 @@ mod tests {
         DiagnosticCode::UNHANDLED_RESULT,
         DiagnosticCode::INVALID_RESOURCE,
         DiagnosticCode::INVALID_RESULT_SELECTOR,
+        DiagnosticCode::INVALID_GENERIC,
         DiagnosticCode::INVALID_MIR,
     ];
 

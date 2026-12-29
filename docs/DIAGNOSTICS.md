@@ -1,5 +1,10 @@
 # Diagnostics
 
+`E2032` (error, ADR-032): invalid or unsupported generic use. During
+P4.01 a generic header parses but resolution points to the first parameter;
+use a concrete declaration for now. A duplicate parameter instead gives
+`E2003` at the repeat with the first declaration as a related location.
+
 `E0105` (error, `yom new`): the target project directory already exists or the starter project files could not be written; the command exits 1 and leaves no partial project behind. No new compiler semantics are attached to this code.
 
 `E0106` (error, `yom test`/`run`/`build`): the host C linker or toolchain could not be found, initialized, or launched. On Windows this covers automatic Visual Studio/Build Tools discovery through `vswhere.exe` and `vcvars64.bat`; on every host it covers a configured `YOM_CC` that cannot be started or a missing default linker such as `cc`, and raw `link.exe` rejection on Windows. The message names the failed executable or setup step and gives Visual Studio Build Tools or `YOM_CC` correction guidance. It exits 1 as a user environment/toolchain error, not internal exit 3, and produces no artifact. Windows MSVC discovery failures are reported after source/output safety checks but before emission, temporary linker files, or output-directory creation; a configured `YOM_CC` that fails to launch is reported after emission with temporary linker files cleaned up and no artifact (an output parent directory may have been created). Genuine linker failures after launch remain `E9002`.
