@@ -27,6 +27,11 @@ pub(crate) fn machine_type_for_target(target: Target, ty: Type) -> Option<Machin
         Type::Primitive(Primitive::F64 | Primitive::Float) => Some(types::F64),
         Type::Primitive(Primitive::Void) | Type::Error => None,
         Type::Struct(_) | Type::Enum(_) | Type::Array { .. } => pointer,
+        // ADR-029 sealed owned handles cross the ABI as the same
+        // pointer-sized handle values as `string`/`buffer`; neither is
+        // a primitive or an array element, and no foreign call is
+        // declared for them at this checkpoint.
+        Type::Arguments | Type::ProcessOutput => pointer,
     }
 }
 

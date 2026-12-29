@@ -587,6 +587,15 @@ mod tests {
                     "{target} {primitive}"
                 );
             }
+            // ADR-029: both sealed owned handles use the target's
+            // pointer ABI type, never a scalar primitive's.
+            for sealed in [Type::Arguments, Type::ProcessOutput] {
+                assert_eq!(
+                    abi::machine_type_for_target(target, sealed),
+                    abi::pointer_machine_type(target),
+                    "{target} {sealed}"
+                );
+            }
         }
     }
 }

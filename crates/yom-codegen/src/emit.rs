@@ -2360,11 +2360,17 @@ impl<'a> CodegenContext<'a> {
 }
 
 fn is_heap_type(ty: Type) -> bool {
+    // ADR-029: the sealed `Arguments`/`ProcessOutput` owners are heap
+    // handles like `string`/`buffer`, so copies clone and owners drop
+    // through their descriptors (leaves 6/7 below), including when
+    // nested as the active payload of a `Result` enum.
     matches!(
         ty,
         Type::Struct(_)
             | Type::Enum(_)
             | Type::Array { .. }
+            | Type::Arguments
+            | Type::ProcessOutput
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -2451,6 +2457,16 @@ fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, Codege
     match ty {
         Type::Primitive(Primitive::String) => Ok(Some(descriptor_header(0, 0, 1, 0, 0))),
         Type::Primitive(Primitive::Buffer) => Ok(Some(descriptor_header(0, 0, 2, 0, 0))),
+        // ADR-029 sealed-owner leaves: `Arguments` is descriptor
+        // kind 6 and `ProcessOutput` is kind 7, mirroring the
+        // string/buffer leaves (no inline size/alignment or child
+        // records; the runtime owns the tracked storage behind each
+        // handle). Struct (kind 3) and enum (kind 5) descriptors
+        // nest these leaves for heap fields by recursing through
+        // this function, so an active `Result` payload carrying a
+        // sealed owner clones/drops through the matching leaf.
+        Type::Arguments => Ok(Some(descriptor_header(0, 0, 6, 0, 0))),
+        Type::ProcessOutput => Ok(Some(descriptor_header(0, 0, 7, 0, 0))),
         Type::Struct(symbol) => {
             let structure = mir
                 .structs
@@ -2799,7 +2815,7 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::descriptor_bytes;
+    use super::{descriptor_bytes, is_heap_type};
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
     use yom_resolve::SymbolId;
     use yom_types::{ArrayElement, Layout, Primitive, Type};
@@ -3012,5 +3028,83 @@ mod tests {
             "second child is the string descriptor"
         );
         assert_eq!(bytes.len(), 80);
+    }
+
+    #[test]
+    fn sealed_owner_descriptors_are_leaves_6_and_7() {
+        let module = MirModule {
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        for (ty, kind) in [(Type::Arguments, 6u8), (Type::ProcessOutput, 7u8)] {
+            assert!(is_heap_type(ty), "{ty}");
+            let bytes = descriptor_bytes(&module, ty)
+                .expect("sealed descriptor")
+                .expect("sealed leaf descriptor");
+            // Leaf header like string/buffer: zero size/alignment,
+            // kind at byte 6, zero a/b words, no child records.
+            assert_eq!(bytes.len(), 16, "{ty}");
+            assert_eq!(read_u32(&bytes, 0), 0, "{ty}");
+            assert_eq!(read_u16(&bytes, 4), 0, "{ty}");
+            assert_eq!(bytes[6], kind, "{ty}");
+            assert_eq!(bytes[7], 0, "{ty}");
+            assert_eq!(read_u32(&bytes, 8), 0, "{ty}");
+            assert_eq!(read_u32(&bytes, 12), 0, "{ty}");
+        }
+    }
+
+    #[test]
+    fn enum_descriptors_nest_sealed_owner_result_payloads() {
+        for (payload_ty, kind) in [(Type::Arguments, 6u8), (Type::ProcessOutput, 7u8)] {
+            let result = SymbolId::from_index(3);
+            let module = MirModule {
+                structs: Vec::new(),
+                enums: vec![MirEnum {
+                    symbol: result,
+                    name: "Result".to_owned(),
+                    variants: vec![
+                        MirVariant {
+                            name: "Ok".to_owned(),
+                            discriminant: 0,
+                            payload: vec![MirEnumField {
+                                ty: payload_ty,
+                                offset: 8,
+                            }],
+                        },
+                        MirVariant {
+                            name: "Err".to_owned(),
+                            discriminant: 1,
+                            payload: vec![MirEnumField {
+                                ty: Type::int(),
+                                offset: 8,
+                            }],
+                        },
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                }],
+                functions: Vec::new(),
+                tests: Vec::new(),
+            };
+            let bytes = descriptor_bytes(&module, Type::Enum(result))
+                .expect("result descriptor")
+                .expect("heap enum descriptor");
+            assert_eq!(bytes[6], 5, "{payload_ty}");
+            // Active `Ok` variant at byte 16: discriminant 0, one
+            // heap child at offset 8 whose descriptor is the sealed
+            // leaf (16 bytes, kind 6 or 7).
+            assert_eq!(read_u32(&bytes, 16), 0, "{payload_ty}");
+            assert_eq!(read_u32(&bytes, 20), 1, "{payload_ty}");
+            assert_eq!(read_u32(&bytes, 24), 8, "{payload_ty}");
+            assert_eq!(read_u32(&bytes, 28), 16, "{payload_ty}");
+            assert_eq!(bytes[24 + 8 + 6], kind, "{payload_ty}");
+            // `Err` variant follows with no heap children.
+            assert_eq!(read_u32(&bytes, 48), 1, "{payload_ty}");
+            assert_eq!(read_u32(&bytes, 52), 0, "{payload_ty}");
+            assert_eq!(bytes.len(), 56, "{payload_ty}");
+        }
     }
 }
