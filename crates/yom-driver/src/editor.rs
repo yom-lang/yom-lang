@@ -11,6 +11,9 @@
 //! offsets into the buffer; callers at the editor boundary convert to
 //! and from UTF-16.
 
+#[cfg(test)]
+mod project;
+
 use std::ops::Range;
 
 use yom_diagnostics::Diagnostic;

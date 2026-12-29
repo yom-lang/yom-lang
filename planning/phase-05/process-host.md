@@ -1,0 +1,170 @@
+# P5.14 process host: child fixture and cancellation design
+
+Status: first checkpoint under the owner-approved parallel Alpha 4
+tracks ([alpha4-adapters](alpha4-adapters.md)). This row lands the
+deterministic child fixture and the cancellation design **for review
+before adapter dispatch**. No `std.process` import, trusted catalog
+binding, or interpreter/native dispatch exists yet; `ProcessOutput`
+storage and the `Termination`/`ProcessError` enums from [ADR-029](../../docs/ADR-029.md)
+are unchanged. The governing contract is
+[alpha4-interfaces](alpha4-interfaces.md#f-a4-os-p51114).
+
+## Contract the adapter must implement
+
+```text
+process.run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.stdout(output: ProcessOutput) -> buffer   (independent copy)
+process.stderr(output: ProcessOutput) -> buffer   (independent copy)
+process.status(output: ProcessOutput) -> Termination
+```
+
+`ProcessError` tags in order: `InvalidPath`, `InvalidArgument`,
+`Launch`, `Capture`, `Wait`. `Termination` is `Exited(int)` or
+`Signaled(int)`. A nonzero exit, including `Exited(7)`, is success
+here, never `Launch`. Captured stdout and stderr are separate byte
+buffers, each capped at 8 MiB inclusive. There is no shell, no
+`PATH` search, no stdin content (closed stdin: immediate EOF), no
+timeout, and no descendant management; the child's environment and
+working directory are inherited unchanged. Only the direct child is
+ever terminated; descendants are neither killed nor reaped.
+
+Validation and spawn order (proposed precedence for dispatch review):
+
+1. Executable empty, containing NUL, or not an absolute native path
+   -> `InvalidPath`. On Windows, a `.bat`/`.cmd` suffix
+   (case-insensitive) -> `InvalidArgument`; this is checked after
+   path validity, so a relative batch name yields `InvalidPath`.
+2. Any argument containing NUL -> `InvalidArgument`. All arguments
+   are validated before spawn, so this beats `Launch`.
+3. Spawn failure of any kind -> `Launch`.
+4. After spawn, wait failure -> `Wait`, taking precedence over
+   `Capture` if both occur. Capture overflow or a reader I/O error
+   -> `Capture`. No partial `ProcessOutput` is ever exposed.
+
+Termination mapping: Unix signal death -> `Signaled(signal number)`;
+otherwise `Exited(code)`. On Windows the full unsigned
+`GetExitCodeProcess` value is preserved losslessly as a
+non-negative `int` (e.g. `2147483648`, `0xFFFFFFFF` ->
+`Exited(4294967295)`); `Signaled` never occurs on Windows. Note
+`ExitStatus::code()` on Windows reinterprets the DWORD as `i32`, so
+the adapter must read the raw exit code, not `code()`, to keep
+high-bit codes positive. Retry `wait` on `Interrupted`.
+
+## Fixture (`crates/yom-mir/tests/process_host.rs`)
+
+The child is the test binary re-entered via `current_exe` with
+`process_host_child_entry` selected by `--exact` (the existing
+`yom-driver` pattern), mode in `YOM_PROCESS_HOST_MODE`, payload
+argv after a literal `--`. Every spawn is direct-exec; no shell
+anywhere, including the grandchild spawn. Child stream output is
+sentinel-framed because libtest prints its own lines to the child's
+stdout. The parent reference runner drains both pipes on reader
+threads while the main thread waits — the shape the adapter must
+reproduce so a child filling both pipes cannot deadlock.
+
+| Test | Observation pinned |
+|---|---|
+| `echoes_exact_argv_with_fixed_stderr_and_exit_7` | Empty, spaced, quoted, trailing-backslash, Unicode, `--flag`, literal `--`, `-n`, tab arguments round-trip byte-exactly (length-prefixed echo); stderr is the fixed binary bytes; exit 7 is observed as a normal status |
+| `binary_small_streams_are_exact_and_separate` | Literal bytes `00 01 … FF 0A 0D 00 7F 80` on stdout and a different literal set on stderr arrive unmixed and undecoded |
+| `large_simultaneous_output_on_both_pipes_is_exact` | 1 MiB of position-patterned bytes on *both* pipes, written in alternating 8 KiB chunks; exceeds any pipe buffer, so completion proves concurrent draining. The size parameter serves the future 8 MiB / 8 MiB+1 boundary tests |
+| `closed_stdin_is_immediate_eof` | With `Stdio::null()`, the child's stdin read returns 0 bytes at EOF |
+| `child_inherits_cwd_and_environment_only` | Spawned in a `work dir` subdirectory with one variable set and one explicitly removed: cwd, set value (Unicode), and absence are all observed |
+| `exit_codes_are_preserved_per_platform` | `exit 0` succeeds; `255` is `Some(255)` on both hosts; `exit(-1)` is `Some(255)` on Unix and `Some(-1)` (raw DWORD `0xFFFFFFFF`) on Windows — the reinterpretation the adapter must undo |
+| `missing_absolute_executable_fails_to_launch` | Absolute nonexistent path: spawn `Err(NotFound)`, the adapter's `Launch` input |
+| `killed_child_reports_signal_on_unix` | Parent `kill()` of a sleeping child: Unix `signal == Some(9)`, `code == None` (adapter: `Signaled(9)`); non-Unix: not successful |
+| `descendant_holding_pipe_delays_eof_after_direct_child_reaped` | Direct child writes its framed payload, spawns a silent grandchild inheriting both pipes (`Stdio::inherit`), and exits 0. Parent reaps the direct child immediately, then proves stdout EOF does *not* arrive for 500 ms while the grandchild (which sleeps 5 s by construction) lives, and does arrive after it exits |
+| `overflow_cancels_readers_kills_and_reaps_child` | Reference cancellation sequence at a 64 KiB harness cap against 256 KiB of output: first reader overflow cancels, main thread kills the direct child, both readers finish and are joined, child is reaped, no output exposed |
+
+The fixture proves child-side determinism and host spawn/pipe
+semantics on Linux x64 and native Windows x64. It does **not**
+prove adapter mappings, caps, tags, or interpreter/native parity:
+that needs the dispatch checkpoint's driver-level `os_process`
+tests through both backends, including the 8 MiB boundary at limit
+and limit+1 per stream, relative-path and `.bat`/`.cmd` rejection,
+NUL arguments, and a wait-failure injection seam if the reviewer
+requires one.
+
+## Adapter shape proposed for dispatch
+
+One owner thread, two reader threads, channels for completion:
+
+1. Validate executable and arguments (order above); convert strings
+   once at the boundary. Yom strings exclude NUL, but the adapter
+   checks anyway — arguments can also arrive from native startup
+   snapshots in forged/test paths.
+2. Spawn with piped stdout/stderr, `Stdio::null()` stdin, inherited
+   cwd/environment. Spawn error -> `Launch`.
+3. Take both pipe read ends into reader threads. Each reader loops:
+   check the shared cancel flag, read a chunk, append only if the
+   running total stays within 8 MiB (a chunk that would cross the
+   cap is discarded whole, never exposed), and on EOF or overflow
+   or I/O error send its outcome over its channel and return.
+   Buffers grow by chunk; do not pre-allocate 8 MiB per stream.
+4. Main thread receives reader outcomes. On the first overflow or
+   reader error: set cancel, kill the direct child
+   (`Child::kill`; ignore already-exited), then drain the remaining
+   outcome, join both readers, drop the pipe ends, and `wait`
+   (retrying `Interrupted`). Wait failure here yields `Wait`,
+   beating the `Capture` already recorded.
+5. Normal path: both readers reach EOF, join them, then `wait`.
+   A descendant holding a pipe therefore delays return until it
+   closes its inherited copies — the accepted no-timeout/no-
+   descendant-management consequence the `hold-pipe` fixture
+   demonstrates. Wait status is mapped per the table above and
+   only then is the sealed `ProcessOutput` constructed; on any
+   error the buffers are dropped and no owner escapes.
+
+## The open decision: cancelling a blocked reader
+
+Step 4's "set cancel, then join" only works if a reader blocked in
+`read` wakes up. Killing the direct child closes its pipe copies,
+so readers wake with EOF — **unless a descendant inherited the
+pipe**, in which case a plain blocking `read` never returns and
+the join hangs. The interface contract requires readers to be
+cancellable even then. Options, all needing a dispatch decision
+because `yom-mir` currently has no libc/windows dependency and the
+workspace forbids `unsafe_code`:
+
+| Option | Deadlock-free with descendant? | Cost |
+|---|---|---|
+| A. Std-only reader threads, cancel checked between reads, kill child on overflow | No — blocked `read` wakes only when every write end closes | None to deps/lints; violates the descendant clause |
+| B. Nonblocking read ends + `poll(2)` loop (Unix) / `PeekNamedPipe` poll (Windows) over the std-obtained pipe handles | Yes — readers re-check the cancel flag every poll timeout (propose ≤ 50 ms) | One FFI call each; needs `libc` + `windows-sys` deps and a scoped `unsafe_code` exception with documented fd/handle ownership invariants; lockfile regenerated by Lead |
+| C. Windows overlapped `ReadFile` + cancel event; Unix as B | Yes | Most machinery; two different models to keep semantically identical |
+
+Notes for reviewers: closing a duplicated read fd from another
+thread does **not** reliably wake a blocked Linux `read` (the file
+description stays alive) and is a fd-reuse hazard, so "close to
+cancel" is rejected. On Windows, closing/duplicating handles
+likewise does not cancel a pending `ReadFile` (`CancelIoEx` would
+be needed). Setting `O_NONBLOCK` on a cloned fd affects the shared
+file description, which is exactly the reader's fd in option B and
+is safe because the read end is closed on every exit path anyway.
+
+Recommendation: **option B** — one small safe abstraction
+(`read_chunk_or_cancel`) with the poll loop, keeping semantics
+identical on both hosts. If the owner declines new dependencies
+or unsafe FFI, option A requires an ADR amendment to the
+descendant clause in `alpha4-interfaces.md`; silently shipping A
+under the current text would leave a hang reachable by any child
+that daemonizes with inherited stdio. The `hold-pipe` and
+`overflow` fixtures above are the regression tests either choice
+must satisfy (the overflow test's small cap becomes the 8 MiB cap
+at dispatch).
+
+## Dispatch checklist (separate approved row)
+
+- Lead choice on option A/B/C; if B/C: dependency additions to
+  `yom-mir`, lockfile regeneration, scoped unsafe invariants.
+- Private adapter in `crates/yom-mir/src/interpret/process.rs`
+  (Lead wires `interpret.rs`), trusted catalog/__process bindings
+  and verifier context mirroring ADR-029's env checkpoint, bundled
+  `std.process` wrappers, production catalog grant.
+- Driver `os_process` tests: interpreter/native parity on both
+  hosts; cap at limit and limit+1 on each stream; relative path,
+  `.bat`/`.cmd` case variants, empty executable, NUL argument;
+  nonzero vs launch; Unix signal; Windows `0xFFFFFFFF`; inherited
+  cwd/env; stdin EOF; move/clone/drop of the result; no effects
+  during check/editor/failed builds.
+- Validation: `rbuild cargo test --locked -p yom-mir --test process_host`,
+  `rbuild --profile check`, Actions `alpha3.yml` on
+  `windows-2025` and `ubuntu-24.04`.

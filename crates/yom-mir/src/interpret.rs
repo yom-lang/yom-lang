@@ -2,6 +2,14 @@
 //! MIR. It captures stdout, reports traps with source spans and enforces step
 //! and recursion limits to protect host tests.
 
+// Host adapter checkpoints stay test-only until their verified call targets land.
+#[cfg(test)]
+mod env;
+#[cfg(test)]
+mod fs;
+#[cfg(test)]
+mod json;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 
