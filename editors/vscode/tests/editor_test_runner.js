@@ -553,8 +553,14 @@ async function run() {
     view.selection = new vscode.Selection(end, end);
     await vscode.commands.executeCommand('editor.action.insertLineAfter');
     await waitFor('nested case body indentation', () => nested.lineAt(3).text === ' '.repeat(12), 5000);
-    await vscode.commands.executeCommand('type', { text: '(' });
-    await waitFor('paired parentheses', () => nested.lineAt(3).text.trim() === '()', 5000);
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    const body = nested.lineAt(3).range.end;
+    view.selection = new vscode.Selection(body, body);
+    await vscode.commands.executeCommand('default:type', { text: '(' });
+    await waitFor('paired parentheses', () => {
+      assert.equal(nested.lineAt(3).text.trim(), '()', JSON.stringify(nested.getText()));
+      return true;
+    }, 5000);
     await vscode.commands.executeCommand('editor.action.commentLine');
     await waitFor('Yom line comment', () => /^ +#\s*\(\)$/.test(nested.lineAt(3).text), 5000);
     await vscode.commands.executeCommand('editor.action.commentLine');

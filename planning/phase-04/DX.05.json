@@ -3,6 +3,7 @@
   "phase": 4,
   "title": "Verify packaged editor and CLI on both native hosts",
   "status": "in_progress",
+  "follow_up": "Discovery passed https://github.com/yom-lang/yom-lang/actions/runs/52441457554/job/162225279683 at b95081190a3596650b6cea8a3d8bbf572fcd5a71. See DX.03 for host facts. Six harness regressions passed 20261229T032847Z-87c386f1d0fe; actionlint passed 20261229T032804Z-fb3fc2931be8. Installed qualification pending.",
   "user_feedback": ["2026-12-29: owner installed the initial VSIX on the Windows reference laptop and reported that it works. Individual features, version, PATH state and install steps were not separately reported. This is field feedback, not the controlled DX.05 matrix."],
   "evidence": ["Windows audit https://github.com/yom-lang/yom-lang/actions/runs/52438525707/job/162215492577 at 4d4a7053f79460ca04d5978efde587378c157b76 failed before observations: argparse timeout attribute mismatch. Corrected timeout and PATH handling; rbuild 20261229T031422Z-37df71b882b9 passed two regression tests and actionlint passed 20261229T031506Z-a57772aba202.", "Early audit https://github.com/yom-lang/yom-lang/actions/runs/52439648883/job/162219243921 at 5dae7e0e1edb45383b884d7cec13804414ec6b9d passed on windows-2025. See editor-audit.md for three expected gaps and refreshed success. Windows discovery and installed candidate checks remain pending."],
   "dependencies": ["P3.21", "P3.24"],
