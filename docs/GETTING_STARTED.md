@@ -601,7 +601,10 @@ Important preview limitations:
   Qualified bundled-import member completion, field hover, incremental
   analysis, automated fixes, references/rename and `yom inspect` are not
   included.
-- `std.env`, `std.fs` and `std.process` are not available.
+- Alpha 4 development builds add [command-line arguments](stdlib/env.md).
+  Try `yom run examples/restock/main.yom -- 12 "Green tea" 5` from the
+  repository root. Alpha 3 lacks `std.env`. Environment lookup, `std.fs`
+  and `std.process` remain unavailable.
 - Contract failures and runtime safety traps abort the process with a
   diagnostic; recoverable I/O/parsing failures use `Result[...]` and must
   be handled (`?`, `match`, `discard_result`).

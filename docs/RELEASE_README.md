@@ -62,8 +62,9 @@ The compiler embeds the runtime archive and bundled standard library. See
 prerequisites, and verify every download against the supplied
 `SHA256SUMS.txt` before extracting or installing it.
 
-This is an alpha preview: `std.env`, `std.fs` and `std.process` are not yet
-available, and the extension does not provide a debugger. Code intelligence is
+Alpha 3 does not include `std.env`. Alpha 4 development builds add argument
+access. Environment lookup, `std.fs` and `std.process` remain unavailable,
+and the extension does not provide a debugger. Code intelligence is
 single-file and full-buffer; see `RELEASE_NOTES.md` for the exact limits,
 including unavailable `yom inspect`/incremental analysis and automated fixes.
 Licensing and further limitations are listed in `RELEASE_NOTES.md`.

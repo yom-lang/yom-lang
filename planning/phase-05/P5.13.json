@@ -34,6 +34,7 @@
     "docs/TOOLCHAIN.md"
   ],
   "allowed_files": [
+    "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "docs/RELEASE_README.md",
     "examples/restock/**",
     "stdlib/std/env.yom", "crates/yom-cli/templates/new/AGENTS.md",
     "crates/yom-cli/Cargo.toml", "crates/yom-cli/src/main.rs", "crates/yom-cli/src/lib.rs", "crates/yom-cli/tests/**",
