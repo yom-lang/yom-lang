@@ -400,8 +400,8 @@ async function run() {
       spacedDir,
       'else-if',
       'else if',
-      'else if ${1:condition}:',
-      'else if condition:'
+      'else if ${1:true}:',
+      'else if true:'
     );
     // The snippet body line is four spaces; VS Code also prefixes
     // continuation lines with the cursor's four-space indentation,
@@ -409,14 +409,13 @@ async function run() {
     // one level inside the else-if line, as in real use).
     assert.equal(
       elseIfSnippet.doc.lineAt(2).text,
-      '        ',
+      '        print(0)',
       'the else if snippet indents its block body by exactly eight spaces at a four-space cursor'
     );
     await vscode.commands.executeCommand('leaveSnippet');
     assert.ok(await elseIfSnippet.editor.edit((edit) => {
       edit.insert(new vscode.Position(1, 0),
-        '    let condition = true\n    if not condition:\n        print(0)\n');
-      edit.insert(elseIfSnippet.doc.lineAt(2).range.end, 'print(1)');
+        '    if false:\n        print(1)\n');
     }));
     const expanded = await vscode.commands.executeCommand('yom.check');
     assert.ok(expanded && !expanded.cancelled && !expanded.parseError);
@@ -426,15 +425,15 @@ async function run() {
       spacedDir,
       'len',
       'len',
-      'len(${0:values})',
-      'len(values)'
+      'len(${0:[0]})',
+      'len([0])'
     );
     await insertContributedSnippet(
       spacedDir,
       'to-string',
       'to_string',
-      'to_string(${0:number})',
-      'to_string(number)'
+      'to_string(${0:0})',
+      'to_string(0)'
     );
 
     console.log('[editor-smoke] contributed snippets inserted');

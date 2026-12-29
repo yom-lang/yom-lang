@@ -77,6 +77,13 @@ def main():
         print(f"MISSING PREREQUISITE: {hello_source} not found", file=sys.stderr)
         return 2
 
+    fixtures = sorted(Path(__file__).with_name("language").glob("*.yom"))
+    check(any(f.name == "snippets_completed.yom" for f in fixtures), "snippet examples present")
+    for fixture in fixtures:
+        proc = run_cli(binary, ["check", fixture.resolve()])
+        if proc is not None:
+            check(proc.returncode == 0, f"check {fixture.name}: {proc.stderr.decode('utf-8', 'replace')}")
+
     with tempfile.TemporaryDirectory(prefix="yom-cli-smoke-") as tmp:
         spaced = Path(tmp) / "dir with spaces"
         spaced.mkdir(parents=True)

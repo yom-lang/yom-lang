@@ -222,8 +222,10 @@ a terminal after VS Code started is invisible to that running editor.
 
 ### 3.4 Explicit override: `yom.cliPath` (optional)
 
-By default the extension looks for a bare `yom` on `PATH` — which is
-exactly the install from section 1.3 once VS Code has been restarted. If
+By default the extension looks for `yom` on the editor's `PATH`.
+Starting with preview 0.1.1, Windows also checks
+`%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` if that lookup fails.
+Clear an invalid override to use automatic discovery again. If
 you keep several installs, PATH is inconvenient, or the editor still
 cannot find the CLI, set the executable explicitly in your **user**
 settings. Open the Command Palette and run **Preferences: Open User
