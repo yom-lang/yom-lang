@@ -1,6 +1,7 @@
 # Project editor support: trusted snapshots and overlays (DX.09/10)
 
-Status: integration under validation. `editor::analyze_workspace` captures
+Status: independent code review accepted through `f8273b8197b975c8a4b2f32c26f100c88bf63b27`.
+`editor::analyze_workspace` captures
 the selected graph, registers source snapshots and applies open buffers.
 Multiple URIs competing for the same selected file force buffer-only
 analysis because their document versions are incomparable. The synchronous
@@ -28,7 +29,7 @@ materialization order/pairing, generation overflow, CRLF + emoji + trailing
 newline mapping, scalar flooring, surrogate splits, reversed ranges, lone
 `\r`, empty text, verbatim CRLF overlay text.
 
-## Trusted integration work order (in progress)
+## Trusted integration
 
 Scope: `crates/yom-driver/src/{editor.rs,editor/**,modules.rs,project.rs,pipeline.rs}`,
 `crates/yom-driver/tests/editor*.rs`, `crates/yom-cli/src/lsp{.rs,/**}`,
@@ -39,7 +40,7 @@ Inputs, required facts, fixtures and checks follow below. Also run
 Order matters: authorize and canonicalize first, read second, register last.
 No step may substitute a client-supplied path into the snapshot set.
 
-Before enabling reads, independently review these two interfaces:
+Reviewed interfaces:
 
 - `yom lsp` starts buffer-only. Trusted VS Code supplies absolute local
   workspace folder URIs via `initialize.initializationOptions.yom.trustedRoots`.
@@ -48,11 +49,9 @@ Before enabling reads, independently review these two interfaces:
   manifest paths and `rootUri` never grant access. Restart with fresh grants
   on folder/trust changes, dropping all prior queries and snapshots.
   Reject network paths before filesystem access and reject canonical escapes.
-- Split project loading from `pipeline::analyze_loaded_with_path`. Both disk
-  compilation and proposed `editor::analyze_project(&SnapshotGraph, SourceId)`
-  feed a common `analyze_graph` with an entry ID, dependency edges (package
-  identity, alias, import span and target ID), and one populated source map.
-  The editor path never calls `load_project_modules` or resolves paths again.
+- Disk compilation and `editor::analyze_workspace` share the graph analysis
+  pipeline. The editor captures import edges and a populated source map
+  before analysis; the pipeline does not reopen selected files.
   Analyze dependencies before importers once per graph. Preserve each
   diagnostic label's own source ID, including secondary labels. Reject unknown
   IDs or mismatched registrations. Test by deleting disk fixtures after
@@ -90,21 +89,27 @@ Before enabling reads, independently review these two interfaces:
 4. **Analysis.** Build a fresh `SourceMap` from `materializations()` in
    order, verify row `source_id == SourceId::from_index(position)`, and
    run the pipeline analysis per source. Imported-call facts must resolve
-   to the exporter's declaration (later resolver work); importer
-   placeholders stay out of bare completion. Until that lands, project
-   mode must not offer cross-file facts it cannot attribute — per-file
-   diagnostics only.
-5. **Publishing.** Stamp `begin_query` before analyzing; publish only if
-   `is_current` still holds and the target document is open at the
-   stamped version. Diagnostics for closed dependencies anchor on the
+   to the exporter's declaration; importer placeholders stay out of bare
+   completion.
+5. **Publishing.** The client checks the connection, project generation
+   and open document version. Diagnostics for closed dependencies anchor on the
    import statement in the importer, with a related location at the
    dependency span (converted with that dependency's own text). Overlay
-   open/change/close and trust revocation (`revoke`/`revoke_all`, then
-   rebuild or fall back to buffer-only) are the refresh triggers; disk
-   changes to non-open dependencies need a client file watcher (later
-   VS Code work) and bump generation through re-registration.
+   open/change/close and watched disk changes advance the generation.
+   Folder changes revoke the connection before shutdown. Only the newest
+   restart may replay documents, after rechecking its grants.
 
-## Remaining matrix (later checkpoint fixtures)
+## Validation matrix
+
+`rbuild --profile editor` passed `20261229T155214Z-74595b5138ba`,
+including overlapping folder changes during delayed shutdown. At
+`c6447281860900232a4cccc326e010595f14f2f8`, [Actions](https://github.com/yom-lang/yom-lang/actions/runs/52556611596)
+passed Linux `162612624849`; Windows `162612624224` passed all host
+assertions but failed with `ENOTEMPTY` deleting watched fixtures.
+The launcher now removes those fixtures after VS Code exits.
+At `6e03ede3b616c2923fc02738ccffd0aab70359ff`, [both hosts passed](https://github.com/yom-lang/yom-lang/actions/runs/52557790418)
+(Windows `162616736457`, Linux `162616735992`), including the real editor
+and the private pipe suite.
 
 Unsaved signature changes in a dependency reflected in importer hover/
 signature help; private-export and shadowing rejection through the real

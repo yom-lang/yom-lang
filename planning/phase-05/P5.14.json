@@ -4,6 +4,8 @@
   "title": "Process execution",
   "status": "in_progress",
   "evidence": [
+    "bc153dcd62ce1e333e550f95abcb3e9011aa67bb passed rbuild --profile check 20261229T155910Z-4103e732a1ba and https://github.com/yom-lang/yom-lang/actions/runs/52558782622 (Windows 162620158419, Linux 162620158896). Includes reader failure injection, native NUL rejection, Windows handle isolation, UNC validation and final pipe draining.",
+    "Process implementation 478178d6b0d0b24505244389f54594c91dc7b2fb passed workspace 20261229T155214Z-3879127afaba. Compiler and runtime jobs passed at c6447281860900232a4cccc326e010595f14f2f8 in https://github.com/yom-lang/yom-lang/actions/runs/52556611596 (Linux 162612624849 passed, Windows 162612624224 failed later in VS Code fixture cleanup). Review accepted the scoped FFI invariants and requested corrections to native validation, Windows draining and failure-path coverage.",
     "Linux native probes 20261229T153203Z-bf64cca676f9 passed nine cases. In 20261229T153953Z-d4c574394a2b the driver parity test passed uncapped capture and live pre-exit forwarding of 9 MiB per stream on both backends. The same job identified a pipe fixture reading libtest stdout and a mismatched verifier diagnostic expectation; full gate and dual-host checks pending.",
     "Independent re-review accepted child fixtures and cancellation design through 81c9e64. Both hosts passed per alpha4-adapters.md. Dispatch remains blocked on cancellable reader approval.",
     "Process host fixtures passed on both hosts at c6f2076 (alpha4-adapters.md). Dispatch and descendant-held pipe cancellation remain pending.",
@@ -28,7 +30,7 @@
   "allowed_files": ["Cargo.toml", "Cargo.lock", "crates/yom-pipe/**", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/pipeline/os_process.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**", "stdlib/std/process.yom", "docs/stdlib/process.md", "docs/ADR-029.md", "docs/STDLIB.md", "docs/TOOLCHAIN.md"],
   "inputs": ["Absolute native executable, validated Arguments; no shell or PATH search"],
   "outputs": ["Result[ProcessOutput, ProcessError], stdout and stderr buffer copies, Termination per process-host.md"],
-  "fixtures": ["process_host and os_process: process-host.md checklist, inherited pipe cancellation, injected wait errors, opt-in budget boundaries and both 9 MiB streams delivered before child exit"],
+  "fixtures": ["process_host, process_production, yom-pipe, interpreter and os_process: process-host.md checklist, inherited pipe cancellation, injected wait and reader failures, Windows handle isolation and UNC paths, native string invariant, opt-in budget boundaries and both 9 MiB streams delivered before child exit"],
   "unresolved_semantics": ["Review cancellable reader implementation and descendant-held pipes separately at adapter dispatch."],
   "scope": [
     "Process execution",

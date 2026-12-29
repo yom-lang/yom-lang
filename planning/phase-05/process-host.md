@@ -24,11 +24,10 @@ here, never `Launch`. Captured stdout and stderr are separate byte
 buffers without a fixed policy cap. `run_streamed` inherits both parent
 streams for live output and returns empty buffers with status. `run_with_limit`
 uses the supplied inclusive per-stream budget instead (negative values are
-InvalidArgument; zero, exact, over and larger-than-default fixtures).
+`InvalidArgument`; test zero, exact, over and budgets above 8 MiB).
 Both capture calls use the same cancellation path. Test 9 MiB per stream
 with ordered blocks visible before exit and 8 MiB as an explicit budget.
-There is no shell, no
-`PATH` search, no stdin content (closed stdin: immediate EOF), no
+There is no shell, no `PATH` search, no stdin content (immediate EOF), no
 timeout, and no descendant management; the child's environment and
 working directory are inherited unchanged. Only the direct child is
 ever terminated; descendants are neither killed nor reaped.
@@ -52,18 +51,47 @@ return. Require tests with split multibyte text, a slow consumer, concurrent
 stderr, and a child waiting for a response before exiting. This needs an
 ownership decision for live handles before it can be exposed to Yom.
 
-Validation and spawn order (proposed precedence for dispatch review):
+#### Proposed ownership and flow control for interactive use
+
+Consider a child that writes a progress record before reading a large
+request. If the parent blocks writing the request and the child blocks
+writing progress, neither can drain the other pipe. Merely exposing three
+blocking streams is insufficient.
+
+Prefer a single movable, non-cloneable child owner. Mutating operations
+borrow it exclusively. A pump accepts pending input and reports partial
+write progress alongside stdout/stderr chunks or a status change. It
+must service both outputs even when stdin is backpressured, make progress
+on stdin even with continuous output, and let the caller close stdin
+independently. The caller retains any unwritten suffix. No background
+queue should grow with the length of the session.
+
+Distinguish direct-child exit from output EOF: drain the remaining bytes
+normally, or allow cancellation when descendants retain pipes. Explicit
+finish reports wait failures; cancellation and early scope exit close
+owned pipes, terminate a still-running direct child and reap it once.
+Moving transfers this obligation. Test early return, moved-owner use,
+double finish, blocked stdin with concurrent output larger than pipe
+capacity, and exit before EOF. This is a proposal, not a shipped API.
+
+### Validation and spawn order
 
 1. Executable empty, containing NUL, or not an absolute native path
    -> `InvalidPath`. On Windows, a `.bat`/`.cmd` suffix
    (case-insensitive) -> `InvalidArgument`; this is checked after
    path validity, so a relative batch name yields `InvalidPath`.
-2. Any argument containing NUL -> `InvalidArgument`. All arguments
+2. Negative budget or any argument containing NUL -> `InvalidArgument`. All arguments
    are validated before spawn, so this beats `Launch`.
 3. Spawn failure of any kind -> `Launch`.
 4. After spawn, wait failure -> `Wait`, taking precedence over
    `Capture` if both occur. Capture overflow or a reader I/O error
    -> `Capture`. No partial `ProcessOutput` is ever exposed.
+
+The interpreter can exercise NUL errors directly with Rust strings.
+Native Yom strings cannot represent embedded NUL. The length-aware
+`yom_string_new` boundary rejects a forged C payload as an ABI violation
+before its length is lost. A raw borrowed C string ends at its first NUL;
+the process adapter cannot inspect bytes beyond that terminator.
 
 Termination mapping: Unix signal death -> `Signaled(signal number)`;
 otherwise `Exited(code)`. On Windows the full unsigned
@@ -165,15 +193,11 @@ be needed). Setting `O_NONBLOCK` on a cloned fd affects the shared
 file description, which is exactly the reader's fd in option B and
 is safe because the read end is closed on every exit path anyway.
 
-Recommendation: **option B** — one small safe abstraction
+Decision: **option B** — one small safe abstraction
 (`read_chunk_or_cancel`) with the poll loop, keeping semantics
-identical on both hosts. If the owner declines new dependencies
-or unsafe FFI, option A requires an ADR amendment to the
-descendant clause in `alpha4-interfaces.md`; silently shipping A
-under the current text would leave a hang reachable by any child
-that daemonizes with inherited stdio. The `hold-pipe` and
-`overflow` fixtures above are the regression tests either choice
-must satisfy (the overflow test uses an explicit budget at dispatch).
+identical on both hosts. Option A can hang if a descendant inherits
+stdio. The `hold-pipe` and `overflow` fixtures above guard this case
+using an explicit budget at dispatch.
 
 ## Dispatch checklist (separate approved row)
 

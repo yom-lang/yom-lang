@@ -118,8 +118,20 @@ the workspace (`20261229T115939Z-a365f1fed08d`), synchronized editor
 (Windows `162472998116`, Linux `162472997240`). `env.get`, `fs.read_text`
 and `fs.write_text` still require compiler and native runtime integration.
 Independent re-review **accepted** Restock and all bounded checkpoints
-through `81c9e64`. Process dispatch still needs a cancellable reader
-decision. See [checkpoint scope](phase-05/alpha4-adapters.md).
+through `81c9e64`. See [checkpoint scope](phase-05/alpha4-adapters.md).
+
+**Alpha 4 integration:** Independent review accepted [project editor support](phase-05/editor-project.md)
+through `f8273b8`. The Linux editor profile passed (`20261229T155214Z-74595b5138ba`).
+[Both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52557790418)
+passed after moving watched fixture cleanup to the launcher (`6e03ede`,
+Windows `162616736457`, Linux `162616735992`).
+
+[Process execution](phase-05/process-host.md) passed the Linux workspace
+(`20261229T155910Z-4103e732a1ba`, `bc153dc`) and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52558782622)
+(Windows `162620158419`, Linux `162620158896`). `process.run` captures without
+a fixed byte cutoff, `run_with_limit` opts into a per-stream budget and
+`run_streamed` forwards both streams live. Programmatic chunk consumption
+and interactive stdin remain design work.
 
 Production `env.get`, `fs.read_text` and `fs.write_text` are implemented across
 compiler, interpreter and native runtime and **accepted** by independent review
