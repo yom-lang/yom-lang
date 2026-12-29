@@ -4,7 +4,7 @@
   "title": "Environment and arguments",
   "status": "in_progress",
   "evidence": [
-    "Production env.get integration passed full workspace check 20261229T123908Z-00eb73fccd8b, runtime probes 20261229T122211Z-092d9eba4e99 and MIR verification 20261229T123032Z-af1607aa1b08; Restock persistence passed. Dual-host CI and independent review pending.",
+    "Production env.get integration independently accepted through 6765d9920f64294bab4f49fd4200257a24600754. Final workspace check 20261229T131447Z-555a76bc6202 and https://github.com/yom-lang/yom-lang/actions/runs/52528366578 (Windows 162515136394, Linux 162515136751) passed; no-effects check/editor and native invalid-text/host-case parity covered.",
     "Independent re-review accepted Restock and private lookup through 81c9e64. Workspace, editor and both hosts passed; see alpha4-adapters.md. Native lookup parity remains pending.",
     "Restock 6617fe1a8481139ec46983f397c9b33e3830c246 passed https://github.com/yom-lang/yom-lang/actions/runs/52513318944 (Windows 162464227711, Linux 162464227189). Production arguments and private lookup checkpoint c6f2076 passed both hosts; see alpha4-adapters.md.",
     "Production arguments independently accepted at f79fb8e. 110 focused tests passed (20261229T113021Z-7e820d769bb7); c6f2076 passed the remote workspace gate (20261229T113806Z-00bde23fd887). Restock passed seven Linux CLI cases (20261229T114219Z-d59210bcb617). No-sync formatting job 20261229T114236Z-85be74c27f3a did not cover Restock; corrected formatting on the builder after 20261229T115759Z-9708ac641747.",
@@ -50,7 +50,7 @@
   "inputs": ["Native argv units, post-source -- delimiter, trusted fixture and malformed catalog/MIR variants per ADR-029"],
   "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError", "Production args, empty_args, append, count and at per ADR-029; no access to private operations outside the trusted module"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled", "ADR-029 acceptance matrix: stdlib/std/env.yom, show.yom, owners.yom, invalid.yom; CLI/driver os_env.rs; catalog and verifier negatives", "examples/restock/main.yom imports a local stock library. Target quantity, item name and current quantity produce the nonnegative restock count. Test spaces, Unicode, invalid input and missing arguments via yom run. Persistence follows P5.11."],
-  "unresolved_semantics": ["Integration review corrections are being verified; Windows Unicode case and invalid native text parity are exercised at the Yom boundary."],
+  "unresolved_semantics": ["Production integration independently accepted through 6765d99; formal task completion awaits P5.12 and the P4 gate."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"

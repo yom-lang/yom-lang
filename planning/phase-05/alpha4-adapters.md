@@ -75,4 +75,13 @@ Working-tree validation before the integration commit: native runtime 3 tests
 (`20261229T122211Z-092d9eba4e99`), MIR env verification 32 tests
 (`20261229T123032Z-af1607aa1b08`) and full workspace check including
 formatting, clippy, build and all tests (`20261229T123908Z-00eb73fccd8b`,
-`build_exit=0`). Independent review and dual-host CI remain required.
+`build_exit=0`).
+
+Integration review first requested no-effects check/editor coverage, native
+invalid-text and Windows non-ASCII case parity, template catalog limits and
+comment cleanup. `6765d99` adds these; targeted driver tests passed
+(`20261229T131254Z-958c02022f41`, `20261229T131321Z-2a4ea150e5a3`), final
+workspace check passed (`20261229T131447Z-555a76bc6202`) and
+[dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52528366578)
+passed (Windows `162515136394`, Linux `162515136751`). Independent re-review
+**ACCEPTED** production host integration through `6765d99`.

@@ -122,12 +122,19 @@ through `81c9e64`. Process dispatch still needs a cancellable reader
 decision. See [checkpoint scope](phase-05/alpha4-adapters.md).
 
 Production `env.get`, `fs.read_text` and `fs.write_text` are implemented across
-compiler, interpreter and native runtime. The full workspace gate passed
-(`20261229T123908Z-00eb73fccd8b`, `build_exit=0`), including native runtime
-probes, 32 MIR verification tests and all Cargo tests. Dual-host CI and
-independent integration review remain pending.
+compiler, interpreter and native runtime and **accepted** by independent review
+through `6765d9920f64294bab4f49fd4200257a24600754`. The final workspace gate
+passed (`20261229T131447Z-555a76bc6202`, `build_exit=0`), and
+[dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52528366578)
+passed at `6765d99` (Windows `162515136394`, Linux `162515136751`). Restock now
+persists its target across invocations. Next implementation track: JSON
+integration (P5.15).
 
-**Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
+**rbuild flagship:** The owner authorized [RB.01–06](phase-04/RB.01-06.json)
+as one planning package for Yom v0.1.0. No port, replacement or change to
+the P5.22 subset or phase gates is authorized by this design work.
+
+**Progress:** 118/257 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
