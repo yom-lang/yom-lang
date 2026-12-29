@@ -1,6 +1,12 @@
 # Toolchain
 
-Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `inspect`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `fmt` and `inspect` remain recognized but unimplemented (`E0001`, exit 2). `yom.json` manifest example (not loaded by this preview):
+Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `lsp`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `inspect` remains recognized but unimplemented (`E0001`, exit 2).
+
+In the Alpha 3 development build, run `yom fmt src/main.yom` to format one file in place. For example, `add(2,3)` becomes `add(2, 3)`. Use `yom fmt --check src/main.yom` to detect differences without writing. Syntax errors leave the file untouched.
+
+`yom lsp` serves editors over standard input and output. It analyzes the full unsaved text of each open document separately. The client sends full replacements with increasing versions and discards replies for obsolete versions. Positions are UTF-16; compiler spans remain UTF-8 bytes. The first features are live diagnostics, completion, hover, go to definition, signature help and document formatting. Editor queries do not save or run programs.
+
+`yom.json` manifest example (not loaded by this preview):
 ```json
 {"schema_version":1,"name":"hello","version":"0.1.0","entry":"src/main.yom","dependencies":{}}
 ```
