@@ -1,9 +1,12 @@
 {
-  "id":"DX.08","phase":4,"title":"Single-file formatter","status":"testing",
-  "evidence":["Integrated 7c80bf3 at c33ff25 with both driver exports."],
+  "id":"DX.08","phase":4,"title":"Single-file formatter","status":"completed",
+  "review":"Independent consolidated review ACCEPT at d7f756a after the stale-state, method-query and test-gap corrections.",
+  "evidence":[
+    "Integrated 7c80bf3 at c33ff25. rbuild --profile check passed fmt, workspace clippy, build and all workspace tests in 20261229T060909Z-6d1b0f066cf1; rbuild --profile editor passed in 20261229T061519Z-9bc417b13611. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165."
+  ],
   "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
   "specifications":["docs/TOOLCHAIN.md","planning/phase-04/acceleration.md"],
-  "allowed_files":["crates/yom-driver/src/{lib,formatter}.rs","crates/yom-cli/src/{lib,fmt}.rs","crates/yom-cli/tests/**","crates/yom-driver/tests/formatter.rs"],
+  "allowed_files":["crates/yom-driver/src/{lib,formatter}.rs","crates/yom-cli/src/{lib,fmt}.rs","crates/yom-cli/tests/**","crates/yom-driver/tests/formatter.rs","docs/TOOLCHAIN.md"],
   "scope":["Format syntactically valid files and support --check"],"out_of_scope":["Project formatting"],
   "inputs":["UTF-8 file"],"outputs":["Formatted source or refusal"],"deliverables":["format_source and yom fmt"],
   "fixtures":["Starter add(2,3), CRLF, comments, contracts, invalid @"],

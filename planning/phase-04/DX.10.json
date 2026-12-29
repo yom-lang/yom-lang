@@ -1,10 +1,13 @@
 {
-  "id":"DX.10","phase":4,"title":"Live VS Code intelligence","status":"in_progress",
+  "id":"DX.10","phase":4,"title":"Live VS Code intelligence","status":"completed",
   "dependencies":["DX.07"],"acceptance_dependencies":["DX.09","DX.08"],"required_phase_gate":"P3","review_required":true,
   "parallel_scope":"Implement transport, providers and recorded fixtures and run development checks before real compiler acceptance.",
-  "evidence":["Transport 81c84e8 and client c4f8016 integrated. Static and VSIX checks passed in 20261229T053920Z-c4105fecd85e; corrected legacy command test's relative module loader."],
+  "review":"Independent consolidated review ACCEPT at d7f756a; all five prior findings resolved.",
+  "evidence":[
+    "Transport 81c84e8 and client c4f8016 integrated. Final rbuild --profile editor passed in 20261229T061519Z-9bc417b13611: 215/215 static checks, 56/56 unit tests, CLI smoke, TextMate, real VS Code editor smoke and live LSP host smoke. Focused live-buffer checks passed in 20261229T055248Z-53e6d4ef0dfa. Actions run 52462661146 passed at d7f756a35abbfef8b785005521b485af9e3295da: windows-2025 job 162295053516 and ubuntu-24.04 job 162295053165."
+  ],
   "specifications":["planning/phase-04/acceleration.md","docs/TOOLCHAIN.md"],
-  "allowed_files":["editors/vscode/**","scripts/release/vsix/**","crates/yom-cli/src/{main,lsp}.rs","crates/yom-cli/tests/lsp.rs",".github/workflows/alpha3.yml"],
+  "allowed_files":["editors/vscode/**","scripts/release/vsix/**","crates/yom-cli/src/{main,lsp}.rs","crates/yom-cli/tests/lsp.rs",".github/workflows/alpha3.yml","docs/TOOLCHAIN.md"],
   "scope":["Full-sync server and dependency-free client"],"out_of_scope":["Automated fixes"],
   "inputs":["Versioned unsaved text"],"outputs":["LSP replies and diagnostics"],"deliverables":["yom lsp and VS Code providers"],
   "fixtures":["Starter call, incomplete edit, CRLF emoji, correction, close, stale replies, Restricted Mode"],

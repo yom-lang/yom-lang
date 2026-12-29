@@ -1,6 +1,6 @@
 # Acceleration proposals: Alpha 3–5 dependency review (DX.07 early scope)
 
-**Alpha 3 first delivery approved 2026-12-29; later proposals pending.** Prepared under
+**Alpha 3 first delivery approved 2026-12-29 and independently accepted at `d7f756a`; later proposals pending.** Prepared under
 DX.07's `parallel_scope` ("future dependency proposals immediately") and
 the accelerated-work section of
 [WORKING_PLAN.md](../../docs/WORKING_PLAN.md#accelerated-work-after-alpha-2).
