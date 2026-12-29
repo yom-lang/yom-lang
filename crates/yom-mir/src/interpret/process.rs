@@ -1393,6 +1393,12 @@ mod tests {
                         }
                     }
                 }
+                // Cancellation closes stdin before checking for exit.
+                // Keep the kill fixture alive through that EOF so its
+                // natural exit cannot race the asserted kill status.
+                if rest.first().is_some_and(|arg| arg == "hold-on-eof") {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
                 let _ = std::io::stderr().lock().write_all(b"stdin-eof");
                 let _ = std::io::stderr().lock().flush();
                 std::process::exit(7);
@@ -2161,7 +2167,7 @@ mod tests {
 
     #[test]
     fn interactive_premature_finish_is_invalid_and_child_stays_usable() {
-        let mut child = spawn_interactive("duplex-echo", &[]);
+        let mut child = spawn_interactive("duplex-echo", &["hold-on-eof"]);
         // A premature finish changes nothing: cached flags and
         // (still empty) chunks are exactly as before.
         assert!(!child.exited() && !child.done() && !child.stdin_closed());
@@ -2200,7 +2206,7 @@ mod tests {
 
     #[test]
     fn interactive_cancel_kills_sleeping_child_and_preserves_chunks() {
-        let mut child = spawn_interactive("duplex-echo", &[]);
+        let mut child = spawn_interactive("duplex-echo", &["hold-on-eof"]);
         let input: &[u8] = b"preserve-me";
         let mut offset: i64 = 0;
         let mut stdout_total = Vec::new();
