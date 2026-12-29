@@ -81,7 +81,13 @@ The proposed [argument bindings](phase-05/alpha4-interfaces.md#next-binding-revi
 received **CHANGES_REQUESTED**. The revised [ADR-029 checkpoint](../docs/ADR-029.md#argument-bindings-checkpoint)
 passed independent design re-review at `57e2e75`. Fixture-only implementation
 `3e14378d4d068596264124c16cf817644362af27` passed `rbuild --profile check`
-(`20261229T110000Z-e80f45ad6c44`) and is under independent review.
+(`20261229T110000Z-e80f45ad6c44`). [Initial CI](https://github.com/yom-lang/yom-lang/actions/runs/52506245204)
+passed on Linux but overflowed the Windows interpreter stack in the 68-wrapper
+forwarding test. `92f8fabec6c68a4501a525e5b68a3d707028ba65` separates recursive
+calls from the large instruction handler and passed the remote workspace check
+(`20261229T111040Z-98c7a562d802`) and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52507976450)
+(Windows `162446210048`, Linux `162446210618`), including the original
+68-wrapper test, argument fixtures and VS Code smoke tests. Independent review is pending.
 The [argument example](../docs/stdlib/env.md) passed on Linux via native
 execution, `yom run` and injected interpreter (`20261229T105544Z-1a9093f2d2f1`).
 Production `env.args()` is not yet exposed.

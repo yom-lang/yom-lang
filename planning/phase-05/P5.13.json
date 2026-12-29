@@ -4,6 +4,8 @@
   "title": "Environment and arguments",
   "status": "in_progress",
   "evidence": [
+    "Interpreter stack correction 92f8fabec6c68a4501a525e5b68a3d707028ba65 passed rbuild --profile check (20261229T111040Z-98c7a562d802) and https://github.com/yom-lang/yom-lang/actions/runs/52507976450 (Windows 162446210048, Linux 162446210618), including the 68-wrapper regression, argument fixtures and VS Code smoke tests.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52506245204 at 3e14378d4d068596264124c16cf817644362af27: Linux 162440483512 passed; Windows 162440483097 overflowed the stack in deep_mut_forwarding_chain_propagates_replacement before fixture tests. 92f8fab separates recursive calls from the large instruction frame without reducing the 68-wrapper regression or increasing stack limits.",
     "Fixture-only implementation 3e14378d4d068596264124c16cf817644362af27 passed rbuild --profile check (20261229T110000Z-e80f45ad6c44).",
     "Fixture integration 3e14378: Linux runtime probes 20261229T104318Z-6bcb7b4940d8, compiler/ownership/forgery tests 20261229T105630Z-e81feb5f1753 and 110 driver/CLI fixture tests 20261229T105544Z-1a9093f2d2f1 passed during integration before lint cleanup.",
     "Independent design re-review accepted all six corrections at 57e2e75 for the fixture-only compiler checkpoint.",
