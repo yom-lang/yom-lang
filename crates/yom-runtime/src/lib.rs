@@ -36,7 +36,10 @@
 //! `yom_json_drop`; P5.15/ADR-030/D-A4-3: borrowed validated UTF-8
 //! text, -1 for success and otherwise the exact nonnegative
 //! JsonError tag for the fallible operations, exactly three tracked
-//! allocations per owned `JsonValue` and descriptor leaf kind 8),
+//! allocations per owned `JsonValue` and descriptor leaf kind 8), the
+//! production and interactive process adapters (P5.14/ADR-031: the
+//! `yom_process_run` family plus the `yom_process_spawn` /
+//! `yom_process_pump` child owner released by `yom_child_drop`),
 //! and descriptor-driven aggregate
 //! clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
@@ -369,6 +372,17 @@ mod tests {
             b"yom_process_output_stderr".as_slice(),
             b"yom_process_output_termination_kind".as_slice(),
             b"yom_process_output_termination_value".as_slice(),
+            b"yom_process_spawn".as_slice(),
+            b"yom_process_pump".as_slice(),
+            b"yom_process_stdout_chunk".as_slice(),
+            b"yom_process_stderr_chunk".as_slice(),
+            b"yom_process_close_stdin".as_slice(),
+            b"yom_process_exited".as_slice(),
+            b"yom_process_done".as_slice(),
+            b"yom_process_finish".as_slice(),
+            b"yom_process_cancel".as_slice(),
+            b"yom_process_stdin_closed".as_slice(),
+            b"yom_child_drop".as_slice(),
             b"yom_json_parse".as_slice(),
             b"yom_json_serialize".as_slice(),
             b"yom_json_field".as_slice(),
