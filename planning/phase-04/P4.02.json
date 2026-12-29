@@ -2,7 +2,7 @@
   "id": "P4.02",
   "phase": 4,
   "title": "Generic type inference",
-  "status": "pending",
+  "status": "ready",
   "dependencies": [
     "P4.01"
   ],
@@ -16,6 +16,8 @@
     "docs/STDLIB.md"
   ],
   "allowed_files": [
+    "planning/CURRENT.md", "planning/progress.json", "docs/DIAGNOSTICS.md", "docs/GRAMMAR.md",
+    "crates/yom-parser/tests/generics.rs",
     "planning/phase-04/P4.02.json", "docs/TYPE_SYSTEM.md",
     "crates/yom-types/src/lib.rs", "crates/yom-types/src/generic.rs",
     "crates/yom-types/tests/generic_inference.rs", "crates/yom-types/src/check.rs",

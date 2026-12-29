@@ -2,8 +2,9 @@
   "id": "P4.01",
   "phase": 4,
   "title": "Generic type parameters",
-  "status": "review",
+  "status": "completed",
   "evidence": [
+    "Independent reviewer ACCEPT a9dd7e1 (ses_d3c6b0149ffec057RMQ0dEpc6P): no blockers. Lead accepts documentation exceptions docs/ADR-032.md and planning/CURRENT.md for approval and progress. Extend header regressions during P4.02 gate transition.",
     "Owner approved ADR-032 at f9a1f4c and authorized Stage 1 on 2026-12-29. P3 approved; DX.07, P3.19 and P3.21 completed.",
     "rbuild 20261229T204204Z-ed155d91c514: combined parser generics and resolver resolution targets passed (22 tests).",
     "rbuild --profile check 20261229T204456Z-3768243abb63 requested resolver formatting; corrected. Full remote gate passed 20261229T204537Z-d612eb7b712c.",
