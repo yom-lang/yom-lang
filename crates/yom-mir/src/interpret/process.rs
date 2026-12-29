@@ -895,10 +895,10 @@ thread_local! {
     static SECOND_READER_FAULT: std::cell::Cell<Option<ReaderFault>> = const { std::cell::Cell::new(None) };
 }
 
-/// One-shot interactive read-failure injection (host tests
-/// only): the next `pump_attempt_read` on this thread reports a
-/// read failure instead of touching its pipe, mirroring the
-/// reader-fault seam above. Production pumps never set it.
+// One-shot interactive read-failure injection (host tests
+// only): the next `pump_attempt_read` on this thread reports a
+// read failure instead of touching its pipe, mirroring the
+// reader-fault seam above. Production pumps never set it.
 #[cfg(test)]
 thread_local! {
     static INTERACTIVE_READ_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2391,10 +2391,7 @@ mod tests {
                 .expect("interactive child spawns");
         assert_eq!(child.cancel().err(), Some(ProcessError::Wait));
         assert!(child.stdin_closed(), "cancel closed the pipes first");
-        assert!(
-            !child.exit_observed,
-            "no termination was observed yet"
-        );
+        assert!(!child.exit_observed, "no termination was observed yet");
         let termination = child.cancel().expect("retry cancel finalizes");
         #[cfg(unix)]
         assert_eq!(termination, Termination::Signaled(9));
@@ -2463,9 +2460,12 @@ mod tests {
         // is not delivered and no capture is recorded. Later
         // pumps observe normally and the child finishes cleanly.
         let provider = Box::new(TryWaitFailOnceProvider { failures_left: 1 });
-        let mut child =
-            spawn_with_provider(&child_executable(), &child_args("duplex-echo", &[]), provider)
-                .expect("interactive child spawns");
+        let mut child = spawn_with_provider(
+            &child_executable(),
+            &child_args("duplex-echo", &[]),
+            provider,
+        )
+        .expect("interactive child spawns");
         let input: &[u8] = b"also-never-delivered\x00\xff";
         assert_eq!(
             child.pump(input, 0, 1_000).err(),
@@ -2527,6 +2527,9 @@ mod tests {
             &mut stderr_total,
         );
         assert!(child.exited() && child.done());
-        assert_eq!(child.finish().expect("finish after observing"), Termination::Exited(7));
+        assert_eq!(
+            child.finish().expect("finish after observing"),
+            Termination::Exited(7)
+        );
     }
 }

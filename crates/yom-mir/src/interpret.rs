@@ -1097,9 +1097,9 @@ impl<'a, 'i> Runner<'a, 'i> {
     /// headers plus one capacity per nonempty chunk) is freed,
     /// then a capacity allocation joins for each nonempty new
     /// chunk a step read into the replacement buffers. A live
-    /// child therefore holds 3..=5 tracked allocations (container
-    /// + two headers + capacities), and `LiveAllocations` moves
-    /// by exactly the nonempty delta.
+    /// child therefore holds 3..=5 tracked allocations: the container,
+    /// two headers and any capacities. `LiveAllocations` changes by
+    /// the difference in the number of nonempty chunks.
     fn account_child_chunk_replacement(
         &mut self,
         old_nonempty: [bool; 2],
@@ -7592,8 +7592,7 @@ mod tests {
         let mut runner = make_runner(&module, &[]);
         let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
         let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
-        let finish_result_ty =
-            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let finish_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
         let function = env_function(vec![
             env_local(spawn_result_ty),                    // 0 spawn result
             env_local(Type::Child),                        // 1 child alias
@@ -7652,8 +7651,15 @@ mod tests {
 
         // Both latest chunks start empty.
         for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
-            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
-                .expect("initial chunk copy");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                op,
+                vec![local(1)],
+            )
+            .expect("initial chunk copy");
             assert!(buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).is_empty());
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
         }
@@ -7676,7 +7682,11 @@ mod tests {
         assert_eq!(heap_enum(&runner, &fields[0]).0, 1, "InvalidArgument tag");
         runner.drop_value(take_local(&mut locals, 2)).unwrap();
         assert_eq!(runner.allocations, a0 + 2, "error + result shells only");
-        assert_eq!(runner.deallocations, d0 + 2, "shells freed, chunks untouched");
+        assert_eq!(
+            runner.deallocations,
+            d0 + 2,
+            "shells freed, chunks untouched"
+        );
 
         // Valid pump: fresh headers (+ a capacity per nonempty
         // new chunk) allocated, old empty storage (2) freed.
@@ -7699,8 +7709,15 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
-                .expect("chunk copy after pump");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                op,
+                vec![local(1)],
+            )
+            .expect("chunk copy after pump");
             new_lens[slot] = buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).len();
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
         }
@@ -7742,8 +7759,15 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
-                .expect("chunk copy after cancel");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                op,
+                vec![local(1)],
+            )
+            .expect("chunk copy after cancel");
             assert_eq!(
                 buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).len(),
                 new_lens[slot],
@@ -8045,8 +8069,15 @@ mod tests {
         assert!(matches!(fields.as_slice(), [Value::Int(0)]));
         runner.drop_value(take_local(&mut locals, 2)).unwrap();
         for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
-            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
-                .expect("chunk after drained pump");
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                op,
+                vec![local(1)],
+            )
+            .expect("chunk after drained pump");
             assert!(buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).is_empty());
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
         }
