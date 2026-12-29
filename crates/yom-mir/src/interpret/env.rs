@@ -19,8 +19,7 @@
 //! operating system's. [`InjectedEnvironment`] is a child-only
 //! snapshot of native `(name, value)` pairs for deterministic
 //! injection — including non-Unicode values — without reading or
-//! mutating the surrounding process environment; its names match
-//! by exact native equality only and it makes no host case claim.
+//! mutating the surrounding process environment.
 
 use std::ffi::{OsStr, OsString};
 
@@ -79,8 +78,8 @@ impl EnvironmentSource for ProcessEnvironment {
 }
 
 /// A child-only environment snapshot injected for one run: ordered
-/// native `(name, value)` pairs, consulted in order (first exact
-/// match wins). Matching is exact native equality on every host.
+/// native `(name, value)` pairs, consulted in order (first match
+/// wins). Unix names are exact; Windows names are case-insensitive.
 /// Nothing here reads or mutates the surrounding process
 /// environment.
 pub(super) struct InjectedEnvironment {
@@ -101,10 +100,36 @@ impl InjectedEnvironment {
     }
 }
 
+#[cfg(windows)]
+fn same_name(left: &OsStr, right: &OsStr) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+
+    // Ordinal matching: uppercase individual UTF-16 units without
+    // normalization, multi-character expansions or lossy conversion.
+    fn upper(unit: u16) -> u16 {
+        let Some(ch) = char::from_u32(u32::from(unit)) else {
+            return unit;
+        };
+        let mut chars = ch.to_uppercase();
+        match (chars.next(), chars.next()) {
+            (Some(one), None) => u16::try_from(one).unwrap_or(unit),
+            _ => unit,
+        }
+    }
+    left.encode_wide()
+        .map(upper)
+        .eq(right.encode_wide().map(upper))
+}
+
+#[cfg(not(windows))]
+fn same_name(left: &OsStr, right: &OsStr) -> bool {
+    left == right
+}
+
 impl EnvironmentSource for InjectedEnvironment {
     fn lookup(&self, name: &OsStr) -> Result<Option<OsString>, std::io::Error> {
         for (candidate, value) in &self.entries {
-            if candidate == name {
+            if same_name(candidate, name) {
                 return Ok(Some(value.clone()));
             }
         }
@@ -255,12 +280,17 @@ mod tests {
     }
 
     #[test]
-    fn injected_snapshot_matches_names_exactly() {
-        // Exact native equality on every host; case semantics are
-        // the process source's business, not the snapshot's.
-        let source = injected(&[("YOM_TEST_CASE", "upper")]);
+    fn injected_snapshot_matches_host_case_and_prefers_first_match() {
+        let source = injected(&[("YOM_TEST_CASE", "upper"), ("yom_test_case", "lower")]);
         assert_eq!(get(&source, "YOM_TEST_CASE"), Ok(Some("upper".to_owned())));
-        assert_eq!(get(&source, "yom_test_case"), Ok(None));
+        let expected = if cfg!(windows) { "upper" } else { "lower" };
+        assert_eq!(get(&source, "yom_test_case"), Ok(Some(expected.to_owned())));
+        let source = injected(&[("CAFÉ", "tea"), ("straße", "street")]);
+        assert_eq!(get(&source, "STRASSE"), Ok(None));
+        assert_eq!(
+            get(&source, "café"),
+            Ok(cfg!(windows).then(|| "tea".to_owned()))
+        );
     }
 
     #[test]

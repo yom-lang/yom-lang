@@ -1,10 +1,9 @@
 # Project editor support: pure snapshot/overlay checkpoint (DX.09/10)
 
 Status: first checkpoint implemented, **not yet wired**. The pure module is
-`crates/yom-driver/src/editor/project.rs`; the Lead adds
-`pub mod project;` to `crates/yom-driver/src/editor.rs` and validates with
-the commands in [alpha4-adapters](alpha4-adapters.md). No disk reads, no
-`SourceMap` building, no resolver/CLI/VS Code changes in this checkpoint.
+`crates/yom-driver/src/editor/project.rs` under `#[cfg(test)] mod project;`.
+The CLI and snapshot fixtures share `editor::line_ranges` and
+`editor::utf16_position`. No project disk reads in this checkpoint.
 
 ## What exists now
 
@@ -16,7 +15,7 @@ the commands in [alpha4-adapters](alpha4-adapters.md). No disk reads, no
 | `revoke(path)` / `revoke_all()` | Drops registration and overlay. Outstanding tokens go stale; later overlays are `UnselectedPath`. |
 | `snapshot` / `snapshot_for_source` / `materializations` | Each `SourceId` stays paired with its own path and effective text. `materializations` preserves registration order for building one fresh `SourceMap` per analysis (`SourceId`s are map-local; pairing is per-build). |
 | `begin_query` / `is_current` | Every successful mutation bumps one project generation. A token stamped before a **dependency** overlay changed is stale even when the queried document's own version never moved. Publishers must check `is_current` before sending a reply. |
-| UTF-16 mapping | `offset_to_position`, `position_to_offset`, `offset_range_to_editor_range`, `editor_range_to_offset_range` over the target source's own text. `\r\n` is one terminator (its `\r` is not a column; offsets inside it clamp to content end); lone `\r` is content; offsets inside a scalar floor (existing editor convention); a column inside a surrogate pair is `SurrogateSplit`; out-of-range offsets/lines/columns are typed errors, never clamped silently. |
+| UTF-16 mapping | LF, CR and CRLF terminate lines. CRLF is indivisible. Use each target's own text, floor scalar-interior offsets and reject surrogate splits and out-of-range positions. |
 
 Fixtures in the module tests cover: sibling paths with spaces and emoji,
 overlay-only-selected-path, close-to-disk fallback, duplicate id/path,
@@ -29,6 +28,26 @@ newline mapping, scalar flooring, surrogate splits, reversed ranges, lone
 
 Order matters: authorize and canonicalize first, read second, register last.
 No step may substitute a client-supplied path into the snapshot set.
+
+Before enabling reads, independently review these two interfaces:
+
+- `yom lsp` starts buffer-only. Trusted VS Code supplies absolute local
+  workspace folder URIs via `initialize.initializationOptions.yom.trustedRoots`.
+  Other clients must explicitly provide the same grants. An omitted or
+  malformed list grants nothing. Only the client grants sibling roots;
+  manifest paths and `rootUri` never grant access. Restart with fresh grants
+  on folder/trust changes, dropping all prior queries and snapshots.
+  Reject network paths before filesystem access and reject canonical escapes.
+- Split project loading from `pipeline::analyze_loaded_with_path`. Both disk
+  compilation and proposed `editor::analyze_project(&SnapshotGraph, SourceId)`
+  feed a common `analyze_graph` with an entry ID, dependency edges (package
+  identity, alias, import span and target ID), and one populated source map.
+  The editor path never calls `load_project_modules` or resolves paths again.
+  Analyze dependencies before importers once per graph. Preserve each
+  diagnostic label's own source ID, including secondary labels. Reject unknown
+  IDs or mismatched registrations. Test by deleting disk fixtures after
+  capture, then changing an exporter overlay and checking importer diagnostics
+  and exporter definition spans with distinct CRLF and emoji prefixes.
 
 1. **Trust gate (VS Code/CLI).** Project mode requires workspace trust
    (not Restricted Mode) plus an explicit trusted root from the client.
@@ -45,8 +64,8 @@ No step may substitute a client-supplied path into the snapshot set.
    resolves outside the trusted root is authorized only if it is a
    declared dependency whose canonical package directory is itself
    granted (sibling projects); a symlink inside the root pointing outside
-   any granted package directory is denied. UNC/network targets are denied
-   unless they canonicalize inside a granted local root. Read each
+   any granted package directory is denied. UNC/network targets are denied.
+   Read each
    selected file once with the same UTF-8 validation as `SourceMap`;
    read `yom.toml` from disk always (manifests are never overlaid).
    Note the residual canonicalize-then-open race: acceptable for a

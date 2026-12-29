@@ -81,8 +81,7 @@ prove adapter mappings, caps, tags, or interpreter/native parity:
 that needs the dispatch checkpoint's driver-level `os_process`
 tests through both backends, including the 8 MiB boundary at limit
 and limit+1 per stream, relative-path and `.bat`/`.cmd` rejection,
-NUL arguments, and a wait-failure injection seam if the reviewer
-requires one.
+NUL arguments, and mandatory wait-failure injection.
 
 ## Adapter shape proposed for dispatch
 
@@ -153,8 +152,15 @@ at dispatch).
 
 ## Dispatch checklist (separate approved row)
 
-- Lead choice on option A/B/C; if B/C: dependency additions to
-  `yom-mir`, lockfile regeneration, scoped unsafe invariants.
+- Dispatch blocked pending approval of a cancellable implementation.
+  Option B requires dependency and scoped unsafe approval; A violates
+  the descendant requirement. No exception to `unsafe_code` is granted.
+- Require a test-only wait provider for both backends. Script one
+  interrupted attempt before the real wait and assert successful retry.
+  For permanent failure, reap the real child once and replace its status
+  with a non-interrupted error. Assert `Wait` on normal completion and
+  after capture overflow, no exposed output, joined readers, closed pipes
+  and exactly one reap. Keep injection inaccessible to Yom programs.
 - Private adapter in `crates/yom-mir/src/interpret/process.rs`
   (Lead wires `interpret.rs`), trusted catalog/__process bindings
   and verifier context mirroring ADR-029's env checkpoint, bundled

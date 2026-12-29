@@ -1086,24 +1086,36 @@ mod tests {
     #[test]
     fn maximal_common_prefix_key_set_lookups() {
         let mut text = String::from("{");
-        for index in 0..40usize {
-            if index > 0 {
+        let mut key = String::new();
+        let mut last_quote = 0;
+        loop {
+            let member = format!("\"{key}\":{}", key.len());
+            let separator = usize::from(!key.is_empty());
+            if text.len() + separator + member.len() + 1 > MAX_INPUT_BYTES {
+                break;
+            }
+            if separator != 0 {
                 text.push(',');
             }
-            text.push_str(&format!("\"{}\":{}", "a".repeat(index), index));
+            last_quote = text.len();
+            text.push_str(&member);
+            key.push('a');
         }
+        assert!(text.len() > MAX_INPUT_BYTES - 5000);
         text.push('}');
         let value = parse_ok(&text);
         assert_eq!(as_int(&some_value(field(&value, ""))).unwrap(), 0);
+        assert_eq!(field(&value, &key), Ok(None));
+        key.pop();
         assert_eq!(
-            as_int(&some_value(field(&value, &"a".repeat(20)))).unwrap(),
-            20
+            as_int(&some_value(field(&value, &key))).unwrap(),
+            key.len() as i64
         );
+        text.remove(last_quote + 1);
         assert_eq!(
-            as_int(&some_value(field(&value, &"a".repeat(39)))).unwrap(),
-            39
+            parse(&text).unwrap_err(),
+            JsonError::DuplicateKey(last_quote as i64)
         );
-        assert_eq!(field(&value, &"a".repeat(40)), Ok(None));
     }
 
     #[test]

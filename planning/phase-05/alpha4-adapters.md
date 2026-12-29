@@ -29,3 +29,11 @@ argument catalog, private adapter tests, process fixtures and editor snapshots.
 The [Restock run](https://github.com/yom-lang/yom-lang/actions/runs/52513318944)
 at `6617fe1a8481139ec46983f397c9b33e3830c246` passed on Windows `162464227711`
 and Linux `162464227189` with the target supplied on the command line.
+
+Independent review accepted production arguments and requested corrections
+on the private rows. Extend the above files to `crates/yom-cli/src/lsp.rs`
+and `crates/yom-driver/src/editor.rs` for shared LF, CRLF and CR positions.
+Check invalid filename errors, injected host case and first match, JSON
+prefix-chain capacity and duplicate offsets, Windows DWORD status, and
+document mandatory wait-error injection and snapshot-only graph analysis.
+Re-run the workspace and editor profiles and dual-host CI before acceptance.

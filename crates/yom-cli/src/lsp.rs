@@ -48,12 +48,9 @@ fn send(out: &mut impl Write, message: Value) -> io::Result<()> {
 fn offset(text: &str, position: &Value) -> Option<usize> {
     let line = usize::try_from(position["line"].as_u64()?).ok()?;
     let mut units = position["character"].as_u64()?;
-    let start = if line == 0 {
-        0
-    } else {
-        text.match_indices('\n').nth(line - 1)?.0 + 1
-    };
-    let content = text[start..].split(['\r', '\n']).next()?;
+    let range = editor::line_ranges(text).nth(line)?;
+    let start = range.start;
+    let content = &text[range];
     for (byte, c) in content.char_indices() {
         if units == 0 {
             return Some(start + byte);
@@ -64,13 +61,8 @@ fn offset(text: &str, position: &Value) -> Option<usize> {
 }
 
 fn position(text: &str, byte: usize) -> Value {
-    let prefix = &text[..text.floor_char_boundary(byte)];
-    let column = prefix
-        .rsplit('\n')
-        .next()
-        .unwrap_or("")
-        .trim_end_matches('\r');
-    json!({"line": prefix.matches('\n').count(), "character": column.encode_utf16().count()})
+    let (line, character) = editor::utf16_position(text, byte);
+    json!({"line": line, "character": character})
 }
 
 fn range(text: &str, start: usize, end: usize) -> Value {
@@ -236,6 +228,17 @@ pub(super) fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_cr_and_consecutive_terminators() {
+        let text = "a\rb\r\r\nx";
+        for (byte, line) in [(2, 1), (4, 2), (6, 3)] {
+            let at = json!({"line":line,"character":0});
+            assert_eq!(position(text, byte), at);
+            assert_eq!(offset(text, &at), Some(byte));
+        }
+        assert_eq!(position(text, 5), position(text, 4));
+    }
 
     #[test]
     fn utf16_columns_do_not_split_surrogates_or_crlf() {

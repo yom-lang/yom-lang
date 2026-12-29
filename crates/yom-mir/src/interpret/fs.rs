@@ -85,10 +85,17 @@ impl FileError {
 /// access denial is `PermissionDenied`, invalid path syntax and
 /// directories are `InvalidPath`, and everything else is `Io`.
 fn map_io_error(error: &io::Error) -> FileError {
+    // ERROR_INVALID_NAME, ERROR_BAD_PATHNAME, ERROR_FILENAME_EXCED_RANGE.
+    #[cfg(windows)]
+    if matches!(error.raw_os_error(), Some(123 | 161 | 206)) {
+        return FileError::InvalidPath;
+    }
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FileError::NotFound,
         io::ErrorKind::PermissionDenied => FileError::PermissionDenied,
-        io::ErrorKind::InvalidInput | io::ErrorKind::IsADirectory => FileError::InvalidPath,
+        io::ErrorKind::InvalidInput
+        | io::ErrorKind::InvalidFilename
+        | io::ErrorKind::IsADirectory => FileError::InvalidPath,
         _ => FileError::Io,
     }
 }
@@ -464,12 +471,27 @@ mod tests {
     }
 
     #[test]
+    fn invalid_filename_is_not_a_missing_file() {
+        let dir = TempDir::new("invalid");
+        let check = |name: &str| {
+            let path = dir.join(name);
+            let path = path.to_str().unwrap();
+            assert_eq!(read_text(path), Err(FileError::InvalidPath));
+            assert_eq!(write_text(path, "test"), Err(FileError::InvalidPath));
+        };
+        check(&"x".repeat(300));
+        #[cfg(windows)]
+        check("bad<name");
+    }
+
+    #[test]
     fn io_error_mapping_is_closed() {
         let cases = [
             (io::ErrorKind::NotFound, FileError::NotFound),
             (io::ErrorKind::NotADirectory, FileError::NotFound),
             (io::ErrorKind::PermissionDenied, FileError::PermissionDenied),
             (io::ErrorKind::InvalidInput, FileError::InvalidPath),
+            (io::ErrorKind::InvalidFilename, FileError::InvalidPath),
             (io::ErrorKind::IsADirectory, FileError::InvalidPath),
             (io::ErrorKind::InvalidData, FileError::Io),
         ];

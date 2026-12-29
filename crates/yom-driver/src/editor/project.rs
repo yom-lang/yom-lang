@@ -385,7 +385,7 @@ fn as_u32(count: usize) -> u32 {
 /// inside a scalar floors to the scalar's first byte. A `\r`
 /// immediately before a `\n` is part of the line terminator: offsets
 /// on it, or between it and the `\n`, map to the content end of the
-/// line. A lone `\r` is ordinary content.
+/// line. A lone `\r` is a line terminator.
 pub fn offset_to_position(text: &str, offset: usize) -> Result<EditorPosition, PositionError> {
     if offset > text.len() {
         return Err(PositionError::OffsetOutOfRange {
@@ -393,16 +393,10 @@ pub fn offset_to_position(text: &str, offset: usize) -> Result<EditorPosition, P
             len: text.len(),
         });
     }
-    let offset = text.floor_char_boundary(offset);
-    let prefix = &text[..offset];
-    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
-    let mut content = &text[line_start..offset];
-    if content.ends_with('\r') && text[offset..].starts_with('\n') {
-        content = &content[..content.len() - 1];
-    }
+    let (line, character) = super::utf16_position(text, offset);
     Ok(EditorPosition {
-        line: as_u32(prefix.matches('\n').count()),
-        character: as_u32(content.encode_utf16().count()),
+        line: as_u32(line),
+        character: as_u32(character),
     })
 }
 
@@ -410,30 +404,13 @@ pub fn offset_to_position(text: &str, offset: usize) -> Result<EditorPosition, P
 /// The content end of a CRLF line maps to the `\r` byte; a position
 /// after the final newline of the text is the empty last line.
 pub fn position_to_offset(text: &str, position: EditorPosition) -> Result<usize, PositionError> {
-    // (content_start, content_end) per line; content excludes the
-    // terminator (\n, or \r\n as a unit). A trailing \n leaves a
-    // final empty line starting at EOF.
-    let mut lines: Vec<(usize, usize)> = Vec::new();
-    let mut start = 0;
-    for (index, ch) in text.char_indices() {
-        if ch == '\n' {
-            let mut end = index;
-            if end > start && text.as_bytes()[end - 1] == b'\r' {
-                end -= 1;
-            }
-            lines.push((start, end));
-            start = index + 1;
-        }
-    }
-    lines.push((start, text.len()));
-
-    let line_count = as_u32(lines.len());
-    let Some(&(line_start, line_end)) = lines.get(position.line as usize) else {
+    let Some(range) = super::line_ranges(text).nth(position.line as usize) else {
         return Err(PositionError::LineOutOfRange {
             line: position.line,
-            line_count,
+            line_count: as_u32(super::line_ranges(text).count()),
         });
     };
+    let (line_start, line_end) = (range.start, range.end);
 
     let content = &text[line_start..line_end];
     let mut remaining = position.character;
@@ -541,6 +518,7 @@ mod tests {
         let lib = snapshots.snapshot_for_source(id(1)).expect("lib by id");
         assert_eq!(lib.path, Path::new("/my proj/lib/雪 b.yom"));
         assert!(lib.text.starts_with("pub fn one"));
+        assert_eq!(lib.generation, snapshots.generation());
         assert_eq!(snapshots.snapshot_for_source(id(2)), None);
         assert_eq!(snapshots.len(), 2);
     }
@@ -908,11 +886,13 @@ mod tests {
     }
 
     #[test]
-    fn lone_cr_is_content_and_empty_text_has_one_empty_line() {
-        let text = "a\rb";
-        assert_eq!(offset_to_position(text, 2), Ok(pos(0, 2)));
-        assert_eq!(position_to_offset(text, pos(0, 2)), Ok(2));
-        assert_eq!(position_to_offset(text, pos(0, 3)), Ok(3));
+    fn bare_cr_and_consecutive_terminators_and_empty_text() {
+        let text = "a\rb\r\r\nx";
+        for (byte, line) in [(2, 1), (4, 2), (6, 3)] {
+            assert_eq!(offset_to_position(text, byte), Ok(pos(line, 0)));
+            assert_eq!(position_to_offset(text, pos(line, 0)), Ok(byte));
+        }
+        assert_eq!(offset_to_position(text, 5), Ok(pos(2, 0)));
 
         assert_eq!(offset_to_position("", 0), Ok(pos(0, 0)));
         assert_eq!(position_to_offset("", pos(0, 0)), Ok(0));

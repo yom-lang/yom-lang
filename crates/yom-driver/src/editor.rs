@@ -26,6 +26,37 @@ use yom_resolve::{
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{Type, TypeInfo, check_module};
 
+/// Byte ranges of LSP line contents, including an empty final line after
+/// a terminator. CRLF is indivisible; bare CR and LF also terminate lines.
+pub fn line_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut next = Some(0);
+    std::iter::from_fn(move || {
+        let start = next.take()?;
+        let Some(delta) = text[start..].find(['\r', '\n']) else {
+            return Some(start..text.len());
+        };
+        let end = start + delta;
+        next = Some(end + 1 + usize::from(text[end..].starts_with("\r\n")));
+        Some(start..end)
+    })
+}
+
+/// Convert a compiler byte offset to zero-based LSP line and UTF-16 column.
+pub fn utf16_position(text: &str, byte: usize) -> (usize, usize) {
+    let byte = text.floor_char_boundary(byte);
+    for (line, range) in line_ranges(text).enumerate() {
+        if byte <= range.end || (byte == range.end + 1 && text[range.end..].starts_with("\r\n")) {
+            return (
+                line,
+                text[range.start..byte.min(range.end)]
+                    .encode_utf16()
+                    .count(),
+            );
+        }
+    }
+    unreachable!("line ranges include EOF")
+}
+
 /// The facts one analysis of a buffer produces (interface freeze F-A3).
 #[derive(Clone, Debug)]
 pub struct Analysis {

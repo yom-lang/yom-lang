@@ -427,7 +427,15 @@ fn exit_codes_are_preserved_per_platform() {
     #[cfg(unix)]
     assert_eq!(high_bit.status.code(), Some(255));
     #[cfg(windows)]
-    assert_eq!(high_bit.status.code(), Some(-1));
+    {
+        use std::os::windows::process::ExitStatusExt;
+        assert_eq!(high_bit.status.code(), Some(-1));
+        assert_eq!(
+            high_bit.status,
+            std::process::ExitStatus::from_raw(u32::MAX)
+        );
+        assert_eq!(high_bit.status.code().unwrap() as u32, u32::MAX);
+    }
     #[cfg(not(any(unix, windows)))]
     assert!(!high_bit.status.success());
 }
