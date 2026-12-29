@@ -159,7 +159,9 @@ rbuild cargo run --locked -p yom-cli -- run fixtures/phase-1/valid/hello.yom
   and `AGENTS.md`); an existing path is `E0105`, exit `1`.
 - `fmt <FILE> [--check] [--json]` formats one file in place (or reports
   differences without writing with `--check`); invalid syntax leaves the file
-  untouched. `lsp` serves the single-file editor protocol over stdio.
+  untouched. `lsp` serves editor requests over stdio. Trusted projects can
+  read manifests and dependencies beneath granted roots and overlay unsaved
+  changes. Untrusted and untitled buffers use only their own text.
   `inspect` remains recognized but unimplemented: diagnostic `E0001`, exit
   `2`.
 - Invalid invocations emit `E0002`, exit `2`. Exit codes follow

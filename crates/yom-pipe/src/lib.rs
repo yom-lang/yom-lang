@@ -54,7 +54,7 @@
 //! documented extent, and no other thread touches that pipe end
 //! concurrently (each pipe end has exactly one owner thread).
 
-#[cfg(unix)]
+#[cfg(not(windows))]
 use std::io::Write;
 use std::io::{self, Read};
 #[cfg(unix)]
@@ -574,8 +574,8 @@ fn peek_available(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<
 /// Puts a pipe write end into nonblocking mode on Windows:
 /// `SetNamedPipeHandleState` with `PIPE_NOWAIT` (and byte read
 /// mode, the zero flag) on the write end only, so a following
-/// `WriteFile` that cannot accept bytes reports
-/// `ERROR_NO_DATA` instead of blocking (ADR-031).
+/// `WriteFile` on a full byte pipe can succeed with zero bytes
+/// instead of blocking (ADR-031).
 ///
 /// # Ownership invariant
 ///
@@ -649,22 +649,21 @@ fn windows_try_write(stdin: &ChildStdin, buffer: &[u8]) -> io::Result<TryWriteCh
             std::ptr::null_mut(),
         )
     };
-    if succeeded != 0 {
-        return Ok(TryWriteChunk::Written(written as usize));
-    }
     if written > 0 {
         // Bytes were transferred before the nonblocking failure:
         // report them exactly so the caller advances past them
         // and never resends them.
         return Ok(TryWriteChunk::Written(written as usize));
     }
+    if succeeded != 0 {
+        return Ok(TryWriteChunk::WouldBlock);
+    }
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
-        // ERROR_NO_DATA: no buffer space right now (PIPE_NOWAIT).
-        Some(232) => Ok(TryWriteChunk::WouldBlock),
-        // ERROR_BROKEN_PIPE / ERROR_PIPE_NOT_CONNECTED: the read
-        // end is gone for good.
-        Some(109 | 233) => Ok(TryWriteChunk::Closed),
+        // ERROR_NOT_READY / ERROR_PIPE_BUSY.
+        Some(21 | 231) => Ok(TryWriteChunk::WouldBlock),
+        // ERROR_BROKEN_PIPE / ERROR_NO_DATA (pipe closing) / not connected.
+        Some(109 | 232 | 233) => Ok(TryWriteChunk::Closed),
         _ if error.kind() == io::ErrorKind::BrokenPipe => Ok(TryWriteChunk::Closed),
         _ if error.kind() == io::ErrorKind::WouldBlock => Ok(TryWriteChunk::WouldBlock),
         _ => Err(error),
@@ -990,9 +989,12 @@ mod tests {
             PipeWriter::from_stdin(child.stdin.take().expect("stdin piped")).expect("writer");
         let chunk = [7u8; 4096];
         let mut total_written = 0usize;
+        let start = std::time::Instant::now();
         let outcome = loop {
+            assert!(start.elapsed() < Duration::from_secs(5));
             match writer.try_write(&chunk).expect("try write") {
                 TryWriteChunk::Written(count) => {
+                    assert_ne!(count, 0, "a full pipe must report WouldBlock");
                     total_written += count;
                     assert!(
                         total_written <= 8 * 1024 * 1024,

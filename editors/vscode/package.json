@@ -107,7 +107,7 @@
           "type": "boolean",
           "default": true,
           "scope": "window",
-          "description": "Start the installed `yom lsp` language server for live diagnostics, completion, hover, go-to-definition, signature help and formatting. Queries use the in-memory buffer text only: nothing is saved and user code is never executed to answer them. When disabled (or the CLI has no `lsp` command), highlighting, snippets, explicit commands and check-on-save diagnostics still work."
+          "description": "Start the installed `yom lsp` language server for live diagnostics, completion, hover, go-to-definition, signature help and formatting. Trusted projects can read manifests and dependencies under explicitly granted roots and use unsaved edits. Untrusted and untitled buffers use only their own text. Queries never save files or execute user code. When disabled (or the CLI has no `lsp` command), highlighting, snippets, explicit commands and check-on-save diagnostics still work."
         }
       }
     }

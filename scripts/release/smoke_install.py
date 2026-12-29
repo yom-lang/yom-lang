@@ -490,6 +490,10 @@ def main(argv: list[str] | None = None) -> int:
         if not (project / relative).is_file():
             fail(f"yom new did not create {relative}")
     agents_text = (project / "AGENTS.md").read_text(encoding="utf-8")
+    if "preview exposes 21 modules" not in " ".join(agents_text.split()):
+        fail("new project AGENTS.md has a stale bundled module count")
+    if "Option[Child]" not in (docs_dir / "TOOLCHAIN.md").read_text(encoding="utf-8"):
+        fail("installed TOOLCHAIN.md lacks interactive child transport guidance")
     readme_text = (project / "README.md").read_text(encoding="utf-8")
     docs_text = str(docs_dir)
     for name, text in (("AGENTS.md", agents_text), ("README.md", readme_text)):

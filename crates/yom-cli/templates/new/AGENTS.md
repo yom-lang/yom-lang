@@ -74,7 +74,7 @@ above.
   sentinels. See `ADR-018.md` and `ADR-019.md`.
 - Standard library imports come only from the bundled explicit catalog, for
   example `import std.math`, `import std.string`, `import std.io`,
-  `import std.convert` or `import std.testing`. The preview exposes 20
+  `import std.convert` or `import std.testing`. The preview exposes 21
   modules; check `STDLIB.md`, `stdlib/*.md` and `DIAGNOSTICS.md` for exact
   signatures and failure behavior. Project-local imports use the nearest
   `yom.toml` `[dependencies]` path entries and never search the current

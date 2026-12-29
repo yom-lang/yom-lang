@@ -194,12 +194,13 @@ fn run_session(take spawned: Child):
         case Result.Err(error):
             print_process_error(error)
 
-fn report(python: string, worker: string, database: string):
+fn report(input: Arguments):
+    let python = argument(input, 0)
+    let script = argument(input, 1)
+    let path = argument(input, 2)
     var args = env.empty_args()
     let unbuffered = "-u"
     env.append(mut args, move unbuffered)
-    let script = clone(worker)
-    let path = clone(database)
     env.append(mut args, move script)
     env.append(mut args, move path)
     match process.spawn(python, args):
@@ -214,6 +215,6 @@ fn main():
             if env.count(args) != 3:
                 print("Usage: inventory PYTHON WORKER DB")
                 return
-            report(argument(args, 0), argument(args, 1), argument(args, 2))
+            report(args)
         case Result.Err(error):
             print("Invalid argument text.")

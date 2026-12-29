@@ -66,11 +66,16 @@ shadowing and import cycles fail with `E2024`. Transitive local dependencies are
 supported. Tests declared in an imported module are not run by `yom test` on
 the entry file; run `yom test` on the library entry directly. Cross-module
 signatures accept primitives, the four [OS enums](ADR-029.md), sealed
-`Arguments` and `ProcessOutput` owners, and reviewed
-`Option`/`Result` forms. In particular, local functions can return
+`Arguments`, `ProcessOutput`, `Child` and `JsonValue` owners, `JsonError`
+and reviewed `Option`/`Result` forms. `Child`, `Option[Child]` and
+`Result[Child, ProcessError]` can cross module boundaries without cloning.
+Local functions can return
 `Result[string, FileError]`, `Result[void, FileError]`,
 `Result[Option[string], EnvError]`, `Result[Arguments, EnvError]` and
-`Result[ProcessOutput, ProcessError]`. Only the runtime can create these
+`Result[ProcessOutput, ProcessError]`. Process results also support `int`,
+`void` and `Termination` successes. JSON results with `JsonError` support
+`JsonValue`, `Option[JsonValue]`, `string`, `int` and `bool` successes.
+Only the runtime can create these
 owners. In trusted workspaces that grant `trustedRoots`, editor/LSP queries
 resolve the same project graph (including unsaved dependency buffers);
 otherwise they operate on the single open in-memory buffer. Use

@@ -88,6 +88,8 @@ fn session(path: string, args: Arguments, mode: int):
     match process.spawn(path, args):
         case Result.Ok(handle):
             var child = handle
+            let observed = process.exited(child) or process.done(child)
+            assert not observed
             if mode == 0:
                 transfer(mut child)
             if mode == 1:

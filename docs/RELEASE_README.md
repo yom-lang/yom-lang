@@ -25,7 +25,7 @@ listed in the Marketplace.
   `LANGUAGE.md`, `GRAMMAR.md`, `CONTRACTS.md`, `DIAGNOSTICS.md`, `TOOLCHAIN.md`,
   `RUNTIME.md` and ADRs.
 - `examples/` — `hello.yom`, seven Core programs, two interactive examples
-  and the multi-file Restock application.
+  and the Restock and `sqlite_inventory` applications.
 - `bin/yom` (`bin\yom.exe` on Windows) — the compiler CLI.
 - `runtime/yom_runtime.c` — runtime source for transparency; the matching
   archive is already embedded in the compiler.
