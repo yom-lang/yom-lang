@@ -17,8 +17,9 @@ confirmed Windows plain-text recognition and stale PATH
 separately. DX.04's first VSIX passed a Linux installed smoke test.
 On 2026-12-29 the owner reported successful installation and use on the
 Windows laptop. [Alpha 2 candidate](releases/v0.1.0-alpha.2.md) `d0a1765`
-passed both native CLI clean installs and VSIX packaging. Installed editor
-checks are in testing; independent acceptance and publication are pending.
+passed both native CLI clean installs and VSIX packaging. Owner approved
+Alpha 2 on 2026-12-29. Use one consolidated review and the existing package
+evidence; the extended usability study and separate walkthrough are deferred.
 The 0.1.1 development extension passed native Windows discovery with
 both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
