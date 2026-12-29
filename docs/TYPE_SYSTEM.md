@@ -8,6 +8,14 @@ compiler-provided Copy enum `JsonError` (tags 0–8; `int` payload for tags
 0–5; size 16, align 8), with canonical round-trip and reviewed local module
 transport.
 
+[ADR-031](ADR-031.md) reserves `Child` as a sealed, move-only owner
+with an 8-byte handle slot. It cannot be an array element. Neither a
+child nor a value containing one can be copied or cloned: only one
+owner can close the pipes and collect the exit status. Pass `mut child`
+to pump it in place, or `move child` to a `take` parameter to hand off
+ownership. Local modules can exchange `Child`, `Option[Child]` and
+`Result[Child, ProcessError]` under the same rules.
+
 Static nominal structs and enums; structural tuple types. Primitive bool, int (signed 64), i8/i16/i32/i64, u8/u16/u32/u64, usize (target width), f32/f64, float (f64), string, void. No implicit conversions except contextual literal typing; range check literals. Local inference from initializer, no whole-program inference. Definite initialization and all-path return checking mandatory. Copy types are scalars and aggregates whose fields are Copy; other values move by default, explicit clone for duplication. Shared[T] handles are implicitly retained on assignment; Weak[T] handles likewise. Generic functions monomorphized; explicit trait bounds, coherence: trait or implementing type must be local; no specialization initially. Option[T] = Some(T)|None; Result[T,E] = Ok(T)|Err(E). `Result[void,E]` uses Ok(). Traits Copy, Clone, Transfer, ShareSafe are compiler checked; unsafe foreign implementations require audit. No implicit boxing, dynamic dispatch or subtype inheritance. Generic layout and ABI are not stable across compiler versions.
 
 Contract expressions are bool and pure; result and old have restricted scope and ownership rules per CONTRACTS.md. The one call form admitted in a predicate is a checked predicate helper (P3.19): a same-module ordinary free function with read-only `int`/`bool` parameters, a `bool` result, no contracts, and a body that is exactly one `return` of its parameters, `int`/`bool` literals, comparisons, `not`, `and` or `or`, type-checked under the normal rules — eligibility is by resolved symbol identity, computed before any predicate is checked, and applies in `requires`/`ensures`, structure/resource/loop invariants and selected defaults alike (arguments recursively checked; `old(...)` keeps `E2019`). All other calls — builtins (wording unchanged), methods, imports, constructions and ineligible user functions — remain `E2013`/`E2020` at the call span.

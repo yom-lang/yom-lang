@@ -1,3 +1,5 @@
+import std.process
+
 pub fn code(status: Termination) -> int:
     match status:
         case Termination.Exited(value):
@@ -38,3 +40,6 @@ pub fn bad_child() -> Result[Child, ProcessError]:
 
 pub fn optional_child(take child: Child) -> Option[Child]:
     return Option.Some(child)
+
+pub fn start_child(path: string, args: Arguments) -> Result[Child, ProcessError]:
+    return process.spawn(path, args)

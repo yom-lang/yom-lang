@@ -1,6 +1,7 @@
 import std.bytes
 import std.env
 import std.process
+import sample
 
 fn invalid(error: ProcessError):
     match error:
@@ -86,7 +87,7 @@ fn transfer(mut child: Child):
 
 fn session(path: string, args: Arguments, mode: int):
     let before = live_allocations()
-    let spawned = process.spawn(path, args)
+    let spawned = sample.start_child(path, args)
     let active = live_allocations()
     # Result shell, child and its two empty chunk buffers.
     assert active == before + 4
@@ -110,7 +111,9 @@ fn session(path: string, args: Arguments, mode: int):
                         assert false
                     case Result.Err(error):
                         invalid(error)
-            # Mode 2 leaves a child blocked on its pipes for normal drop.
+            # Drop a live child inside a returned Option across modules.
+            if mode == 2:
+                let owned = sample.optional_child(move child)
         case Result.Err(error):
             assert false
 

@@ -2133,16 +2133,16 @@ mod tests {
 
     #[test]
     fn interactive_pump_timeouts_poll_and_wait() {
-        let mut child = spawn_interactive("sleep", &[]);
-        // Drain the libtest harness preamble the child writes to
-        // stdout before its body sleeps, so the polls below start
-        // from genuinely silent pipes.
-        for _ in 0..100 {
-            let _ = child.pump(b"", 0, 30).expect("drain preamble");
-            if child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty() {
-                break;
-            }
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        // A quiet poll can precede libtest startup. Wait for the echo
+        // after its preamble, then leave stdin open and idle.
+        let started = Instant::now();
+        let mut offset = 0;
+        while !child.stdout_chunk().ends_with(b"\0") {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            offset += child.pump(b"\0", offset, 100).expect("echo marker");
         }
+        assert_eq!(offset, 1);
         // Timeout 0 is a single poll: no progress on a silent,
         // still-running child, and it returns promptly.
         let started = Instant::now();

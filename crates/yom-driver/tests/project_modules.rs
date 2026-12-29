@@ -106,7 +106,7 @@ fn inactive_sealed_payloads_are_safe_to_drop_across_native_calls() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/owners.yom");
     assert_eq!(
         run_native("os-owners", &path),
-        "invalid arguments\nno output\n"
+        "invalid arguments\nno output\nno child\n"
     );
 }
 
