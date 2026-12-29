@@ -1,0 +1,14 @@
+# match case enum resource with for requires ensures: keywords in a comment stay comment text
+fn format_value(matcha: int) -> int:
+    let letter = matcha + 1
+    let casey = letter + 1
+    let enumx = casey
+    let imported = enumx
+    let withered = imported
+    let ensures_value = withered
+    return ensures_value
+
+fn main():
+    let needle = "match case enum resource with for requires ensures"
+    print(needle)
+    print(format_value(41))

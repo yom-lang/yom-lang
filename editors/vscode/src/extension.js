@@ -12,7 +12,6 @@ const vscode = require('vscode');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { StringDecoder } = require('string_decoder');
 const lib = require('./lib');
 
 let diagnosticCollection;
@@ -67,11 +66,22 @@ function showErrorWithSettings(message) {
   }
 }
 
-// Returns the resolved executable path/name, or null after reporting
-// why no CLI invocation may happen.
-function resolveExecutable() {
+function showError(message) {
+  logLine(`[yom] ${message}`);
+  const promise = vscode.window.showErrorMessage(message);
+  if (promise && typeof promise.catch === 'function') {
+    promise.catch(() => undefined);
+  }
+}
+
+// Returns the detailed resolveCliPath result, or null after reporting
+// why no CLI invocation may happen. Save-triggered (non-explicit)
+// failures are logged only, so saving in an untrusted workspace or
+// with a broken override does not pop an error on every save; the
+// ignored-workspace log line is bounded to once per distinct value.
+function resolveExecutableDetailed(explicit) {
   const inspect = vscode.workspace.getConfiguration('yom').inspect('cliPath');
-  const resolved = lib.resolveCliPath(inspect, vscode.workspace.isTrusted);
+  const resolved = lib.resolveCliPath(inspect, vscode.workspace.isTrusted, process.platform);
   if (resolved.ignoredWorkspace) {
     const key = JSON.stringify([
       inspect ? inspect.workspaceValue : undefined,
@@ -86,24 +96,85 @@ function resolveExecutable() {
     }
   }
   if (!resolved.ok) {
-    showErrorWithSettings(resolved.message);
+    if (explicit === false) {
+      logLine(`[yom] ${resolved.message}`);
+    } else {
+      showErrorWithSettings(resolved.message);
+    }
     return null;
   }
-  return resolved.executable;
+  return resolved;
 }
 
-function reportSpawnFailure(result, executable, explicit) {
-  if (result.timedOut) {
-    logLine(`[yom] Command timed out and was cancelled: ${executable}`);
-    return true;
+function isFilePath(candidate) {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch (ignored) {
+    return false;
   }
+}
+
+function synthesizedSpawnError(executable) {
+  const err = new Error(`spawn ${executable} ENOENT`);
+  err.code = 'ENOENT';
+  err.syscall = 'spawn';
+  err.path = executable;
+  return err;
+}
+
+// Applies the Windows discovery policy in lib.js (explicit user
+// setting, then PATH, then the per-user install for the default
+// only; never a workspace or working-directory candidate) and
+// returns the executable to spawn, or a synthesized ENOENT when a
+// bare Windows name resolved nowhere and must not be spawned.
+function prepareExecutable(resolved) {
+  const prepared = lib.prepareExecutablePath(resolved, {
+    platform: process.platform,
+    env: process.env,
+    exists: isFilePath,
+  });
+  if (prepared.usedFallback) {
+    logLine(
+      `[yom] "${resolved.executable}" was not found on PATH; ` +
+        `using the per-user Yom installation at ${prepared.executable}.`
+    );
+  }
+  return {
+    executable: prepared.executable,
+    spawnError: prepared.spawnErrorCode ? synthesizedSpawnError(prepared.executable) : null,
+    missingHint: prepared.missingHint || '',
+  };
+}
+
+async function executeCli(resolved, argv, options) {
+  const prepared = prepareExecutable(resolved);
+  logLine(`[yom] ${JSON.stringify([prepared.executable].concat(argv))}`);
+  if (prepared.spawnError) {
+    return {
+      executable: prepared.executable,
+      missingHint: prepared.missingHint,
+      result: {
+        exitCode: null,
+        signal: null,
+        timedOut: false,
+        spawnError: prepared.spawnError,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from(prepared.spawnError.message),
+      },
+    };
+  }
+  const result = await spawnCli(prepared.executable, argv, options);
+  return { executable: prepared.executable, missingHint: '', result };
+}
+
+function reportSpawnFailure(result, executable, explicit, missingHint) {
   if (!result.spawnError) {
     return false;
   }
   const err = result.spawnError;
   const isMissing = err && err.code === 'ENOENT';
   const message = isMissing
-    ? `Could not find the Yom CLI "${executable}". Set yom.cliPath in your user settings to the full path of the yom executable, or install it and make sure it is on PATH.`
+    ? `Could not find the Yom CLI "${executable}". Set yom.cliPath in your user settings to the full path of the yom executable, or install it and make sure it is on PATH.${missingHint || ''}`
     : `Could not start the Yom CLI "${executable}": ${err && err.message ? err.message : err}`;
   logLine(`[yom] ${message}`);
   if (explicit) {
@@ -316,24 +387,25 @@ async function runCheck(document, trigger) {
   const token = gate.begin(uriKey);
   const versionAtStart = document.version;
   const sourcePath = document.uri.fsPath;
-  const executable = resolveExecutable();
-  if (executable === null) {
+  const resolved = resolveExecutableDetailed(explicit);
+  if (resolved === null) {
     gate.invalidate(uriKey);
     return { cancelled: true };
   }
   const argv = lib.buildArgv('check', sourcePath);
-  logLine(`[yom] ${JSON.stringify([executable].concat(argv))}`);
   setStatus('$(sync~spin) Yom: checking');
-  let result;
+  let outcome;
   try {
-    result = await spawnCli(executable, argv, {
+    outcome = await executeCli(resolved, argv, {
       cwd: workspaceFolderPathFor(document),
       timeoutMs: timeoutMs(),
     });
   } finally {
     setStatus('$(file-code) Yom');
   }
-  if (reportSpawnFailure(result, executable, explicit)) {
+  const executable = outcome.executable;
+  const result = outcome.result;
+  if (reportSpawnFailure(result, executable, explicit, outcome.missingHint)) {
     return { cancelled: true };
   }
   if (result.timedOut) {
@@ -350,6 +422,7 @@ async function runCheck(document, trigger) {
       capturedVersion: versionAtStart,
       currentVersion: current ? current.version : undefined,
       documentIsDirty: current ? current.isDirty : undefined,
+      workspaceIsTrusted: vscode.workspace.isTrusted,
     });
   if (!stillCurrent) {
     logLine('[yom] Discarded a stale check result for a document that changed or closed.');
@@ -390,9 +463,14 @@ async function runCheck(document, trigger) {
   return { diagnostics: mapped.diagnostics.length };
 }
 
+// Returns true only when the document is clean on disk afterwards:
+// document.save() resolves false on a cancelled/failed save, and a
+// buffer edited during/right after the save is dirty again. Callers
+// must abort the command on false instead of letting the CLI act on
+// the stale bytes still on disk.
 async function saveDocumentForCommand(document) {
   if (!document.isDirty) {
-    return;
+    return true;
   }
   // The explicit command runs the CLI itself after saving; suppress
   // the duplicate save-triggered check for this one save. The
@@ -402,7 +480,13 @@ async function saveDocumentForCommand(document) {
   const uriKey = document.uri.toString();
   suppressedSaveChecks.add(uriKey);
   try {
-    await document.save();
+    const saved = await document.save();
+    return saved === true && !document.isDirty;
+  } catch (err) {
+    logLine(
+      `[yom] Saving ${document.uri.fsPath} failed: ${err && err.message ? err.message : err}`
+    );
+    return false;
   } finally {
     suppressedSaveChecks.delete(uriKey);
   }
@@ -425,9 +509,15 @@ function requireYomDocument() {
 
 async function runExplicit(kind, document) {
   const sourcePath = document.uri.fsPath;
-  const executable = resolveExecutable();
-  if (executable === null) {
+  const resolved = resolveExecutableDetailed(true);
+  if (resolved === null) {
     return { cancelled: true };
+  }
+  // Belt and braces behind the command handler's save gate: never
+  // launch on a dirty buffer, whose disk bytes may be stale.
+  if (document.isDirty) {
+    logLine('[yom] Skipped explicit command for a dirty document; the CLI would read stale disk contents.');
+    return { cancelled: true, reason: 'still-dirty' };
   }
   let outputPath = null;
   let argv;
@@ -450,24 +540,28 @@ async function runExplicit(kind, document) {
     argv = lib.buildArgv(kind, sourcePath);
   }
   output.show(true);
-  logLine(`[yom] ${JSON.stringify([executable].concat(argv))}`);
-  // Stream through a StringDecoder so a multi-byte UTF-8 sequence
-  // split across pipe chunks is not mangled in the output channel.
-  const decoder = new StringDecoder('utf8');
-  const appendChunk = (chunk) => {
-    output.append(decoder.write(chunk));
-  };
-  const result = await spawnCli(executable, argv, {
+  // Stream through SEPARATE StringDecoders per stream (see
+  // lib.createStreamDecoders): one shared decoder mangles a
+  // multi-byte UTF-8 sequence split across pipe chunks whenever the
+  // other stream's bytes arrive in between.
+  const decoders = lib.createStreamDecoders();
+  const outcome = await executeCli(resolved, argv, {
     cwd: workspaceFolderPathFor(document),
     timeoutMs: timeoutMs(),
-    onStdout: appendChunk,
-    onStderr: appendChunk,
+    onStdout: (chunk) => output.append(decoders.writeStdout(chunk)),
+    onStderr: (chunk) => output.append(decoders.writeStderr(chunk)),
   });
-  const decodedTail = decoder.end();
-  if (decodedTail) {
-    output.append(decodedTail);
+  const stdoutTail = decoders.endStdout();
+  if (stdoutTail) {
+    output.append(stdoutTail);
   }
-  if (reportSpawnFailure(result, executable, true)) {
+  const stderrTail = decoders.endStderr();
+  if (stderrTail) {
+    output.append(stderrTail);
+  }
+  const executable = outcome.executable;
+  const result = outcome.result;
+  if (reportSpawnFailure(result, executable, true, outcome.missingHint)) {
     return {
       cancelled: true,
       exitCode: result.exitCode,
@@ -481,6 +575,7 @@ async function runExplicit(kind, document) {
     logLine(`[yom] ${kind} exited with code ${result.exitCode}.`);
   }
   return {
+    ...(result.timedOut ? { cancelled: true } : {}),
     exitCode: result.exitCode,
     timedOut: result.timedOut,
     stdout: result.stdout.toString('utf8'),
@@ -495,12 +590,55 @@ function commandHandler(kind) {
     if (document === null) {
       return { cancelled: true };
     }
-    await saveDocumentForCommand(document);
+    // Trust and CLI-path validity are resolved BEFORE any save: a
+    // denied-trust or invalid-override refusal must cause neither a
+    // save nor a launch. All four commands share this gate.
+    const preflight = resolveExecutableDetailed(true);
+    const blockerBeforeSave = lib.preSaveBlocker({
+      isTrusted: vscode.workspace.isTrusted,
+      resolutionOk: preflight !== null,
+    });
+    if (blockerBeforeSave !== null) {
+      return { cancelled: true, reason: blockerBeforeSave };
+    }
+    const wasDirty = document.isDirty;
+    const saved = await saveDocumentForCommand(document);
+    const blockerAfterSave = lib.postSaveBlocker({
+      wasDirty,
+      saveSucceeded: saved,
+      isDirtyAfterSave: document.isDirty,
+    });
+    if (blockerAfterSave !== null) {
+      gate.invalidate(document.uri.toString());
+      showError(
+        'Yom command cancelled: the file was not saved, so the CLI was not run on the previously saved contents. ' +
+          'Save the file and run the command again.'
+      );
+      return { cancelled: true, reason: blockerAfterSave };
+    }
     if (kind === 'check') {
       return runCheck(document, 'command');
     }
     return runExplicit(kind, document);
   };
+}
+
+// The tab model is updated before the close event. visibleTextEditors
+// can still contain the just-closed editor until a later event.
+function remainingOpenUriKeys() {
+  const keys = new Set();
+  const tabGroupsApi = vscode.window.tabGroups;
+  if (tabGroupsApi && Array.isArray(tabGroupsApi.all)) {
+    for (const group of tabGroupsApi.all) {
+      for (const tab of group.tabs || []) {
+        const input = tab && tab.input;
+        if (input && input.uri) {
+          keys.add(input.uri.toString());
+        }
+      }
+    }
+  }
+  return Array.from(keys);
 }
 
 function activate(context) {
@@ -573,10 +711,37 @@ function activate(context) {
           // class identity is not reliable in every host version.
           const input = tab.input;
           if (input && input.uri) {
-            gate.invalidate(input.uri.toString());
-            diagnosticCollection.delete(input.uri);
+            const uriKey = input.uri.toString();
+            if (lib.shouldForgetDocumentOnTabClose(uriKey, remainingOpenUriKeys())) {
+              gate.invalidate(uriKey);
+              diagnosticCollection.delete(input.uri);
+            } else {
+              logLine(`[yom] Kept diagnostics for ${uriKey}: another editor still shows this document.`);
+            }
           }
         }
+      })
+    );
+  }
+
+  // Revoking trust mid-flight must discard pending checks and clear
+  // CLI diagnostics (Restricted Mode never shows them). Guarded:
+  // hosts without a trust-change event simply skip registration,
+  // and runCheck's completion-time trust check still applies.
+  const onDidChangeWorkspaceTrust = vscode.workspace.onDidChangeWorkspaceTrust;
+  if (typeof onDidChangeWorkspaceTrust === 'function') {
+    context.subscriptions.push(
+      onDidChangeWorkspaceTrust.call(vscode.workspace, () => {
+        if (vscode.workspace.isTrusted) {
+          return; // Granting trust is handled by the listener above.
+        }
+        for (const doc of vscode.workspace.textDocuments) {
+          if (doc.languageId === 'yom') {
+            gate.invalidate(doc.uri.toString());
+            diagnosticCollection.delete(doc.uri);
+          }
+        }
+        logLine('[yom] Workspace trust was revoked; Yom diagnostics were cleared and CLI commands are disabled.');
       })
     );
   }

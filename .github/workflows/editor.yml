@@ -1,20 +1,35 @@
-name: Editor hosts (DX.05 early Windows audit)
+name: Editor hosts (DX.05 early Windows audit + DX.03 discovery)
 
-# Early DX.05 scope only: the `windows-audit` job. It installs the
+# Early DX.05 scope: two standalone jobs, exactly one of which runs in
+# any dispatch (no redundant second editor job). Both install the
 # pinned, published Alpha 1 Windows archive (hash verified by the
-# harness) and exercises the installed native VS Code with clean
-# profiles on windows-2025 -- plain profile versus the P3.24
-# development extension, with stale and refreshed PATH. It builds no
-# sources and duplicates none of the heavy CI in
-# windows-native.yml or release.yml.
+# harness) and exercise the installed native VS Code with clean
+# profiles on windows-2025. Neither builds sources.
 #
-# Deferred on purpose: the `windows-discovery` job (DX.03, runs on the
-# integrated DX.03 revision), the final packaged-VSIX clean installs
-# and the Linux comparison job (DX.05 final, after DX.04). Manual
-# dispatch and editor-scoped pull-request paths only.
+# - `windows-audit` (manual dispatch, mode=audit only): the original
+#   DX.01 audit -- plain profile versus the P3.24 development
+#   extension, with stale and refreshed PATH. Known product gaps are
+#   classified expected gaps, not failures.
+# - `windows-discovery` (editor-scoped pull requests, or manual
+#   dispatch with mode=discovery): strict DX.03 qualification -- stale
+#   and refreshed PATH must both succeed, a valid user override must
+#   win, invalid override and missing CLI must refuse without fallback,
+#   and an untrusted workspace must not invoke the CLI.
+#
+# Deferred on purpose: the final packaged-VSIX clean installs and the
+# Linux comparison job (DX.05 final, after DX.04).
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Which early Windows editor job to run
+        required: true
+        type: choice
+        default: discovery
+        options:
+          - discovery
+          - audit
   pull_request:
     paths:
       - .github/workflows/editor.yml
@@ -22,7 +37,7 @@ on:
       - editors/vscode/**
 
 concurrency:
-  group: editor-audit-${{ github.event.pull_request.number || github.run_id }}
+  group: editor-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -31,6 +46,7 @@ permissions:
 jobs:
   windows-audit:
     name: Windows audit (Alpha 1, clean VS Code profiles)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'audit' }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -68,7 +84,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Check audit startup and PATH handling
+      - name: Check harness startup and PATH handling
         run: python -B -m unittest discover -s scripts/release/editor
 
       # The harness downloads the pinned Alpha 1 Windows zip, verifies
@@ -103,6 +119,7 @@ jobs:
             }
           }
           python -B scripts/release/editor/windows_audit.py `
+            --mode audit `
             --code-exe $code `
             --work-dir $work `
             --output (Join-Path $audit 'observations.json') `
@@ -116,4 +133,91 @@ jobs:
           path: |
             ${{ runner.temp }}/yom-windows-audit/observations.json
             ${{ runner.temp }}/yom-windows-audit/logs/*.log
+          if-no-files-found: error
+
+  windows-discovery:
+    name: Windows discovery (DX.03, strict)
+    if: ${{ github.event_name == 'pull_request' || inputs.mode == 'discovery' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Check harness startup and PATH handling
+        run: python -B -m unittest discover -s scripts/release/editor
+
+      # Strict mode: same pinned Alpha 1 install as the audit, six
+      # development-extension launches, and no expected gaps -- stale
+      # and refreshed PATH discovery, valid override precedence (over
+      # a decoy PATH yom.exe and a hidden standard install), invalid
+      # override and missing CLI refusal without fallback, and trust
+      # denial. The VS Code version comes from the in-host probe; no
+      # Code.exe --version launch and no compiler build are made.
+      - name: Run Windows discovery checks (DX.03)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $work = Join-Path $env:RUNNER_TEMP 'yom-windows-discovery-work'
+          $discovery = Join-Path $env:RUNNER_TEMP 'yom-windows-discovery'
+          # Hosted images do not guarantee a desktop VS Code installation.
+          $code = Join-Path $env:ProgramFiles 'Microsoft VS Code\Code.exe'
+          if (!(Test-Path -LiteralPath $code)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'vscode.zip'
+            $dir = Join-Path $env:RUNNER_TEMP 'vscode'
+            Invoke-WebRequest 'https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir
+            $code = Join-Path $dir 'Code.exe'
+            $signature = Get-AuthenticodeSignature -FilePath $code
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Invalid Visual Studio Code signature'
+            }
+          }
+          python -B scripts/release/editor/windows_audit.py `
+            --mode discovery `
+            --code-exe $code `
+            --work-dir $work `
+            --output (Join-Path $discovery 'observations.json') `
+            --source-sha $env:EXPECTED_SHA
+
+      - name: Upload discovery observations
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: editor-windows-discovery-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/yom-windows-discovery/observations.json
+            ${{ runner.temp }}/yom-windows-discovery/logs/*.log
           if-no-files-found: error

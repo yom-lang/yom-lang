@@ -400,8 +400,8 @@ async function run() {
       spacedDir,
       'else-if',
       'else if',
-      'else if ${1:condition}:',
-      'else if condition:'
+      'else if ${1:true}:',
+      'else if true:'
     );
     // The snippet body line is four spaces; VS Code also prefixes
     // continuation lines with the cursor's four-space indentation,
@@ -409,22 +409,31 @@ async function run() {
     // one level inside the else-if line, as in real use).
     assert.equal(
       elseIfSnippet.doc.lineAt(2).text,
-      '        ',
+      '        print(0)',
       'the else if snippet indents its block body by exactly eight spaces at a four-space cursor'
     );
+    await vscode.commands.executeCommand('leaveSnippet');
+    assert.ok(await elseIfSnippet.editor.edit((edit) => {
+      edit.insert(new vscode.Position(1, 0),
+        '    if false:\n        print(1)\n');
+    }));
+    const expanded = await vscode.commands.executeCommand('yom.check');
+    assert.ok(expanded && !expanded.cancelled && !expanded.parseError);
+    assert.equal(elseIfSnippet.doc.isDirty, false);
+    assert.deepEqual(vscode.languages.getDiagnostics(elseIfSnippet.doc.uri), []);
     await insertContributedSnippet(
       spacedDir,
       'len',
       'len',
-      'len(${0:values})',
-      'len(values)'
+      'len(${0:[0]})',
+      'len([0])'
     );
     await insertContributedSnippet(
       spacedDir,
       'to-string',
       'to_string',
-      'to_string(${0:number})',
-      'to_string(number)'
+      'to_string(${0:0})',
+      'to_string(0)'
     );
 
     console.log('[editor-smoke] contributed snippets inserted');
@@ -468,6 +477,14 @@ async function run() {
       return vscode.languages.getDiagnostics(badUri).some((d) => String(d.code) === 'E1001');
     });
 
+    // Closing a split must not discard the surviving view's diagnostic.
+    await vscode.window.showTextDocument(badDoc, { viewColumn: vscode.ViewColumn.Beside });
+    const countViews = () => vscode.window.visibleTextEditors.filter(e => e.document === badDoc).length;
+    await waitFor('two views of bad.yom', () => countViews() === 2);
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await waitFor('original view remains', () => countViews() === 1);
+    assert.equal(String(vscode.languages.getDiagnostics(badUri)[0]?.code), 'E1001');
+
     // Closing the document clears its diagnostics (and invalidates
     // any late check for it). The document is saved/clean here, so
     // closing cannot raise a save prompt. Observe the tab-close
@@ -510,6 +527,8 @@ async function run() {
     fs.writeFileSync(indentPath, 'fn main():\n', 'utf8');
     const indentDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(indentPath));
     const indentEditor = await vscode.window.showTextDocument(indentDoc);
+    assert.equal(indentEditor.options.insertSpaces, true);
+    assert.equal(indentEditor.options.tabSize, 4);
     indentEditor.selection = new vscode.Selection(
       new vscode.Position(0, 10),
       new vscode.Position(0, 10)
@@ -525,6 +544,29 @@ async function run() {
       /^ {4}$/,
       'a new line after "fn main():" is indented by four spaces'
     );
+
+    const nestedPath = path.join(spacedDir, 'nested.yom');
+    fs.writeFileSync(nestedPath, 'fn main():\n    match value:\n        case Message.Quit: # stop\n');
+    const nested = await vscode.workspace.openTextDocument(vscode.Uri.file(nestedPath));
+    const view = await vscode.window.showTextDocument(nested);
+    const end = nested.lineAt(2).range.end;
+    view.selection = new vscode.Selection(end, end);
+    await vscode.commands.executeCommand('editor.action.insertLineAfter');
+    await waitFor('nested case body indentation', () => nested.lineAt(3).text === ' '.repeat(12), 5000);
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    const body = nested.lineAt(3).range.end;
+    view.selection = new vscode.Selection(body, body);
+    await vscode.commands.executeCommand('default:type', { text: '(' });
+    await waitFor('paired parentheses', () => {
+      assert.equal(nested.lineAt(3).text.trim(), '()', JSON.stringify(nested.getText()));
+      return true;
+    }, 5000);
+    await vscode.commands.executeCommand('editor.action.commentLine');
+    await waitFor('Yom line comment', () => /^ +#\s*\(\)$/.test(nested.lineAt(3).text), 5000);
+    await vscode.commands.executeCommand('editor.action.commentLine');
+    await waitFor('Yom uncomment', () => nested.lineAt(3).text.trim() === '()', 5000);
+    await vscode.commands.executeCommand('editor.action.outdentLines');
+    await waitFor('dedent to case level', () => nested.lineAt(3).text === '        ()', 5000);
 
     // Enter after an already four-space indented `else if` header
     // indents the new line by exactly eight spaces in total.
@@ -614,6 +656,47 @@ async function run() {
       [1, 18],
       'CRLF diagnostic ends at line 1, character 18'
     );
+
+    // Use the real CLI with a missing linker only in its child environment.
+    // Check must still work without a linker, even after a failed build.
+    const noLinkerCli = writeFakeCli('no-linker-yom', [
+      '#!/bin/sh',
+      'export YOM_CC="$0.missing-cc"',
+      'exec "$YOM_EDITOR_SMOKE_CLI" "$@"',
+    ]);
+    const timeoutCli = writeFakeCli('timeout-yom', ['#!/bin/sh', 'exec sleep 15']);
+    const previousTimeout = config.inspect('timeoutSeconds').globalValue;
+    try {
+      await config.update('cliPath', timeoutCli, vscode.ConfigurationTarget.Global);
+      await config.update('timeoutSeconds', 1, vscode.ConfigurationTarget.Global);
+      const timeout = await vscode.commands.executeCommand('yom.check');
+      assert.equal(timeout.timedOut, true);
+      assert.equal(timeout.cancelled, true);
+      assert.deepEqual(vscode.languages.getDiagnostics(crlfUri), crlfDiagnostics);
+      await config.update('cliPath', noLinkerCli, vscode.ConfigurationTarget.Global);
+      await config.update('timeoutSeconds', previousTimeout, vscode.ConfigurationTarget.Global);
+      const linkUri = vscode.Uri.file(path.join(spacedDir, 'no-linker.yom'));
+      fs.writeFileSync(linkUri.fsPath, HELLO, 'utf8');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(linkUri));
+      for (const command of ['yom.run', 'yom.build', 'yom.test']) {
+        const result = await vscode.commands.executeCommand(command);
+        assert.equal(result.exitCode, 1, `${command}: ${JSON.stringify(result)}`);
+        assert.match(result.stderr, /E0106/);
+        if (command === 'yom.build') assert.equal(fs.existsSync(result.outputPath), false);
+        assert.deepEqual(vscode.languages.getDiagnostics(linkUri), []);
+      }
+      await waitFor('all three E0106 messages in the Yom output channel', () =>
+        vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'output' &&
+          doc.getText().includes('no-linker.yom') && (doc.getText().match(/E0106/g) || []).length >= 3)
+      , 5000);
+      const recovered = await vscode.commands.executeCommand('yom.check');
+      assert.equal(recovered.diagnostics, 0);
+      assert.deepEqual(vscode.languages.getDiagnostics(linkUri), []);
+      console.log('[editor-smoke] timeout retention, missing linker and Check recovery passed');
+    } finally {
+      await config.update('timeoutSeconds', previousTimeout, vscode.ConfigurationTarget.Global);
+      await config.update('cliPath', cli, vscode.ConfigurationTarget.Global);
+    }
 
     // Malformed JSON from the CLI is reported as an editor-level
     // diagnostic, and restoring the real CLI recovers cleanly.

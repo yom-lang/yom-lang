@@ -2,7 +2,7 @@
   "name": "yom",
   "displayName": "Yom",
   "description": "Basic Yom language support: highlighting, indentation, snippets, explicit CLI commands, and check diagnostics on save.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "yom-language",
   "engines": {
     "vscode": "^1.85.0"
@@ -29,6 +29,13 @@
     }
   },
   "contributes": {
+    "configurationDefaults": {
+      "[yom]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 4,
+        "editor.detectIndentation": false
+      }
+    },
     "languages": [
       {
         "id": "yom",
@@ -80,7 +87,7 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Path to the `yom` compiler executable, or empty to use `yom` from PATH. Only user (machine) settings are honoured: workspace and folder values of this setting are ignored so a cloned repository cannot choose the program the editor runs. A value containing a path separator must be an absolute path."
+          "markdownDescription": "Leave empty for automatic discovery on PATH and in the Windows per-user installation. To override, set the full path to `yom` or `yom.exe` in User Settings. Workspace and folder values are ignored."
         },
         "yom.checkOnSave": {
           "type": "boolean",

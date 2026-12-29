@@ -3,6 +3,8 @@
   "phase": 4,
   "title": "Package a versioned Yom VSIX",
   "status": "in_progress",
+  "preview_011": "Initial packaging https://github.com/yom-lang/yom-lang/actions/runs/52441457576/job/162225280265 at b95081190a3596650b6cea8a3d8bbf572fcd5a71 superseded after split diagnostics fix. Preview payload at a1f4d053894895370725515290e684a8eb9eade7, SHA-256 5397b9f58a1f51f0ed151c8f9700aedc007f3094a20d912965e368ee938caedd. Remote build 20261229T033427Z-1aad64b124f7, sidecar and checksum verification 20261229T033439Z-71ed8b8bd516, verified download 20261229T033447Z-2e92dfb91c30.",
+  "follow_up": "14 remote tests passed 20261229T031506Z-f3e0602b404c and actionlint 20261229T031506Z-a57772aba202. Package verification https://github.com/yom-lang/yom-lang/actions/runs/52439648886/job/162219244143 at 5dae7e0e1edb45383b884d7cec13804414ec6b9d. Installed preview passed Linux smoke 20261229T031827Z-9e9d831fb897, including in-host marker with remote debug CLI.",
   "evidence": ["Provisional payload at fb2b0062199ee98e9dbfe83ab2c6ea8b7c43692e: remote editor profile 13 packaging tests passed 20261229T030448Z-e5e50ea69276, build 20261229T030552Z-3e847169fe3e, clean Linux VS Code install and listing yom-language.yom@0.1.0 20261229T030625Z-f29eab18e655. Download 20261229T030656Z-8a1231c467cb verified SHA-256 d16ed55a7ba12d8103976c9b96676b1e5ad6c1656103d45dc6780b047a9b2e71. Not final qualification."],
   "dependencies": ["P3.24"],
   "acceptance_dependencies": ["DX.02", "DX.03"],

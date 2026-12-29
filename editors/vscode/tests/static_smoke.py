@@ -87,6 +87,11 @@ def check_package():
         check((ROOT / config_path).is_file(),
               "language configuration file exists")
 
+    defaults = contributes.get("configurationDefaults", {}).get("[yom]", {})
+    check(defaults.get("editor.insertSpaces") is True
+          and defaults.get("editor.tabSize") == 4
+          and defaults.get("editor.detectIndentation") is False,
+          "Yom defaults to four spaces even for a new file")
     grammars = contributes.get("grammars", [])
     check(len(grammars) == 1 and grammars[0].get("scopeName") == "source.yom",
           "grammar scopeName is source.yom")
@@ -150,6 +155,10 @@ def check_grammar():
         "print|clone",
         "buffer_push",
         "string_len",
+        "keyword.operator.propagation.yom",
+        "entity.name.module.yom",
+        "support.type.concrete.yom",
+        "entity.name.enum.variant.selector.yom",
         "true|false",
         "self",
         "mut|take",
@@ -172,7 +181,8 @@ def check_snippets():
         check(bool(prefix) and bool(snippet.get("body")),
               f"snippet '{name}' has a prefix and body")
     for expected in ["fn", "main", "if", "else if", "while", "test", "struct", "len",
-                     "to_string", "print", "let", "var"]:
+                     "to_string", "print", "let", "var", "enum", "resource", "with",
+                     "match", "import", "ensures", "ensures-ok", "ensures-err"]:
         check(expected in prefixes, f"snippet prefix present: {expected}")
 
 

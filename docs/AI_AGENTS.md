@@ -13,6 +13,21 @@ archive-root `AGENTS.md` is a copy of `docs/AI_AGENTS.md`, and only
 archive root. New projects reference the absolute path of that installed
 `docs/` directory.
 
+## Working alongside VS Code
+
+Use the installed CLI to reproduce an editor diagnostic. Save the file
+first, then run `yom check --json src/main.yom` from the project root.
+The CLI reports UTF-8 byte offsets; VS Code shows the corresponding
+text range. Fix the source, save again and check that the error clears.
+Only run or test a program when the project is trusted.
+
+If the terminal and editor disagree, compare `Get-Command yom` in
+PowerShell (or `command -v yom` on Linux) with **Output → Yom**.
+On Windows the standard per-user executable is
+`%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`. Ask the user to select the
+intended executable in **User Settings** if necessary. Do not put
+`yom.cliPath` in project settings or change workspace trust.
+
 ## Start every task with the installed docs
 
 New projects created with `yom new <directory>` include an `AGENTS.md` that

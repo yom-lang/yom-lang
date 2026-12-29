@@ -39,6 +39,7 @@ running, building, or testing a program happens only when you invoke
 
 - `.yom` files recognised as the `yom` language, with a TextMate
   grammar for the supported syntax: functions, bindings, structs,
+  enums, `match` and `case`, resource declarations, `with` blocks, `?`,
   tests, contracts (`requires`, `ensures`, `invariant`, `old`),
   ownership modes (`mut`, `take`, `move`, `self`), primitive and
   capitalised types, builtins such as `print`, `len`, and
@@ -50,10 +51,12 @@ running, building, or testing a program happens only when you invoke
 - Line comments with `#`, bracket pairing, and indentation
   that increases after block headers such as `fn ...:`,
   `if ...:`, `else if ...:`, `else:`, `while ...:`, `struct ...:`,
-  and `test ...:`. Use four spaces and no tabs, like the compiler.
+  `match ...:`, `case ...:` and `test ...:`. Yom defaults to four
+  spaces per level, even if your general editor settings use tabs.
 - Snippets for functions, `main`, `if`, `else if`, `else`,
   `while`, `let`, `var`, `struct`, `test`, `print`, `len(...)`,
-  `to_string(...)`, and `requires`.
+  `to_string(...)`, `enum`, `match`, `resource`, `with`, `import` and
+  contracts. The `with` example assumes the `Ticket` type from `resource`.
 - Compiler diagnostics in the Problems panel after each save
   (see below).
 - Four explicit commands (see Commands below). Nothing runs
@@ -61,8 +64,8 @@ running, building, or testing a program happens only when you invoke
 
 ## Install the Yom CLI first
 
-The extension needs the compiler, and the compiler is not part
-of the extension. Install a published CLI archive first
+Highlighting and snippets work without the compiler. For diagnostics
+and commands, install a separate published CLI archive first
 (full steps, checksum checks, and recovery guidance are in the
 archive's `GETTING_STARTED.md`), then install the extension. On
 Windows, the reference layout is a manual, per-user install — no
@@ -179,7 +182,7 @@ editor launched are invisible to that running editor.
 ```
 
 - `yom.cliPath` — path to the `yom` executable. Empty (the
-  default) means `yom` searched on `PATH`. A value with a path
+  default) enables automatic discovery. A value with a path
   separator must be absolute; relative paths are rejected, and `~`
   is not expanded (there is no shell to expand it).
 - `yom.checkOnSave` — when true (the default), saving a `.yom`
@@ -190,8 +193,11 @@ editor launched are invisible to that running editor.
 ### Explicit override with `yom.cliPath`
 
 Leave `yom.cliPath` empty in the normal case: the extension looks
-up `yom` on the editor's `PATH`, which is the install from
-"Install the Yom CLI first" once VS Code has been fully restarted.
+up `yom` on the editor's `PATH`. Starting with preview 0.1.1, if
+Windows VS Code cannot find it there, it also checks
+`%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`. This helps when VS Code
+was already open during installation. An explicit setting takes
+priority; clear a broken override to restore automatic discovery.
 Set it explicitly only when you keep several installs, cannot rely
 on PATH (for example a desktop session that has not picked up a
 new login-shell PATH on Linux), or the editor still reports the
@@ -248,7 +254,9 @@ that the setting points at (see Removal and reinstall).
 ## Commands
 
 Run these from the Command Palette (`Yom: ...`) with a saved
-`.yom` file active. An unsaved file is saved first.
+`.yom` file active. In a trusted workspace, the command saves edits
+first. If saving fails or is cancelled, the command stops. Save
+untitled buffers as `.yom` files before invoking a command.
 
 | Command | Runs | Output |
 |---|---|---|

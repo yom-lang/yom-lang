@@ -1,0 +1,51 @@
+import std.io
+import std.convert
+
+fn quantity(n: int) -> Result[int, string]:
+    if n < 0:
+        return Result.Err("negative quantity")
+    return Result.Ok(n)
+
+fn increment(n: int) -> Result[int, string]:
+    let value = quantity(n)?
+    return Result.Ok(value + 1)
+
+fn read_number() -> Result[int, InputError]:
+    let text = io.read_line()?
+    return convert.parse_int(text)
+
+fn show_error(error: InputError):
+    match error:
+        case InputError.EndOfInput:
+            print("end of input")
+        case InputError.Io:
+            print("input error")
+        case InputError.InvalidText:
+            print("invalid text")
+        case InputError.LineTooLong:
+            print("line too long")
+        case InputError.InvalidInteger:
+            print("invalid integer")
+        case InputError.Overflow:
+            print("integer overflow")
+
+fn perform() -> Result[void, int]:
+    print("perform-ok")
+    return Result.Ok()
+
+fn run_perform() -> Result[int, int]:
+    perform()?
+    return Result.Ok(1)
+
+fn main():
+    match increment(6):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    match increment(-1):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(reason):
+            print(reason)
+    discard_result(read_number())

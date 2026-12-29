@@ -12,6 +12,29 @@
       "match": "\"(?:\\\\.|[^\"\\\\])*\""
     },
     {
+      "match": "\\b(ensures)\\s+(Result)\\s*\\.\\s*(Ok|Err)\\s*:(?:\\s*(result)\\b)?",
+      "captures": {
+        "1": { "name": "keyword.control.contract.yom" },
+        "2": { "name": "entity.name.type.yom" },
+        "3": { "name": "entity.name.enum.variant.selector.yom" },
+        "4": { "name": "variable.language.result.yom" }
+      }
+    },
+    {
+      "match": "\\b(ensures)\\s+(result)\\b",
+      "captures": {
+        "1": { "name": "keyword.control.contract.yom" },
+        "2": { "name": "variable.language.result.yom" }
+      }
+    },
+    {
+      "match": "\\b(import)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+      "captures": {
+        "1": { "name": "storage.type.yom" },
+        "2": { "name": "entity.name.module.yom" }
+      }
+    },
+    {
       "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
       "captures": {
         "1": { "name": "storage.type.function.yom" },
@@ -24,6 +47,58 @@
         "1": { "name": "storage.type.struct.yom" },
         "2": { "name": "entity.name.type.struct.yom" }
       }
+    },
+    {
+      "match": "\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.enum.yom" },
+        "2": { "name": "entity.name.type.enum.yom" }
+      }
+    },
+    {
+      "match": "^\\s*(?:(pub)\\s+)?(resource)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*:",
+      "captures": {
+        "1": { "name": "storage.modifier.yom" },
+        "2": { "name": "storage.type.resource.yom" },
+        "3": { "name": "entity.name.type.resource.yom" }
+      }
+    },
+    {
+      "match": "\\b(case)\\s+([A-Z][A-Za-z0-9_]*)\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.control.case.yom" },
+        "2": { "name": "entity.name.type.yom" },
+        "3": { "name": "entity.name.enum.variant.yom" }
+      }
+    },
+    {
+      "name": "keyword.control.match.yom",
+      "match": "\\b(match)\\b"
+    },
+    {
+      "name": "keyword.control.case.yom",
+      "match": "\\b(case)\\b"
+    },
+    {
+      "name": "keyword.control.with.yom",
+      "match": "^\\s*(with)(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*=)"
+    },
+    {
+      "match": "^\\s+([A-Z][A-Za-z0-9_]*)(?=\\s*(?:\\(|=|$|#))",
+      "captures": {
+        "1": { "name": "entity.name.enum.variant.yom" }
+      }
+    },
+    {
+      "match": "([A-Z][A-Za-z0-9_]*)\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "entity.name.type.yom" },
+        "2": { "name": "entity.name.enum.variant.yom" }
+      }
+    },
+    {
+      "name": "support.type.concrete.yom",
+      "match": "\\b(Option|Result)(?=\\s*\\[)"
     },
     {
       "name": "keyword.control.contract.yom",
@@ -63,7 +138,7 @@
     },
     {
       "name": "support.function.builtin.yom",
-      "match": "\\b(print|clone|buffer_new|buffer_push|buffer_get|buffer_len|string_len|alloc_count|free_count|live_allocations|len|to_string)(?=\\s*\\()"
+      "match": "\\b(print|clone|buffer_new|buffer_push|buffer_get|buffer_len|string_len|alloc_count|free_count|live_allocations|len|to_string|discard_result)(?=\\s*\\()"
     },
     {
       "name": "entity.name.type.yom",
@@ -88,6 +163,10 @@
     {
       "name": "keyword.operator.assignment.yom",
       "match": "\\+=|-=|=(?!=)"
+    },
+    {
+      "name": "keyword.operator.propagation.yom",
+      "match": "\\?"
     },
     {
       "name": "keyword.operator.arithmetic.yom",

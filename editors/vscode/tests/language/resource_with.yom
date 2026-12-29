@@ -1,0 +1,29 @@
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn with() -> int:
+    return 7
+
+fn assign_with() -> int:
+    var with = 0
+    with = 1
+    return with
+
+fn main():
+    let resource = 1
+    print(resource)
+    print(with())
+    print(assign_with())
+    with outer = Ticket { id: 1 }:
+        var i = 0
+        while i < 2:
+            with iter = Ticket { id: 2 + i }:
+                let inner = Ticket { id: 4 }
+                i += 1
+                if i == 1:
+                    continue
+                break
+        print(9)

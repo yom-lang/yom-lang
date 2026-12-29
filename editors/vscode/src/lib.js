@@ -9,6 +9,7 @@
 
 const crypto = require('crypto');
 const path = require('path');
+const { StringDecoder } = require('string_decoder');
 
 const SCHEMA_VERSION = 1;
 const SEVERITIES = new Set(['error', 'warning', 'note']);
@@ -210,13 +211,26 @@ function parseCheckJson(stdoutText) {
 // Mapping compiler diagnostics onto one document
 // ---------------------------------------------------------------------------
 
-function normalizePathForCompare(p) {
-  const slashed = String(p).replace(/\\/g, '/');
-  // Windows paths compare case-insensitively; POSIX paths do not.
-  return /^[A-Za-z]:\//.test(slashed) ? slashed.toLowerCase() : slashed;
+function normalizePathForCompare(p, platform) {
+  const platformName = platform || process.platform;
+  const value = String(p === null || p === undefined ? '' : p);
+  if (platformName !== 'win32') {
+    // POSIX: a backslash is an ordinary filename character and case
+    // is significant, so paths compare exactly. Converting '\' to
+    // '/' here would conflate two distinct files such as
+    // "/tmp/a\b.yom" (one file) and "/tmp/a/b.yom" (a subdirectory).
+    return value;
+  }
+  // Windows: '/' and '\' are both separators and paths (drive-letter
+  // and UNC alike) compare case-insensitively. Duplicate separators
+  // collapse so "C:\\a" and "C:/a" (and "\\server\share" versus
+  // "//server/share") compare equal. A Windows filename can never
+  // contain a backslash, so this folding cannot conflate files.
+  const slashed = value.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  return slashed.toLowerCase();
 }
 
-function spanBelongsToSource(span, sourcePath) {
+function spanBelongsToSource(span, sourcePath, platform) {
   if (span === null || span === undefined) {
     return true;
   }
@@ -226,14 +240,17 @@ function spanBelongsToSource(span, sourcePath) {
   if (sourcePath === null || sourcePath === undefined) {
     return true;
   }
-  return normalizePathForCompare(span.file) === normalizePathForCompare(sourcePath);
+  return (
+    normalizePathForCompare(span.file, platform) ===
+    normalizePathForCompare(sourcePath, platform)
+  );
 }
 
-function mapDiagnostics(text, diagnostics, sourcePath) {
+function mapDiagnostics(text, diagnostics, sourcePath, platform) {
   const mapped = [];
   let skippedCount = 0;
   for (const diagnostic of diagnostics) {
-    if (!spanBelongsToSource(diagnostic.span, sourcePath)) {
+    if (!spanBelongsToSource(diagnostic.span, sourcePath, platform)) {
       // A diagnostic for a different file must never be drawn in this
       // document. The caller logs the count.
       skippedCount += 1;
@@ -244,7 +261,7 @@ function mapDiagnostics(text, diagnostics, sourcePath) {
       : rangeFromSpan(text, 0, 0);
     const related = [];
     for (const entry of diagnostic.related || []) {
-      if (!spanBelongsToSource(entry.span, sourcePath)) {
+      if (!spanBelongsToSource(entry.span, sourcePath, platform)) {
         continue;
       }
       related.push({
@@ -256,7 +273,7 @@ function mapDiagnostics(text, diagnostics, sourcePath) {
     }
     const fixes = [];
     for (const entry of diagnostic.fixes || []) {
-      if (!spanBelongsToSource(entry.span, sourcePath)) {
+      if (!spanBelongsToSource(entry.span, sourcePath, platform)) {
         continue;
       }
       fixes.push({
@@ -301,6 +318,14 @@ function resolveCliPath(inspect, isTrusted, platform) {
         'Yom commands are disabled in an untrusted workspace. Trust this workspace to run the Yom CLI.',
     };
   }
+  const describeValue = (candidate) => {
+    try {
+      const described = JSON.stringify(candidate);
+      return described === undefined ? String(candidate) : described;
+    } catch (ignored) {
+      return String(candidate);
+    }
+  };
   const globalValue = inspect ? inspect.globalValue : undefined;
   // yom.cliPath is machine-scoped: VS Code reports a value written
   // to user/machine settings as machineValue, not globalValue.
@@ -314,7 +339,9 @@ function resolveCliPath(inspect, isTrusted, platform) {
         ok: false,
         reason: 'invalid-setting',
         ignoredWorkspace,
-        message: 'The yom.cliPath user setting must be a string path to the yom executable.',
+        message:
+          'The yom.cliPath user setting must be a string path to the yom executable ' +
+          `(got ${describeValue(candidate)}). Fix it in your user settings; no other executable was run.`,
       };
     }
   }
@@ -329,7 +356,9 @@ function resolveCliPath(inspect, isTrusted, platform) {
       ok: false,
       reason: 'invalid-setting',
       ignoredWorkspace,
-      message: 'The yom.cliPath user setting contains a NUL character.',
+      message:
+        'The yom.cliPath user setting contains a NUL character ' +
+        `(${describeValue(executable)}). Fix it in your user settings; no other executable was run.`,
     };
   }
   if (executable === '.' || executable === '..') {
@@ -337,7 +366,9 @@ function resolveCliPath(inspect, isTrusted, platform) {
       ok: false,
       reason: 'invalid-setting',
       ignoredWorkspace,
-      message: 'The yom.cliPath user setting must name the yom executable, not a directory.',
+      message:
+        'The yom.cliPath user setting must name the yom executable, not a directory ' +
+        `(${describeValue(executable)}). Fix it in your user settings; no other executable was run.`,
     };
   }
   // Only the host platform's separator makes a value path-like:
@@ -349,16 +380,201 @@ function resolveCliPath(inspect, isTrusted, platform) {
     platformName === 'win32'
       ? executable.includes('/') || executable.includes('\\')
       : executable.includes('/');
-  if (hasSeparator && !path.isAbsolute(executable)) {
+  // Absolute means absolute for the target platform, so a Windows
+  // override validates the same way when unit-tested on POSIX.
+  const isAbsolute =
+    platformName === 'win32'
+      ? path.win32.isAbsolute(executable)
+      : path.posix.isAbsolute(executable);
+  if (hasSeparator && !isAbsolute) {
     return {
       ok: false,
       reason: 'relative-path',
       ignoredWorkspace,
       message:
-        'The yom.cliPath user setting looks like a relative path. Use an absolute path, or a bare command name such as "yom" to search PATH.',
+        `The yom.cliPath user setting ${describeValue(executable)} looks like a relative path. ` +
+        'Use an absolute path, or a bare command name such as "yom" to search PATH. ' +
+        'Fix it in your user settings; no other executable was run.',
     };
   }
   return { ok: true, executable, source, ignoredWorkspace };
+}
+
+// ---------------------------------------------------------------------------
+// Windows CLI discovery for a stale PATH.
+//
+// A desktop-launched editor can inherit a PATH from before Yom was
+// installed, so bare "yom" fails even though the per-user install at
+// %LOCALAPPDATA%\Programs\Yom\bin\yom.exe exists. Discovery order on
+// Windows for a bare command name is therefore:
+//   1. an explicit trusted user setting (absolute path, unchanged),
+//   2. a normal PATH lookup (absolute directories only),
+//   3. only for the no-override default, the documented per-user
+//      install location above.
+// There is deliberately no workspace or current-directory fallback:
+// relative PATH entries are skipped, and a bare name is never handed
+// to spawn on Windows (the OS search could consult the working
+// directory). Workspace settings are ignored upstream in
+// resolveCliPath and never consulted here.
+// ---------------------------------------------------------------------------
+
+function windowsFallbackCandidate(envLike, platform) {
+  const platformName = platform || process.platform;
+  if (platformName !== 'win32') {
+    return null;
+  }
+  const env = envLike || {};
+  const localAppData =
+    typeof env.LOCALAPPDATA === 'string' ? env.LOCALAPPDATA.trim() : '';
+  if (localAppData === '' || localAppData.includes('\0')) {
+    return null;
+  }
+  if (!path.win32.isAbsolute(localAppData)) {
+    // A relative LOCALAPPDATA would resolve against the process
+    // working directory, which must never act as an install source.
+    return null;
+  }
+  return path.win32.join(localAppData, 'Programs', 'Yom', 'bin', 'yom.exe');
+}
+
+function parsePathext(pathextValue) {
+  const raw =
+    typeof pathextValue === 'string' && pathextValue.trim() !== ''
+      ? pathextValue
+      : '.COM;.EXE;.BAT;.CMD';
+  const extensions = [];
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim();
+    if (trimmed === '') {
+      continue;
+    }
+    const withDot = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+    // Batch/cmd shims cannot be spawned without a shell (which this
+    // extension never uses), so they are never discovery candidates.
+    const lower = withDot.toLowerCase();
+    if (lower === '.bat' || lower === '.cmd') {
+      continue;
+    }
+    extensions.push(withDot);
+  }
+  return extensions.length > 0 ? extensions : ['.EXE'];
+}
+
+function findOnWindowsPath(pathEnv, name, pathextValue, exists) {
+  if (typeof name !== 'string' || name === '' || typeof exists !== 'function') {
+    return null;
+  }
+  if (name.includes('\0')) {
+    return null;
+  }
+  const extensions = parsePathext(pathextValue);
+  const lowerName = name.toLowerCase();
+  const suffixes = extensions.filter((ext) => !lowerName.endsWith(ext.toLowerCase()));
+  for (const dir of String(pathEnv || '').split(';')) {
+    if (dir.trim() === '' || dir.includes('\0')) {
+      continue;
+    }
+    if (!path.win32.isAbsolute(dir)) {
+      // Relative PATH entries resolve against the working directory;
+      // they are not a trusted PATH location.
+      continue;
+    }
+    const candidates = suffixes.map((ext) => path.win32.join(dir, name + ext));
+    candidates.push(path.win32.join(dir, name));
+    for (const candidate of candidates) {
+      if (exists(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function missingCliHint(platform, source, fallbackCandidate) {
+  if ((platform || process.platform) !== 'win32') {
+    return '';
+  }
+  if (source !== 'path-default') {
+    // The executable already named in the main message is the user's
+    // explicit choice; never suggest silently running another one.
+    return '';
+  }
+  if (typeof fallbackCandidate === 'string' && fallbackCandidate !== '') {
+    return (
+      ` A per-user install at "${fallbackCandidate}" was also not found. ` +
+      'Install Yom so that path exists (or add its bin folder to PATH and restart the editor), ' +
+      'or set yom.cliPath in your user settings to the full path of the yom executable.'
+    );
+  }
+  return (
+    ' Install Yom per-user (so %LOCALAPPDATA%\\Programs\\Yom\\bin\\yom.exe exists), ' +
+    'add its bin folder to PATH and restart the editor, ' +
+    'or set yom.cliPath in your user settings to the full path of the yom executable.'
+  );
+}
+
+function envPathValue(env) {
+  if (!env || typeof env !== 'object') {
+    return '';
+  }
+  if (typeof env.PATH === 'string') {
+    return env.PATH;
+  }
+  return typeof env.Path === 'string' ? env.Path : '';
+}
+
+// Turns a resolveCliPath result into the executable to spawn.
+// `exists` is injected so the policy is testable without a real
+// filesystem. On Windows a bare name is resolved to an absolute PATH
+// hit or (for the default only) the per-user install; when neither
+// exists spawnErrorCode is 'ENOENT' and the caller must not spawn a
+// bare name at all. An explicit user setting is never silently
+// replaced by the fallback: absolute values pass through unchanged
+// and bare values only ever resolve through PATH.
+function prepareExecutablePath(resolved, options) {
+  const opts = options || {};
+  const platformName = opts.platform || process.platform;
+  const env = opts.env || {};
+  const exists = typeof opts.exists === 'function' ? opts.exists : () => false;
+  if (!resolved || typeof resolved.executable !== 'string' || resolved.executable === '') {
+    return {
+      executable: 'yom',
+      source: 'path-default',
+      spawnErrorCode: null,
+      missingHint: '',
+      usedFallback: false,
+    };
+  }
+  const executable = resolved.executable;
+  const source = resolved.source || 'path-default';
+  if (platformName !== 'win32') {
+    return { executable, source, spawnErrorCode: null, missingHint: '', usedFallback: false };
+  }
+  const hasSeparator = executable.includes('/') || executable.includes('\\');
+  if (hasSeparator) {
+    return { executable, source, spawnErrorCode: null, missingHint: '', usedFallback: false };
+  }
+  const onPath = findOnWindowsPath(envPathValue(env), executable, env.PATHEXT, exists);
+  if (onPath !== null) {
+    return { executable: onPath, source, spawnErrorCode: null, missingHint: '', usedFallback: false };
+  }
+  const fallback = windowsFallbackCandidate(env, 'win32');
+  if (source === 'path-default' && fallback !== null && exists(fallback)) {
+    return {
+      executable: fallback,
+      source: 'windows-install-fallback',
+      spawnErrorCode: null,
+      missingHint: '',
+      usedFallback: true,
+    };
+  }
+  return {
+    executable,
+    source,
+    spawnErrorCode: 'ENOENT',
+    missingHint: missingCliHint('win32', source, fallback),
+    usedFallback: false,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +681,80 @@ function isCheckResultCurrent(outcome) {
   if (outcome.documentIsDirty) {
     return false;
   }
+  // Trust revoked (or never granted) while the check was in flight:
+  // disk diagnostics from the CLI must not be applied. Callers that
+  // predate this field may omit it; an explicit false always rejects.
+  if (outcome.workspaceIsTrusted === false) {
+    return false;
+  }
   return true;
+}
+
+// Trust/CLI-resolution gate evaluated BEFORE an explicit command is
+// allowed to save anything: a denied-trust or invalid-override
+// refusal must cause neither a save nor a launch. Returns the
+// blocker reason, or null when the command may proceed to the save
+// step. Used identically by check/run/build/test.
+function preSaveBlocker(input) {
+  const gate = input || {};
+  if (!gate.isTrusted) {
+    return 'untrusted-workspace';
+  }
+  if (!gate.resolutionOk) {
+    return 'invalid-cli-path';
+  }
+  return null;
+}
+
+// Save-outcome gate evaluated after an explicit command's save: a
+// cancelled or failed save (document.save() resolves false) or a
+// buffer that is dirty again (edited during/right after the save)
+// must abort the command instead of running the CLI on the stale
+// bytes still on disk. Returns the blocker reason, or null.
+function postSaveBlocker(input) {
+  const save = input || {};
+  if (save.wasDirty && !save.saveSucceeded) {
+    return 'save-failed-or-cancelled';
+  }
+  if (save.isDirtyAfterSave) {
+    return 'still-dirty';
+  }
+  return null;
+}
+
+// Tab-close lifetime: closing one of two split views of a document
+// must preserve its diagnostics (and its in-flight check token);
+// only closing the last view/ tab clears and forgets them.
+function shouldForgetDocumentOnTabClose(uriKey, remainingUriKeys) {
+  if (typeof uriKey !== 'string' || uriKey === '') {
+    return false;
+  }
+  const remaining = Array.isArray(remainingUriKeys) ? remainingUriKeys : [];
+  return !remaining.includes(uriKey);
+}
+
+// Separate UTF-8 decoders for stdout and stderr. One shared decoder
+// corrupts both streams when a multi-byte scalar is split across
+// pipe chunks with the other stream's bytes in between: the partial
+// sequence is held in the decoder and the interleaved bytes are
+// misread as its continuation.
+function createStreamDecoders() {
+  const stdoutDecoder = new StringDecoder('utf8');
+  const stderrDecoder = new StringDecoder('utf8');
+  return {
+    writeStdout(chunk) {
+      return stdoutDecoder.write(chunk);
+    },
+    writeStderr(chunk) {
+      return stderrDecoder.write(chunk);
+    },
+    endStdout() {
+      return stdoutDecoder.end();
+    },
+    endStderr() {
+      return stderrDecoder.end();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +796,14 @@ module.exports = {
   spanBelongsToSource,
   mapDiagnostics,
   resolveCliPath,
+  windowsFallbackCandidate,
+  findOnWindowsPath,
+  missingCliHint,
+  prepareExecutablePath,
+  preSaveBlocker,
+  postSaveBlocker,
+  shouldForgetDocumentOnTabClose,
+  createStreamDecoders,
   buildArgv,
   buildOutputPath,
   timeoutMsFromSeconds,

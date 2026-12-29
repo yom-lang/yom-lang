@@ -5,11 +5,19 @@ and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
 journey. Start Windows setup and discovery work at kickoff. Reproduce on
 `windows-2025` in Actions; run Linux in parallel. Both hosts must pass.
 
-**In progress: Alpha 2 — five parallel tracks.** [DX.01 audit](phase-04/DX.01.json),
+**Alpha 2:** [DX.01 audit](phase-04/DX.01.json) independently accepted at
+`c4e5d67`. [DX.02 language support](phase-04/DX.02.json) accepted through
+`0584175`. [DX.03 compiler integration](phase-04/DX.03.json) passed Linux
+timeout and missing-linker recovery; Windows rerun and re-review pending.
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
-started from `c787232` in isolated worktrees. DX.01 needs native Windows
-observations from DX.05. DX.04's first VSIX is a provisional package.
+started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.md)
+confirmed Windows plain-text recognition and stale PATH
+separately. DX.04's first VSIX passed a Linux installed smoke test.
+On 2026-12-29 the owner reported successful installation and use on the
+Windows laptop. The controlled installed-product matrix is still pending.
+The 0.1.1 development extension passed native Windows discovery with
+both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.
@@ -17,7 +25,7 @@ Alpha 2 starts with making `.yom` files recognizable in an ordinary VS Code inst
 P3.24 was a development extension, not a shipped VSIX. DX.01 unlocks DX.02
 and DX.03 together. All seven must finish before P4.01. Publication is pending.
 
-**Progress:** 108/253 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 110/253 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
