@@ -81,14 +81,43 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("log", WriteStderr),
 ];
 
+/// Canonical identity of one project package: the pair of its
+/// canonical manifest path and canonical entry path.
+///
+/// A diamond that reaches the *same* manifest and entry through
+/// different declared spellings (relative versus absolute, redundant
+/// `..` segments, or a symlink) has one identity and loads once.
+/// Distinct manifests that happen to name the same entry file are
+/// different identities: under one import qualifier they are
+/// ambiguous (`E2024`), never silently merged. Both paths are native
+/// `PathBuf`s compared directly, with no lossy string conversion.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ProjectIdentity {
+    /// Canonical path of the package's `yom.toml`.
+    pub manifest: PathBuf,
+    /// Canonical path of the package's entry source.
+    pub entry: PathBuf,
+}
+
+/// Stable identity of a loaded module, used to load each distinct
+/// module once and to key merged-symbol offsets in the pipeline.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ModuleIdentity {
+    /// Bundled catalog module, keyed by `std:<dotted path>`.
+    Bundled(String),
+    /// Project module, keyed by its canonical manifest+entry pair.
+    Project(ProjectIdentity),
+}
+
 /// A bundled module loaded from the catalog into the shared source map.
 #[derive(Debug)]
 pub(crate) struct LoadedModule {
     /// Dotted path segments.
     pub path: Vec<String>,
-    /// Stable identity of the loaded source: `std:<path>` for bundled
-    /// modules, or the canonical entry path for project modules.
-    pub identity: String,
+    /// Stable identity of the loaded source: the catalog key for
+    /// bundled modules, or the canonical manifest+entry pair for
+    /// project modules.
+    pub identity: ModuleIdentity,
     /// Its parse result (the driver depends on the parser, not directly
     /// on the AST crate, so the parsed module travels inside it).
     pub parsed: ParseResult,
@@ -204,7 +233,7 @@ fn load_bundled_module(
             .iter()
             .map(|part| (*part).to_owned())
             .collect(),
-        identity: format!("std:{dotted}"),
+        identity: ModuleIdentity::Bundled(format!("std:{dotted}")),
         parsed,
         source_id,
         trusted_ops: source_module.trusted_ops,
@@ -247,10 +276,15 @@ pub(crate) fn load_project_modules(
         if let Some(manifest) = &entry_manifest {
             record_protected_path(&mut state.protected_paths, &manifest.path);
             if let Ok(canonical) = fs::canonicalize(path) {
-                state.module_identities.insert(
-                    manifest.package_name.clone(),
-                    (canonical.clone(), manifest.path.clone()),
-                );
+                if let Ok(canonical_manifest) = fs::canonicalize(&manifest.path) {
+                    state.module_identities.insert(
+                        manifest.package_name.clone(),
+                        ProjectIdentity {
+                            manifest: canonical_manifest,
+                            entry: canonical.clone(),
+                        },
+                    );
+                }
                 state.stack.push((canonical, manifest.package_name.clone()));
             }
         } else if let Ok(canonical) = fs::canonicalize(path) {
@@ -272,8 +306,8 @@ fn record_protected_path(paths: &mut Vec<PathBuf>, path: &Path) {
 
 struct LoadState {
     loaded: Vec<LoadedModule>,
-    loaded_by_identity: HashMap<String, usize>,
-    module_identities: HashMap<String, (PathBuf, PathBuf)>,
+    loaded_by_identity: HashMap<ModuleIdentity, usize>,
+    module_identities: HashMap<String, ProjectIdentity>,
     protected_paths: Vec<PathBuf>,
     stack: Vec<(PathBuf, String)>,
 }
@@ -302,7 +336,7 @@ fn load_imports(
                 )
                 .with_span(import.span)]);
             };
-            let key = format!("std:{dotted}");
+            let key = ModuleIdentity::Bundled(format!("std:{dotted}"));
             if state.loaded_by_identity.contains_key(&key) {
                 continue;
             }
@@ -393,18 +427,38 @@ fn load_imports(
                 ]);
             }
         };
-        if let Some((existing_entry, existing_manifest)) = state.module_identities.get(name) {
-            if *existing_entry != canonical {
+        let canonical_manifest = match fs::canonicalize(&dependency_manifest.path) {
+            Ok(path) => path,
+            Err(error) => {
+                return Err(vec![
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: manifest `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            dependency_manifest.path.display()
+                        ),
+                    )
+                    .with_span(import.span),
+                ]);
+            }
+        };
+        let project_identity = ProjectIdentity {
+            manifest: canonical_manifest.clone(),
+            entry: canonical.clone(),
+        };
+        if let Some(existing) = state.module_identities.get(name) {
+            if *existing != project_identity {
                 let mut resolutions = [
                     format!(
                         "`{}` (manifest `{}`)",
-                        existing_entry.display(),
-                        existing_manifest.display()
+                        existing.entry.display(),
+                        existing.manifest.display()
                     ),
                     format!(
                         "`{}` (manifest `{}`)",
                         canonical.display(),
-                        dependency_manifest.path.display()
+                        canonical_manifest.display()
                     ),
                 ];
                 resolutions.sort();
@@ -421,10 +475,9 @@ fn load_imports(
                 ]);
             }
         } else {
-            state.module_identities.insert(
-                name.clone(),
-                (canonical.clone(), dependency_manifest.path.clone()),
-            );
+            state
+                .module_identities
+                .insert(name.clone(), project_identity.clone());
         }
         if let Some(position) = state.stack.iter().position(|(path, _)| *path == canonical) {
             let mut cycle: Vec<String> = state.stack[position..]
@@ -441,12 +494,12 @@ fn load_imports(
             )
             .with_span(import.span)]);
         }
-        let key = canonical.to_string_lossy().into_owned();
+        let key = ModuleIdentity::Project(project_identity);
         if state.loaded_by_identity.contains_key(&key) {
             continue;
         }
-        record_protected_path(&mut state.protected_paths, &dependency_manifest.path);
-        record_protected_path(&mut state.protected_paths, &dependency_manifest.entry);
+        record_protected_path(&mut state.protected_paths, &canonical_manifest);
+        record_protected_path(&mut state.protected_paths, &canonical);
         let source_id = match sources.load_file(&dependency_manifest.entry) {
             Ok(id) => id,
             Err(error) => {

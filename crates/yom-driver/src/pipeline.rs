@@ -262,7 +262,7 @@ fn build_external_signatures(
 
 fn module_base(
     prepared: &[PreparedModule],
-    bases: &HashMap<String, usize>,
+    bases: &HashMap<crate::modules::ModuleIdentity, usize>,
     module_path: &[String],
 ) -> Option<usize> {
     prepared
@@ -527,7 +527,7 @@ fn analyze_loaded_with_path(
     // module's synthetic `Option[T]`/`Result[T, E]` symbols are known
     // (see above).
     let entry_total = entry_symbol_count + checked.info.synthetic_symbol_count();
-    let mut bases: HashMap<String, usize> = HashMap::new();
+    let mut bases: HashMap<crate::modules::ModuleIdentity, usize> = HashMap::new();
     let mut next_base = entry_total;
     for prepared in &prepared {
         bases.insert(prepared.loaded.identity.clone(), next_base);

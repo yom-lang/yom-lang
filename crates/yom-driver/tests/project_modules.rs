@@ -412,7 +412,7 @@ fn build_output_cannot_overwrite_dependency_sources_or_manifests() {
         "arithmetic/src/lib.yom",
         "pub fn add(a: int, b: int) -> int:\n    return a + b\n",
     );
-    root.write(
+    let root_manifest_path = root.write(
         "calculator/yom.toml",
         concat!(
             "schema_version = 1\n\n[package]\nname = \"calculator\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
@@ -425,12 +425,14 @@ fn build_output_cannot_overwrite_dependency_sources_or_manifests() {
     );
     let manifest_bytes = fs::read(&manifest_path).expect("manifest bytes");
     let lib_bytes = fs::read(&lib_path).expect("lib bytes");
+    let root_manifest_bytes = fs::read(&root_manifest_path).expect("root manifest bytes");
     let aliases = root.join("aliases");
     fs::create_dir_all(&aliases).expect("aliases create");
 
     for (label, target, expected) in [
         ("library source", &lib_path, &lib_bytes),
         ("library manifest", &manifest_path, &manifest_bytes),
+        ("root manifest", &root_manifest_path, &root_manifest_bytes),
     ] {
         let built = build_file(&main, target);
         assert!(built.has_errors(), "{label}: direct alias must fail");
@@ -561,6 +563,158 @@ fn ambiguous_same_named_transitive_packages_are_rejected() {
         "{}",
         diagnostic.message
     );
+    let artifact = root.join("app/program");
+    let built = build_file(&main, &artifact);
+    assert!(built.has_errors());
+    assert_eq!(built.artifact, None);
+    assert!(!artifact.exists());
+}
+
+#[test]
+fn diamond_dependencies_load_one_canonical_manifest_and_entry_once() {
+    let root = TempDir::new("diamond");
+    root.write("shared/yom.toml", &library_manifest("shared"));
+    root.write(
+        "shared/src/lib.yom",
+        "pub fn value() -> int:\n    return 40\n",
+    );
+    root.write(
+        "left/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"left\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "shared = { path = \"../shared\" }\n",
+        ),
+    );
+    root.write(
+        "left/src/lib.yom",
+        "import shared\n\npub fn from_left() -> int:\n    return shared.value() + 1\n",
+    );
+    // The right branch spells the same package as an absolute path;
+    // canonicalization must identify it with the left branch's
+    // relative spelling, not load it a second time.
+    let shared_absolute = root.join("shared").to_string_lossy().replace('\\', "/");
+    root.write(
+        "right/yom.toml",
+        &format!(
+            "schema_version = 1\n\n[package]\nname = \"right\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\nshared = {{ path = \"{shared_absolute}\" }}\n"
+        ),
+    );
+    root.write(
+        "right/src/lib.yom",
+        "import shared\n\npub fn from_right() -> int:\n    return shared.value() + 2\n",
+    );
+    root.write(
+        "app/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
+            "left = { path = \"../left\" }\n",
+            "right = { path = \"../right\" }\n",
+        ),
+    );
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import left\n",
+            "import right\n",
+            "\n",
+            "fn main():\n",
+            "    print(left.from_left() + right.from_right())\n",
+        ),
+    );
+    let checked = check_file(&main);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    assert!(!checked.internal);
+    assert_eq!(
+        checked.sources.len(),
+        4,
+        "entry plus left plus right plus the shared entry loaded once"
+    );
+    assert_eq!(
+        checked
+            .sources
+            .files()
+            .iter()
+            .filter(|file| file.name().ends_with("lib.yom"))
+            .count(),
+        3,
+        "left, right and one shared library source"
+    );
+    assert_eq!(run_native("diamond", &main), "83\n");
+}
+
+#[test]
+fn distinct_manifests_sharing_one_entry_are_ambiguous_under_one_qualifier() {
+    let root = TempDir::new("shared-entry");
+    // Two distinct manifests, both naming package `shared`, whose
+    // entries resolve to the very same source file: the outer
+    // manifest at `shared/` and a nested one at `shared/src/`.
+    root.write("shared/yom.toml", &library_manifest("shared"));
+    root.write(
+        "shared/src/lib.yom",
+        "pub fn value() -> int:\n    return 1\n",
+    );
+    root.write(
+        "shared/src/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"lib.yom\"\n",
+        ),
+    );
+    root.write(
+        "left/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"left\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "shared = { path = \"../shared\" }\n",
+        ),
+    );
+    root.write(
+        "left/src/lib.yom",
+        "import shared\n\npub fn from_left() -> int:\n    return shared.value()\n",
+    );
+    root.write(
+        "right/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"right\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "shared = { path = \"../shared/src\" }\n",
+        ),
+    );
+    let right_source = root.write(
+        "right/src/lib.yom",
+        "import shared\n\npub fn from_right() -> int:\n    return shared.value()\n",
+    );
+    root.write(
+        "app/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
+            "left = { path = \"../left\" }\n",
+            "right = { path = \"../right\" }\n",
+        ),
+    );
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import left\n",
+            "import right\n",
+            "\n",
+            "fn main():\n",
+            "    print(left.from_left() + right.from_right())\n",
+        ),
+    );
+    let right_text = fs::read_to_string(&right_source).expect("right source");
+    let checked = check_file(&main);
+    assert!(checked.has_errors());
+    assert!(!checked.internal);
+    assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
+    let diagnostic = &checked.diagnostics[0];
+    assert_eq!(diagnostic.code, DiagnosticCode::UNKNOWN_MODULE);
+    assert_eq!(diagnostic.code.as_str(), "E2024");
+    assert!(
+        diagnostic
+            .message
+            .contains("ambiguous local module `shared`"),
+        "{}",
+        diagnostic.message
+    );
+    assert_eq!(span_text(&right_text, diagnostic), "import shared");
     let artifact = root.join("app/program");
     let built = build_file(&main, &artifact);
     assert!(built.has_errors());
