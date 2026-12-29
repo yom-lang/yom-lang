@@ -2,7 +2,7 @@
   "id": "DX.02",
   "phase": 4,
   "title": "Update highlighting, indentation and snippets",
-  "status": "pending",
+  "status": "ready",
   "dependencies": ["DX.01"],
   "required_phase_gate": "P3",
   "specifications": ["docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/CONTRACTS.md", "editors/vscode/README.md"],

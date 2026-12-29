@@ -5,11 +5,13 @@ and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
 journey. Start Windows setup and discovery work at kickoff. Reproduce on
 `windows-2025` in Actions; run Linux in parallel. Both hosts must pass.
 
-**In progress: Alpha 2 — five parallel tracks.** [DX.01 audit](phase-04/DX.01.json),
+**Alpha 2:** [DX.01 audit](phase-04/DX.01.json) independently accepted at
+`c4e5d67`. [DX.02 language support](phase-04/DX.02.json) and
+[DX.03 compiler integration](phase-04/DX.03.json) are ready in parallel.
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
-started from `c787232` in isolated worktrees. The [DX.01 audit](phase-04/editor-audit.md)
-is in review after Windows reproduced plain-text recognition and stale PATH
+started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.md)
+confirmed Windows plain-text recognition and stale PATH
 separately. DX.04's first VSIX passed a Linux installed smoke test.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
@@ -18,7 +20,7 @@ Alpha 2 starts with making `.yom` files recognizable in an ordinary VS Code inst
 P3.24 was a development extension, not a shipped VSIX. DX.01 unlocks DX.02
 and DX.03 together. All seven must finish before P4.01. Publication is pending.
 
-**Progress:** 108/253 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 109/253 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
