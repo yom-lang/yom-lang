@@ -1162,6 +1162,7 @@ mod tests {
 
     const STDOUT_SEED: u8 = 0xA5;
     const STDERR_SEED: u8 = 0x5A;
+    const CHILD_TEST: &str = "interpret::process::tests::process_child_entry";
 
     fn pattern_byte(seed: u8, offset: usize) -> u8 {
         (offset.wrapping_mul(31) as u8) ^ seed
@@ -1226,12 +1227,7 @@ mod tests {
     /// child modes below.
     fn spawn_grandchild(seconds: &str) -> Child {
         Command::new(std::env::current_exe().expect("current exe"))
-            .arg("process_child_entry")
-            .arg("--nocapture")
-            .arg("--")
-            .arg(CHILD_MAGIC)
-            .arg("grandchild")
-            .arg(seconds)
+            .args(child_args("grandchild", &[seconds]))
             .stdin(Stdio::null())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -1457,8 +1453,11 @@ mod tests {
     }
 
     fn child_args(mode: &str, payload: &[&str]) -> Vec<String> {
+        // libtest treats even arguments after `--` as additional filters.
+        // Without exact matching, an empty echo argument reruns this suite.
         let mut args = vec![
-            "process_child_entry".to_owned(),
+            CHILD_TEST.to_owned(),
+            "--exact".to_owned(),
             "--nocapture".to_owned(),
             "--".to_owned(),
             CHILD_MAGIC.to_owned(),
@@ -1643,6 +1642,22 @@ mod tests {
         path.push("yom-mir-no-such-executable");
         assert!(path.is_absolute());
         path.to_str().expect("path is text").to_owned()
+    }
+
+    #[test]
+    fn echo_payload_selects_only_the_process_helper() {
+        let output = Command::new(child_executable())
+            .arg("--list")
+            .args(child_args("echo-argv", &["", "interpret::tests"]))
+            .output()
+            .expect("list child tests without running them");
+        assert!(output.status.success());
+        let listing = String::from_utf8(output.stdout).unwrap();
+        let selected: Vec<_> = listing
+            .lines()
+            .filter_map(|line| line.strip_suffix(": test"))
+            .collect();
+        assert_eq!(selected, [CHILD_TEST]);
     }
 
     #[test]
