@@ -1,0 +1,94 @@
+{
+  "record_schema": 1,
+  "record_id": null,
+  "status": "blank",
+  "supersedes_record_id": null,
+  "scenario_id": null,
+  "track": null,
+  "host": {
+    "label": null,
+    "os": null,
+    "os_version_or_image": null,
+    "arch": null,
+    "cpu": null,
+    "memory": null,
+    "shell": null,
+    "editor_version": null,
+    "editor_profile": null,
+    "linker": null,
+    "path_with_spaces": null,
+    "prerequisites_present_at_start": {
+      "vscode": null,
+      "linker": null,
+      "cli": null,
+      "extension": null
+    }
+  },
+  "candidate": {
+    "source_sha": null,
+    "cli_version": null,
+    "extension_version": null,
+    "cli_artifact_sha256": null,
+    "vsix_sha256": null
+  },
+  "fixture": {
+    "name": null,
+    "path": null,
+    "sha256": null,
+    "instruction_revision": null,
+    "instruction_step_ref": null,
+    "edit_applied": null
+  },
+  "run": {
+    "started_at_utc": null,
+    "clock": null,
+    "elapsed_ms": null,
+    "elapsed_to_publish_ms": null,
+    "elapsed_to_visible_ms": null,
+    "timing_start_event": null,
+    "timing_end_event": null,
+    "observable_level": null,
+    "cold_warm": null,
+    "sample_index": null,
+    "timeout_ms": null,
+    "poll_interval_ms": null,
+    "save_method": null,
+    "outcome": null,
+    "expected_observable": null,
+    "expected_observable_verified": null,
+    "exit_code": null,
+    "diagnostic_code": null,
+    "diagnostic_line": null,
+    "diagnostic_column": null
+  },
+  "phases_ms": {
+    "download": null,
+    "prerequisite_setup": null,
+    "cli_install": null,
+    "extension_install": null,
+    "editor_restart": null,
+    "project_new": null,
+    "open_main": null,
+    "explicit_run_to_expected_output": null,
+    "locate_diagnostic": null,
+    "correct_and_save": null,
+    "existing_test_run": null
+  },
+  "human_agent": {
+    "completed_without_help": null,
+    "help_received": null,
+    "failed_attempts": null,
+    "documentation_lookups": null,
+    "manual_interventions": [],
+    "confusing_messages": [],
+    "abandonment_reason": null
+  },
+  "evidence": {
+    "actions_url": null,
+    "job_id": null,
+    "rbuild_job_ids": [],
+    "log_references": [],
+    "screenshot_references": []
+  },
+  "notes": null
+}
