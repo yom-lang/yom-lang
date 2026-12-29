@@ -485,44 +485,25 @@ fn wrong_wrapper_for_operation_is_rejected() {
 
 #[test]
 fn arity_forgeries_are_rejected() {
-    let missing = function(
-        "env_count",
-        WRAPPER_COUNT,
-        vec![lid(0)],
-        vec![
-            param_local(Type::Arguments, ParamMode::Read),
-            local(Type::int()),
-        ],
-        vec![block(vec![env_call(EnvOp::Count, Some(1), vec![])], ret(1))],
-        Type::int(),
-    );
-    expect_invalid(
-        &module_with(canonical_enums(), vec![missing]),
-        "expects 1 argument",
-    );
-
-    let short_append = function(
-        "env_append",
-        WRAPPER_APPEND,
-        vec![lid(0), lid(1)],
-        vec![
-            param_local(Type::Arguments, ParamMode::Mut),
-            param_local(Type::primitive(Primitive::String), ParamMode::Take),
-        ],
-        vec![block(
-            vec![
-                borrow_mut(0, 0),
-                env_call(EnvOp::Append, None, vec![Operand::Local(lid(0))]),
-                end_borrow(0, 0),
-            ],
-            ret_none(),
-        )],
-        Type::void(),
-    );
-    expect_invalid(
-        &module_with(canonical_enums(), vec![short_append]),
-        "expects 2 argument",
-    );
+    for wrapper in all_wrappers_module().functions {
+        let arity = wrapper.params.len();
+        for actual in (0..=arity + 1).filter(|n| *n != arity) {
+            let mut forged = wrapper.clone();
+            let args = forged.blocks[0]
+                .instructions
+                .iter_mut()
+                .find_map(|instruction| match &mut instruction.kind {
+                    InstructionKind::Call { args, .. } => Some(args),
+                    _ => None,
+                })
+                .unwrap();
+            args.resize(actual, Operand::Const(ConstValue::Int(0)));
+            expect_invalid(
+                &module_with(canonical_enums(), vec![forged]),
+                &format!("expects {arity} argument"),
+            );
+        }
+    }
 }
 
 #[test]
@@ -889,6 +870,19 @@ fn lookalike_result_payload_is_rejected() {
 }
 
 #[test]
+fn swapped_variant_payloads_are_rejected() {
+    for (index, wrapper, needle) in [
+        (1, args_wrapper(), "variant `Ok` field 0"),
+        (2, at_wrapper(), "variant `None` has 1 payload field"),
+    ] {
+        let mut enums = canonical_enums();
+        let (first, second) = enums[index].variants.split_at_mut(1);
+        std::mem::swap(&mut first[0].payload, &mut second[0].payload);
+        expect_invalid(&module_with(enums, vec![wrapper]), needle);
+    }
+}
+
+#[test]
 fn wrong_option_tag_is_rejected() {
     let mut enums = canonical_enums();
     enums[2].variants[1].discriminant = 7;
@@ -929,30 +923,21 @@ fn missing_granted_enum_is_rejected() {
 
 #[test]
 fn owner_swap_is_rejected() {
-    // ProcessOutput is a different sealed kind: it never
-    // satisfies the append wrapper's Arguments parameter.
-    let forged = function(
-        "env_append",
-        WRAPPER_APPEND,
-        vec![lid(0), lid(1)],
-        vec![
-            param_local(Type::ProcessOutput, ParamMode::Mut),
-            param_local(Type::primitive(Primitive::String), ParamMode::Take),
-        ],
-        vec![block(
-            vec![
-                borrow_mut(0, 0),
-                env_call(
-                    EnvOp::Append,
-                    None,
-                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
-                ),
-                end_borrow(0, 0),
-            ],
-            ret_none(),
-        )],
-        Type::void(),
+    for mut forged in [append_wrapper(), count_wrapper(), at_wrapper()] {
+        forged.locals[0].ty = Type::ProcessOutput;
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "signature does not match");
+    }
+    let mut enums = canonical_enums();
+    enums[1].variants[0].payload[0].ty = Type::ProcessOutput;
+    expect_invalid(
+        &module_with(enums, vec![args_wrapper()]),
+        "variant `Ok` field 0",
     );
-    let module = module_with(canonical_enums(), vec![forged]);
-    expect_invalid(&module, "signature does not match");
+    let mut empty = empty_args_wrapper();
+    empty.locals[0].ty = Type::ProcessOutput;
+    expect_invalid(
+        &module_with(canonical_enums(), vec![empty]),
+        "destination type",
+    );
 }

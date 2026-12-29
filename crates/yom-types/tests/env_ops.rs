@@ -432,25 +432,12 @@ fn env_argument_type_errors_are_e2005_including_wrong_owner() {
     );
 }
 
+#[path = "../../yom-driver/tests/fixtures/os_env/contracts.rs"]
+mod contracts;
+
 #[test]
 fn env_calls_are_excluded_from_contract_predicates() {
-    // Direct trusted calls are impure in `requires`/`ensures`.
-    expect_any_code(
-        concat!(
-            "fn f(args: Arguments) -> int:\n",
-            "    requires __env_count(args) == 0\n",
-            "    return 0\n",
-        ),
-        "E2013",
-    );
-    expect_any_code(
-        concat!(
-            "fn f(args: Arguments) -> int:\n",
-            "    ensures __env_count(args) == 0\n",
-            "    return 0\n",
-        ),
-        "E2013",
-    );
+    contracts::exclusions("__env_", expect_any_code);
     // Through an ordinary wrapper the call is still not a checked
     // predicate helper, so the wrapper call itself is impure there.
     expect_any_code(

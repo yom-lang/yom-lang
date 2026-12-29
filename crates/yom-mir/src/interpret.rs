@@ -2506,18 +2506,20 @@ impl<'a, 'i> Runner<'a, 'i> {
         // and reject embedded NUL, and preserve the raw units so a
         // repeated call observes the same snapshot. A failure creates
         // no partial list or strings — only the two enum shells.
-        let mut entries = Vec::with_capacity(self.startup_arguments.len());
-        let mut valid = true;
-        for unit in &self.startup_arguments {
-            match unit.to_str() {
-                Some(text) if !text.contains('\0') => entries.push(text.to_owned()),
-                _ => {
-                    valid = false;
-                    break;
-                }
-            }
-        }
+        let valid = self
+            .startup_arguments
+            .iter()
+            .all(|unit| unit.to_str().is_some_and(|text| !text.contains('\0')));
         let result_value = if valid {
+            let entries = self
+                .startup_arguments
+                .iter()
+                .map(|unit| {
+                    unit.to_str()
+                        .expect("validated startup argument")
+                        .to_owned()
+                })
+                .collect();
             let arguments = self.allocate_arguments(entries);
             let id = self.allocate(HeapObject::Enum {
                 variant_index: ok_index,

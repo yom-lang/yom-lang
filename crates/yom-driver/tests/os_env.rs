@@ -103,18 +103,15 @@ fn fixture_rejects_ignored_results_invalid_transfers_and_contract_effects() {
     ] {
         scratch.reject(&format!("import std.env\n\nfn main():\n    {body}\n"), code);
     }
-    for expr in [
-        "env.args()",
-        "env.empty_args()",
-        "env.count(args)",
-        "env.at(args, 0)",
-        "env.append(mut args, move s)",
-    ] {
-        scratch.reject(
-            &format!("import std.env\n\nfn f(mut args: Arguments, take s: string):\n    requires {expr}\n    print(1)\n\nfn main():\n    print(0)\n"),
-            "E2013",
-        );
+    mod contracts {
+        include!("fixtures/os_env/contracts.rs");
     }
+    contracts::exclusions("env.", |body, code| {
+        scratch.reject(
+            &format!("import std.env\n\n{body}\nfn main():\n    print(0)\n"),
+            code,
+        );
+    });
     let source = "import std.env\n\nfn main():\n    discard_result(env.args())\n    assert false\n";
     let path = scratch.0.join("analysis.yom");
     fs::write(&path, source).unwrap();
