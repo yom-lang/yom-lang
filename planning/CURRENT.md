@@ -111,6 +111,12 @@ Both [the adapter checkpoint](https://github.com/yom-lang/yom-lang/actions/runs/
 [Restock](https://github.com/yom-lang/yom-lang/actions/runs/52513318944)
 at `6617fe1a8481139ec46983f397c9b33e3830c246` (Windows `162464227711`,
 Linux `162464227189`) passed compiler tests and VS Code smoke checks.
+Independent review accepted production arguments. Corrections to the
+private checkpoints at `81c9e64bbda5229a8921b20b473995d8e1a8bdb5` passed
+the workspace (`20261229T115939Z-a365f1fed08d`), synchronized editor
+(`20261229T120132Z-68e79af57fe1`) and [dual-host checks](https://github.com/yom-lang/yom-lang/actions/runs/52515918046)
+(Windows `162472998116`, Linux `162472997240`). `env.get`, `fs.read_text`
+and `fs.write_text` still require compiler and native runtime integration.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).

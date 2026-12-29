@@ -37,3 +37,10 @@ Check invalid filename errors, injected host case and first match, JSON
 prefix-chain capacity and duplicate offsets, Windows DWORD status, and
 document mandatory wait-error injection and snapshot-only graph analysis.
 Re-run the workspace and editor profiles and dual-host CI before acceptance.
+
+Corrections at `81c9e64bbda5229a8921b20b473995d8e1a8bdb5` passed
+`rbuild --profile check` (`20261229T115939Z-a365f1fed08d`),
+`rbuild --profile editor` (`20261229T120132Z-68e79af57fe1`) and
+[Actions](https://github.com/yom-lang/yom-lang/actions/runs/52515918046)
+(Windows `162472998116`, Linux `162472997240`). These runs exercise
+internal file and lookup adapters, not calls from Yom programs.
