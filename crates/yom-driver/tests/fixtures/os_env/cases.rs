@@ -1,6 +1,5 @@
 //! Shared inputs and exact UTF-8 output for the three argument entry paths.
 
-#[cfg(feature = "env-fixture")]
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -10,7 +9,6 @@ pub fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-#[cfg(feature = "env-fixture")]
 pub fn cases(mut run: impl FnMut(&str, &[OsString], &str)) {
     run("show.yom", &[], "0\n");
     run(

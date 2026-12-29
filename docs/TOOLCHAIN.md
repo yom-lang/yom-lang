@@ -1,8 +1,7 @@
 # Toolchain
 
-The [argument fixture build](ADR-029.md#catalog-and-fixture-boundary)
-is for compiler tests only. Forwarding arguments does not enable `std.env`
-in the shipped catalog.
+Use `yom run app.yom -- "a b" --flag` to pass two arguments to
+[std.env](stdlib/env.md). `yom test` supplies an empty argument list.
 
 Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `lsp`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `inspect` remains recognized but unimplemented (`E0001`, exit 2).
 

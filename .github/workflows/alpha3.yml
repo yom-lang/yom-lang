@@ -41,7 +41,6 @@ jobs:
           }
           cargo +stable test --locked -p yom-driver -p yom-cli -p yom-runtime -p yom-codegen -p yom-resolve -p yom-types -p yom-hir -p yom-mir -p yom-ownership --no-fail-fast
           Copy-Item "target/debug/$(if ($IsWindows) { 'yom.exe' } else { 'yom' })" $env:RUNNER_TEMP
-          cargo +stable test --locked -p yom-driver -p yom-cli --features yom-cli/env-fixture --lib --test os_env
       - name: Prepare Windows VS Code
         if: runner.os == 'Windows'
         shell: pwsh

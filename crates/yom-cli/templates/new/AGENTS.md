@@ -78,7 +78,8 @@ above.
   modules; check `STDLIB.md`, `stdlib/*.md` and `DIAGNOSTICS.md` for exact
   signatures and failure behavior. Project-local imports use the nearest
   `yom.toml` `[dependencies]` path entries and never search the current
-  directory. `std.env`, `std.fs` and `std.process` are not available yet.
+  directory. Use `std.env` for arguments after `yom run FILE --`.
+  `std.fs` and `std.process` are not available yet.
 - Diagnostics use stable codes such as `E2001` (use after move), `E2005`
   (type mismatch), `E2010` (invalid call), `E2025` (unhandled Result) and
   `E2024` (unknown module/export). Read the full diagnostic and the referenced
@@ -94,7 +95,7 @@ above.
    changed, `yom run src/main.yom` after edits. Fix every error; do not silence
    tests, delete `requires`/`ensures` checks or use `discard_result` to hide a
    real failure.
-4. If a feature is missing (for example file I/O, `std.env`, `std.process`,
+4. If a feature is missing (for example file I/O, environment lookup, `std.process`,
    generics or async), report that limitation and ask the owner instead of
    inventing syntax or bypassing the compiler.
 5. Do not edit installed Yom documentation; treat it as read-only reference.

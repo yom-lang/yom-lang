@@ -1,8 +1,18 @@
-# std.env arguments (compiler test fixture)
+# std.env arguments
 
-The [ADR-029 fixture](../ADR-029.md#argument-bindings-checkpoint)
-is available in debug builds with `env-fixture`. Production imports still
-fail with E2024.
+Alpha 4 development builds include [argument access](../ADR-029.md#production-argument-bindings).
+Save this as `count.yom` and run `yom run count.yom -- "a b" --flag` to print `2`.
+
+```yom
+import std.env
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            print(env.count(args))
+        case Result.Err(error):
+            print("Invalid argument text")
+```
 
 The [example program](../../crates/yom-driver/tests/fixtures/os_env/show.yom)
 prints the number of arguments followed by one line per argument. With

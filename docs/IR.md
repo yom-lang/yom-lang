@@ -1,6 +1,6 @@
 # Ir
 
-Fixture [argument operation verification](ADR-029.md#verifier-boundary)
+Bundled [argument operation verification](ADR-029.md#verifier-boundary)
 requires trusted wrapper identity, canonical enum shapes and call markers.
 
 **Alpha 1 lowering update (P3.39).** The P3.07 and P3.10 descriptions

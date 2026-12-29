@@ -1,6 +1,6 @@
 # Runtime
 
-The fixture [argument operation ABI](ADR-029.md#native-and-interpreter-execution)
+The [argument operation ABI](ADR-029.md#native-and-interpreter-execution)
 separates raw startup units from validated owned strings.
 
 Small Rust runtime linked as static archive where possible. Expose versioned internal C ABI for allocation, RC, weak upgrade, strings, panic, IO and scheduler. Allocator uses platform allocator initially; alignment and overflow checked. No hidden tracing GC. Runtime metadata records payload layout and drop function. Panic prints span and terminates immediately (Linux `abort()`, MSVC `_exit(1)`; see the abort-only section below). Debug instrumentation tracks allocation counts and leaks; release checks retain memory safety. Async runtime may wrap proven Rust libraries rather than custom reactor; evaluate Tokio versus smaller executor at phase gate. Runtime ABI internal, compiler/runtime versions must match.

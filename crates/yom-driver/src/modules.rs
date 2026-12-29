@@ -60,13 +60,7 @@ macro_rules! bundled {
     };
 }
 
-#[cfg(all(feature = "env-fixture", not(debug_assertions)))]
-compile_error!(
-    "the `env-fixture` feature requires a debug build; \
-     fixture catalogs must never be built into release binaries"
-);
-
-/// The exact trusted-operation grant of the gated `std.env` fixture
+/// The exact trusted-operation grant of the bundled `std.env`
 /// entry (ADR-029): the five env operations, in `EnvOp::ALL` order.
 /// No other catalog entry may carry any of them; the loader enforces
 /// this by catalog identity, never by path or spelling.
@@ -78,49 +72,30 @@ pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::EnvAt,
 ];
 
-#[cfg(all(feature = "env-fixture", debug_assertions))]
-const ENV_FIXTURE_MODULE: BundledModuleSource = BundledModuleSource {
-    path: &["std", "env"],
-    display_name: "std/env.yom",
-    source: include_str!("../tests/fixtures/os_env/env.yom"),
-    trusted_ops: ENV_TRUSTED_OPS,
-};
-
-macro_rules! define_bundled_modules {
-    ($($extra:expr),* $(,)?) => {
-        pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
-            bundled!("math"),
-            bundled!("testing"),
-            bundled!("string", ByteAt, Slice),
-            bundled!("io", ReadLine, WriteStdout),
-            bundled!("convert", ByteAt),
-            bundled!("bytes", DecodeUtf8, EncodeUtf8),
-            bundled!("sort"),
-            bundled!("collections"),
-            bundled!("option"),
-            bundled!("result"),
-            bundled!("fmt"),
-            bundled!("decimal"),
-            bundled!("random"),
-            bundled!("time", MonotonicNs, UnixNs),
-            bundled!("path", ByteAt, Slice),
-            bundled!("csv", ByteAt, Slice),
-            bundled!("json", ByteAt, Slice),
-            bundled!("log", WriteStderr),
-            $($extra),*
-        ];
-    };
-}
-
-// ADR-029: the fixture entry is appended only to a debug build with
-// the off-by-default `env-fixture` feature. Default builds retain
-// exactly the 18 production entries above, so `import std.env`
-// stays E2024 there; there is no cfg(test)-only grant, runtime
-// flag, search path or environment override.
-#[cfg(all(feature = "env-fixture", debug_assertions))]
-define_bundled_modules!(ENV_FIXTURE_MODULE);
-#[cfg(not(all(feature = "env-fixture", debug_assertions)))]
-define_bundled_modules!();
+pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
+    bundled!("math"),
+    bundled!("testing"),
+    bundled!("string", ByteAt, Slice),
+    bundled!("io", ReadLine, WriteStdout),
+    bundled!("convert", ByteAt),
+    bundled!("bytes", DecodeUtf8, EncodeUtf8),
+    bundled!("sort"),
+    bundled!("collections"),
+    bundled!("option"),
+    bundled!("result"),
+    bundled!("fmt"),
+    bundled!("decimal"),
+    bundled!("random"),
+    bundled!("time", MonotonicNs, UnixNs),
+    bundled!("path", ByteAt, Slice),
+    bundled!("csv", ByteAt, Slice),
+    bundled!("json", ByteAt, Slice),
+    bundled!("log", WriteStderr),
+    BundledModuleSource {
+        trusted_ops: ENV_TRUSTED_OPS,
+        ..bundled!("env")
+    },
+];
 
 /// Canonical identity of one project package: the pair of its
 /// canonical manifest path and canonical entry path.
@@ -1946,15 +1921,9 @@ mod tests {
 
     #[test]
     fn bundled_catalog_and_function_visibility() {
-        let expected_catalog = if cfg!(all(feature = "env-fixture", debug_assertions)) {
-            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
+        let expected_catalog = "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
              std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
-             std.time, std.path, std.csv, std.json, std.log, std.env"
-        } else {
-            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
-             std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
-             std.time, std.path, std.csv, std.json, std.log"
-        };
+             std.time, std.path, std.csv, std.json, std.log, std.env";
         assert_eq!(catalog_dotted_paths(BUNDLED_MODULES), expected_catalog);
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());

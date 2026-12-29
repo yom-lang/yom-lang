@@ -1,10 +1,9 @@
 # Stdlib
 
-[std.env arguments](stdlib/env.md) are available in the compiler test
-fixture only. The production catalog does not expose `std.env`.
+[std.env](stdlib/env.md) provides command-line arguments in Alpha 4 development builds.
 
 [ADR-029](ADR-029.md) specifies the early OS foundation. `std.path` remains
-lexical; `std.fs`, `std.env` and `std.process` are targets, not yet imports.
+lexical; `std.fs` and `std.process` are targets, not yet imports.
 
 ## Required for Core v0.1
 
@@ -46,7 +45,7 @@ or a second test runner. See the [early delivery plan](../planning/milestone-2/L
 
 ## Pre-release catalog (P3.40, accepted at `ea2b833`)
 
-Use `import std.NAME` and call `NAME.function(...)`. All 18 modules
+Use `import std.NAME` and call `NAME.function(...)`. All 19 modules
 below are embedded in the compiler. The links document the current
 subsets, not completion of the entire Core target.
 
@@ -56,7 +55,7 @@ subsets, not completion of the entire Core target.
 | Computation | [math](stdlib/math.md), [decimal](stdlib/decimal.md), [random](stdlib/random.md), [time](stdlib/time.md) |
 | Outcomes and tests | [option](stdlib/option.md), [result](stdlib/result.md), [testing](stdlib/testing.md) |
 | Byte collections | [collections](stdlib/collections.md), [sort](stdlib/sort.md) |
-| Streams and paths | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md) |
+| Streams, paths and arguments | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md), [env](stdlib/env.md) |
 
 Before, a space-padded score failed strict integer parsing:
 `let n = convert.parse_int(text)?`. Now choose trimming explicitly:
@@ -78,7 +77,7 @@ is ASCII-only. Search offsets are UTF-8 bytes. See the [runnable
 fixture](../fixtures/phase-3/library/score.yom).
 
 The remaining modules need explicit OS interfaces: `std.env` needs
-argument delivery and typed missing/invalid environment outcomes on
+typed missing/invalid environment outcomes on
 both hosts; `std.fs` needs native path conversion, file errors and
 scoped handles; `std.process` needs owned argument lists and distinct
 launch and child-exit outcomes. General lists/maps, list-based split

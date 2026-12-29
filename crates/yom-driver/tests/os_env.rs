@@ -50,20 +50,6 @@ fn private_names_never_grant_access_and_user_declarations_stay_ordinary() {
     }
 }
 
-#[cfg(not(feature = "env-fixture"))]
-#[test]
-fn default_catalog_has_no_env_adapter() {
-    let checked = check_file(&inputs::fixture("show.yom"));
-    assert!(!checked.internal);
-    assert!(
-        checked
-            .diagnostics
-            .iter()
-            .any(|d| d.code.as_str() == "E2024")
-    );
-}
-
-#[cfg(feature = "env-fixture")]
 #[test]
 fn compiled_argument_cases() {
     let scratch = Scratch::new("native");
@@ -81,9 +67,8 @@ fn compiled_argument_cases() {
     });
 }
 
-#[cfg(feature = "env-fixture")]
 #[test]
-fn fixture_rejects_ignored_results_invalid_transfers_and_contract_effects() {
+fn env_rejects_ignored_results_invalid_transfers_and_contract_effects() {
     let scratch = Scratch::new("invalid");
     for (body, code) in [
         ("env.args()", "E2025"),

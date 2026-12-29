@@ -4,9 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-[features]
-env-fixture = []
-
 [dependencies]
 yom-codegen.workspace = true
 yom-diagnostics.workspace = true

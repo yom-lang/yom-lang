@@ -146,11 +146,11 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
     }
 }
 
-#[cfg(all(test, feature = "env-fixture"))]
+#[cfg(test)]
 #[path = "../tests/fixtures/os_env/cases.rs"]
 mod argument_inputs;
 
-#[cfg(all(test, feature = "env-fixture"))]
+#[cfg(test)]
 #[test]
 fn argument_interpreter_preserves_native_units_and_canonical_types() {
     use yom_mir::{ExecutionOutcome, Interpreter};
@@ -204,7 +204,6 @@ struct PreparedModule {
 /// Root capabilities in the validated catalog, never in calls found in MIR.
 /// Use the same global offsets as external calls and the entry's interned
 /// enum identities. Missing metadata fails closed through ordinary verification.
-#[cfg(feature = "env-fixture")]
 fn argument_grants(
     prepared: &[PreparedModule],
     bases: &HashMap<crate::modules::ModuleIdentity, usize>,
@@ -724,13 +723,10 @@ fn analyze_loaded_with_path(
             internal: false,
         };
     }
-    #[cfg(feature = "env-fixture")]
     let verification = match argument_grants(&prepared, &bases, &entry_enum_keys) {
         Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
         None => verify_module(&mir),
     };
-    #[cfg(not(feature = "env-fixture"))]
-    let verification = verify_module(&mir);
     match verification {
         Ok(verified) => Analysis {
             sources,

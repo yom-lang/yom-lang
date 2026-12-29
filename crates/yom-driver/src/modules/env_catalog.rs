@@ -1,20 +1,10 @@
-//! `std.env` fixture catalog tests (ADR-029, argument bindings
-//! checkpoint).
-//!
-//! These are catalog-layer tests only: the descriptor table in
-//! `yom-types`, the exact gated catalog entry and grant, and the
-//! `E2024` signature/grant negatives of `validate_bundled_module`
-//! and the loader. They run in both catalog configurations; the
-//! gated-catalog assertions branch on the same
-//! `all(feature = "env-fixture", debug_assertions)` condition as
-//! the catalog itself. Execution parity, forged-MIR and pipeline
-//! provenance coverage live with their owners.
+//! Bundled `std.env` signatures, grants and catalog rejection tests.
 
 use std::collections::HashSet;
 
 use super::{
-    BUNDLED_MODULES, BundledModuleSource, ENV_TRUSTED_OPS, catalog_dotted_paths,
-    load_bundled_modules, validate_bundled_module, validate_env_trusted_grant,
+    BUNDLED_MODULES, BundledModuleSource, ENV_TRUSTED_OPS, load_bundled_modules,
+    validate_bundled_module, validate_env_trusted_grant,
 };
 use yom_diagnostics::Diagnostic;
 use yom_hir::{CallTarget, ParamMode};
@@ -219,39 +209,15 @@ fn env_op_descriptor_table_matches_adr_029() {
 }
 
 #[test]
-fn env_catalog_entry_is_exactly_gated() {
-    if cfg!(all(feature = "env-fixture", debug_assertions)) {
-        assert_eq!(BUNDLED_MODULES.len(), 19);
-        let env = BUNDLED_MODULES.last().expect("env fixture entry");
-        assert_eq!(env.path, &["std", "env"]);
-        assert_eq!(env.display_name, "std/env.yom");
-        assert_eq!(
-            env.source,
-            include_str!("../../tests/fixtures/os_env/env.yom")
-        );
-        let expected_trusted: Vec<TrustedPrivateOp> =
-            EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-        assert_eq!(env.trusted_ops, ENV_TRUSTED_OPS);
-        assert_eq!(env.trusted_ops, expected_trusted.as_slice());
-        assert!(
-            catalog_dotted_paths(BUNDLED_MODULES).ends_with(", std.env"),
-            "{}",
-            catalog_dotted_paths(BUNDLED_MODULES)
-        );
-    } else {
-        assert_eq!(BUNDLED_MODULES.len(), 18);
-        assert!(
-            !BUNDLED_MODULES
-                .iter()
-                .any(|module| module.path == ["std", "env"])
-        );
-        assert_eq!(
-            catalog_dotted_paths(BUNDLED_MODULES),
-            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, \
-             std.sort, std.collections, std.option, std.result, std.fmt, \
-             std.decimal, std.random, std.time, std.path, std.csv, std.json, std.log"
-        );
-    }
+fn env_catalog_grants_only_argument_operations() {
+    let env = BUNDLED_MODULES
+        .iter()
+        .find(|module| module.path == ["std", "env"])
+        .expect("bundled std.env");
+    assert_eq!(env.display_name, "std/env.yom");
+    assert_eq!(env.source, include_str!("../../../../stdlib/std/env.yom"));
+    assert_eq!(env.trusted_ops, ENV_TRUSTED_OPS);
+    assert_eq!(env.trusted_ops, EnvOp::ALL.map(EnvOp::trusted));
 }
 
 #[test]
@@ -265,7 +231,7 @@ fn env_valid_sources_validate() {
     let diagnostics = env_diagnostics(&env_source(&reversed));
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 
-    let parsed = parse_source(include_str!("../../tests/fixtures/os_env/env.yom"));
+    let parsed = parse_source(include_str!("../../../../stdlib/std/env.yom"));
     let diagnostics = validate_bundled_module("std.env", &parsed);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
@@ -599,7 +565,7 @@ fn incorrect_env_grants_are_e2024_through_the_loader() {
     let catalog: &[BundledModuleSource] = &[BundledModuleSource {
         path: &["std", "env"],
         display_name: "std/env.yom",
-        source: include_str!("../../tests/fixtures/os_env/env.yom"),
+        source: include_str!("../../../../stdlib/std/env.yom"),
         trusted_ops: ENV_TRUSTED_OPS,
     }];
     let mut sources = SourceMap::new();
@@ -611,7 +577,7 @@ fn incorrect_env_grants_are_e2024_through_the_loader() {
         let catalog: &[BundledModuleSource] = &[BundledModuleSource {
             path: &["std", "env"],
             display_name: "std/env.yom",
-            source: include_str!("../../tests/fixtures/os_env/env.yom"),
+            source: include_str!("../../../../stdlib/std/env.yom"),
             trusted_ops,
         }];
         let mut sources = SourceMap::new();
@@ -644,22 +610,11 @@ fn incorrect_env_grants_are_e2024_through_the_loader() {
 }
 
 #[test]
-fn env_import_resolution_follows_the_gated_catalog() {
+fn env_import_resolves_in_the_bundled_catalog() {
     let entry = parse_source("import std.env\n\nfn main():\n    print(1)\n");
     let mut sources = SourceMap::new();
     let result = load_bundled_modules(&mut sources, &entry, BUNDLED_MODULES);
-    if cfg!(all(feature = "env-fixture", debug_assertions)) {
-        let loaded = result.expect("gated catalog loads std.env");
-        assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].dotted_path(), "std.env");
-    } else {
-        let errors = result.expect_err("default catalog has no std.env");
-        assert!(
-            errors.iter().any(|diagnostic| {
-                diagnostic.code.as_str() == "E2024" && diagnostic.message.contains("std.env")
-            }),
-            "{errors:?}"
-        );
-        assert!(sources.is_empty(), "nothing is loaded for unknown modules");
-    }
+    let loaded = result.expect("bundled catalog loads std.env");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].dotted_path(), "std.env");
 }

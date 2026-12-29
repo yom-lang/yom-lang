@@ -1,4 +1,4 @@
-//! Exercise both catalog configurations through the actual CLI executable.
+//! Exercise bundled argument access through the actual CLI executable.
 
 #[path = "../../yom-driver/tests/fixtures/os_env/cases.rs"]
 mod inputs;
@@ -11,20 +11,6 @@ fn yom(action: &str, source: &str) -> Command {
     command
 }
 
-#[cfg(not(feature = "env-fixture"))]
-#[test]
-fn default_cli_cannot_import_env() {
-    for action in ["check", "run"] {
-        let output = yom(action, "show.yom").output().unwrap();
-        assert!(!output.status.success(), "{output:?}");
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("E2024"),
-            "{output:?}"
-        );
-    }
-}
-
-#[cfg(feature = "env-fixture")]
 #[test]
 fn program_tail_survives_cli_and_test_entry_is_empty() {
     inputs::cases(|source, args, expected| {
