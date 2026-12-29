@@ -1,0 +1,40 @@
+import std.convert
+import std.env
+import stock
+
+fn argument(args: Arguments, index: int) -> string:
+    match env.at(args, index):
+        case Option.Some(text):
+            return text
+        case Option.None:
+            return ""
+
+fn quantity(text: string) -> int:
+    match convert.parse_int(text):
+        case Result.Ok(n):
+            return n
+        case Result.Err(error):
+            return -1
+
+fn report(args: Arguments):
+    if env.count(args) != 3:
+        print("Usage: restock TARGET ITEM CURRENT")
+        return
+    let target = quantity(argument(args, 0))
+    let item = argument(args, 1)
+    let current = quantity(argument(args, 2))
+    if target < 0 or current < 0:
+        print("Quantities must be nonnegative integers.")
+        return
+    if item == "":
+        print("An item name is required.")
+        return
+    let amount = stock.needed(target, current)
+    print(item + ": order " + to_string(amount))
+
+fn main():
+    match env.args():
+        case Result.Ok(args):
+            report(args)
+        case Result.Err(error):
+            print("Invalid argument text.")

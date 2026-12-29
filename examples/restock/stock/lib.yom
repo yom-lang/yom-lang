@@ -1,0 +1,8 @@
+pub fn needed(target: int, current: int) -> int:
+    requires target >= 0
+    requires current >= 0
+    ensures result >= 0
+    ensures result <= target
+    if current >= target:
+        return 0
+    return target - current

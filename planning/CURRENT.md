@@ -100,6 +100,12 @@ execution, `yom run` and injected interpreter (`20261229T105544Z-1a9093f2d2f1`).
 The owner authorized [five parallel Alpha 4 tracks](phase-05/alpha4-adapters.md)
 on 2026-12-29: production environment and arguments, filesystem, process,
 JSON and project editor support. Implementation is in progress.
+`c6f2076c0503a504884df470afdbf5b46adef41e` passed the remote workspace
+check (`20261229T113806Z-00bde23fd887`, `build_exit=0`). The default
+compiler bundles the five argument operations. File and environment
+lookup, JSON values and project snapshots remain test-only; process
+fixtures exercise host behavior. The [Restock example](../examples/restock/)
+passed seven Linux CLI cases (`20261229T114219Z-d59210bcb617`).
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
