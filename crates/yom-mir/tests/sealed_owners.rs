@@ -570,9 +570,7 @@ fn child_moves_require_take_and_exact_kind() {
         )
     };
     // An owned (take) Child moves like any owned handle.
-    assert!(
-        verify_module(&move_module(Type::Child, ParamMode::Take, Type::Child)).is_ok()
-    );
+    assert!(verify_module(&move_module(Type::Child, ParamMode::Take, Type::Child)).is_ok());
     // Borrowed parameters never move out.
     expect_invalid(
         &move_module(Type::Child, ParamMode::Read, Type::Child),

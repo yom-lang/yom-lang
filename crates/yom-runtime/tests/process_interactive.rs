@@ -74,13 +74,7 @@ fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     } else {
         let mut command = Command::new("cc");
         command
-            .args([
-                "-std=c11",
-                "-O2",
-                "-fPIC",
-                "-Wall",
-                "-Wextra",
-            ])
+            .args(["-std=c11", "-O2", "-fPIC", "-Wall", "-Wextra"])
             .arg(&c_file)
             .arg(&runtime_source)
             .arg("-o")

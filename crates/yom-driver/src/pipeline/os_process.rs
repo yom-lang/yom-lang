@@ -12,13 +12,16 @@ fn interactive_workers() {
     let python = std::env::var_os("YOM_PYTHON3")
         .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
     let setup = Command::new(python)
-        .args(["-c", concat!(
-            "import sqlite3, sys\n",
-            "with sqlite3.connect(sys.argv[1]) as db:\n",
-            " db.execute('CREATE TABLE items(name, quantity, price_cents)')\n",
-            " db.execute(\"INSERT INTO items VALUES ('Tea', 3, 125)\")\n",
-            "sys.stdout.buffer.write(sys.executable.encode('utf-8'))",
-        )])
+        .args([
+            "-c",
+            concat!(
+                "import sqlite3, sys\n",
+                "with sqlite3.connect(sys.argv[1]) as db:\n",
+                " db.execute('CREATE TABLE items(name, quantity, price_cents)')\n",
+                " db.execute(\"INSERT INTO items VALUES ('Tea', 3, 125)\")\n",
+                "sys.stdout.buffer.write(sys.executable.encode('utf-8'))",
+            ),
+        ])
         .arg(&database)
         .output()
         .unwrap();
@@ -36,7 +39,11 @@ fn interactive_workers() {
     };
     interpret(
         &app.join("main.yom"),
-        &[python.clone(), app.join("worker.py").into(), database.into()],
+        &[
+            python.clone(),
+            app.join("worker.py").into(),
+            database.into(),
+        ],
         concat!(
             "worker: total query ok\nItems: 1, units: 3\n",
             "worker: low query ok\nLow stock: LOW 5 Tea=3\n",
@@ -45,12 +52,17 @@ fn interactive_workers() {
         ),
     );
     let source = root.join("tests/fixtures/os_process/duplex.yom");
-    let args = [python, "-c".into(), concat!(
-        "import sys\n",
-        "sys.stdout.buffer.write(b'\\0' * 262144)\n",
-        "sys.stderr.buffer.write(b'\\xff' * 262144)\n",
-        "sys.exit(7 if sys.stdin.buffer.read() == b'ab' * 131072 else 8)",
-    ).into()];
+    let args = [
+        python,
+        "-c".into(),
+        concat!(
+            "import sys\n",
+            "sys.stdout.buffer.write(b'\\0' * 262144)\n",
+            "sys.stderr.buffer.write(b'\\xff' * 262144)\n",
+            "sys.exit(7 if sys.stdin.buffer.read() == b'ab' * 131072 else 8)",
+        )
+        .into(),
+    ];
     let expected = "262144\n262144\n7\ncancelled\n";
     interpret(&source, &args, expected);
     let exe = dir.join(format!("duplex{}", std::env::consts::EXE_SUFFIX));

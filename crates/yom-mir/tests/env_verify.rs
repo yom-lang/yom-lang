@@ -709,10 +709,7 @@ fn close_stdin_result_key() -> CanonicalType {
 }
 
 fn finish_result_key() -> CanonicalType {
-    CanonicalType::Result(
-        Box::new(termination_key()),
-        Box::new(process_error_key()),
-    )
+    CanonicalType::Result(Box::new(termination_key()), Box::new(process_error_key()))
 }
 
 fn grants() -> EnvGrants {
@@ -752,10 +749,7 @@ fn grants() -> EnvGrants {
             (sym(WRAPPER_PROCESS_DONE), EnvOp::ProcessDone),
             (sym(WRAPPER_PROCESS_FINISH), EnvOp::ProcessFinish),
             (sym(WRAPPER_PROCESS_CANCEL), EnvOp::ProcessCancel),
-            (
-                sym(WRAPPER_PROCESS_STDIN_CLOSED),
-                EnvOp::ProcessStdinClosed,
-            ),
+            (sym(WRAPPER_PROCESS_STDIN_CLOSED), EnvOp::ProcessStdinClosed),
         ]),
         enums: HashMap::from([
             (env_error_key(), sym(ENV_ERROR)),
@@ -1442,15 +1436,14 @@ fn process_exited_wrapper() -> MirFunction {
         "process_exited",
         WRAPPER_PROCESS_EXITED,
         vec![lid(0)],
-        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::bool()),
+        ],
         vec![block(
             vec![
                 borrow(0, 0),
-                env_call(
-                    EnvOp::ProcessExited,
-                    Some(1),
-                    vec![Operand::Local(lid(0))],
-                ),
+                env_call(EnvOp::ProcessExited, Some(1), vec![Operand::Local(lid(0))]),
                 end_borrow(0, 0),
             ],
             ret(1),
@@ -1464,7 +1457,10 @@ fn process_done_wrapper() -> MirFunction {
         "process_done",
         WRAPPER_PROCESS_DONE,
         vec![lid(0)],
-        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::bool()),
+        ],
         vec![block(
             vec![
                 borrow(0, 0),
@@ -1489,11 +1485,7 @@ fn process_finish_wrapper() -> MirFunction {
         vec![block(
             vec![
                 borrow_mut(0, 0),
-                env_call(
-                    EnvOp::ProcessFinish,
-                    Some(1),
-                    vec![Operand::Local(lid(0))],
-                ),
+                env_call(EnvOp::ProcessFinish, Some(1), vec![Operand::Local(lid(0))]),
                 end_borrow(0, 0),
             ],
             ret(1),
@@ -1514,11 +1506,7 @@ fn process_cancel_wrapper() -> MirFunction {
         vec![block(
             vec![
                 borrow_mut(0, 0),
-                env_call(
-                    EnvOp::ProcessCancel,
-                    Some(1),
-                    vec![Operand::Local(lid(0))],
-                ),
+                env_call(EnvOp::ProcessCancel, Some(1), vec![Operand::Local(lid(0))]),
                 end_borrow(0, 0),
             ],
             ret(1),
@@ -1532,7 +1520,10 @@ fn process_stdin_closed_wrapper() -> MirFunction {
         "process_stdin_closed",
         WRAPPER_PROCESS_STDIN_CLOSED,
         vec![lid(0)],
-        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::bool()),
+        ],
         vec![block(
             vec![
                 borrow(0, 0),

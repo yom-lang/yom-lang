@@ -272,9 +272,7 @@ fn inventory_app_reports_usage_and_a_missing_database() {
     let temp = TempDir::new("negative");
     let exe = build_inventory(&temp.path);
 
-    let usage = Command::new(&exe)
-        .output()
-        .expect("built inventory spawns");
+    let usage = Command::new(&exe).output().expect("built inventory spawns");
     assert!(usage.status.success(), "usage run failed: {usage:?}");
     assert_eq!(
         String::from_utf8_lossy(&usage.stdout),
