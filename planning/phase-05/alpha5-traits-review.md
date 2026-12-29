@@ -324,7 +324,7 @@ Stage 4: core protocols
         v
 Stage 6 (P4.16): iteration
   F-A5-ITER ADR (scoped borrow references, per U-5)
-    -> ref[T]/mut ref[T] in type system and ownership/MIR
+    -> compiler-tracked read and exclusive borrows in type system and ownership/MIR
     -> Iterator[T], for-loop lowering, mutation/invalidation limits
         |
         v
@@ -359,6 +359,11 @@ span and message are asserted.
 | Contracts | Generic call enforces inherited `ensures` | Same abort and span |
 | Contracts | Additive `ensures` in implementation | Runs after inherited clauses; abort on failure |
 | Contracts | Duplicate identical clause | Evaluated once (MIR block-count assertion) |
+| Contracts | Renamed parameter and redundant parentheses vs reordered operands | First inherits one check and original span; reordered `requires` rejected, reordered `ensures` additive |
+| Inference | Unique, underdetermined and contradictory call constraints | Infer unique type; suggest annotation for ambiguity; diagnose incompatible types separately |
+| Coherence | `Pair[T,T]` vs `Pair[int,string]` or `Pair[int,int]` for same trait | First pair of headers disjoint; second overlaps even with different bounds; reverse declaration order and compare diagnostics |
+| Diagnostics | Missing `Equatable` on `T` for `x.equals(y)` | Name missing capability; applying suggested bound makes the fixture compile |
+| Stage 1 cost | Concrete baseline, generic equivalent, repeated and distinct instances | Record median pass time, instance counts and executable byte deltas per ADR-032; assert repeated instance reuse |
 | Contracts | Early return / `?` Err | Postconditions enforced on every normal exit |
 | Contracts | Stronger `requires` in impl | Diag; rejected before execution |
 | Contracts | Weaker/removed inherited `ensures` | Impossible to remove; any weakening rejected |
@@ -398,6 +403,8 @@ span and message are asserted.
 | Cross-package transport | Dependency exports user struct/enum/trait and impl | Importer uses the type, satisfies bounds and calls methods; coherence is whole-program |
 | Cross-package transport | Conflicting impls in two packages | Deterministic duplicate diagnostic regardless of load order |
 | Scoped borrows | `for task in tasks:` over non-Copy list | No consume or clone; elements readable through scoped reference |
+| Scoped borrows | `for mut task in tasks:` calls `task.complete()` | Changes visible after loop; same call in read mode rejected |
+| Consuming iteration | `for task in move tasks:` with `process(move task)` | Collection unavailable afterwards, even if empty; early break drops remaining owners exactly once |
 | Scoped borrows | Escape attempts (store ref in field, return it, keep after loop) | Rejected; borrow ends on `break`/`return`/`?`/normal completion |
 | Scoped borrows | Structural mutation or replacement while borrowed | Rejected per F-A5-ITER borrow rules |
 | Scoped borrows | Nested loops over the same collection | Follows existing aliasing rules; legal read-only nesting works |
@@ -407,7 +414,7 @@ span and message are asserted.
 1. Finalize `docs/ADR-032.md` with the recorded owner answers (U-1 to U-9)
    and obtain owner approval.
 2. Draft the F-A5-COLL and F-A5-ITER ADRs from the same decisions; F-A5-ITER
-   must define scoped borrow references (`ref[T]`/`mut ref[T]` proposal) before
+   must define compiler-tracked scoped borrows for the approved loop forms before
    Stage 6.
 3. Refine P4.01–P4.06, P4.14–P4.16 and P4.19–P4.20 work orders with the
    exact allowed files, fixtures and validation commands.

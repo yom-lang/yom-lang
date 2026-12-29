@@ -144,10 +144,10 @@ compiler-known set:
 - **Alpha 5 scope (owner decision D-TR-5):** `Copy`, `Clone`, `Equatable`,
   `Hashable`, `Ordered`, `Iterator[T]` and `Display` are all in scope for
   Alpha 5.
-- `Iterator[T]` is the user-visible protocol behind `for` loops. Its exact
-  borrowing, mutation and cleanup rules belong to the separate F-A5-ITER ADR
-  before implementation; `for x in xs` must agree with that ADR rather than
-  freezing iteration semantics here.
+- [Owner-confirmed iteration syntax](../../docs/ADR-032.md#collection-iteration-owner-decision-u-5-spelling-confirmed-2026-12-29):
+  `for task in tasks:` reads, `for mut task in tasks:` mutates the current
+  element, and `for task in move tasks:` consumes the collection. The compiler
+  tracks borrows. F-A5-ITER must define borrowed yields and cleanup.
 - `Display` extends `to_string`/`print` to user types. This is a deliberate
   user-facing change to the existing `to_string(int)` and `print` behavior and
   needs an ADR entry, updated docs and the standard readability review before
@@ -168,8 +168,8 @@ impl Scored for Exam:
         return (self.correct * 100) / self.total
 ```
 
-- Trait clauses are inherited by every implementation and checked at generic
-  call sites. An implementation may add `ensures` (additive postconditions)
+- Each implementation checks inherited clauses once per applicable invocation,
+  direct or generic. An implementation may add `ensures` (additive postconditions)
   but may not add or strengthen `requires`, nor drop or weaken inherited
   `ensures`.
 - Generic predicates must type-check for every permitted type argument,
@@ -179,9 +179,9 @@ impl Scored for Exam:
 
 ### 6. Resolution, visibility and diagnostics
 
-- Inherent methods win; otherwise a trait method is callable when the trait is
-  in scope (`import`ed or declared in the current module), and in generic code
-  when the trait is a bound.
+- Reject inherent/trait name collisions at `impl`. Concrete calls use visible
+  traits; calls on type parameters use declared bounds and their transitive
+  supertraits. Monomorphization preserves that choice.
 - Two visible traits offering the same method for one type is an error at the
   call site. The first slice has no qualification syntax; rename or use a
   bounded helper.
