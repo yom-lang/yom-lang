@@ -46,6 +46,16 @@
         "type": "string"
       }
     },
+    "acceptance_dependencies": {
+      "description": "Additional completed tasks required before final integrated testing, review and completion. Early work is bounded by parallel_scope.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "parallel_scope": {
+      "type": "string"
+    },
     "required_phase_gate": {
       "type": [
         "string",

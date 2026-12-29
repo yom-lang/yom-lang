@@ -1,0 +1,20 @@
+{
+  "id": "DX.03",
+  "phase": 4,
+  "title": "Harden compiler discovery and editor diagnostics",
+  "status": "pending",
+  "dependencies": ["DX.01"],
+  "parallel_scope": "Work alongside DX.02. Submit any setting declarations to the DX.04 integrator before joint validation.",
+  "required_phase_gate": "P3",
+  "specifications": ["docs/TOOLCHAIN.md", "docs/DIAGNOSTICS.md", "planning/phase-03/P3.24.json"],
+  "allowed_files": ["editors/vscode/src/**", "editors/vscode/tests/unit.test.js", "editors/vscode/tests/cli/**"],
+  "scope": ["Resolve the installed CLI using trusted user settings and documented system locations. Improve check, run, build, test and recovery."],
+  "out_of_scope": ["Automatic execution of programs on save, workspace-selected executables and shell command strings"],
+  "inputs": ["Active saved .yom document, trust state, user override and schema-v1 JSON"],
+  "outputs": ["Correct Problems entries, command output and actionable setup guidance"],
+  "fixtures": ["Missing or invalid override, spaces in paths, trust denial before save, save failure, split tabs, reordered responses, LF and CRLF with é😀 followed by @, malformed JSON and missing linker"],
+  "deliverables": ["Discovery policy, command guards, diagnostic mapping and negative host tests"],
+  "acceptance_criteria": ["Honor explicit user override and find normal installs. Never launch a CLI in restricted mode or execute stale disk contents after failed saves.", "Save checks only. Verify all explicit commands, correct UTF-16 spans, clearing after correction, failure recovery and independent acceptance."],
+  "validation_commands": ["rbuild --profile editor node --test editors/vscode/tests/unit.test.js", "rbuild --profile editor"],
+  "review_required": true
+}

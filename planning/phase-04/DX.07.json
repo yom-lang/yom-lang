@@ -1,0 +1,21 @@
+{
+  "id": "DX.07",
+  "phase": 4,
+  "title": "Baseline usability and review Alpha 2 distribution readiness",
+  "status": "ready",
+  "dependencies": ["P3.37"],
+  "acceptance_dependencies": ["DX.06"],
+  "parallel_scope": "Start measurement protocol, reporting templates and future dependency proposals immediately. Only measure final delivery against the accepted integrated packages and tutorial.",
+  "required_phase_gate": "P3",
+  "specifications": ["planning/releases/v0.1.0-alpha.2.md", "docs/WORKING_PLAN.md", "docs/CORE.md"],
+  "allowed_files": ["planning/releases/v0.1.0-alpha.2.md", "benchmarks/reports/dx/**", "planning/phase-04/acceleration.md"],
+  "scope": ["Measure installation, error correction and first run. Assemble release evidence and the dependency review for later alphas."],
+  "out_of_scope": ["Publication, approving a phase gate, runtime optimization and later-phase implementation"],
+  "inputs": ["Final candidate artifacts, checksums, packaged tutorial and DX.05 host matrix"],
+  "outputs": ["Per-host usability baseline, blockers, distribution checklist and reviewed dependency proposal"],
+  "fixtures": ["Clean and prerequisite-ready installation, repeated valid/invalid edits, corrected first run, missing toolchain and independent tutorial walkthrough"],
+  "deliverables": ["Raw measurements and methodology, independent readiness report and revised milestone forecast"],
+  "acceptance_criteria": ["Complete the Alpha 2 evidence checklist up to owner decision. Report missed targets and unmeasured items honestly. Resolve blocking journey failures.", "Obtain independent acceptance of the baseline and Alpha 3–5 dependency proposal. Present release and scheduling decisions separately to owner."],
+  "validation_commands": ["rbuild --profile check", "rbuild --profile editor", "GitHub Actions editor.yml, release.yml, ci.yml and windows-native.yml at the candidate SHA", "Independent review against planning/releases/v0.1.0-alpha.2.md"],
+  "review_required": true
+}

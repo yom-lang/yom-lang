@@ -1,0 +1,21 @@
+{
+  "id": "DX.05",
+  "phase": 4,
+  "title": "Verify packaged editor and CLI on both native hosts",
+  "status": "ready",
+  "dependencies": ["P3.21", "P3.24"],
+  "acceptance_dependencies": ["DX.04"],
+  "parallel_scope": "Build the installed-host harness against the artifact contract immediately; provisional inputs only exercise the harness. Run both native hosts in parallel against the same accepted VSIX before review.",
+  "required_phase_gate": "P3",
+  "specifications": ["planning/releases/v0.1.0-alpha.2.md", "docs/TESTING.md"],
+  "allowed_files": [".github/workflows/editor.yml", "scripts/release/editor/**", "editors/vscode/tests/installed/**"],
+  "scope": ["Install the same checked VSIX with native compiler archives in fresh Linux and Windows profiles outside the checkout."],
+  "out_of_scope": ["Development-host-only acceptance, WSL as Windows evidence and publication"],
+  "inputs": ["DX.04 VSIX, host CLI packages, checksums, clean profiles"],
+  "outputs": ["Per-host evidence and comparison report"],
+  "fixtures": ["New project under a path with spaces, all seven examples, hello.yom test, Unicode error and correction, untrusted workspace, missing CLI, failed save, uninstall and reinstall"],
+  "deliverables": ["Native two-host smoke workflow, visible-theme evidence and recorded artifact identities"],
+  "acceptance_criteria": ["Verify recognition, visible highlighting, indentation, snippets, diagnostics and all commands in installed mode. No checkout, Cargo or extension development path required by users.", "Fail on missing host markers or mismatched checksums. Record run URLs, job IDs, SHA, editor versions and independent acceptance."],
+  "validation_commands": ["GitHub Actions editor.yml clean installs on ubuntu-24.04 and windows-2025 and comparison job", "rbuild --profile editor"],
+  "review_required": true
+}

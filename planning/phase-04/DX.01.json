@@ -1,0 +1,20 @@
+{
+  "id": "DX.01",
+  "phase": 4,
+  "title": "Audit the Alpha 1 editor experience",
+  "status": "ready",
+  "dependencies": ["P3.24", "P3.40", "P3.37"],
+  "required_phase_gate": "P3",
+  "specifications": ["docs/WORKING_PLAN.md", "docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/DIAGNOSTICS.md", "planning/releases/v0.1.0-alpha.1.md", "planning/phase-03/P3.24.json"],
+  "allowed_files": ["planning/phase-04/editor-audit.md", "planning/phase-04/DX.01.json", "planning/CURRENT.md", "planning/progress.json"],
+  "scope": ["Trace download to first run at the released SHA. Compare shipped syntax and CLI behavior with the extension, installation instructions and P3.24 residuals."],
+  "out_of_scope": ["Code changes, packaging, publishing and new language semantics"],
+  "inputs": ["Alpha 1 release inventory at bc665c8c90095f0c3fe1c928721c039fe1f931de", "editors/vscode, docs/GETTING_STARTED.md, examples/hello.yom and examples/core/*.yom"],
+  "fixtures": ["Plain VS Code profile with only Alpha 1 installed versus P3.24 development host", "hello.yom and all seven Core programs", "enum, match, with, resources, Option, Result, ?, imports and contract guards; unsupported for syntax", "Trusted, restricted, missing CLI, failed save and CRLF Unicode cases from P3.24"],
+  "outputs": ["planning/phase-04/editor-audit.md"],
+  "deliverables": ["Source-linked feature matrix, reproducible setup gaps and prioritized corrections mapped to DX.02–07"],
+  "acceptance_criteria": ["Distinguish shipped, source-only, tested and unverified capabilities per host. Identify missing syntax and stale setup instructions.", "Record an expected outcome and regression fixture for every blocking gap. Reconcile every P3.24 residual or document deferral.", "Record remote baseline evidence and independent acceptance of the report. Do not infer Windows support or visible colors from Linux token tests."],
+  "validation_commands": ["gh release view v0.1.0-alpha.1 --repo yom-lang/yom-lang --json tagName,assets,body", "rbuild --profile editor", "Independent review of release inventory, grammar coverage and proposed fixtures"],
+  "unresolved_semantics": ["Audit only. Report differences between the tag and current checkout; label remote results by revision."],
+  "review_required": true
+}
