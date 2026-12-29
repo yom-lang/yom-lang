@@ -364,6 +364,10 @@ impl Lowerer<'_> {
                     "InputError" => info_name == "InputError",
                     "Option" => info_name.starts_with("Option["),
                     "Result" => info_name.starts_with("Result["),
+                    name if name == info_name => matches!(
+                        self.type_info.canonical_type_of(ty),
+                        Some(yom_types::CanonicalType::Os(kind)) if kind.name() == name
+                    ),
                     _ => false,
                 };
                 match ty {

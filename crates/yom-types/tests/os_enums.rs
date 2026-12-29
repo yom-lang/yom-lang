@@ -131,7 +131,13 @@ fn os_enum_identities_name_and_variants_in_tag_order() {
     );
     assert_eq!(
         OsEnum::ProcessError.variants(),
-        ["InvalidPath", "InvalidArgument", "Launch", "Capture", "Wait"]
+        [
+            "InvalidPath",
+            "InvalidArgument",
+            "Launch",
+            "Capture",
+            "Wait"
+        ]
     );
     assert_eq!(OsEnum::Termination.variants(), ["Exited", "Signaled"]);
 }
@@ -168,7 +174,11 @@ fn all_four_enums_intern_once_with_exact_variants_and_layouts() {
                 assert_eq!(variant.payload[0].ty, Type::int());
                 assert_eq!(variant.payload[0].offset, 8);
             } else {
-                assert!(variant.payload.is_empty(), "{} is a unit variant", variant.name);
+                assert!(
+                    variant.payload.is_empty(),
+                    "{} is a unit variant",
+                    variant.name
+                );
             }
         }
         assert_eq!(
@@ -182,7 +192,10 @@ fn all_four_enums_intern_once_with_exact_variants_and_layouts() {
     assert_eq!(file.layout, Layout { size: 4, align: 4 });
     assert_eq!(file.payload_offset, 4);
 
-    let termination = checked.info.enum_by_name("Termination").expect("Termination");
+    let termination = checked
+        .info
+        .enum_by_name("Termination")
+        .expect("Termination");
     assert_eq!(termination.layout, Layout { size: 16, align: 8 });
     assert_eq!(termination.payload_offset, 8);
 }
@@ -195,9 +208,7 @@ fn every_unit_variant_constructs_without_imports() {
         ("EnvError", "EnvError.InvalidText"),
         ("ProcessError", "ProcessError.Launch"),
     ] {
-        let source = format!(
-            "fn main():\n    let error: {os} = {construction}\n    print(1)\n"
-        );
+        let source = format!("fn main():\n    let error: {os} = {construction}\n    print(1)\n");
         expect_clean(&source);
     }
     expect_clean("fn main():\n    let status: Termination = Termination.Exited(7)\n    print(1)\n");
@@ -267,11 +278,7 @@ fn termination_match_bindings_carry_int_payloads() {
     );
     let (module, resolved) = parse_and_resolve(source);
     let checked = check_module(&module, &resolved.resolution);
-    assert!(
-        checked.diagnostics.is_empty(),
-        "{:?}",
-        checked.diagnostics
-    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
     // Occurrences of `code`: the binding, then its use in `code + 1`.
     let code_spans = spans_of(source, "code");
     assert_eq!(code_spans.len(), 2);
@@ -279,10 +286,7 @@ fn termination_match_bindings_carry_int_payloads() {
         .resolution
         .symbol_at(code_spans[0])
         .expect("binding symbol");
-    assert_eq!(
-        checked.info.symbol_type(binding_symbol),
-        Some(Type::int())
-    );
+    assert_eq!(checked.info.symbol_type(binding_symbol), Some(Type::int()));
 }
 
 #[test]
@@ -603,7 +607,9 @@ fn canonical_forms_nest_in_result_and_option_and_reject_user_enums() {
         .enum_by_name("Result[string, FileError]")
         .expect("Result specialization");
     assert_eq!(
-        checked.info.canonical_type_of(Type::Enum(result_info.symbol)),
+        checked
+            .info
+            .canonical_type_of(Type::Enum(result_info.symbol)),
         Some(CanonicalType::Result(
             Box::new(CanonicalType::Primitive(Primitive::String)),
             Box::new(CanonicalType::Os(OsEnum::FileError)),
@@ -615,14 +621,19 @@ fn canonical_forms_nest_in_result_and_option_and_reject_user_enums() {
         .enum_by_name("Option[Termination]")
         .expect("Option specialization");
     assert_eq!(
-        checked.info.canonical_type_of(Type::Enum(option_info.symbol)),
+        checked
+            .info
+            .canonical_type_of(Type::Enum(option_info.symbol)),
         Some(CanonicalType::Option(Box::new(CanonicalType::Os(
             OsEnum::Termination
         ))))
     );
 
     let color = checked.info.enum_by_name("Color").expect("Color");
-    assert_eq!(checked.info.canonical_type_of(Type::Enum(color.symbol)), None);
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(color.symbol)),
+        None
+    );
 }
 
 #[test]
@@ -659,11 +670,7 @@ fn canonical_materialization_round_trips_into_annotations() {
         &HashMap::new(),
         &materialize,
     );
-    assert!(
-        checked.diagnostics.is_empty(),
-        "{:?}",
-        checked.diagnostics
-    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
 
     for os in OsEnum::ALL {
         let infos: Vec<_> = checked
@@ -688,7 +695,9 @@ fn canonical_materialization_round_trips_into_annotations() {
         .collect();
     assert_eq!(result_infos.len(), 1);
     assert_eq!(
-        checked.info.canonical_type_of(Type::Enum(result_infos[0].symbol)),
+        checked
+            .info
+            .canonical_type_of(Type::Enum(result_infos[0].symbol)),
         Some(CanonicalType::Result(
             Box::new(CanonicalType::Primitive(Primitive::String)),
             Box::new(CanonicalType::Os(OsEnum::FileError)),

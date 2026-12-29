@@ -1166,7 +1166,7 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError => true,
+        CanonicalType::InputError | CanonicalType::Os(_) => true,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(**success, CanonicalType::Primitive(Primitive::Void))
@@ -1197,16 +1197,17 @@ fn merged_type_for_canonical(
 ) -> Type {
     match canonical {
         CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
-        CanonicalType::InputError | CanonicalType::Option(_) | CanonicalType::Result(..) => {
-            Type::Enum(ensure_merged_enum(
-                canonical,
-                templates,
-                merged_keys,
-                enums,
-                fresh,
-                span,
-            ))
-        }
+        CanonicalType::InputError
+        | CanonicalType::Os(_)
+        | CanonicalType::Option(_)
+        | CanonicalType::Result(..) => Type::Enum(ensure_merged_enum(
+            canonical,
+            templates,
+            merged_keys,
+            enums,
+            fresh,
+            span,
+        )),
         CanonicalType::Array(element, length) => match &**element {
             CanonicalType::Primitive(primitive) => Type::Array {
                 element: ArrayElement::Primitive(*primitive),
@@ -1288,6 +1289,19 @@ fn build_canonical_enum(
             .iter()
             .enumerate()
             .map(|(tag, name)| (*name, tag as u32, Vec::new()))
+            .collect(),
+        CanonicalType::Os(kind) => kind
+            .variants()
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| {
+                let payload = if *kind == yom_types::OsEnum::Termination {
+                    vec![CanonicalType::Primitive(Primitive::Int)]
+                } else {
+                    Vec::new()
+                };
+                (*name, tag as u32, payload)
+            })
             .collect(),
         CanonicalType::Option(payload) => {
             vec![
@@ -1793,6 +1807,28 @@ mod tests {
         assert_eq!(errors[0].code.as_str(), "E2024");
         assert!(errors[0].message.contains("std.nope"));
         assert!(sources.is_empty(), "nothing is loaded for unknown modules");
+    }
+
+    #[test]
+    fn os_enums_have_one_identity_across_project_modules() {
+        use yom_mir::{ExecutionOutcome, Interpreter};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/os_types/app/main.yom");
+        let analysis = crate::pipeline::analyze_path(&path);
+        let verified = analysis
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", analysis.diagnostics));
+        for name in ["FileError", "EnvError", "ProcessError", "Termination"] {
+            let enums = &verified.module().enums;
+            assert_eq!(enums.iter().filter(|e| e.name == name).count(), 1, "{name}");
+        }
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(
+            result.stdout,
+            "2147483648\n-9\n2147483648\nmissing\nenabled\nlaunch\nsaved\n"
+        );
     }
 
     #[test]

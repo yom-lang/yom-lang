@@ -93,6 +93,45 @@ fn library_manifest(name: &str) -> String {
 }
 
 #[test]
+fn os_results_and_copyable_status_survive_native_module_calls() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/os_types/app/main.yom");
+    assert_eq!(
+        run_native("os-types", &path),
+        "2147483648\n-9\n2147483648\nmissing\nenabled\nlaunch\nsaved\n"
+    );
+}
+
+#[test]
+fn non_catalog_os_result_shape_is_rejected_at_project_boundary() {
+    let root = TempDir::new("unsupported-os-result");
+    root.write("sample/yom.toml", &library_manifest("sample"));
+    root.write(
+        "sample/src/lib.yom",
+        "pub fn number() -> Result[int, FileError]:\n    return Result.Ok(3)\n",
+    );
+    root.write(
+        "app/yom.toml",
+        &format!(
+            "{}\n[dependencies]\nsample = {{ path = \"../sample\" }}\n",
+            library_manifest("app")
+        ),
+    );
+    let source = root.write(
+        "app/src/lib.yom",
+        "import sample\n\nfn main():\n    sample.number()\n",
+    );
+    let output = root.join("program");
+    let built = build_file(&source, &output);
+    assert!(!built.internal && built.artifact.is_none() && !output.exists());
+    assert!(built.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == DiagnosticCode::UNKNOWN_MODULE
+            && diagnostic
+                .message
+                .contains("cannot cross a module boundary")
+    }));
+}
+
+#[test]
 fn local_dependency_builds_and_library_edits_are_visible() {
     let root = TempDir::new("local");
     root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));

@@ -1,0 +1,49 @@
+import sample
+
+fn main():
+    let status = sample.finish(2147483648)
+    print(sample.code(status))
+    print(sample.code(Termination.Signaled(9)))
+    print(sample.code(status))
+    match sample.missing():
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(error):
+            match error:
+                case FileError.NotFound:
+                    print("missing")
+                case FileError.InvalidPath:
+                    print("invalid")
+                case FileError.PermissionDenied:
+                    print("denied")
+                case FileError.InvalidText:
+                    print("encoding")
+                case FileError.TooLarge:
+                    print("large")
+                case FileError.Io:
+                    print("io")
+    match sample.setting():
+        case Result.Ok(setting):
+            match setting:
+                case Option.Some(text):
+                    print(text)
+                case Option.None:
+                    print("unset")
+        case Result.Err(error):
+            print("error")
+    match sample.failed():
+        case ProcessError.Launch:
+            print("launch")
+        case ProcessError.InvalidPath:
+            print("invalid")
+        case ProcessError.InvalidArgument:
+            print("argument")
+        case ProcessError.Capture:
+            print("capture")
+        case ProcessError.Wait:
+            print("wait")
+    match sample.saved():
+        case Result.Ok:
+            print("saved")
+        case Result.Err(error):
+            print("error")

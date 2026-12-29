@@ -1,0 +1,22 @@
+pub fn code(status: Termination) -> int:
+    match status:
+        case Termination.Exited(value):
+            return value
+        case Termination.Signaled(signal):
+            return -signal
+
+pub fn finish(value: int) -> Termination:
+    return Termination.Exited(value)
+
+pub fn missing() -> Result[string, FileError]:
+    return Result.Err(FileError.NotFound)
+
+pub fn setting() -> Result[Option[string], EnvError]:
+    let value: Option[string] = Option.Some("enabled")
+    return Result.Ok(value)
+
+pub fn failed() -> ProcessError:
+    return ProcessError.Launch
+
+pub fn saved() -> Result[void, FileError]:
+    return Result.Ok()

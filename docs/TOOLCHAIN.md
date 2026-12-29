@@ -44,8 +44,11 @@ exports, undeclared dependencies, ambiguous same-named packages, `std`
 shadowing and import cycles fail with `E2024`. Transitive local dependencies are
 supported. Tests declared in an imported module are not run by `yom test` on
 the entry file; run `yom test` on the library entry directly. Cross-module
-signatures currently use the supported primitive and reviewed `Option`/`Result`
-forms. The editor/LSP queries operate on the single open in-memory buffer and do
+signatures accept primitives, the four [OS enums](ADR-029.md), and reviewed
+`Option`/`Result` forms. In particular, local functions can return
+`Result[string, FileError]`, `Result[void, FileError]` and
+`Result[Option[string], EnvError]`. The editor/LSP queries operate on the
+single open in-memory buffer and do
 not resolve project-local imports in this preview; use `yom check`, `yom build`,
 `yom run` or `yom test` for multi-file projects. The older `yom.json` shape
 below is still not loaded.
@@ -103,6 +106,12 @@ order with distinct source identities. There is no current-directory,
 environment, network or package fallback. `check`, `run`, `build` and
 `test` use the same catalog. An unknown module or export is `E2024`
 with no artifact.
+
+Program arguments (ADR-029): `yom run app.yom -- "a b" --json` forwards two
+arguments to the executable. Everything after the post-source `--` is
+program data, including a later `--`. A pre-source `--` still ends CLI
+options (`yom run -- -name.yom -- value`). This is the transport layer;
+the Yom `env.args()` accessor is pending.
 
 Interactive stdin routing (P3.23, ADR-020): the real `yom run` passes inherited stdin/stdout/stderr to the built program and waits for its status, so a prompt printed before `read_line` is visible before input is needed (the native read flushes stdout first); warning/JSON diagnostic routing, exit mapping (0–255 from the program, 1 on signal death) and temporary-executable cleanup are unchanged, and library callers of `yom_cli::run` keep the previous capture behavior. `yom test` stays noninteractive: test children are launched with null stdin, so `read_line` in a test sees clean EOF (`EndOfInput`) regardless of the caller's terminal.
 

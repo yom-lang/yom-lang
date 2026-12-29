@@ -902,7 +902,10 @@ fn run_help_documents_the_program_argument_tail() {
 #[test]
 fn run_forwards_native_tail_after_the_post_source_delimiter() {
     let temp = TempDir::new("run-tail");
-    let source = temp.write("exit.yom", "fn main() -> int:\n    print(\"ran\")\n    return 7\n");
+    let source = temp.write(
+        "exit.yom",
+        "fn main() -> int:\n    print(\"ran\")\n    return 7\n",
+    );
     let path = source.to_string_lossy().into_owned();
 
     // Empty tail: the delimiter alone is accepted and forwards nothing.
@@ -939,7 +942,10 @@ fn run_forwards_native_tail_after_the_post_source_delimiter() {
     // A `--` before the source only ends `yom` options: a source file
     // literally named `--json` still runs, and the post-source `--`
     // starts its program tail.
-    temp.write("--json", "fn main() -> int:\n    print(\"dash\")\n    return 3\n");
+    temp.write(
+        "--json",
+        "fn main() -> int:\n    print(\"dash\")\n    return 3\n",
+    );
     let output = yom_in(temp.path(), &["run", "--", "--json", "--", "x"]);
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert_eq!(stdout(&output), "dash\n");

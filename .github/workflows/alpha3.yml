@@ -39,7 +39,7 @@ jobs:
             Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
             Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           }
-          cargo +stable test --locked -p yom-driver -p yom-cli --no-fail-fast
+          cargo +stable test --locked -p yom-driver -p yom-cli -p yom-runtime -p yom-codegen -p yom-resolve -p yom-types -p yom-hir --no-fail-fast
       - name: Prepare Windows VS Code
         if: runner.os == 'Windows'
         shell: pwsh

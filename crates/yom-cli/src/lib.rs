@@ -305,10 +305,8 @@ fn dispatch(args: &[OsString], inherit_child_stdio: bool) -> Outcome {
         );
     };
     let rest = &args[1..];
-    // Lossy text is used only to recognise the ASCII command/option
-    // spellings and to render a usage diagnostic; native units are
-    // never reconstructed from it.
-    let display = first.to_string_lossy().into_owned();
+    // Only diagnostic text may replace invalid native units.
+    let display = first.to_string_lossy();
 
     match first.to_str() {
         Some("-h" | "--help") => match rest.first() {
@@ -332,23 +330,10 @@ fn dispatch(args: &[OsString], inherit_child_stdio: bool) -> Outcome {
             ),
         },
         Some("help") => dispatch_help(rest),
-        Some(value) => {
-            if let Some(command) = Command::from_name(value) {
+        value => {
+            if let Some(command) = value.and_then(Command::from_name) {
                 dispatch_command(command, rest, inherit_child_stdio)
-            } else if value.starts_with('-') {
-                usage_error(
-                    format!("unknown option `{display}`; run `yom --help` for usage"),
-                    has_json_flag(rest),
-                )
-            } else {
-                usage_error(
-                    format!("unknown command `{display}`; run `yom --help` for usage"),
-                    has_json_flag(rest),
-                )
-            }
-        }
-        None => {
-            if starts_with_dash(first) {
+            } else if starts_with_dash(first) {
                 usage_error(
                     format!("unknown option `{display}`; run `yom --help` for usage"),
                     has_json_flag(rest),
@@ -363,12 +348,8 @@ fn dispatch(args: &[OsString], inherit_child_stdio: bool) -> Outcome {
     }
 }
 
-/// Whether a native argument unit is exactly the ASCII `literal`.
-/// Comparing encoded bytes keeps the check exact for the ASCII
-/// command/option spellings on both hosts (UTF-8 on Linux, WTF-8
-/// superset on Windows) without lossy conversion.
 fn is_os_arg(argument: &OsStr, literal: &str) -> bool {
-    argument.as_encoded_bytes() == literal.as_bytes()
+    argument == literal
 }
 
 /// Whether a native argument unit begins with the ASCII `-` unit.
@@ -475,20 +456,15 @@ struct ParsedOptions {
 fn parse_command_args(command: Command, rest: &[OsString]) -> Result<ParsedOptions, Outcome> {
     let json_requested = has_json_flag(rest);
     let mut options_ended = false;
-    let mut tail_started = false;
     let mut parsed = ParsedOptions::default();
     let mut index = 0usize;
 
     while index < rest.len() {
         let argument = &rest[index];
         index += 1;
-        if tail_started {
-            parsed.program_args.push(argument.clone());
-            continue;
-        }
         if command == Command::Run && !parsed.positionals.is_empty() && is_os_arg(argument, "--") {
-            tail_started = true;
-            continue;
+            parsed.program_args.extend_from_slice(&rest[index..]);
+            break;
         }
         if options_ended {
             parsed.positionals.push(argument.clone());
@@ -870,9 +846,7 @@ fn run_run(
                 stderr: Vec::new(),
             })
     } else {
-        ProcessCommand::new(&executable)
-            .args(program_args)
-            .output()
+        ProcessCommand::new(&executable).args(program_args).output()
     };
     let _ = fs::remove_file(&executable);
     match result {
@@ -1440,8 +1414,9 @@ mod tests {
         assert_eq!(exit, ExitCode::Success.code());
         assert!(text.contains("Usage: yom run"));
 
-        let Err(Outcome::Diagnostics { diagnostics, exit, .. }) =
-            parse_command_args(Command::Run, &os_args(&["app.yom", "--bogus"]))
+        let Err(Outcome::Diagnostics {
+            diagnostics, exit, ..
+        }) = parse_command_args(Command::Run, &os_args(&["app.yom", "--bogus"]))
         else {
             panic!("unknown option before the tail must be a usage error");
         };
@@ -1493,7 +1468,10 @@ mod tests {
             run(&argv, &mut stdout, &mut stderr)
         };
         assert!(stdout.is_empty());
-        (code, String::from_utf8(stderr).expect("diagnostic is UTF-8"))
+        (
+            code,
+            String::from_utf8(stderr).expect("diagnostic is UTF-8"),
+        )
     }
 
     fn usage_os(values: &[&str], inherited: bool) -> (u8, String) {
@@ -1515,7 +1493,10 @@ mod tests {
             for (values, needle) in [
                 (&["run"][..], "missing source file"),
                 (&["run", "--"][..], "missing source file"),
-                (&["run", "app.yom", "extra"][..], "unexpected argument `extra`"),
+                (
+                    &["run", "app.yom", "extra"][..],
+                    "unexpected argument `extra`",
+                ),
                 (
                     &["run", "--", "app.yom", "extra"][..],
                     "unexpected argument `extra`",
@@ -1545,9 +1526,7 @@ mod tests {
     fn run_string_api_forwards_tail_to_built_program() {
         let source = temp_run_source("run-string-tail");
         let source_text = source.to_str().expect("temp path is UTF-8");
-        let argv = args(&[
-            "run", source_text, "--", "", "a b", "雪", "--flag", "--",
-        ]);
+        let argv = args(&["run", source_text, "--", "", "a b", "雪", "--flag", "--"]);
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let code = run(&argv, &mut stdout, &mut stderr);

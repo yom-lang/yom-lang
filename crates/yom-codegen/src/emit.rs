@@ -300,7 +300,9 @@ impl<'a> CodegenContext<'a> {
                 capture_argc = builder.ins().iconst(types::I32, 0);
                 capture_argv = builder.ins().iconst(types::I64, 0);
             }
-            builder.ins().call(capture_ref, &[capture_argc, capture_argv]);
+            builder
+                .ins()
+                .call(capture_ref, &[capture_argc, capture_argv]);
             let callee_ref = self.module.declare_func_in_func(callee_id, builder.func);
             let call = builder.ins().call(callee_ref, &[]);
             let exit_code = match callee_return {

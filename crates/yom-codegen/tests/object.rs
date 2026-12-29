@@ -59,11 +59,20 @@ fn assert_entry_symbol(bytes: &[u8]) {
     };
     match host {
         Target::LinuxX86_64 => {
-            assert!(contains_bytes(bytes, b"main"), "Linux entry must export main");
-            assert!(!contains_bytes(bytes, b"wmain"), "Linux entry must not export wmain");
+            assert!(
+                contains_bytes(bytes, b"main"),
+                "Linux entry must export main"
+            );
+            assert!(
+                !contains_bytes(bytes, b"wmain"),
+                "Linux entry must not export wmain"
+            );
         }
         Target::WindowsX86_64 => {
-            assert!(contains_bytes(bytes, b"wmain"), "Windows entry must export wmain");
+            assert!(
+                contains_bytes(bytes, b"wmain"),
+                "Windows entry must export wmain"
+            );
         }
     }
 }
@@ -257,10 +266,8 @@ fn main_and_test_wrappers_reference_startup_capture_and_release() {
         );
     }
 
-    let (sources, verified) = verified_with_sources(concat!(
-        "test \"one\":\n",
-        "    assert 1 == 1\n",
-    ));
+    let (sources, verified) =
+        verified_with_sources(concat!("test \"one\":\n", "    assert 1 == 1\n",));
     let test_object = emit_object(&verified, EntryPoint::Test(0), &sources).expect("test object");
     assert_host_object(&test_object.bytes);
     assert_entry_symbol(&test_object.bytes);

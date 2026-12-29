@@ -141,7 +141,13 @@ pub(crate) fn declare_startup_capture(
     module: &mut ObjectModule,
     target: Target,
 ) -> Result<FuncId, CodegenError> {
-    declare_import(module, target, "yom_startup_capture", &[types::I32, types::I64], None)
+    declare_import(
+        module,
+        target,
+        "yom_startup_capture",
+        &[types::I32, types::I64],
+        None,
+    )
 }
 
 /// Declares the snapshot release import (ADR-029):

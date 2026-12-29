@@ -364,7 +364,10 @@ pub(crate) fn entry_signature(
 ) -> cranelift_codegen::ir::Signature {
     let mut signature = module.make_signature();
     signature.call_conv = call_conv_for_target(target);
-    for machine in [cranelift_codegen::ir::types::I32, cranelift_codegen::ir::types::I64] {
+    for machine in [
+        cranelift_codegen::ir::types::I32,
+        cranelift_codegen::ir::types::I64,
+    ] {
         signature
             .params
             .push(cranelift_codegen::ir::AbiParam::new(machine));

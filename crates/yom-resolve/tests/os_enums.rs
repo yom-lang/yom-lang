@@ -93,7 +93,9 @@ fn os_enum_qualifiers_record_nothing_on_true_absence() {
     let output = resolve(source);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     assert_eq!(
-        output.resolution.symbol_at(spans_of(source, "Termination")[0]),
+        output
+            .resolution
+            .symbol_at(spans_of(source, "Termination")[0]),
         None
     );
 
@@ -123,7 +125,12 @@ fn visible_bindings_shadow_os_enum_fallbacks() {
     assert_eq!(spans.len(), 2);
     let decl = output.resolution.symbol_at(spans[0]).expect("local decl");
     assert_eq!(
-        output.resolution.symbols().get(decl).expect("local info").kind,
+        output
+            .resolution
+            .symbols()
+            .get(decl)
+            .expect("local info")
+            .kind,
         SymbolKind::Local
     );
     assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
@@ -157,7 +164,10 @@ fn visible_bindings_shadow_os_enum_fallbacks() {
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let spans = spans_of(source, "ProcessError");
     assert_eq!(spans.len(), 2);
-    let decl = output.resolution.symbol_at(spans[0]).expect("function decl");
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("function decl");
     assert_eq!(
         output
             .resolution
