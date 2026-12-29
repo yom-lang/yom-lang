@@ -1,6 +1,7 @@
 //! Integration tests that execute the `yom` binary and check streams, exit
 //! codes, diagnostics and test-runner reports.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -32,6 +33,42 @@ fn yom_in(dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("failed to execute yom binary")
+}
+
+fn yom_os(args: &[OsString]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_yom"))
+        .args(args)
+        .output()
+        .expect("failed to execute yom binary")
+}
+
+fn yom_os_in(dir: &Path, args: &[OsString]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_yom"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("failed to execute yom binary")
+}
+
+/// A native argument unit that is not valid UTF-8 text: invalid
+/// Linux bytes on Unix, an unpaired surrogate on Windows.
+#[cfg(unix)]
+fn invalid_native_unit() -> OsString {
+    use std::os::unix::ffi::OsStringExt;
+
+    OsString::from_vec(vec![0xFF, b'a', 0x80])
+}
+
+#[cfg(windows)]
+fn invalid_native_unit() -> OsString {
+    use std::os::windows::ffi::OsStringExt;
+
+    OsString::from_wide(&[0xD800, 0x0041])
+}
+
+#[cfg(not(any(unix, windows)))]
+fn invalid_native_unit() -> OsString {
+    OsString::from("invalid-native-unit")
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -842,6 +879,132 @@ fn extra_positional_arguments_are_usage_errors() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
     assert!(stderr(&output).contains("unexpected argument `extra`"));
+}
+
+#[test]
+fn run_help_documents_the_program_argument_tail() {
+    for args in [vec!["run", "--help"], vec!["help", "run"]] {
+        let output = yom(&args);
+        assert_eq!(output.status.code(), Some(0), "args: {args:?}");
+        assert_eq!(stderr(&output), "", "args: {args:?}");
+        let help = stdout(&output);
+        assert!(
+            help.contains("Usage: yom run [OPTIONS] <FILE> [-- <PROGRAM-ARGS>...]"),
+            "args: {args:?}: {help}"
+        );
+        assert!(
+            help.contains("Forward arguments after the post-source `--` verbatim"),
+            "args: {args:?}: {help}"
+        );
+    }
+}
+
+#[test]
+fn run_forwards_native_tail_after_the_post_source_delimiter() {
+    let temp = TempDir::new("run-tail");
+    let source = temp.write("exit.yom", "fn main() -> int:\n    print(\"ran\")\n    return 7\n");
+    let path = source.to_string_lossy().into_owned();
+
+    // Empty tail: the delimiter alone is accepted and forwards nothing.
+    let output = yom(&["run", &path, "--"]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ran\n");
+    assert_eq!(stderr(&output), "");
+
+    // One tail carries an empty argument, a spaced argument, Unicode,
+    // compiler-flag lookalikes, a literal `--` and help lookalikes;
+    // none of them may change how `yom` itself parses the command.
+    let output = yom(&[
+        "run", &path, "--", "", "a b", "雪", "--flag", "--json", "--", "-h", "--help",
+    ]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ran\n");
+    assert_eq!(stderr(&output), "");
+
+    // An invalid native unit in the tail reaches the binary (and its
+    // launch of the built program) without lossy replacement; the
+    // built program records its exit status either way.
+    let argv: Vec<OsString> = vec![
+        OsString::from("run"),
+        OsString::from(path.as_str()),
+        OsString::from("--"),
+        invalid_native_unit(),
+        OsString::from("a b"),
+    ];
+    let output = yom_os(&argv);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ran\n");
+    assert_eq!(stderr(&output), "");
+
+    // A `--` before the source only ends `yom` options: a source file
+    // literally named `--json` still runs, and the post-source `--`
+    // starts its program tail.
+    temp.write("--json", "fn main() -> int:\n    print(\"dash\")\n    return 3\n");
+    let output = yom_in(temp.path(), &["run", "--", "--json", "--", "x"]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "dash\n");
+    assert_eq!(stderr(&output), "");
+}
+
+#[test]
+fn run_tail_usage_errors_never_launch_the_program() {
+    let temp = TempDir::new("run-tail-errors");
+    let source = temp.write("main.yom", "fn main():\n    print(\"ran\")\n");
+    let path = source.to_string_lossy().into_owned();
+
+    // Missing source, with and without a pre-source delimiter. In
+    // JSON mode the error stays on stdout with empty stderr.
+    for argv in [vec!["run"], vec!["run", "--"]] {
+        let output = yom(&argv);
+        assert_eq!(output.status.code(), Some(2), "args: {argv:?}");
+        assert_eq!(stdout(&output), "", "args: {argv:?}");
+        assert!(
+            stderr(&output).contains("missing source file"),
+            "args: {argv:?}: {}",
+            stderr(&output)
+        );
+    }
+    let output = yom(&["run", "--json", "--"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stderr(&output), "");
+    assert_eq!(parse_json(&output)["diagnostics"][0]["code"], "E0002");
+
+    // Extra positionals before any post-source delimiter are usage
+    // errors — including after a pre-source `--`, and including one
+    // that appears before a later delimiter.
+    for argv in [
+        vec!["run", path.as_str(), "extra"],
+        vec!["run", "--", path.as_str(), "extra"],
+        vec!["run", path.as_str(), "extra", "--", "x"],
+    ] {
+        let output = yom(&argv);
+        assert_eq!(output.status.code(), Some(2), "args: {argv:?}");
+        assert_eq!(stdout(&output), "", "args: {argv:?}");
+        assert!(
+            stderr(&output).contains("unexpected argument `extra`"),
+            "args: {argv:?}: {}",
+            stderr(&output)
+        );
+    }
+
+    // After a pre-source `--`, `--json` names a (missing) source file
+    // rather than enabling JSON output.
+    let output = yom_in(temp.path(), &["run", "--", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("error[E0100]"));
+
+    // An invalid native unit as an extra positional is a usage error,
+    // not a lossy-conversion panic.
+    let argv: Vec<OsString> = vec![
+        OsString::from("run"),
+        OsString::from(path.as_str()),
+        invalid_native_unit(),
+    ];
+    let output = yom_os_in(temp.path(), &argv);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout(&output), "");
+    assert!(stderr(&output).contains("error[E0002]"));
 }
 
 #[test]

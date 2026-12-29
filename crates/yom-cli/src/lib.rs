@@ -10,7 +10,15 @@
 //! from the driver's target selection (`yom_driver::default_output_path`);
 //! there is no target
 //! flag — an explicit `-o` path is used unchanged.
+//!
+//! `yom run <FILE> -- <ARGS>...` forwards the native argument tail after
+//! the post-source `--` delimiter verbatim to the built program
+//! (ADR-029); a `--` before the source only ends `yom` option parsing.
+//! The `*_os` entry points below preserve native argument units exactly
+//! (invalid Linux bytes, unpaired Windows surrogates) instead of the
+//! lossy conversion a `String` argument list would impose.
 
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
@@ -164,7 +172,24 @@ enum Outcome {
 /// `yom run` may return a launched program's exit status (0-255), 1 when a
 /// program terminates by signal, 2 for CLI usage errors, and 3 for internal
 /// compiler/tool failures.
+///
+/// This UTF-8 entry point keeps the historical `&[String]` spelling. A
+/// `yom run <file> -- <args>...` tail given here reaches the built
+/// program exactly (spaced, Unicode, flag-like and empty units included,
+/// because the delimiter split happens before any conversion). Native
+/// units that are not valid UTF-8 text cannot be represented in a
+/// `String` at all; use [`run_os`] for those.
 pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let args = os_args_from_strings(args);
+    run_inner(&args, stdout, stderr, false)
+}
+
+/// Runs the CLI with native argument units (excluding the program name),
+/// preserving every unit losslessly through parsing and, for
+/// `yom run <file> -- <args>...`, into the built program's argv
+/// (ADR-029). Capture behaviour and exit mapping are exactly as in
+/// [`run`].
+pub fn run_os(args: &[OsString], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
     run_inner(args, stdout, stderr, false)
 }
 
@@ -175,11 +200,29 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u
 /// exactly as in [`run`]; only the child program's streams differ
 /// (capture is kept for library callers of [`run`]).
 pub fn run_inherited_stdio(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let args = os_args_from_strings(args);
+    run_inner(&args, stdout, stderr, true)
+}
+
+/// Native-unit form of [`run_inherited_stdio`]; this is the entry point
+/// the real `yom` binary uses, so an invalid native unit in a
+/// `yom run <file> -- <args>...` tail is forwarded to the built program
+/// byte-for-byte (Linux) or wide-unit-for-wide-unit (Windows) rather
+/// than being replaced by lossy text conversion (ADR-029).
+pub fn run_inherited_stdio_os(
+    args: &[OsString],
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8 {
     run_inner(args, stdout, stderr, true)
 }
 
+fn os_args_from_strings(args: &[String]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
 fn run_inner(
-    args: &[String],
+    args: &[OsString],
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
     inherit_child_stdio: bool,
@@ -254,7 +297,7 @@ fn write_stream(stream: &mut dyn Write, bytes: &[u8]) -> bool {
         .is_ok()
 }
 
-fn dispatch(args: &[String], inherit_child_stdio: bool) -> Outcome {
+fn dispatch(args: &[OsString], inherit_child_stdio: bool) -> Outcome {
     let Some(first) = args.first() else {
         return usage_error(
             "missing command; run `yom --help` for usage".to_owned(),
@@ -262,43 +305,75 @@ fn dispatch(args: &[String], inherit_child_stdio: bool) -> Outcome {
         );
     };
     let rest = &args[1..];
+    // Lossy text is used only to recognise the ASCII command/option
+    // spellings and to render a usage diagnostic; native units are
+    // never reconstructed from it.
+    let display = first.to_string_lossy().into_owned();
 
-    match first.as_str() {
-        "-h" | "--help" => match rest.first() {
+    match first.to_str() {
+        Some("-h" | "--help") => match rest.first() {
             None => stdout_text(top_help(), ExitCode::Success),
             Some(extra) => usage_error(
                 format!(
-                    "unexpected argument `{extra}` after `{first}`; run `yom --help` for usage"
+                    "unexpected argument `{}` after `{display}`; run `yom --help` for usage",
+                    extra.to_string_lossy()
                 ),
                 has_json_flag(rest),
             ),
         },
-        "-V" | "--version" => match rest.first() {
+        Some("-V" | "--version") => match rest.first() {
             None => stdout_text(format!("yom {VERSION}\n"), ExitCode::Success),
             Some(extra) => usage_error(
                 format!(
-                    "unexpected argument `{extra}` after `{first}`; run `yom --help` for usage"
+                    "unexpected argument `{}` after `{display}`; run `yom --help` for usage",
+                    extra.to_string_lossy()
                 ),
                 has_json_flag(rest),
             ),
         },
-        "help" => dispatch_help(rest),
-        value => {
+        Some("help") => dispatch_help(rest),
+        Some(value) => {
             if let Some(command) = Command::from_name(value) {
                 dispatch_command(command, rest, inherit_child_stdio)
             } else if value.starts_with('-') {
                 usage_error(
-                    format!("unknown option `{value}`; run `yom --help` for usage"),
+                    format!("unknown option `{display}`; run `yom --help` for usage"),
                     has_json_flag(rest),
                 )
             } else {
                 usage_error(
-                    format!("unknown command `{value}`; run `yom --help` for usage"),
+                    format!("unknown command `{display}`; run `yom --help` for usage"),
+                    has_json_flag(rest),
+                )
+            }
+        }
+        None => {
+            if starts_with_dash(first) {
+                usage_error(
+                    format!("unknown option `{display}`; run `yom --help` for usage"),
+                    has_json_flag(rest),
+                )
+            } else {
+                usage_error(
+                    format!("unknown command `{display}`; run `yom --help` for usage"),
                     has_json_flag(rest),
                 )
             }
         }
     }
+}
+
+/// Whether a native argument unit is exactly the ASCII `literal`.
+/// Comparing encoded bytes keeps the check exact for the ASCII
+/// command/option spellings on both hosts (UTF-8 on Linux, WTF-8
+/// superset on Windows) without lossy conversion.
+fn is_os_arg(argument: &OsStr, literal: &str) -> bool {
+    argument.as_encoded_bytes() == literal.as_bytes()
+}
+
+/// Whether a native argument unit begins with the ASCII `-` unit.
+fn starts_with_dash(argument: &OsStr) -> bool {
+    argument.as_encoded_bytes().first() == Some(&b'-')
 }
 
 fn stdout_text(text: impl Into<String>, exit: ExitCode) -> Outcome {
@@ -308,14 +383,14 @@ fn stdout_text(text: impl Into<String>, exit: ExitCode) -> Outcome {
     }
 }
 
-fn dispatch_help(rest: &[String]) -> Outcome {
+fn dispatch_help(rest: &[OsString]) -> Outcome {
     let mut options_ended = false;
     let mut json_requested = false;
-    let mut target: Option<&str> = None;
-    let mut extra: Option<&str> = None;
+    let mut target: Option<&OsStr> = None;
+    let mut extra: Option<&OsStr> = None;
 
     for argument in rest {
-        let value = argument.as_str();
+        let value: &OsStr = argument;
         if options_ended {
             if target.is_none() {
                 target = Some(value);
@@ -324,39 +399,46 @@ fn dispatch_help(rest: &[String]) -> Outcome {
             }
             continue;
         }
-        match value {
-            "--" => options_ended = true,
-            "--json" => json_requested = true,
-            "-h" | "--help" => return stdout_text(top_help(), ExitCode::Success),
-            option if option.starts_with('-') => {
-                return usage_error(
-                    format!("unknown option `{option}` for `yom help`; run `yom --help` for usage"),
-                    json_requested || has_json_flag(rest),
-                );
-            }
-            positional => {
-                if target.is_none() {
-                    target = Some(positional);
-                } else if extra.is_none() {
-                    extra = Some(positional);
-                }
-            }
+        if is_os_arg(value, "--") {
+            options_ended = true;
+        } else if is_os_arg(value, "--json") {
+            json_requested = true;
+        } else if is_os_arg(value, "-h") || is_os_arg(value, "--help") {
+            return stdout_text(top_help(), ExitCode::Success);
+        } else if starts_with_dash(value) {
+            return usage_error(
+                format!(
+                    "unknown option `{}` for `yom help`; run `yom --help` for usage",
+                    value.to_string_lossy()
+                ),
+                json_requested || has_json_flag(rest),
+            );
+        } else if target.is_none() {
+            target = Some(value);
+        } else if extra.is_none() {
+            extra = Some(value);
         }
     }
 
     if let Some(extra) = extra {
         return usage_error(
-            format!("unexpected argument `{extra}` after `yom help`; run `yom --help` for usage"),
+            format!(
+                "unexpected argument `{}` after `yom help`; run `yom --help` for usage",
+                extra.to_string_lossy()
+            ),
             json_requested,
         );
     }
 
     match target {
         None => stdout_text(top_help(), ExitCode::Success),
-        Some(target) => match Command::from_name(target) {
+        Some(target) => match target.to_str().and_then(Command::from_name) {
             Some(command) => stdout_text(command_help(command), ExitCode::Success),
             None => usage_error(
-                format!("unknown command `{target}`; run `yom --help` for usage"),
+                format!(
+                    "unknown command `{}`; run `yom --help` for usage",
+                    target.to_string_lossy()
+                ),
                 json_requested,
             ),
         },
@@ -367,64 +449,115 @@ fn dispatch_help(rest: &[String]) -> Outcome {
 struct ParsedOptions {
     json: bool,
     check: bool,
-    output: Option<String>,
+    output: Option<PathBuf>,
     filter: Option<String>,
-    positionals: Vec<String>,
+    positionals: Vec<OsString>,
+    /// Native argument units for `yom run` after the post-source `--`
+    /// delimiter (ADR-029). Empty for every other command, and for
+    /// `yom run` when no delimiter follows the source.
+    program_args: Vec<OsString>,
 }
 
-fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool) -> Outcome {
+/// Parses one command's arguments (excluding the command name) into
+/// native units. `Err` carries the early `Outcome` for help text and
+/// usage errors discovered while scanning, exactly as the previous
+/// inline parser returned them.
+///
+/// Tail split for `yom run` (ADR-029): the first `--` seen *after* the
+/// source positional starts the program tail and is consumed; every
+/// later unit — including further `--`, `--json`, `-h`, empty and
+/// invalid native units — is kept verbatim in `program_args`. A `--`
+/// seen before the source keeps its end-of-options meaning, so the
+/// next unit is the source even when it starts with `-`. Compiler
+/// options remain accepted after the source until that delimiter, and
+/// a second positional before the delimiter stays a positional (the
+/// caller reports it as an unexpected argument), never tail text.
+fn parse_command_args(command: Command, rest: &[OsString]) -> Result<ParsedOptions, Outcome> {
     let json_requested = has_json_flag(rest);
     let mut options_ended = false;
+    let mut tail_started = false;
     let mut parsed = ParsedOptions::default();
     let mut index = 0usize;
 
     while index < rest.len() {
-        let argument = rest[index].as_str();
+        let argument = &rest[index];
         index += 1;
-        if options_ended {
-            parsed.positionals.push(argument.to_owned());
+        if tail_started {
+            parsed.program_args.push(argument.clone());
             continue;
         }
-        match argument {
-            "--" => options_ended = true,
-            "-h" | "--help" => return stdout_text(command_help(command), ExitCode::Success),
-            "--json" => parsed.json = true,
-            "--check" if command == Command::Fmt => parsed.check = true,
-            "-o" if command == Command::Build => {
-                let Some(value) = rest.get(index) else {
-                    return usage_error(
-                        "option `-o` for command `build` requires a path; run `yom build --help` for usage"
-                            .to_owned(),
-                        json_requested,
-                    );
-                };
-                index += 1;
-                parsed.output = Some(value.clone());
-            }
-            "--filter" if command == Command::Test => {
-                let Some(value) = rest.get(index) else {
-                    return usage_error(
-                        "option `--filter` for command `test` requires a substring; run `yom test --help` for usage"
-                            .to_owned(),
-                        json_requested,
-                    );
-                };
-                index += 1;
-                parsed.filter = Some(value.clone());
-            }
-            value if value.starts_with('-') => {
-                return usage_error(
-                    format!(
-                        "unknown option `{value}` for command `{}`; run `yom {} --help` for usage",
-                        command.name(),
-                        command.name()
-                    ),
-                    json_requested,
-                );
-            }
-            positional => parsed.positionals.push(positional.to_owned()),
+        if command == Command::Run && !parsed.positionals.is_empty() && is_os_arg(argument, "--") {
+            tail_started = true;
+            continue;
         }
+        if options_ended {
+            parsed.positionals.push(argument.clone());
+            continue;
+        }
+        if is_os_arg(argument, "--") {
+            options_ended = true;
+            continue;
+        }
+        if is_os_arg(argument, "-h") || is_os_arg(argument, "--help") {
+            return Err(stdout_text(command_help(command), ExitCode::Success));
+        }
+        if is_os_arg(argument, "--json") {
+            parsed.json = true;
+            continue;
+        }
+        if command == Command::Fmt && is_os_arg(argument, "--check") {
+            parsed.check = true;
+            continue;
+        }
+        if command == Command::Build && is_os_arg(argument, "-o") {
+            let Some(value) = rest.get(index) else {
+                return Err(usage_error(
+                    "option `-o` for command `build` requires a path; run `yom build --help` for usage"
+                        .to_owned(),
+                    json_requested,
+                ));
+            };
+            index += 1;
+            parsed.output = Some(PathBuf::from(value.as_os_str()));
+            continue;
+        }
+        if command == Command::Test && is_os_arg(argument, "--filter") {
+            let Some(value) = rest.get(index) else {
+                return Err(usage_error(
+                    "option `--filter` for command `test` requires a substring; run `yom test --help` for usage"
+                        .to_owned(),
+                    json_requested,
+                ));
+            };
+            index += 1;
+            // The filter is a text substring matched against test
+            // names, so it keeps the previous lossy-text behaviour;
+            // native paths and program arguments are not lossy.
+            parsed.filter = Some(value.to_string_lossy().into_owned());
+            continue;
+        }
+        if starts_with_dash(argument) {
+            return Err(usage_error(
+                format!(
+                    "unknown option `{}` for command `{}`; run `yom {} --help` for usage",
+                    argument.to_string_lossy(),
+                    command.name(),
+                    command.name()
+                ),
+                json_requested,
+            ));
+        }
+        parsed.positionals.push(argument.clone());
     }
+
+    Ok(parsed)
+}
+
+fn dispatch_command(command: Command, rest: &[OsString], inherit_child_stdio: bool) -> Outcome {
+    let parsed = match parse_command_args(command, rest) {
+        Ok(parsed) => parsed,
+        Err(outcome) => return outcome,
+    };
 
     if command == Command::Lsp {
         return usage_error(
@@ -438,7 +571,7 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
 
     if command == Command::New {
         let directory = match parsed.positionals.as_slice() {
-            [directory] => PathBuf::from(directory),
+            [directory] => PathBuf::from(directory.as_os_str()),
             [] => {
                 return usage_error(
                     "missing directory for command `new`; run `yom new --help` for usage"
@@ -449,7 +582,8 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
             [_, extra, ..] => {
                 return usage_error(
                     format!(
-                        "unexpected argument `{extra}` for command `new`; run `yom new --help` for usage"
+                        "unexpected argument `{}` for command `new`; run `yom new --help` for usage",
+                        extra.to_string_lossy()
                     ),
                     parsed.json,
                 );
@@ -459,7 +593,7 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
     }
 
     let source = match parsed.positionals.as_slice() {
-        [file] => PathBuf::from(file),
+        [file] => PathBuf::from(file.as_os_str()),
         [] => {
             return usage_error(
                 format!(
@@ -473,7 +607,8 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         [_, extra, ..] => {
             return usage_error(
                 format!(
-                    "unexpected argument `{extra}` for command `{}`; run `yom {} --help` for usage",
+                    "unexpected argument `{}` for command `{}`; run `yom {} --help` for usage",
+                    extra.to_string_lossy(),
                     command.name(),
                     command.name()
                 ),
@@ -487,11 +622,15 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         Command::Build => {
             let output = parsed
                 .output
-                .map(PathBuf::from)
                 .unwrap_or_else(|| default_output_path(&source));
             run_build(&source, &output, parsed.json)
         }
-        Command::Run => run_run(&source, parsed.json, inherit_child_stdio),
+        Command::Run => run_run(
+            &source,
+            parsed.json,
+            inherit_child_stdio,
+            &parsed.program_args,
+        ),
         Command::Test => run_test(&source, parsed.filter.as_deref(), parsed.json),
         Command::Fmt => crate::fmt::run_fmt(&source, parsed.check, parsed.json),
         Command::New => unreachable!("new projects return before source validation"),
@@ -685,7 +824,12 @@ fn run_build(source: &Path, output: &Path, json: bool) -> Outcome {
     }
 }
 
-fn run_run(source: &Path, json: bool, inherit_child_stdio: bool) -> Outcome {
+fn run_run(
+    source: &Path,
+    json: bool,
+    inherit_child_stdio: bool,
+    program_args: &[OsString],
+) -> Outcome {
     let suffix = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let executable = std::env::temp_dir().join(format!(
         "yom-run-{}-{suffix}{}",
@@ -708,9 +852,14 @@ fn run_run(source: &Path, json: bool, inherit_child_stdio: bool) -> Outcome {
     } = build;
     // The real binary inherits stdin/stdout/stderr so interactive
     // programs read the caller's terminal/pipes and prompts flush
-    // before waiting (ADR-020); library callers keep capture.
+    // before waiting (ADR-020); library callers keep capture. Either
+    // way the native tail after the post-source `--` delimiter is
+    // forwarded as argument units via `Command::args`, never rebuilt
+    // as shell text, so empty, spaced, Unicode and invalid native
+    // units reach the child exactly as given (ADR-029).
     let result = if inherit_child_stdio {
         ProcessCommand::new(&executable)
+            .args(program_args)
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -721,7 +870,9 @@ fn run_run(source: &Path, json: bool, inherit_child_stdio: bool) -> Outcome {
                 stderr: Vec::new(),
             })
     } else {
-        ProcessCommand::new(&executable).output()
+        ProcessCommand::new(&executable)
+            .args(program_args)
+            .output()
     };
     let _ = fs::remove_file(&executable);
     match result {
@@ -906,10 +1057,10 @@ fn render_test_report_human(report: &TestReport) -> (String, String) {
     (output, errors)
 }
 
-fn has_json_flag(args: &[String]) -> bool {
+fn has_json_flag(args: &[OsString]) -> bool {
     args.iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| argument.as_str() == "--json")
+        .take_while(|argument| !is_os_arg(argument, "--"))
+        .any(|argument| is_os_arg(argument, "--json"))
 }
 
 fn usage_error(message: String, json: bool) -> Outcome {
@@ -960,6 +1111,8 @@ fn command_help(command: Command) -> String {
     }
     let usage = if command == Command::New {
         format!("Usage: yom {name} [OPTIONS] <DIRECTORY>")
+    } else if command == Command::Run {
+        format!("Usage: yom {name} [OPTIONS] <FILE> [-- <PROGRAM-ARGS>...]")
     } else if command.implemented() {
         format!("Usage: yom {name} [OPTIONS] <FILE>")
     } else {
@@ -976,7 +1129,11 @@ fn command_help(command: Command) -> String {
                 DEFAULT_TARGET.executable_suffix()
             ));
         }
-        Command::Run => {}
+        Command::Run => {
+            options.push_str(
+                "      -- <ARGS>...  Forward arguments after the post-source `--` verbatim to the program\n",
+            );
+        }
         Command::Test => {
             options.push_str(
                 "      --filter <SUBSTRING>  Run only tests whose name contains SUBSTRING\n",
@@ -1001,10 +1158,15 @@ fn command_help(command: Command) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+    use std::fs;
     use std::io::{self, Write};
+    use std::sync::atomic::Ordering;
 
     use super::{
-        COMMANDS, Command, ExitCode, VERSION, command_help, render_test_report_json, run, top_help,
+        COMMANDS, Command, ExitCode, Outcome, ParsedOptions, VERSION, command_help,
+        parse_command_args, render_test_report_json, run, run_inherited_stdio,
+        run_inherited_stdio_os, run_os, top_help,
     };
     use yom_driver::{TestCaseResult, TestReport};
 
@@ -1022,6 +1184,36 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn os_args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    /// A native argument unit that is not valid UTF-8 text: invalid
+    /// Linux bytes on Unix, an unpaired surrogate on Windows.
+    #[cfg(unix)]
+    fn invalid_native_unit() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+
+        OsString::from_vec(vec![0xFF, b'a', 0x80])
+    }
+
+    #[cfg(windows)]
+    fn invalid_native_unit() -> OsString {
+        use std::os::windows::ffi::OsStringExt;
+
+        OsString::from_wide(&[0xD800, 0x0041])
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn invalid_native_unit() -> OsString {
+        OsString::from("invalid-native-unit")
+    }
+
+    fn parse_run(values: &[&str]) -> ParsedOptions {
+        parse_command_args(Command::Run, &os_args(values))
+            .unwrap_or_else(|_| panic!("expected successful parse for {values:?}"))
     }
 
     #[test]
@@ -1146,5 +1338,243 @@ mod tests {
         let code = run(&args(&["build", "--json"]), &mut failing, &mut stderr);
         assert_eq!(code, ExitCode::Internal.code());
         assert!(stderr.is_empty());
+    }
+
+    #[test]
+    fn run_help_documents_the_program_argument_tail() {
+        let help = command_help(Command::Run);
+        assert!(
+            help.contains("Usage: yom run [OPTIONS] <FILE> [-- <PROGRAM-ARGS>...]"),
+            "{help}"
+        );
+        assert!(
+            help.contains("Forward arguments after the post-source `--` verbatim"),
+            "{help}"
+        );
+    }
+
+    #[test]
+    fn run_tail_starts_only_at_the_post_source_delimiter() {
+        // Empty tail: a trailing delimiter alone forwards nothing.
+        let parsed = parse_run(&["app.yom", "--"]);
+        assert_eq!(parsed.positionals, os_args(&["app.yom"]));
+        assert!(parsed.program_args.is_empty());
+        assert!(!parsed.json);
+
+        // Empty, spaced, Unicode, flag-like and literal units are
+        // kept verbatim; `--json`/`-h` in the tail are program
+        // arguments, not compiler options or help.
+        let tail = ["", "a b", "雪", "--flag", "--json", "--", "-h", "--help"];
+        let mut values = vec!["app.yom", "--"];
+        values.extend(tail.iter().copied());
+        let parsed = parse_run(&values);
+        assert_eq!(parsed.positionals, os_args(&["app.yom"]));
+        assert_eq!(parsed.program_args, os_args(&tail));
+        assert!(!parsed.json);
+
+        // Compiler options still work after the source, before `--`.
+        let parsed = parse_run(&["app.yom", "--json", "--", "x"]);
+        assert!(parsed.json);
+        assert_eq!(parsed.program_args, os_args(&["x"]));
+        let parsed = parse_run(&["--json", "app.yom", "--", "x"]);
+        assert!(parsed.json);
+        assert_eq!(parsed.program_args, os_args(&["x"]));
+
+        // No delimiter: no tail at all.
+        let parsed = parse_run(&["app.yom"]);
+        assert!(parsed.program_args.is_empty());
+    }
+
+    #[test]
+    fn run_pre_source_delimiter_keeps_end_of_options_meaning() {
+        // `yom run -- -dash.yom -- x`: the first `--` ends compiler
+        // options (the dash-led source is a file), the second starts
+        // the tail.
+        let parsed = parse_run(&["--", "-dash.yom", "--", "--"]);
+        assert_eq!(parsed.positionals, os_args(&["-dash.yom"]));
+        assert_eq!(parsed.program_args, os_args(&["--"]));
+
+        // `yom run -- --json`: `--json` is the source file name.
+        let parsed = parse_run(&["--", "--json"]);
+        assert_eq!(parsed.positionals, os_args(&["--json"]));
+        assert!(!parsed.json);
+        assert!(parsed.program_args.is_empty());
+
+        // `yom run -- -- x`: the source is literally `--`, so `x`
+        // remains an extra positional (checked by the caller).
+        let parsed = parse_run(&["--", "--", "x"]);
+        assert_eq!(parsed.positionals, os_args(&["--", "x"]));
+        assert!(parsed.program_args.is_empty());
+    }
+
+    #[test]
+    fn run_missing_source_and_extra_positional_stay_positionals() {
+        let missing_cases: [&[&str]; 3] = [&[], &["--"], &["--json"]];
+        for values in missing_cases {
+            let parsed = parse_run(values);
+            assert!(
+                parsed.positionals.is_empty(),
+                "values: {values:?}, positionals: {positionals:?}",
+                positionals = parsed.positionals
+            );
+            assert!(parsed.program_args.is_empty());
+        }
+
+        // An extra positional without `--` is not tail text, and a
+        // delimiter after it does not rescue it.
+        let parsed = parse_run(&["app.yom", "extra"]);
+        assert_eq!(parsed.positionals, os_args(&["app.yom", "extra"]));
+        assert!(parsed.program_args.is_empty());
+        let parsed = parse_run(&["app.yom", "extra", "--", "x"]);
+        assert_eq!(parsed.positionals, os_args(&["app.yom", "extra"]));
+        assert_eq!(parsed.program_args, os_args(&["x"]));
+    }
+
+    #[test]
+    fn run_help_and_unknown_options_apply_only_before_the_tail() {
+        let Err(Outcome::Stdout { text, exit }) =
+            parse_command_args(Command::Run, &os_args(&["app.yom", "--help"]))
+        else {
+            panic!("`--help` before the tail must print help");
+        };
+        assert_eq!(exit, ExitCode::Success.code());
+        assert!(text.contains("Usage: yom run"));
+
+        let Err(Outcome::Diagnostics { diagnostics, exit, .. }) =
+            parse_command_args(Command::Run, &os_args(&["app.yom", "--bogus"]))
+        else {
+            panic!("unknown option before the tail must be a usage error");
+        };
+        assert_eq!(exit, ExitCode::Usage.code());
+        assert_eq!(diagnostics.len(), 1);
+
+        // The same spellings are inert program arguments after `--`.
+        let parsed = parse_run(&["app.yom", "--", "--help", "--bogus"]);
+        assert_eq!(parsed.program_args, os_args(&["--help", "--bogus"]));
+    }
+
+    #[test]
+    fn run_tail_preserves_invalid_native_units_exactly() {
+        let invalid = invalid_native_unit();
+        let source = invalid.clone();
+        let values = vec![
+            OsString::from("--"),
+            source.clone(),
+            OsString::from("--"),
+            invalid.clone(),
+            OsString::from("tail"),
+        ];
+        let parsed = parse_command_args(Command::Run, &values)
+            .unwrap_or_else(|_| panic!("invalid native units must parse without lossy text"));
+        assert_eq!(parsed.positionals, vec![source]);
+        assert_eq!(parsed.program_args[0], invalid);
+        assert_eq!(parsed.program_args[1], OsString::from("tail"));
+
+        // An invalid unit as the would-be command is a usage error,
+        // not a panic from lossy conversion.
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run_os(&[invalid_native_unit()], &mut stdout, &mut stderr);
+        assert_eq!(code, ExitCode::Usage.code());
+        assert!(
+            String::from_utf8_lossy(&stderr).contains("error[E0002]"),
+            "{}",
+            String::from_utf8_lossy(&stderr)
+        );
+    }
+
+    fn usage_string(values: &[&str], inherited: bool) -> (u8, String) {
+        let argv = args(values);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = if inherited {
+            run_inherited_stdio(&argv, &mut stdout, &mut stderr)
+        } else {
+            run(&argv, &mut stdout, &mut stderr)
+        };
+        assert!(stdout.is_empty());
+        (code, String::from_utf8(stderr).expect("diagnostic is UTF-8"))
+    }
+
+    fn usage_os(values: &[&str], inherited: bool) -> (u8, String) {
+        let argv = os_args(values);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = if inherited {
+            run_inherited_stdio_os(&argv, &mut stdout, &mut stderr)
+        } else {
+            run_os(&argv, &mut stdout, &mut stderr)
+        };
+        assert!(stdout.is_empty());
+        (code, String::from_utf8_lossy(&stderr).into_owned())
+    }
+
+    #[test]
+    fn string_and_os_apis_share_run_tail_usage_errors() {
+        for inherited in [false, true] {
+            for (values, needle) in [
+                (&["run"][..], "missing source file"),
+                (&["run", "--"][..], "missing source file"),
+                (&["run", "app.yom", "extra"][..], "unexpected argument `extra`"),
+                (
+                    &["run", "--", "app.yom", "extra"][..],
+                    "unexpected argument `extra`",
+                ),
+            ] {
+                let (code, stderr) = usage_string(values, inherited);
+                assert_eq!(code, ExitCode::Usage.code(), "values: {values:?}");
+                assert!(stderr.contains(needle), "values: {values:?}: {stderr}");
+                let (code, stderr) = usage_os(values, inherited);
+                assert_eq!(code, ExitCode::Usage.code(), "values: {values:?}");
+                assert!(stderr.contains(needle), "values: {values:?}: {stderr}");
+            }
+        }
+    }
+
+    fn temp_run_source(label: &str) -> std::path::PathBuf {
+        let suffix = super::TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "yom-cli-{label}-{}-{suffix}.yom",
+            std::process::id()
+        ));
+        fs::write(&path, "fn main():\n    print(\"ran\")\n").expect("source writes");
+        path
+    }
+
+    #[test]
+    fn run_string_api_forwards_tail_to_built_program() {
+        let source = temp_run_source("run-string-tail");
+        let source_text = source.to_str().expect("temp path is UTF-8");
+        let argv = args(&[
+            "run", source_text, "--", "", "a b", "雪", "--flag", "--",
+        ]);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run(&argv, &mut stdout, &mut stderr);
+        let _ = fs::remove_file(&source);
+        assert_eq!(code, ExitCode::Success.code());
+        assert_eq!(stdout, b"ran\n".to_vec());
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
+    }
+
+    #[test]
+    fn run_os_api_forwards_invalid_native_tail_to_built_program() {
+        let source = temp_run_source("run-os-tail");
+        let argv = vec![
+            OsString::from("run"),
+            source.as_os_str().to_owned(),
+            OsString::from("--"),
+            OsString::from(""),
+            OsString::from("a b"),
+            invalid_native_unit(),
+            OsString::from("--json"),
+        ];
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = run_os(&argv, &mut stdout, &mut stderr);
+        let _ = fs::remove_file(&source);
+        assert_eq!(code, ExitCode::Success.code());
+        assert_eq!(stdout, b"ran\n".to_vec());
+        assert!(stderr.is_empty(), "{}", String::from_utf8_lossy(&stderr));
     }
 }
