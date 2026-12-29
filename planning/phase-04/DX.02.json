@@ -1,0 +1,20 @@
+{
+  "id": "DX.02",
+  "phase": 4,
+  "title": "Update highlighting, indentation and snippets",
+  "status": "pending",
+  "dependencies": ["DX.01"],
+  "required_phase_gate": "P3",
+  "specifications": ["docs/GRAMMAR.md", "docs/LANGUAGE.md", "docs/CONTRACTS.md", "editors/vscode/README.md"],
+  "parallel_scope": "Run alongside DX.03 after audit. Submit any manifest defaults to the DX.04 integrator per planning/phase-04/parallel.md.",
+  "allowed_files": ["editors/vscode/language-configuration.json", "editors/vscode/syntaxes/**", "editors/vscode/snippets/**", "editors/vscode/tests/textmate_smoke.js", "editors/vscode/tests/language/**"],
+  "scope": ["Close audited language coverage gaps using VS Code contributions and the existing TextMate grammar."],
+  "out_of_scope": ["LSP, formatter, compiler changes and future syntax"],
+  "inputs": ["DX.01 coverage matrix and accepted compiler fixtures"],
+  "outputs": ["Updated editor contributions and regression fixtures"],
+  "fixtures": ["All seven Core examples and hello.yom; match arms, scoped cleanup, Result propagation and guards; keywords inside comments and strings; identifiers containing keyword prefixes"],
+  "deliverables": ["Grammar, four-space defaults, bracket and comment behavior, current snippets and host evidence"],
+  "acceptance_criteria": ["Opening .yom selects Yom without a CLI or workspace trust. Verify token scopes, snippet insertion, nested indentation and dedent in a real host.", "Check expanded examples with the CLI. Do not advertise unsupported syntax. Record limitations and independent acceptance."],
+  "validation_commands": ["rbuild --profile editor", "rbuild cargo test --locked -p yom-driver --test core_applications"],
+  "review_required": true
+}

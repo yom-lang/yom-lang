@@ -1,5 +1,5 @@
 {
-  "total": 246,
+  "total": 253,
   "phases": [
     {
       "id": 0,
@@ -139,9 +139,16 @@
     },
     {
       "id": 4,
-      "name": "Shared memory and generics",
-      "exit_gate": "Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.",
+      "name": "Developer experience, shared memory and generics",
+      "exit_gate": "Reviewed DX.01–07 with clean Windows and Linux editor installations and usability baseline. Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.",
       "tasks": [
+        "DX.01",
+        "DX.02",
+        "DX.03",
+        "DX.04",
+        "DX.05",
+        "DX.06",
+        "DX.07",
         "P4.01",
         "P4.02",
         "P4.03",

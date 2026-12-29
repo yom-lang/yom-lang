@@ -21,7 +21,7 @@ project with its own `AGENTS.md` referencing the installed documentation.
 ## Start here
 
 - [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
-- [Working plan](docs/WORKING_PLAN.md) — our six milestones and release priorities.
+- [Working plan](docs/WORKING_PLAN.md) — Alpha 2 editor support, parallel work and later milestones.
 - [Current work](planning/CURRENT.md) — active tasks, blockers and gates.
 
 For historical context, P1.01-P1.30 are

@@ -4,6 +4,7 @@
   "title": "Generic type parameters",
   "status": "pending",
   "dependencies": [
+    "DX.07",
     "P3.19",
     "P3.21"
   ],

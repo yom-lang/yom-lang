@@ -1,0 +1,21 @@
+{
+  "id": "DX.04",
+  "phase": 4,
+  "title": "Package a versioned Yom VSIX",
+  "status": "ready",
+  "dependencies": ["P3.24"],
+  "acceptance_dependencies": ["DX.02", "DX.03"],
+  "parallel_scope": "Prototype packaging on P3.24 immediately. Own shared manifest integration for DX.02 and DX.03 before their review. Require both acceptances and the DX.06 copy freeze before final packaging. Rebuild the VSIX on candidate revision changes under planning/phase-04/parallel.md.",
+  "required_phase_gate": "P3",
+  "specifications": ["planning/releases/v0.1.0-alpha.2.md", "editors/vscode/README.md"],
+  "allowed_files": ["editors/vscode/package.json", "editors/vscode/.vscodeignore", "scripts/release/vsix/**", ".github/workflows/package-vsix.yml"],
+  "scope": ["Pin packaging tools, declare compatible CLI and editor versions, build one portable VSIX and record its SHA-256."],
+  "out_of_scope": ["Publishing, changing Alpha 1 assets, inventing license or publisher rights"],
+  "inputs": ["Reviewed extension tree and exact source SHA", "Lead-recorded DX.06 copy freeze including extension README and bundled guides"],
+  "outputs": ["Versioned VSIX, checksum, contents manifest and draft listing"],
+  "fixtures": ["Clean packaging checkout, missing grammar or entry point, mismatched version, tampered artifact"],
+  "deliverables": ["Repeatable remote packaging job and reviewed package inventory"],
+  "acceptance_criteria": ["Reject incomplete or mismatched packages. Include runtime assets and setup guidance; exclude test tooling and local settings.", "Install the produced package in an isolated Linux profile without development flags. Record packaging version, provenance, checksum and independent review."],
+  "validation_commands": ["rbuild --profile editor", "GitHub Actions package-vsix.yml packaging and isolated VSIX installation at reviewed SHA"],
+  "review_required": true
+}

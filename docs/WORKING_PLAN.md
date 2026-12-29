@@ -1,253 +1,140 @@
 # Yom working plan
 
-**Use this plan to choose priorities going forward.** Our first release target
-is [Yom Core v0.1](CORE.md). Start each session with
-[current work](https://github.com/yom-lang/yom-lang/blob/main/planning/CURRENT.md).
+**Next release goal: open a `.yom` file, edit it, correct a mistake and run
+it from VS Code without cloning Yom.** The owner approved this delivery order
+on 2026-12-29. Start with [current work](../planning/CURRENT.md).
 
-The six milestones describe outcomes, not new phase numbers. The
-[phase roadmap](PHASES.md), [task ledger](../planning/roadmap.json) and
-[gate record](../planning/progress.json) still control what may start.
-If a milestone needs new work, reordered dependencies or a deferred prerequisite,
-bring the smallest proposed scope to the owner first. Never skip a gate.
+[Alpha 1](../planning/releases/v0.1.0-alpha.1.md) shipped the native compiler
+for Windows and Linux x86-64. [P3.24](../planning/phase-03/P3.24.json)
+validated a development extension on Linux. The release contained no editor
+package. Closing that gap comes before new language machinery.
 
-## 1. Stabilize the compiler
+## Windows-first delivery
 
-Finish both Phase 2 tracks: review P2.01–P2.18 and correct P2.19–P2.26.
-Fix source protection, aggregate storage, contract purity, nested mutation,
-read-only borrowing, recursion and frontend conformance before adding features.
+Start each milestone with the Windows x64 user journey: ordinary PowerShell,
+VS Code launched from the desktop, a per-user installation and native MSVC
+discovery. Write Windows instructions first and prioritize Windows setup
+blockers when scheduling fixes. Use this workstation for setup inventory;
+run builds and validation remotely on native Windows Actions, with Linux
+in parallel under the [remote workflow](../AGENTS.md). Neither host waits
+for the other to start. Both remain required for release.
 
-**Done when:** blocking findings are resolved, applicable debug, release,
-interpreter/native, ownership and sanitizer checks pass, independent reviews
-are accepted and the owner approves the Phase 2 gate.
+## Release milestones
 
-## 2. Simplify the compiler
+Windows are initial estimates from DX kickoff, not deadlines. Re-estimate after
+DX.07 using actual delivery time, setup failures and reviewed prerequisites.
+Publication is a separate owner decision for each release and channel.
 
-**Owner-approved direction: write small programs before designing the
-standard library.** After Phase 2 approval, prepare these three work orders
-in sequence. These are planning labels, not new ledger IDs.
+| Target | Planning window | User-visible acceptance scenario |
+|---|---|---|
+| Alpha 2 · Editor setup | Weeks 1–2 | Install compiler and extension, open a starter, fix an underlined error and run it on both hosts. |
+| Alpha 3 · Code intelligence | Weeks 3–6 | Format a file, discover an API, navigate to its definition and explain an ownership or contract diagnostic. |
+| Alpha 4 · Practical applications | Weeks 7–12 | Build a multi-file CLI with local imports, arguments, configuration, persistence and recoverable errors. |
+| Alpha 5 · Everyday programming | Weeks 13–18 | Implement a task manager with collections, iteration, text processing and reproducible dependencies. |
+| Beta 1 · Integration | Readiness review | Complete the application and editor journeys from clean installs; triage regressions and document limitations. |
+| [Core v0.1](CORE.md) | Evidence and owner approval | Meet the full Core criteria below. Phase 9 stable release retains its separate gates. |
 
-1. **Core Applications 01.** Write seven single-file Yom programs using only
-   existing features and fixed inputs: calculator, bank account simulator,
-   student grading, inventory tracker, shopping cart, sorting and searching,
-   and loan repayment calculator. Record expected output, representative
-   failure cases and any workarounds. Check interpreter and native behavior.
-2. **Core Library 01.** Use those examples to identify the smallest useful
-   standard library. For each operation, name the program that needs it and
-   show the intended call and failure behavior. Consider console I/O, text,
-   conversions, math, collections, files, paths, OS arguments, time and JSON.
-   These are candidates, not promised modules or APIs.
-3. **Core Simplicity 01.** Audit the language and compiler using the examples.
-   Show where a human or coding agent could misunderstand ownership, need
-   boilerplate or struggle to correct an error. Prioritize safe simplifications
-   that address those cases and duplicated rules that have caused defects.
+## Alpha 2: Phase 3.5 developer experience
 
-All [21 standard modules](STDLIB.md#required-for-core-v01) are required
-for Core v0.1. Start each as soon as its dependencies and gates permit.
-Prepare examples and failure cases now. The two approved early packages
-are scheduled below. The owner approved [early bundled imports](ADR-015.md)
-as P3.26 after P3.07 and P3.25, before P3.08.
-After the application-first sequence, use [P3.20](../planning/phase-03/P3.20.json)
-to isolate target layout, ABI, linking and executable naming. Keep language
-rules, safety checks and the CLI shared.
+The [seven DX orders](PHASES.md#phase-35--developer-experience) open ledger
+Phase 4 under the approved P3 gate. [DX.01](../planning/phase-04/DX.01.json)
+starts alongside DX.04–07 under the [parallel plan](../planning/phase-04/parallel.md).
+DX.02 and DX.03 start together after the audit. Integrate all seven before
+P4.01. The numbers below identify work packages, not a serial schedule.
+Use the existing extension,
+compiler and schema-v1 diagnostics. No formatter or language server dependency.
 
-Prefer Yom for library logic and a small native interface for low-level
-operations. P5.09–P5.10 extend P3.26 to general module graphs and keep
-their existing prerequisites.
+1. Compare the published compiler, grammar, extension and getting-started path.
+2. Bring highlighting, indentation, comments, brackets and snippets up to date.
+3. Discover the installed CLI, support an explicit user override, and make
+   save, trust, stale diagnostics and failed commands predictable.
+4. Produce one versioned VSIX with a checksum. Prepare a Marketplace listing
+   and resolve publisher identity and licensing before requesting publication.
+5. Validate the packaged extension and CLI in fresh VS Code profiles outside
+   the checkout on native Windows and Linux. Verify visible output as well as
+   token scopes. Installation from VSIX must work independently of a store.
+6. Ship a short human and agent guide covering prerequisites, `yom new`,
+   opening `src/main.yom`, running, checking, testing, building and recovery.
+7. Measure the journey and submit a release-readiness report. Include the
+   [Alpha 2 checklist](../planning/releases/v0.1.0-alpha.2.md).
 
-Start with [local folder dependencies](ADR-010.md#local-development-p518)
-(P5.18). Build directly from working files so edits are visible on the
-next build without publishing or refreshing. For distribution, use pinned
-GitHub dependencies (P5.19) and reproducible locks (P5.20). Normal builds
-reuse verified Git sources and fetch only missing ones automatically.
-Refresh Git sources explicitly without upgrading.
-No separate offline flag or Yom registry is required. See the
-[proposed workflow](ADR-010.md#library-distribution-via-github).
+**Before:** opening `main.yom` after installing only Alpha 1 can show plain
+text. **After:** VS Code identifies Yom without a workspace setting. Changing
+`print(42)` to `print(42) @` and saving in a trusted folder points to `@`;
+removing it clears the error. Only an explicit Run executes the program.
+The beginner learns no new Yom syntax to enable the editor.
 
-Give ownership properties, builtin
-signatures and access rules, predicate checks and diagnostic codes one authority
-each. Reuse fixture and temporary-file helpers. Keep independent execution
-and verification checks. Split a module only when doing so clarifies responsibility.
+## Accelerated work after Alpha 2
 
-Think in five areas: foundation, frontend, semantic checks, execution and
-developer tools. This does not require a crate merger or a rewrite.
+The [ledger](../planning/roadmap.json), [gates](../planning/progress.json) and
+[engineering rules](PHASES.md#governance) control implementation. Release
+priority does not by itself unlock a later phase. During Alpha 2, the Lead
+prepares the following dependency changes for independent design review.
+At DX.07, present concrete work orders, interfaces, fixtures, retained gates and
+any schedule impact to the owner **before dispatching further implementation**.
+Use reviewed early Phase 4 work orders for bounded capabilities; reconcile
+later integration tasks explicitly so work is neither duplicated nor credited
+twice. Record approved dependencies in the ledger before starting them.
 
-The owner agreed to [protect built-in type names and warn when declarations
-hide built-in functions](ADR-014.md). [P3.25](../planning/phase-03/P3.25.json)
-runs alongside pattern matching in an isolated worktree.
+| Delivery | Bring forward | Dependency decision to resolve |
+|---|---|---|
+| Alpha 3 | Trivia preservation and idempotent `yom fmt` (P7.01–02); shared semantic facts, symbols, types, ownership and contracts (P7.03, 05–08, 27); LSP lifecycle, hover, references, definitions, signature help, completion and VS Code integration (P7.12–15) | Define a single-file, versioned compiler snapshot for incomplete buffers. Separate this from full incremental analysis, dependency/call graphs and advanced fixes. Keep compiler facts authoritative for both LSP and agent JSON. |
+| Alpha 4 | User modules, deterministic loading, OS services, JSON configuration, manifests and local dependencies (P5.09–15, 17–18) | Review P5.09's dependency on foreign wrappers. Specify the smallest safe two-host interface for `std.env`, `std.fs` and `std.process`, including typed errors, cleanup, path encoding and process status. Identify any required collection work before promising JSON support. |
+| Alpha 5 | Necessary generics and trait foundations, lists, maps, sets, iteration and contracts (P4.01–06, 14–16, 19–20); strings and pinned Git dependencies with locks (P5.19–20) | Review the P4.13 → P4.14 dependency against real programs. Specify fixed-array and range `for` bounds, borrowing, mutation, cleanup and invariants in an ADR before implementation. Follow [ADR-010](ADR-010.md) for local-first dependencies. |
 
-**Done when:** the seven programs, minimum library scope and simplicity audit
-are documented, and each selected refactor removes a documented source of duplication,
-preserves behavior and passes its regression suite. Measure before changing
-test compilation; keep test processes isolated.
+Prioritize the smallest useful application over advanced traits, shared/weak
+handles, atomic RC, callbacks, concurrency and advanced optimization. Retain
+all required safety and stress tests. Later phases still own full integration,
+networking, hardening, additional platforms, compatibility and stable release.
+See the [Alpha 1 plan](WORKING_PLAN_ALPHA1.md) for prior decisions.
 
-## 3. Complete core safety
+## Benchmarks and allocation
 
-After the required gate, prioritize read-only, mutable and consuming parameters,
-exclusive access, borrow escape checks, resource cleanup, `Option`, `Result`
-and `?`. Keep predictable ownership without user-written lifetimes.
+Initial effort guide: editor/tooling 35%, practical applications and library
+25%, language productivity 15%, measurement 10%, onboarding 10%, release
+engineering 5%. Review and safety checks apply throughout. Prioritize the
+next deliverable when work competes for the same people or builder.
 
-In parallel with P3.13–19, the [transfer follow-up](ADR-025.md) tracks multiline
-contracts, Result-aware postconditions and clearer failure diagnostics.
-Coordinate with native Windows work; these are not Alpha 1 prerequisites.
+- **Usability first:** collect the [DX baseline](../planning/releases/v0.1.0-alpha.2.md#measurement-protocol)
+  on both hosts. Repeat for each preview. Extend to formatting, navigation,
+  file access, imports and dependencies as they ship. Track humans and agents
+  separately; record unsupported tasks rather than assigning them zero time.
+- **Application evidence:** progress from calculator and grading to persistent
+  tasks, CSV processing, JSON configuration, accounting, a multi-file CLI and
+  later an HTTP service. Record identical inputs, outputs and failure cases
+  before comparing implementation effort, latency, memory or throughput.
+- **Native performance:** keep [P3.36 raw evidence](../benchmarks/reports/README.md)
+  immutable. Run the [P3.37 measurement prerequisite P0](../benchmarks/reports/performance-analysis.md#ranked-follow-up-experiments)
+  alongside delivery when authorized and resourced: at least three independent
+  runs per host, Linux noise analysis, separate memory/allocation, CPU and
+  artifact measurements. Then investigate E1 sorting, E2 strings, E3 Result,
+  E4 arithmetic/contracts and E5 cleanup; monitor E6 startup/build throughout.
+  These investigations do not block Alpha 2. Never remove unproven checks.
 
-Owner-approved application improvements, in scheduling order:
+## Definition of done
 
-1. Immediately after P3.01, [P3.22](../planning/phase-03/P3.22.json):
-   fixed-array `len`, integer `to_string` and `else if`.
-2. In parallel with P3.22 after P3.01, [P3.24](../planning/phase-03/P3.24.json):
-   basic VS Code support confined to `editors/vscode/`, using the existing
-   CLI and schema v1. Final integration and review wait for P3.22 acceptance
-   and editor checks against the seven updated examples.
-3. After P3.10, P3.22 and P3.30, [P3.23](../planning/phase-03/P3.23.json):
-   `read_line` and `parse_int` with recoverable errors.
+For each user-facing change, record positive, negative and boundary evidence,
+an example before and after, a safe recovery path, editor and CLI behavior,
+human and agent documentation, supported-host results and independent review.
+Explain any non-applicable item. Verify accessibility through the intended
+package before calling a feature delivered. Track implementation acceptance,
+distribution readiness and actual publication separately.
 
-For each package, revisit all seven examples, simplify where useful and
-compare readability, length and backend behavior. Preserve unattended
-tests. Scheduling does not freeze signatures or approve semantic changes.
+## Core v0.1 release
 
-**Loop direction:** Keep only [`while` and `for`](CORE.md#two-ways-to-loop).
-Prefer collection iteration when the index is only used to fetch an item,
-and ranges when the number itself matters. A Phase 3 work order for fixed
-arrays and integer ranges is proposed, not scheduled. Resolve range bounds,
-borrowing, mutation, cleanup and loop invariants in an ADR before implementation.
-[P4.16](../planning/phase-04/P4.16.json) covers general iteration protocols,
-not another loop construct.
-
-**Done when:** examples demonstrate normal and early-return cleanup, and
-negative tests reject conflicting access, escaping borrows and invalid moves.
-Recoverable errors remain distinct from contract failures.
-
-## 4. Make Yom practical
-
-Start with [P3.21](../planning/phase-03/P3.21.json) after core safety and
-target abstraction. Build and run native Windows x86-64 executables before
-Phase 4 shared memory work. Linux ARM64 and macOS remain in Phase 8.
-
-Use small applications to decide which library features to build:
-
-| Application | What it should demonstrate |
-|---|---|
-| Calculator | Input, arithmetic and recoverable errors |
-| Task manager | Collections, text and file persistence |
-| File processor | Scoped resources and error cleanup |
-| Configuration reader | JSON and useful invalid-input diagnostics |
-| Accounting tool | Validated state changes and contracts |
-
-Package 3 covers file persistence, arguments, text formatting, financial
-rounding, collections as needed, and JSON configuration. Keep existing
-task dependencies and gates.
-
-Use these applications to prioritize operations within the required modules.
-Justify any generic or interoperability prerequisite separately.
-
-**Done when:** the examples build and run from documented commands, with
-expected output and failure cases checked in.
-
-## 5. Make Yom easy to use
-
-**Editor and agent support** uses one compiler analysis engine, not one
-implementation per client. Deliver in three stages:
-
-1. **Early (P3.24):** VS Code file recognition, highlighting, indentation,
-   snippets, explicit CLI commands and compiler diagnostics on save.
-2. **Before Core v0.1 release (P7.01–P7.15):** formatting, a shared language
-   server, completion, hover, definitions, references, ownership and contract
-   information, and structured queries for agents. Extend the same extension.
-   Document setup for other LSP clients as compatibility is verified.
-3. **Later:** debugging, profiling, refactoring and advanced code actions.
-
-Specific query spellings and editor distribution channels are not frozen.
-
-Provide a short path from creating a project to checking, running, testing,
-formatting and building it. Keep diagnostics stable across human and JSON
-output. Show what went wrong, where it happened and a safe next action.
-
-**Done when:** a new developer or coding agent can follow the guide, build
-an example and correct a representative mistake without reading compiler code.
-
-## 6. Validate and release
-
-The first developer preview, [Yom v0.1.0-alpha.1](../planning/releases/v0.1.0-alpha.1.md),
-requires both Linux x86-64 and native Windows x86-64 packages from the same
-commit. Wait for P3.30, P3.23 and P3.21, clean installation checks on both
-hosts, independent review and explicit release approval.
-
-### Core v0.1 release
-
-Require conformance evidence for all 21 modules in [STDLIB.md](STDLIB.md),
-including working imports and examples on both release platforms.
-
-**Python-like readability is required for Core v0.1.** Apply the
-[Core readability criteria](CORE.md#python-like-readability) to all seven
-programs. Record the comparison, predicted and observed change, remaining
-friction and independent verdict for each. Passing execution tests alone
-does not satisfy this requirement.
-
-**Release requires both Linux x86-64 and native Windows x86-64.** Run the
-same seven programs and negative fixtures on each OS in debug and release.
-Compare interpreter and native output, exit behavior, diagnostic codes and
-source spans. Verify that each host builds and runs its own executables.
-Record remote validation evidence for each OS; WSL and cross-compilation
-alone do not establish Windows support.
-
-Run conformance, ownership, contracts, negative cases, differential execution
-and applicable sanitizer checks. Record toolchains, workloads and limitations.
-Compare equivalent examples against Go, Rust and Python where meaningful:
-runtime, memory, latency, build time, binary size and ease of implementation.
-Track whether agents can complete the same tasks correctly.
-
-**Done when:** reproducible evidence, known limitations, documentation and
-independent review support an explicit owner release decision. Tests are
-evidence, not proof of memory safety or performance superiority.
+Require all [21 standard modules](STDLIB.md#required-for-core-v01), working
+imports, complete Core editor and agent workflows (P7.01–15 and contract
+information), and the independent [seven-program readability review](CORE.md#python-like-readability)
+against Python. Record predicted and actual edits, explain complexity, and
+resolve missing evidence. Run the seven programs and negative cases on both
+native x86-64 hosts in debug and release; compare interpreter/native output,
+exit behavior, codes and spans. Require ownership, contracts, differential,
+conformance, applicable sanitizer and clean-install evidence, limitations,
+independent review and explicit owner approval. Tests are not proofs.
 
 ## Phase 6 direction: stackless structured concurrency
 
-Teach `parallel` first for independent work and `async`/`await` for explicit
-suspension. Use one built-in scheduler for both, with compiler-generated
-state machines rather than a growing stack per task. Preserve the
-[concurrency rules](CONCURRENCY.md) for ownership, scoped joining,
-cooperative cancellation and cleanup.
-
-The owner approved [supervised background tasks](ADR-022.md) as the
-direction for work that outlives its creator. Use an explicit owner, task
-IDs, owned handles, bounded queues and mandatory failure handling. Review
-the [Phase 6 proposal](../planning/phase-06/supervised-tasks.md) before
-assigning implementation work.
-
-Treat CPU-bound and I/O-bound work as equal design priorities under the
-same `parallel` construct. Start with an event loop for asynchronous I/O.
-Use a bounded worker pool for multicore computation and a separate pool
-for blocking foreign calls. A single event loop does not provide CPU
-parallelism. Keep thread management out of ordinary application code.
-
-Measure CPU speedup against sequential execution as core counts increase.
-Under mixed loads, check that long computations do not starve I/O or delay
-cancellation excessively. Use those results to decide whether scheduling
-optimizations such as work stealing are needed.
-
-Compare equivalent workloads with Go goroutines and Rust async on Linux
-and Windows. Measure suspended-task memory, peak process memory, task
-creation, cancellation and throughput. Do not assume a fixed task size or
-a memory advantage. This direction does not advance the Phase 6 gate.
-
-## What waits
-
-- **Memory:** shared and weak handles, atomic reference counting, arenas,
-  generational handles and advanced ownership optimizations.
-- **Language and runtime:** advanced generics and traits, complex concurrency,
-  async networking and distributed execution.
-- **Ecosystem:** solver-based verification, advanced optimizations, platforms
-  beyond Linux and Windows x86-64, a package registry and self-hosting.
-
-Deferral changes priority, not the language specification or the ledger.
-Before adding complexity, answer five questions:
-
-1. Which real application needs it?
-2. Why can't existing features solve it safely?
-3. Can we teach it with one small example?
-4. Can an agent use it correctly from the signature and diagnostics?
-5. What evidence justifies the implementation and maintenance cost?
-
-If the answers are weak, simplify or defer. For semantic changes, propose an
-ADR first. Follow the [engineering and review rules](AGENTS.md) and
-[remote validation instructions](../AGENTS.md).
+Retain the [approved scheduling direction](WORKING_PLAN_ALPHA1.md#phase-6-direction-stackless-structured-concurrency),
+[ADR-022](ADR-022.md) and [supervised tasks proposal](../planning/phase-06/supervised-tasks.md).
+Keep structured joining, cancellation cleanup, safety and cross-host scaling
+measurements in Phase 6.

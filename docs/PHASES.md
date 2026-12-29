@@ -169,7 +169,30 @@ the first preview requires native Windows and Linux x86-64 together.
 
 **Exit gate:** Scoped cleanup on all supported exits; alias and escape violations rejected. Contract gate: Reject effects, unsafe calls, suspension and unknown termination.
 
-## Phase 4 — Shared memory and generics
+## Phase 3.5 — Developer experience
+
+Owner-approved 2026-12-29. This is the opening milestone of ledger Phase 4,
+using the approved P3 gate. The milestone name adds no fractional gate.
+P3.24 supplies the development extension; release acceptance requires the
+installed product. Follow the [working plan](WORKING_PLAN.md) for delivery order.
+
+Use the [parallel dispatch plan](../planning/phase-04/parallel.md). Start
+dependencies and additional acceptance dependencies are distinct. All require
+P3 approval. A draft or prototype cannot satisfy an acceptance dependency.
+
+| Work order | Start after / also accept after | Acceptance target |
+|---|---|---|
+| [DX.01](../planning/phase-04/DX.01.json) Editor audit | P3.24, P3.40, P3.37 | Account for Alpha 1 syntax, setup and delivery gaps |
+| [DX.02](../planning/phase-04/DX.02.json) Language support | DX.01 | Highlight and indent supported syntax; validate snippets |
+| [DX.03](../planning/phase-04/DX.03.json) CLI integration | DX.01 | Discover installed CLI, respect trust and saved state, locate errors |
+| [DX.04](../planning/phase-04/DX.04.json) VSIX | P3.24 / DX.02 + DX.03 | Produce versioned, checksummed, installable package |
+| [DX.05](../planning/phase-04/DX.05.json) Clean installs | P3.21, P3.24 / DX.04 | Exercise packaged CLI and VSIX on Windows and Linux |
+| [DX.06](../planning/phase-04/DX.06.json) Onboarding | P3.24, P3.40 / DX.05 | Follow shipped guide from installation through error recovery |
+| [DX.07](../planning/phase-04/DX.07.json) Usability baseline | P3.37 / DX.06 | Report timings, friction, independent verdict and distribution readiness |
+
+DX.07 is required before P4.01. Publication requires a separate owner decision.
+
+## Phase 4 — Developer experience, shared memory and generics
 
 | ID | Work package | Acceptance target |
 |---|---|---|
@@ -194,7 +217,7 @@ the first preview requires native Windows and Linux x86-64 together.
 | P4.19 | Generic and trait contracts | Type-check predicates for permitted type arguments |
 | P4.20 | Contract inheritance and refinement | Reject stronger preconditions and unproved weakening |
 
-**Exit gate:** Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.
+**Exit gate:** Reviewed DX.01–07 with clean Windows and Linux editor installations and usability baseline. Generic collections, weak invalidation, RC overflow and race stress tests; cycles documented. Contract gate: Reject stronger preconditions and unproved weakening.
 
 ## Phase 5 — Practical applications
 
