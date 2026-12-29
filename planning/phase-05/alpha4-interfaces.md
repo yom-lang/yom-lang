@@ -1,6 +1,8 @@
 # Alpha 4: OS and JSON interface proposals
 
-Design only, pending independent review. See [delivery dependencies](../phase-04/acceleration.md#alpha-4--practical-applications),
+Design only. Independent re-review accepted the revised F-A4-OS direction
+on 2026-12-29. Owner authorization and ADR approval remain pending.
+See [delivery dependencies](../phase-04/acceleration.md#alpha-4--practical-applications),
 [stdlib](../../docs/STDLIB.md) and [trusted operations](../../docs/ADR-027.md).
 P5.11–15 retain their dependencies and P4 gate. Names below describe proposed
 types, not signatures the current module loader accepts.
@@ -8,7 +10,7 @@ types, not signatures the current module loader accepts.
 ## F-A4-OS (P5.11–14)
 
 Today the application must embed configuration text. The first target is
-`fs.read_text("settings.json")` returning an ordinary `Result`: the caller can
+`fs.read_text("settings.txt")` returning an ordinary `Result`: the caller can
 use defaults on `NotFound` without treating corrupt settings as absent.
 Use existing `match` and ownership rules. Reads borrow inputs for the call;
 results own their storage. No borrowed OS handle, global last error or integer
@@ -16,11 +18,57 @@ sentinel crosses the boundary.
 
 | Proposed call | Success | Recoverable failures |
 |---|---|---|
-| `fs.read_text(path)` | UTF-8 string, preserving BOM and line endings | InvalidPath, NotFound, PermissionDenied, InvalidText, Io |
+| `fs.read_text(path)` | UTF-8 string, preserving BOM and line endings | InvalidPath, NotFound, PermissionDenied, InvalidText, TooLarge, Io |
 | `fs.write_text(path, text)` | void after create/truncate, complete write and flush | InvalidPath, NotFound, PermissionDenied, Io |
 | `env.get(name)` | `Option[string]`: unset is absent, empty is present | InvalidName, InvalidText, Io |
 | `env.args()` | owned `Arguments` in order, excluding executable | InvalidText, Io |
-| `process.run(executable, args)` | owned `Output` containing separate stdout/stderr byte buffers and termination | InvalidPath, InvalidArgument, Launch, Capture, Wait |
+| `process.run(executable, args)` | owned `ProcessOutput` containing separate stdout/stderr byte buffers and termination | InvalidPath, InvalidArgument, Launch, Capture, Wait |
+
+### Proposed compiler-known boundary
+
+Allow only these new catalog exports, with default read parameters unless
+marked otherwise. The module prefixes identify the catalog, not source syntax.
+
+```text
+fs.read_text(path: string) -> Result[string, FileError]
+fs.write_text(path: string, text: string) -> Result[void, FileError]
+env.get(name: string) -> Result[Option[string], EnvError]
+env.args() -> Result[Arguments, EnvError]
+env.empty_args() -> Arguments
+env.append(mut args: Arguments, take value: string) -> void
+env.count(args: Arguments) -> int
+env.at(args: Arguments, index: int) -> Option[string]
+process.run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.stdout(output: ProcessOutput) -> buffer
+process.stderr(output: ProcessOutput) -> buffer
+process.status(output: ProcessOutput) -> Termination
+```
+
+Each row below defines a distinct compiler-known Copy enum. Tags start at 0
+in listed order; only termination variants have a payload. Resolve variants
+by enum identity, never by spelling alone.
+
+| Canonical identity | Variants in tag order |
+|---|---|
+| FileError | InvalidPath, NotFound, PermissionDenied, InvalidText, TooLarge, Io |
+| EnvError | InvalidName, InvalidText, Io |
+| ProcessError | InvalidPath, InvalidArgument, Launch, Capture, Wait |
+| Termination | Exited(int), Signaled(int) |
+
+Reserve the six type names above (four enums plus `Arguments` and
+`ProcessOutput`) in the type namespace, rejecting redeclaration. This is a
+compatibility change requiring explicit ADR approval. No general nominal
+export mechanism. The two non-Copy types are sealed owners, each represented
+by one non-null native pointer to a runtime allocation, never an integer or
+a user-constructible buffer. `Arguments` owns an ordered growable vector of
+owned string handles; `ProcessOutput` owns two buffer handles and a termination
+tag and integer payload. No live child or OS handle remains in either.
+Interpreter values own equivalent vectors and records. Move invalidates the
+source; explicit clone deep-copies; drop releases each initialized child and
+the container once. Accessors return independent copies; `at` returns absence
+for negative or past-end indices. Empty arguments and strings are valid.
+Keep existing allocation failure policy. Verify exact owner kinds, mutability,
+transfer, result layout and cleanup on all MIR edges before code generation.
 
 Use closed error variants per operation family, independent of localized OS
 messages. A failed write can leave partial content; no atomicity or durability
@@ -35,9 +83,7 @@ in contracts, compilation or editor analysis.
   its manifest. No lossy conversion of native data back to text.
 - Reject empty environment names and names containing NUL or `=`. Preserve
   host case rules. `yom run file.yom -- ...` must forward the native argument
-  tail before `crates/yom-cli/src/main.rs` converts options lossily. Test the
-  built executable separately; confirm runtime startup can actually supply
-  arguments on both hosts.
+  tail before `crates/yom-cli/src/main.rs` converts options lossily.
 - `Arguments` needs empty construction, append of an owned string, length and
   checked indexed access returning an owned string or absence. Do not split
   a command line. Require an absolute native executable path, no implicit
@@ -45,8 +91,51 @@ in contracts, compilation or editor analysis.
   Use closed stdin, inherited environment and working directory. Drain both
   pipes concurrently; reap the child even after capture errors. Termination
   is `Exited(code)` (including nonzero) or `Signaled(signal)` on Unix. Preserve
-  Windows unsigned exit codes losslessly. Decide capture limits and overflow
-  cleanup before implementation.
+  Windows unsigned exit codes losslessly.
+
+Map missing file or parent to `NotFound`, directories and invalid path syntax
+to `InvalidPath`, access denial to `PermissionDenied`, all remaining file
+errors to `Io`. Read at most 8 MiB plus one probe byte; overflow yields
+`TooLarge` before decoding. Reject malformed UTF-8 or NUL as `InvalidText`.
+Flush means hand-off to the OS, not durability. Missing environment name
+returns absence; invalid native value returns `InvalidText`. NUL inputs
+are defensive adapter tests only: Yom strings already exclude NUL.
+
+Reject nonabsolute executable paths as `InvalidPath`, Windows `.bat`/`.cmd`
+case-insensitively as `InvalidArgument`; invoke only native executables on
+Windows with an explicit application path. Spawn failure is `Launch`.
+Capture at most 8 MiB per stream (inclusive). On overflow or pipe failure
+cancel both readers, terminate the direct child if running, close pipes,
+join workers and wait for the child, returning `Capture`. Readers must be
+cancellable even if a descendant retains a pipe. Retry interrupted waits;
+unrecoverable wait failure is `Wait` and takes precedence over `Capture`.
+Close all owned handles on every path. No timeout or descendant management
+is promised for normal synchronous execution.
+
+### Argument startup (P5.13, proposed)
+
+At `d4478bf` the CLI starts a native child without arguments. The generated
+wrapper (`yom-codegen/src/{lib,emit}.rs`) exports zero-parameter C `main`;
+it links `yom-runtime/src/runtime.c`, not Rust's process startup. The MIR
+interpreter has an input channel but no argument channel.
+
+1. Keep the CLI tail as `OsString` values through `Command::args`. Split at
+   `--` **after** the source; retain the existing end-of-options meaning
+   before it, including `yom run -- -name.yom`. Preserve later `--` literally.
+2. Keep user-facing Yom `main()` unchanged. Propose `argc/argv` on Linux and
+   wide CRT startup on Windows (verify `wmain` and linker selection first).
+   Preserve binary stream initialization and leak checks. Snapshot native
+   units without argv[0], release startup storage before normal leak checks,
+   and give the interpreter an explicit equivalent input with an empty default.
+   `yom test` children receive no program arguments.
+3. Decode strictly on `env.args()`; any invalid element yields `InvalidText`
+   after dropping partial results. No startup failure solely for invalid text.
+   Each successful call yields independently owned values.
+
+Test direct execution and `yom run` with no arguments, an empty argument,
+literal `--`, embedded quotes, trailing backslashes, Unicode, invalid Linux
+bytes and unpaired Windows surrogates. Check repeated calls and early exits.
+Test embedded NUL at the process API, since OS argv cannot represent it.
 
 ### Shared prerequisites and parallel fixtures
 
@@ -54,23 +143,47 @@ The bundled catalog, canonical type translation in `yom-driver/src/modules.rs`,
 MIR verifier, interpreter, codegen and runtime must agree on error tags,
 payloads, owned drop/clone behavior and private operation identities. Review
 these together before exposing calls. Reuse existing buffers and outcomes;
-do not grant capabilities to similarly named project modules. Decide whether
-`Arguments` can reuse planned list storage and how `Output` crosses modules.
+do not grant capabilities to similarly named project modules.
+
+Before dispatch: independent design acceptance, explicit owner authorization
+for early scope, ADR and stdlib amendments, then refined ledger orders with
+exact allowed files, validation and acceptance dependencies. The Lead owns
+shared compiler changes (`yom-resolve`, `yom-types`, `yom-hir`, `yom-mir`,
+`yom-codegen`, `yom-runtime`, driver catalog/pipeline), CLI startup and runners.
+Land canonical recognition, external signature validation, importer enum
+materialization, HIR remapping, descriptors, verified ownership and both
+backends together before adapter work. Separate adapter owners may then
+write only their assigned `stdlib/std/{fs,env,process}.yom` and corresponding
+`crates/yom-driver/tests/os_{fs,env,process}.rs`; path cases belong to fs.
+No P5 implementation or phase approval follows from this document.
 
 After review, split fixtures by row below. Run in unique temporary directories
-on Windows x64 and Linux x64, with equivalent interpreter/native results where
-supported. Keep one integration owner for the catalog and ABI.
+on Windows x64 and Linux x64. Require interpreter/native parity for every
+deterministic case on each host. Inject argv, environment and cwd into the
+interpreter; isolate native children without changing test-runner globals.
+Require `rbuild --profile check` and both Actions hosts. Test private-op
+isolation (`E2002`), argument types/modes, contract exclusions including
+wrappers (`E2013/E2020/E2019`), unhandled results (`E2025`) vs explicit
+discard, unsupported shapes (`E2024`), type collisions, import permutations
+and single enum materialization. Check no effects during check/editor/failed
+builds. Exercise move rejection, clone independence and live allocation
+counts on normal, failure and early returns.
 
 | Track | Required observations |
 |---|---|
 | Paths/files | `data 雪/a b.json` round-trips exact CRLF bytes; missing vs malformed UTF-8; rename/delete after early return and failed decode; verify handle counts as well as deletion |
 | Environment | Child-specific unset vs empty variable, invalid name, non-Unicode native data; compare `-- "" "a b" 雪 --flag` with direct execution |
 | Process | Helper echoes exact arguments including quotes and trailing backslashes, emits binary data on both pipes larger than pipe capacity, exits 7; absent executable fails launch; Unix signal and Windows high-bit status |
-| Integration | Local library supplies defaults; CLI picks settings path from arguments, persists settings, reads them on a second invocation and reports malformed settings without overwriting them |
+| Boundaries | Files: BOM, NUL, missing parent, directory, denied access, shorter overwrite, injected partial write/flush failure. Args: negative/first/last/past-end index, host case rules. Process: relative path, batch rejection, EOF stdin, inherited cwd/env, failed wait. Test each byte cap at limit and limit+1, repeated handle counts and child reaping. |
+| Integration | Local library supplies a default integer; CLI picks settings path from arguments, persists decimal text, reads it on a second invocation and reports malformed settings without overwriting them. Match each result explicitly. |
 
 ## D-A4-3 (P5.15)
 
-Prefer one privately owned JSON tree over waiting for public generic lists
+Defer P5.15 parsing and its public API pending separate representation review.
+No JSON parser is required by the first OS fixture. The following are research
+options only, not part of the proposed OS type set.
+
+Consider one privately owned JSON tree instead of waiting for public generic lists
 and maps, **if** the compiler can carry an opaque owned value across a bundled
 call with verified cleanup. Existing [scalar serialization](../../docs/stdlib/json.md)
 remains usable. A string-only API that reparses the document at every lookup

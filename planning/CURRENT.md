@@ -51,7 +51,10 @@ workspace check (`20261229T090737Z-6ea25ec1de78`) and
 [Interface proposals](phase-05/alpha4-interfaces.md) cover
 F-A4-OS, JSON storage and trusted editor reads with unsaved buffers. See the
 [dependency plan](phase-04/acceleration.md#alpha-4--practical-applications).
-Review the shared contract and confirm scope before dispatching OS adapters.
+Independent re-review accepted the revised F-A4-OS design direction only.
+Owner authorization, ADR approval, refined work orders and the shared
+compiler foundation precede adapter dispatch. JSON parsing remains pending
+separate representation review.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
