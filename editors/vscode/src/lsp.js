@@ -90,10 +90,10 @@ class LspClient {
 
   hasCapability(name) {
     const caps = this._capabilities;
-    if (!caps || typeof caps !== 'object' || !caps.textDocument) {
+    if (!caps || typeof caps !== 'object') {
       return false;
     }
-    return lib.capabilityEnabled(caps.textDocument[name]);
+    return lib.capabilityEnabled(caps[name]);
   }
 
   isDocumentOpen(uri) {

@@ -135,7 +135,10 @@ fn fmt_check_json_uses_exit_code_with_empty_diagnostics() {
     let formatted = yom(&["fmt", "--json", &path]);
     assert_eq!(formatted.status.code(), Some(0), "{}", stdout(&formatted));
     assert_eq!(stderr(&formatted), "");
-    assert_eq!(parse_json(&formatted)["diagnostics"], Value::Array(Vec::new()));
+    assert_eq!(
+        parse_json(&formatted)["diagnostics"],
+        Value::Array(Vec::new())
+    );
     assert_eq!(temp.read(&source), FORMATTED);
 
     let clean = yom(&["fmt", "--check", "--json", &path]);
@@ -154,7 +157,11 @@ fn fmt_invalid_source_leaves_file_unchanged() {
     let human = yom(&["fmt", &path]);
     assert_eq!(human.status.code(), Some(1));
     assert_eq!(stdout(&human), "");
-    assert!(stderr(&human).contains("error[E1001]"), "{}", stderr(&human));
+    assert!(
+        stderr(&human).contains("error[E1001]"),
+        "{}",
+        stderr(&human)
+    );
     assert_eq!(temp.read(&source), original);
 
     let json = yom(&["fmt", "--json", &path]);
@@ -197,7 +204,11 @@ fn fmt_missing_file_is_e0100() {
     let human = yom(&["fmt", missing]);
     assert_eq!(human.status.code(), Some(1));
     assert_eq!(stdout(&human), "");
-    assert!(stderr(&human).contains("error[E0100]"), "{}", stderr(&human));
+    assert!(
+        stderr(&human).contains("error[E0100]"),
+        "{}",
+        stderr(&human)
+    );
 
     let json = yom(&["fmt", "--json", missing]);
     assert_eq!(json.status.code(), Some(1));
@@ -221,7 +232,11 @@ fn fmt_extra_argument_is_a_usage_error() {
     let output = yom(&["fmt", "one.yom", "two.yom"]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stdout(&output), "");
-    assert!(stderr(&output).contains("error[E0002]"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("error[E0002]"),
+        "{}",
+        stderr(&output)
+    );
     assert!(
         stderr(&output).contains("unexpected argument `two.yom`"),
         "{}",

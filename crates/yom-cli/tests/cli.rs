@@ -15,7 +15,7 @@ const DOCUMENTED_COMMANDS: [&str; 8] = [
 ];
 const SOURCE_COMMANDS: [&str; 5] = ["check", "build", "run", "test", "fmt"];
 const IMPLEMENTED_COMMANDS: [&str; 6] = ["check", "build", "run", "test", "new", "fmt"];
-const UNIMPLEMENTED_COMMANDS: [&str; 2] = ["lsp", "inspect"];
+const UNIMPLEMENTED_COMMANDS: [&str; 1] = ["inspect"];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -154,6 +154,9 @@ fn command_help_is_available_for_every_documented_command() {
                 help.contains("Usage: yom new [OPTIONS] <DIRECTORY>"),
                 "command: {command}: {help}"
             );
+            assert!(!help.contains("not implemented yet"));
+        } else if command == "lsp" {
+            assert!(help.contains("Usage: yom lsp\n"));
             assert!(!help.contains("not implemented yet"));
         } else if IMPLEMENTED_COMMANDS.contains(&command) {
             assert!(

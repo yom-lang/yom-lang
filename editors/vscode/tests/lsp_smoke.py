@@ -132,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "telemetry.telemetryLevel": "off",
                     "update.mode": "none",
-                    "extensions.autoUpdate": false,
+                    "extensions.autoUpdate": False,
+                    "editor.wordBasedSuggestions": "off",
                     "window.restoreWindows": "none",
                 },
                 indent=2,

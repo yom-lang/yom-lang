@@ -18,7 +18,7 @@ use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_driver::check_file;
 use yom_source::SourceMap;
 
-use super::{diagnostic_exit, has_error_severity, ExitCode, Outcome};
+use super::{ExitCode, Outcome, diagnostic_exit, has_error_severity};
 
 pub(super) fn run_fmt(source: &Path, check: bool, json: bool) -> Outcome {
     let mut sources = SourceMap::new();
@@ -58,18 +58,22 @@ pub(super) fn run_fmt(source: &Path, check: bool, json: bool) -> Outcome {
         }
         return needs_formatting_outcome(source, json);
     }
-    if formatted != text {
-        if let Err(error) = std::fs::write(source, &formatted) {
-            return Outcome::Diagnostics {
-                diagnostics: vec![Diagnostic::error(
-                    DiagnosticCode::SOURCE_READ_FAILED,
-                    format!("cannot write formatted file `{}`: {error}", source.display()),
-                )],
-                sources: SourceMap::new(),
-                json,
-                exit: ExitCode::UserError.code(),
-            };
-        }
+    if formatted == text {
+        return success_outcome(json);
+    }
+    if let Err(error) = std::fs::write(source, &formatted) {
+        return Outcome::Diagnostics {
+            diagnostics: vec![Diagnostic::error(
+                DiagnosticCode::SOURCE_READ_FAILED,
+                format!(
+                    "cannot write formatted file `{}`: {error}",
+                    source.display()
+                ),
+            )],
+            sources: SourceMap::new(),
+            json,
+            exit: ExitCode::UserError.code(),
+        };
     }
     success_outcome(json)
 }

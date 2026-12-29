@@ -1,5 +1,6 @@
 {
-  "id":"DX.08","phase":4,"title":"Single-file formatter","status":"in_progress",
+  "id":"DX.08","phase":4,"title":"Single-file formatter","status":"testing",
+  "evidence":["Integrated 7c80bf3 at c33ff25 with both driver exports."],
   "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
   "specifications":["docs/TOOLCHAIN.md","planning/phase-04/acceleration.md"],
   "allowed_files":["crates/yom-driver/src/{lib,formatter}.rs","crates/yom-cli/src/{lib,fmt}.rs","crates/yom-cli/tests/**","crates/yom-driver/tests/formatter.rs"],

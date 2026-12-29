@@ -5,8 +5,8 @@
 //! diagnostics/results and delegates compilation/build/run/test orchestration
 //! to `yom-driver`. `new` scaffolds a starter project with `AGENTS.md`;
 //! `fmt` formats a single source file in place (see the `fmt` module);
-//! `lsp` and `inspect` are recognized but remain unimplemented in this
-//! build and return `E0001` with exit code 2. Default output naming comes
+//! `lsp` uses the executable's stdio transport. `inspect` remains
+//! unimplemented (`E0001`, exit code 2). Default output naming comes
 //! from the driver's target selection (`yom_driver::default_output_path`);
 //! there is no target
 //! flag — an explicit `-o` path is used unchanged.
@@ -117,7 +117,7 @@ impl Command {
     const fn implemented(self) -> bool {
         matches!(
             self,
-            Self::Check | Self::Build | Self::Run | Self::Test | Self::New | Self::Fmt
+            Self::Check | Self::Build | Self::Run | Self::Test | Self::New | Self::Fmt | Self::Lsp
         )
     }
 }
@@ -426,6 +426,12 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         }
     }
 
+    if command == Command::Lsp {
+        return usage_error(
+            "use `yom lsp` over stdio without arguments".to_owned(),
+            parsed.json,
+        );
+    }
     if !command.implemented() {
         return unimplemented_command(command, parsed.json);
     }
@@ -947,6 +953,11 @@ fn top_help() -> String {
 fn command_help(command: Command) -> String {
     let name = command.name();
     let summary = command.summary();
+    if command == Command::Lsp {
+        return format!(
+            "{name}: {summary}\n\nUsage: yom lsp\n\nOptions:\n  -h, --help  Print help\n"
+        );
+    }
     let usage = if command == Command::New {
         format!("Usage: yom {name} [OPTIONS] <DIRECTORY>")
     } else if command.implemented() {
@@ -1015,7 +1026,9 @@ mod tests {
 
     #[test]
     fn documented_commands_are_recognized() {
-        for name in ["check", "build", "run", "test", "new", "fmt", "lsp", "inspect"] {
+        for name in [
+            "check", "build", "run", "test", "new", "fmt", "lsp", "inspect",
+        ] {
             let command = Command::from_name(name).expect("documented command is recognized");
             assert_eq!(command.name(), name);
             assert!(!command.summary().is_empty());
@@ -1025,9 +1038,8 @@ mod tests {
         for name in ["check", "build", "run", "test", "new", "fmt"] {
             assert!(Command::from_name(name).expect("implemented").implemented());
         }
-        for name in ["lsp", "inspect"] {
-            assert!(!Command::from_name(name).expect("recognized").implemented());
-        }
+        assert!(Command::Lsp.implemented());
+        assert!(!Command::Inspect.implemented());
     }
 
     #[test]
@@ -1060,6 +1072,8 @@ mod tests {
                     command.name()
                 )));
                 assert!(!command_text.contains("not implemented"));
+            } else if command == Command::Lsp {
+                assert!(command_text.contains("Usage: yom lsp\n"));
             } else if command.implemented() {
                 assert!(
                     command_text

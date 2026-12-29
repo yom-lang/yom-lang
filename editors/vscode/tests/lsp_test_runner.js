@@ -187,6 +187,11 @@ async function run() {
       30000
     );
     console.log(`[lsp-smoke] completion offered add (labels: ${labels.join(', ')})`);
+    await waitFor('unknown partial name before closing', () =>
+      vscode.languages.getDiagnostics(completionUri).some((d) => String(d.code) === 'E2002'));
+    await closeEditor(completionDoc);
+    await waitFor('closing removes the partial name diagnostic', () =>
+      vscode.languages.getDiagnostics(completionUri).length === 0);
 
     // --- Hover, definition, signature help on the starter call. ---
     const starterPath = path.join(spacedDir, 'starter.yom');
@@ -357,7 +362,7 @@ async function run() {
 
     // Fix without saving: the diagnostic clears from buffer text alone.
     await crlfEditor.edit((builder) => {
-      builder.delete(new vscode.Range(1, 17, 1, 18));
+      builder.delete(new vscode.Range(1, lineEnd, 1, lineEnd + 2));
     });
     await waitFor('live diagnostic to clear after the unsaved fix', () => {
       return vscode.languages.getDiagnostics(crlfUri).length === 0;
@@ -373,7 +378,7 @@ async function run() {
       builder.insert(new vscode.Position(1, endAgain), ' @');
     });
     await crlfEditor.edit((builder) => {
-      builder.delete(new vscode.Range(1, 17, 1, 18));
+      builder.delete(new vscode.Range(1, endAgain, 1, endAgain + 2));
     });
     await sleep(1000);
     assert.deepEqual(
@@ -403,7 +408,7 @@ async function run() {
       return vscode.languages.getDiagnostics(crlfUri).some((d) => String(d.code) === 'E1001');
     });
     await reopenedEditor.edit((builder) => {
-      builder.delete(new vscode.Range(1, 17, 1, 18));
+      builder.delete(new vscode.Range(1, reopenEnd, 1, reopenEnd + 2));
     });
     await waitFor('diagnostic to clear again after reopen + fix', () => {
       return vscode.languages.getDiagnostics(crlfUri).length === 0;
@@ -411,6 +416,17 @@ async function run() {
     await reopenedDoc.save();
     await closeEditor(reopenedDoc);
     console.log('[lsp-smoke] close cleared diagnostics and reopen re-synced');
+
+    const scratch = await vscode.workspace.openTextDocument({
+      language: 'yom', content: 'fn main():\n',
+    });
+    await vscode.window.showTextDocument(scratch);
+    await waitFor('live diagnostics on untitled text', () =>
+      vscode.languages.getDiagnostics(scratch.uri).some((d) => String(d.code) === 'E1102'));
+    for (const command of ['yom.check', 'yom.run']) {
+      const result = await vscode.commands.executeCommand(command);
+      assert.equal(result.cancelled, true, `${command} requires a saved file`);
+    }
 
     const markerPath = process.env.YOM_LSP_SMOKE_MARKER;
     if (markerPath) {

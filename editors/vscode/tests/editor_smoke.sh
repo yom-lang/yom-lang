@@ -113,10 +113,13 @@ fi
 # Temporary VS Code profile: telemetry off, updates off, no window
 # restore. The whole directory is removed by the EXIT trap unless
 # KEEP_EDITOR_SMOKE_DIR is set.
+# Exercise the disk-only command and save-check fallback in this profile.
+# lsp_smoke.py launches a separate live-buffer profile with LSP enabled.
 mkdir -p "$WORK_DIR/user-data/User"
 cat > "$WORK_DIR/user-data/User/settings.json" <<'EOF'
 {
   "telemetry.telemetryLevel": "off",
+  "yom.lsp.enabled": false,
   "editor.insertSpaces": false,
   "editor.tabSize": 2,
   "update.mode": "none",

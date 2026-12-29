@@ -9,7 +9,10 @@ fn format(text: &str) -> String {
 }
 
 fn assert_fixed_point(text: &str) {
-    assert_eq!(format_source(text).expect("formatted source reformats"), text);
+    assert_eq!(
+        format_source(text).expect("formatted source reformats"),
+        text
+    );
 }
 
 #[test]
@@ -122,7 +125,10 @@ fn preserves_crlf_line_endings() {
     assert_eq!(formatted, expected);
     assert_fixed_point(expected);
     // No bare LF was introduced.
-    assert!(!formatted.replace("\r\n", "").contains('\n'), "{formatted:?}");
+    assert!(
+        !formatted.replace("\r\n", "").contains('\n'),
+        "{formatted:?}"
+    );
 }
 
 #[test]

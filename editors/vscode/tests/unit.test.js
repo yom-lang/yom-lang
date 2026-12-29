@@ -1381,13 +1381,11 @@ function makeFakeLsp(customHandler) {
           id: msg.id,
           result: {
             capabilities: {
-              textDocument: {
-                completionProvider: {},
-                hoverProvider: true,
-                definitionProvider: true,
-                signatureHelpProvider: { triggerCharacters: ['(', ','] },
-                documentFormattingProvider: true,
-              },
+              completionProvider: {},
+              hoverProvider: true,
+              definitionProvider: true,
+              signatureHelpProvider: { triggerCharacters: ['(', ','] },
+              documentFormattingProvider: true,
             },
           },
         });
@@ -1439,7 +1437,7 @@ test('LSP client handshakes, syncs snapshots, correlates out-of-order replies, a
   });
   const uri = 'file:///tmp/dir with spaces/starter.yom';
   const caps = await client.start('yom', { rootUri: null, workspaceFolders: null, clientVersion: 'test' });
-  assert.ok(caps && caps.textDocument.completionProvider, 'initialize returned capabilities');
+  assert.ok(caps && caps.completionProvider, 'initialize returned capabilities');
   assert.equal(received[0].method, 'initialize');
   assert.equal(received[0].params.capabilities.textDocument.publishDiagnostics.versionSupport, true);
   assert.equal(received[0].params.clientInfo.name, 'yom-vscode');

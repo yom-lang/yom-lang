@@ -94,11 +94,11 @@ fn hover_and_definition_on_a_call_point_to_the_declaration() {
 
 #[test]
 fn active_parameter_tracks_the_cursor_inside_a_call() {
-    let first = analyze(STARTER, cursor_after(&STARTER, "print(add("));
+    let first = analyze(STARTER, cursor_after(STARTER, "print(add("));
     let signature = first.signature.expect("first argument signature");
     assert_eq!(signature.active, 0);
 
-    let second = analyze(STARTER, cursor_after(&STARTER, "add(2,"));
+    let second = analyze(STARTER, cursor_after(STARTER, "add(2,"));
     let signature = second.signature.expect("second argument signature");
     assert_eq!(signature.label, "add(a: int, b: int) -> int");
     assert_eq!(signature.active, 1);

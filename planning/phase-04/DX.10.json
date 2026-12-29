@@ -1,7 +1,8 @@
 {
   "id":"DX.10","phase":4,"title":"Live VS Code intelligence","status":"in_progress",
   "dependencies":["DX.07"],"acceptance_dependencies":["DX.09","DX.08"],"required_phase_gate":"P3","review_required":true,
-  "parallel_scope":"Implement transport, providers and recorded fixtures before real compiler acceptance.",
+  "parallel_scope":"Implement transport, providers and recorded fixtures and run development checks before real compiler acceptance.",
+  "evidence":["Transport 81c84e8 and client c4f8016 integrated. Static and VSIX checks passed in 20261229T053920Z-c4105fecd85e; corrected legacy command test's relative module loader."],
   "specifications":["planning/phase-04/acceleration.md","docs/TOOLCHAIN.md"],
   "allowed_files":["editors/vscode/**","scripts/release/vsix/**","crates/yom-cli/src/{main,lsp}.rs","crates/yom-cli/tests/lsp.rs",".github/workflows/alpha3.yml"],
   "scope":["Full-sync server and dependency-free client"],"out_of_scope":["Automated fixes"],

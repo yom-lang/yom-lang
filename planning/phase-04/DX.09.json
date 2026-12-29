@@ -1,5 +1,6 @@
 {
-  "id":"DX.09","phase":4,"title":"Compiler queries for unsaved text","status":"in_progress",
+  "id":"DX.09","phase":4,"title":"Compiler queries for unsaved text","status":"testing",
+  "evidence":["Integrated f0be951 and contract hover. All 11 editor tests passed in 20261229T054001Z-de10b0cd95aa; corrected two needless test borrows identified by clippy."],
   "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
   "specifications":["planning/phase-04/acceleration.md","docs/CONTRACTS.md"],
   "allowed_files":["crates/yom-driver/src/{lib,editor,pipeline}.rs","crates/yom-driver/src/editor/**","crates/yom-driver/tests/editor.rs","crates/yom-{resolve,types}/src/**"],
@@ -7,5 +8,5 @@
   "inputs":["Buffer and UTF-8 cursor"],"outputs":["F-A3 Analysis"],"deliverables":["editor::analyze"],
   "fixtures":["Starter ad, add(2, , shadowing, ownership and contract errors"],
   "acceptance_criteria":["Known declarations only; precise definitions and active parameters; preserve compiler diagnostics without executing code"],
-  "validation_commands":["rbuild cargo test --locked -p yom-driver editor","Actions Windows and Linux starter"]
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test editor","Actions Windows and Linux starter"]
 }

@@ -17,8 +17,8 @@
 //! diagnostics against a source named `<input>`, because this API
 //! receives text rather than a path.
 
-use yom_diagnostics::{render_human, Diagnostic};
-use yom_lexer::{lex, Keyword, Token, TokenKind};
+use yom_diagnostics::{Diagnostic, render_human};
+use yom_lexer::{Keyword, Token, TokenKind, lex};
 use yom_parser::parse;
 use yom_source::SourceMap;
 
@@ -97,9 +97,7 @@ fn lex_source(text: &str) -> Result<(SourceMap, Vec<Token>), String> {
     let mut sources = SourceMap::new();
     let id = sources.add_file("<input>", text);
     let Some(file) = sources.file(id) else {
-        return Err(
-            "internal compiler error: source map lost the freshly added file".to_owned(),
-        );
+        return Err("internal compiler error: source map lost the freshly added file".to_owned());
     };
     let lexed = lex(file);
     if lexed.has_errors() {
@@ -135,7 +133,7 @@ fn verify_tokens(original: &[Token], formatted: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn slice_text<'a>(text: &'a str, start: usize, end: usize) -> Result<&'a str, String> {
+fn slice_text(text: &str, start: usize, end: usize) -> Result<&str, String> {
     text.get(start..end).ok_or_else(|| {
         "internal compiler error: token span fell outside the source text".to_owned()
     })
@@ -225,8 +223,7 @@ fn needs_space(
         return false;
     }
     if matches!(current, K::LParen)
-        && (operand_ends(previous)
-            || matches!(previous, K::Keyword(Keyword::Old)))
+        && (operand_ends(previous) || matches!(previous, K::Keyword(Keyword::Old)))
     {
         return false;
     }
@@ -295,13 +292,14 @@ fn normalize_multiline_gap(gap: &str, inline_comment: bool) -> String {
             output.push_str(body);
             continue;
         }
-        if index == 0 && inline_comment {
-            if let Some(hash) = body.find('#') {
-                output.push(' ');
-                output.push_str(body[hash..].trim_end_matches(' '));
-                output.push_str(eol);
-                continue;
-            }
+        if index == 0
+            && inline_comment
+            && let Some(hash) = body.find('#')
+        {
+            output.push(' ');
+            output.push_str(body[hash..].trim_end_matches(' '));
+            output.push_str(eol);
+            continue;
         }
         output.push_str(body.trim_end_matches(' '));
         output.push_str(eol);
