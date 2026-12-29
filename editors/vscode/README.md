@@ -1,24 +1,28 @@
 # Yom for VS Code
 
-Basic editor support for `.yom` files: syntax highlighting,
-four-space indentation and brackets, snippets, four explicit CLI
-commands, and compiler diagnostics on save. It is dependency-free:
-no npm packages, no bundled language server, no formatter, and no
-debugger. The extension does not analyse Yom itself and bundles no
-compiler: every command runs the separate installed `yom` CLI
-(section "Install the Yom CLI first"), saving only ever *checks*, and
-running, building, or testing a program happens only when you invoke
-`Yom: Run File`, `Yom: Build File`, or `Yom: Test File` explicitly.
+Editor support for `.yom` files: syntax highlighting, four-space
+indentation and brackets, snippets, four explicit CLI commands,
+compiler diagnostics on save, and — when the installed CLI provides
+it — live language features from the `yom lsp` stdio server:
+diagnostics as you type on the in-memory buffer, completion, hover,
+go-to-definition, signature help, and formatting. It is
+dependency-free: no npm packages and no bundled server or compiler;
+the extension's own LSP client (Node builtins only) talks to the
+separate installed `yom` executable (section "Install the Yom CLI
+first"). Saving only ever *checks*, queries are answered from
+buffer text without saving, and running, building, or testing a
+program happens only when you invoke `Yom: Run File`,
+`Yom: Build File`, or `Yom: Test File` explicitly.
 
-> **Yom v0.1.0-alpha.2 editor preview**
+> **Yom extension 0.2.0 (Alpha 3 development preview, DX.10)**
 >
-> This extension is supplied as `yom-0.1.1.vsix` for manual installation
+> This extension is supplied as `yom-0.2.0.vsix` for manual installation
 > in VS Code. It is **not listed in the Marketplace**, and the VSIX
-> contains no compiler or linker. The compiler CLI is a separate download:
-> `yom-v0.1.0-alpha.2-windows-x86_64.zip` for Windows x86-64 MSVC or
-> `yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` for Linux x86-64 GNU. Verify
-> every download against `SHA256SUMS.txt`. Alpha 1 archives remain
-> published separately and include no VS Code extension.
+> contains no compiler, language server, or linker. The compiler CLI is
+> a separate download. The live `yom lsp` features require a CLI build
+> that provides the `lsp` subcommand; with an Alpha 2 CLI the server
+> simply stays unavailable and highlighting, snippets, explicit
+> commands, and check-on-save diagnostics keep working as before.
 >
 > The extension declares VS Code 1.85 or newer; release qualification uses
 > VS Code 1.151.1. Supported hosts are native Windows x86-64 and Linux
@@ -48,8 +52,16 @@ running, building, or testing a program happens only when you invoke
   contracts. The `with` example assumes the `Ticket` type from `resource`.
 - Compiler diagnostics in the Problems panel after each save
   (see below).
+- Live language features from `yom lsp` when the installed CLI
+  provides it: diagnostics that follow unsaved edits, completion,
+  hover, go-to-definition, signature help for calls, and document
+  formatting (Format Document). All are answered from the buffer
+  text sent to the server — nothing is saved to answer a query and
+  your program is never executed by one. See "Live diagnostics and
+  language features".
 - Four explicit commands (see Commands below). Nothing runs
-  implicitly except the read-only check on save.
+  implicitly except the read-only check on save and, when enabled,
+  the read-only language server answering queries about buffer text.
 
 ## Install the Yom CLI first
 
@@ -109,13 +121,13 @@ passes cleanly; see Troubleshooting.
 
 ### From the supplied VSIX
 
-1. Verify `yom-0.1.1.vsix` against the `SHA256SUMS.txt` supplied with
+1. Verify `yom-0.2.0.vsix` against the `SHA256SUMS.txt` supplied with
    the release (see `GETTING_STARTED.md` section 1.1 for the PowerShell
    command).
 2. In VS Code, open the Extensions view (`Ctrl+Shift+X`), choose
    **Views and More Actions…** (the `...` menu), select
    **Install from VSIX…**, and pick the file. Or, from a terminal:
-   `code --install-extension .\yom-0.1.1.vsix`.
+   `code --install-extension .\yom-0.2.0.vsix`.
 3. Fully restart VS Code (next section). Open a project containing a
    `.yom` file and confirm VS Code selects the Yom language for it. If
    it still shows plain text, confirm the extension is enabled in the
@@ -160,6 +172,7 @@ editor launched are invisible to that running editor.
 {
   "yom.cliPath": "/absolute/path/to/yom",
   "yom.checkOnSave": true,
+  "yom.lsp.enabled": true,
   "yom.timeoutSeconds": 120
 }
 ```
@@ -169,14 +182,23 @@ editor launched are invisible to that running editor.
   separator must be absolute; relative paths are rejected, and `~`
   is not expanded (there is no shell to expand it).
 - `yom.checkOnSave` — when true (the default), saving a `.yom`
-  file runs `yom check --json` and shows its diagnostics.
+  file runs `yom check --json` and shows its diagnostics. While
+  the language server owns a document, its live buffer diagnostics
+  are authoritative and the save-triggered disk check is skipped
+  for that document (the explicit **Yom: Check File** command
+  still re-checks the saved file).
+- `yom.lsp.enabled` — when true (the default), the extension
+  starts the installed `yom lsp` server for live diagnostics,
+  completion, hover, go-to-definition, signature help, and
+  formatting. Set it to `false` to turn the server off; the
+  executable still comes only from `yom.cliPath`/PATH discovery.
 - `yom.timeoutSeconds` — cancels a CLI command after this many
   seconds (default 120, clamped to 1–3600).
 
 ### Explicit override with `yom.cliPath`
 
 Leave `yom.cliPath` empty in the normal case: the extension looks
-up `yom` on the editor's `PATH`. The 0.1.1 extension also checks
+up `yom` on the editor's `PATH`. The extension also checks
 `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` on Windows if that lookup
 fails, provided no override is set. This helps when VS Code was
 already open during installation. An explicit setting takes priority;
@@ -223,11 +245,15 @@ that the setting points at (see Removal and reinstall).
 - **Restricted Mode is explicitly supported for language
   features only** (`capabilities.untrustedWorkspaces` in
   `package.json`): highlighting, indentation, and snippets work
-  while untrusted, but every Yom command and check-on-save is
+  while untrusted, but the Yom language server is **not started**
+  (no live diagnostics, completion, hover, definition, signature
+  help, or formatting) and every Yom command and check-on-save is
   refused with an explanation until the workspace is trusted.
-  Trust the workspace to enable the CLI; when trust is granted,
+  Trust the workspace to enable the CLI and the server; when trust
+  is granted, the server starts, the open buffers are synced, and
   the active saved `.yom` file is re-checked automatically if
-  `yom.checkOnSave` is on.
+  `yom.checkOnSave` is on. Revoking trust stops the server
+  immediately and clears its diagnostics.
 - The CLI is always started with a separate argv array and no
   shell, so file paths with spaces need no quoting tricks and
   shell metacharacters in a path are inert.
@@ -321,6 +347,44 @@ check replaces it. Both point you at the `yom.cliPath` user
 setting. Automatic checks never run against unsaved text: a
 dirty buffer is skipped rather than having disk offsets mapped
 onto it.
+
+## Live diagnostics and language features (`yom lsp`)
+
+When the resolved CLI provides `yom lsp`, the extension starts it
+over stdio (Content-Length JSON-RPC, full-sync documents, UTF-16
+positions) and keeps it in step with your buffers:
+
+- **Live diagnostics.** Opening or editing a `.yom` buffer — saved
+  or still unsaved, file-backed or untitled — sends the whole
+  current text with its document version, and the server's
+  versioned `publishDiagnostics` update the Problems panel. The
+  diagnostic you see always belongs to the text you currently
+  have: a reply computed for an older version is discarded, and
+  fixing the mistake clears the squiggle without saving first.
+  Closing the file's last editor forgets the document server-side
+  and clears its diagnostics; reopening re-syncs it.
+- **Completion, hover, go-to-definition, signature help.** Typing
+  `ad` inside `main` offers the declared `add`; hovering the call
+  shows its Plaintext signature; Ctrl-click (or F12) on the call
+  jumps to the declaration; and inside `add(2, …)` the signature
+  help marks parameter `b` active. Only names the compiler
+  actually resolves in scope are offered.
+- **Formatting.** Format Document asks the server to format the
+  current buffer (for example `add(2,3)` becomes `add(2, 3)`).
+  The edits apply to the buffer only — formatting never writes
+  the file on disk by itself, and a buffer the formatter cannot
+  parse is left unchanged.
+
+None of these queries save your file or execute your program;
+they are answered from the text in memory. The server is the
+same user-resolved `yom` executable as the commands above, is
+never started in Restricted Mode, and can be turned off with
+`yom.lsp.enabled: false`. If the CLI is older than the `lsp`
+command, the server cannot start: the **Output → Yom** channel
+logs why, and everything else (highlighting, snippets, save
+checks, explicit commands) continues to work. Changing
+`yom.cliPath` or `yom.lsp.enabled` restarts the server and
+re-syncs the open buffers.
 
 ## Readability: before and after
 
@@ -425,8 +489,14 @@ rbuild client flags, not profile settings).
   characters, EOF), schema-1 JSON validation, diagnostic mapping
   and file filtering, user-only executable resolution (including
   unsafe workspace values and untrusted workspaces), the four argv
-  shapes, stale-response gating, and cross-file consistency. It
-  needs no editor host.
+  shapes, stale-response gating, and cross-file consistency. For
+  DX.10 it also checks the LSP framing parser, result
+  normalization (completion/hover/definition/signature shapes),
+  versioned-diagnostics and snapshot guards, and drives the real
+  `LspClient` against a fake in-memory LSP server (handshake,
+  out-of-order replies, stale diagnostics, cancellation, close
+  invalidation, garbage framing) plus the provider trust/enabled
+  gates. It needs no editor host and never talks to a real `yom`.
 - `tests/cli_smoke.py` — needs a built `yom` binary. Checks the
   completed editor language fixtures, then copies `examples/hello.yom`
   into a temporary path with spaces and verifies check (empty
@@ -468,6 +538,19 @@ rbuild client flags, not profile settings).
   the in-host completion marker the runner writes only after all
   assertions pass — a bare VS Code exit code 0 is not accepted.
   Missing prerequisites exit 77 and are never reported as a pass.
+- `tests/lsp_test_runner.js` + `tests/lsp_smoke.py`
+  (`tests/lsp_smoke.sh` is a thin Linux wrapper) — the DX.10 real
+  host test. The Python launcher starts headless VS Code with a
+  temporary profile and runs the in-host runner against a real
+  built `yom` binary: completion (`ad` offers `add`), hover,
+  definition to line 0, signature help with parameter `b` active,
+  buffer-only idempotent formatting, and live diagnostics on an
+  unsaved CRLF buffer with an emoji (`@` at line 1, UTF-16
+  [17,18); fix clears without saving; disk bytes unchanged),
+  close clearing diagnostics, and reopen re-sync. Success requires
+  the runner's `YOM_LSP_SMOKE_PASSED` marker naming the exact CLI;
+  missing VS Code/CLI prerequisites exit 77 (never a pass).
+  `tests/run_editor.sh` runs it as its last step.
 - `tests/run_editor.sh` — the `editor` profile pipeline above.
   Fail-fast: the first failing step aborts the run and no profile
   completion marker is written. Its TextMate steps run
@@ -488,6 +571,42 @@ rbuild client flags, not profile settings).
   skipping.
   Run the synthetic fixture alone with:
   `rbuild --profile editor env ELECTRON_RUN_AS_NODE=1 /usr/share/code/code editors/vscode/tests/textmate_smoke.js --synthetic`.
+
+### DX.10 host test in GitHub Actions (invocation for the Lead)
+
+The dedicated LSP host test is `tests/lsp_smoke.py`; the Actions
+job (for example the Alpha 3 workflow) only has to build the CLI,
+provide a real VS Code binary, and call it with absolute paths.
+Missing prerequisites exit 77 and must be treated as "not
+validated", never as a pass; success requires the in-host
+`YOM_LSP_SMOKE_PASSED` marker naming the exact CLI that ran.
+
+Linux (`ubuntu-24.04`), after `cargo build --locked -p yom-cli`,
+installing `xvfb`/`xauth`, and obtaining the pinned VS Code
+1.151.1 Linux tarball (the same download the installed-hosts
+workflow uses, extracted outside the checkout):
+
+```bash
+python3 editors/vscode/tests/lsp_smoke.py \
+  --cli "$PWD/target/debug/yom" \
+  --code "$RUNNER_TEMP/vscode/VSCode-linux-x64/code"
+```
+
+Windows (`windows-2025`, PowerShell), after building
+`target\debug\yom.exe` and locating `Code.exe` (preinstalled, or
+the hash/signature-verified 1.151.1 zip the audit job downloads):
+
+```powershell
+python editors\vscode\tests\lsp_smoke.py `
+  --cli "$PWD\target\debug\yom.exe" `
+  --code "$env:ProgramFiles\Microsoft VS Code\Code.exe"
+```
+
+The launcher creates a temporary trusted profile with no workspace
+folder, so no trust prompt can block the run; on Linux without a
+display it wraps the editor in `xvfb-run -a`. Bound it with
+`--timeout-seconds` (default 600) or
+`YOM_LSP_SMOKE_TIMEOUT_SECONDS`.
 
 ### Isolated editor provisioning (Lead only)
 
@@ -551,8 +670,15 @@ stale check results.
   installed, no workspace setting is needed for recognition.
 - **Commands refuse to run**: the workspace is untrusted
   (Restricted Mode). Trust it, or open the file outside a
-  workspace. Language features work untrusted; CLI commands and
-  check-on-save do not, by design.
+  workspace. Highlighting and snippets work untrusted; the
+  language server, CLI commands, and check-on-save do not, by design.
+- **No completion/hover/definition/formatting, but save checks
+  work**: the `yom lsp` server is unavailable. Check **Output →
+  Yom** for the logged reason — usually a CLI build without the
+  `lsp` subcommand, a broken `yom.cliPath`, or
+  `yom.lsp.enabled: false`. Point the setting at a current CLI;
+  live features start on the next edit (or restart the server by
+  toggling the setting).
 - **“relative path” error**: use an absolute `yom.cliPath` (with
   doubled backslashes in JSON on Windows), or a bare name such as
   `yom` for `PATH` lookup. `~` is not expanded.
@@ -590,11 +716,16 @@ stale check results.
   qualification records light- and dark-theme editor evidence
   separately from token-scope tests, since no public extension API
   exposes rendered colours to the in-host probe.
-- No language server, hover, go-to-definition, semantic
-  completion, formatter, code actions, or debugger (later
-  phases). Snippet suggestions are VS Code's built-in snippet
-  provider over our contributed snippets, not semantic
-  completion.
+- Live features are single-file and full-sync: the server
+  analyses one buffer at a time (no workspace-wide references,
+  rename, semantic tokens, call hierarchy, code actions, or
+  debugger), answers only for names the compiler resolves in that
+  file, and formatting returns no edits for source it cannot
+  parse. Snippet suggestions remain VS Code's built-in snippet
+  provider over our contributed snippets, alongside the server's
+  semantic completion. Live features need a CLI with `yom lsp`;
+  older CLIs fall back to highlighting, snippets, commands, and
+  check-on-save diagnostics.
 - On POSIX, CLI timeouts and extension deactivation terminate
   the CLI's whole process group, so a program started by
   `yom run` is terminated too. On Windows only the direct CLI

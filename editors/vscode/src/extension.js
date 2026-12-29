@@ -2,22 +2,35 @@
 
 // Yom extension entry point.
 //
-// The extension never analyses Yom itself and never runs user programs
-// implicitly. Saving a file runs only `yom check --json <file>` with a
-// separate argv array and no shell. Running, building, and testing are
-// explicit commands. Every CLI invocation is gated on workspace trust
-// and resolves its executable from user settings only (see lib.js).
+// Live language features (DX.10) come from the installed `yom lsp`
+// stdio server (see lsp.js): the extension sends buffer text with
+// full-sync didOpen/didChange and maps standard LSP replies to
+// completion, hover, definition, signature help, formatting, and
+// versioned diagnostics. Queries never save the buffer and never
+// execute user code. When no server is available (older CLI without
+// `lsp`, Restricted Mode, or `yom.lsp.enabled` off), saving a file
+// still runs only `yom check --json <file>` with a separate argv
+// array and no shell. Running, building, and testing are explicit
+// commands. Every CLI or server invocation is gated on workspace
+// trust and resolves its executable from user settings only
+// (see lib.js).
 
 const vscode = require('vscode');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const lib = require('./lib');
+const { LspClient } = require('./lsp');
 
 let diagnosticCollection;
 let output;
 let statusItem;
 let gate;
+let lspClient;
+let lspStartInFlight = null;
+let lspLastFailureAt = 0;
+let lspLastFailureExecutable = null;
+let extensionVersion = 'unknown';
 const activeChildren = new Set();
 const suppressedSaveChecks = new Set();
 const warnedWorkspaceValues = new Set();
@@ -384,6 +397,21 @@ async function runCheck(document, trigger) {
     return { skipped: 'dirty-or-non-file' };
   }
   const uriKey = document.uri.toString();
+  // Live LSP diagnostics (DX.10) are computed from the current
+  // buffer text and supersede the save-triggered disk check while
+  // the server owns this document. The explicit Check command
+  // still re-checks the saved file on disk.
+  if (
+    trigger === 'save' &&
+    lspClient &&
+    lspClient.isReady &&
+    lspClient.isDocumentOpen(uriKey) &&
+    lspEnabled() &&
+    vscode.workspace.isTrusted
+  ) {
+    logLine('[yom] Skipped save check: live LSP diagnostics for the current buffer are authoritative.');
+    return { skipped: 'lsp-live' };
+  }
   const token = gate.begin(uriKey);
   const versionAtStart = document.version;
   const sourcePath = document.uri.fsPath;
@@ -641,6 +669,593 @@ function remainingOpenUriKeys() {
   return Array.from(keys);
 }
 
+// ---------------------------------------------------------------------------
+// Live language-server support (DX.10)
+//
+// The server is the same installed CLI (`yom lsp`), resolved and
+// gated exactly like the explicit commands: user settings only,
+// never in Restricted Mode, never for workspace-chosen executables.
+// Providers answer from buffer text only; they never save and never
+// run the user's program. A reply captured at one document version
+// is discarded if the document moved on while it was in flight.
+// ---------------------------------------------------------------------------
+
+function lspEnabled() {
+  try {
+    return vscode.workspace.getConfiguration('yom').get('lsp.enabled') !== false;
+  } catch (ignored) {
+    return true;
+  }
+}
+
+function lspDocLike(document) {
+  return {
+    uri: document.uri.toString(),
+    languageId: document.languageId,
+    version: document.version,
+    text: document.getText(),
+  };
+}
+
+function findTextDocument(uriKey) {
+  return vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uriKey);
+}
+
+function syncOpenDocuments() {
+  if (!lspClient || !lspClient.isReady) {
+    return;
+  }
+  for (const document of vscode.workspace.textDocuments) {
+    if (lib.isLspDocumentCandidate(document)) {
+      lspClient.syncDocument(lspDocLike(document));
+    }
+  }
+}
+
+function lspSeverityToVscode(name) {
+  switch (name) {
+    case 'warning':
+      return vscode.DiagnosticSeverity.Warning;
+    case 'information':
+      return vscode.DiagnosticSeverity.Information;
+    case 'hint':
+      return vscode.DiagnosticSeverity.Hint;
+    default:
+      return vscode.DiagnosticSeverity.Error;
+  }
+}
+
+function toPlainMarkdown(text) {
+  const markdown = new vscode.MarkdownString(text);
+  markdown.isTrusted = false;
+  markdown.supportThemeIcons = false;
+  return markdown;
+}
+
+// Applies one versioned publishDiagnostics. The client already
+// filtered by snapshot version; re-checking the live document
+// version here closes the race where an edit landed between the
+// snapshot send and this notification.
+function applyLspDiagnostics(params) {
+  if (!params || typeof params.uri !== 'string' || !vscode.workspace.isTrusted) {
+    return;
+  }
+  const document = findTextDocument(params.uri);
+  if (!document || document.languageId !== 'yom') {
+    return;
+  }
+  const snapshotVersion = lspClient ? lspClient.snapshotVersion(params.uri) : undefined;
+  const current = lib.isPublishDiagnosticsCurrent({
+    notificationVersion: params.version,
+    snapshotVersion,
+    isOpen: snapshotVersion !== undefined,
+    workspaceIsTrusted: vscode.workspace.isTrusted,
+  });
+  if (!current || document.version !== snapshotVersion) {
+    logLine(
+      `[yom] Discarded stale LSP diagnostics for ${params.uri} ` +
+        `(notification version ${JSON.stringify(params.version)}, snapshot ${snapshotVersion}, ` +
+        `document ${document.version}).`
+    );
+    return;
+  }
+  const diagnostics = [];
+  for (const raw of params.diagnostics || []) {
+    if (raw === null || typeof raw !== 'object') {
+      continue;
+    }
+    const range = lib.normalizeLspRange(raw.range);
+    if (range === null || typeof raw.message !== 'string') {
+      continue;
+    }
+    const diagnostic = new vscode.Diagnostic(
+      toVscodeRange(range),
+      raw.message,
+      lspSeverityToVscode(lib.mapLspSeverityName(raw.severity))
+    );
+    if (typeof raw.code === 'string' || typeof raw.code === 'number') {
+      diagnostic.code = String(raw.code);
+    }
+    diagnostic.source =
+      typeof raw.source === 'string' && raw.source !== '' ? raw.source : 'yom';
+    if (Array.isArray(raw.relatedInformation) && raw.relatedInformation.length > 0) {
+      const related = [];
+      for (const entry of raw.relatedInformation) {
+        if (
+          entry !== null &&
+          typeof entry === 'object' &&
+          entry.location !== null &&
+          typeof entry.location === 'object' &&
+          typeof entry.location.uri === 'string' &&
+          typeof entry.message === 'string'
+        ) {
+          const relatedRange = lib.normalizeLspRange(entry.location.range);
+          if (relatedRange !== null) {
+            try {
+              related.push(
+                new vscode.DiagnosticRelatedInformation(
+                  new vscode.Location(
+                    vscode.Uri.parse(entry.location.uri),
+                    toVscodeRange(relatedRange)
+                  ),
+                  entry.message
+                )
+              );
+            } catch (ignored) {
+              // Skip a malformed related URI; keep the diagnostic.
+            }
+          }
+        }
+      }
+      if (related.length > 0) {
+        diagnostic.relatedInformation = related;
+      }
+    }
+    if (Array.isArray(raw.tags)) {
+      const tags = [];
+      for (const tag of raw.tags) {
+        if (tag === 1) {
+          tags.push(vscode.DiagnosticTag.Unnecessary);
+        } else if (tag === 2) {
+          tags.push(vscode.DiagnosticTag.Deprecated);
+        }
+      }
+      if (tags.length > 0) {
+        diagnostic.tags = tags;
+      }
+    }
+    diagnostics.push(diagnostic);
+  }
+  diagnosticCollection.set(document.uri, diagnostics);
+}
+
+// Resolves the executable for the language server with the same
+// policy as every CLI invocation, but silently (log only): a hover
+// must never pop a settings error. Returns null when no server may
+// be started.
+function resolveLspExecutable() {
+  const resolved = resolveExecutableDetailed(false);
+  if (resolved === null) {
+    return null;
+  }
+  const prepared = prepareExecutable(resolved);
+  if (prepared.spawnError) {
+    logLine(
+      `[yom] LSP unavailable: ${prepared.spawnError.message}.${prepared.missingHint || ''}`
+    );
+    return null;
+  }
+  return prepared.executable;
+}
+
+async function forgetLspClient(reason) {
+  if (!lspClient) {
+    return;
+  }
+  try {
+    await lspClient.stop({ graceful: reason !== 'trust-revoked' });
+  } catch (ignored) {
+    // Stopping is best-effort; termination already happened.
+  }
+  lspStartInFlight = null;
+  lspLastFailureAt = 0;
+  lspLastFailureExecutable = null;
+}
+
+// Starts the server when trusted and enabled, then replays didOpen
+// for every open candidate document. Concurrent callers share one
+// start. A failed start is not retried for the same executable
+// within a short cooldown unless forced (activation, trust grant,
+// or a cliPath/enabled configuration change).
+async function ensureLspStarted(options) {
+  const opts = options || {};
+  if (!lspClient || !vscode.workspace.isTrusted || !lspEnabled()) {
+    return null;
+  }
+  if (lspClient.isReady) {
+    return lspClient;
+  }
+  if (lspStartInFlight) {
+    return lspStartInFlight;
+  }
+  // Cooldown before even resolving/logging: document-change events
+  // arrive per keystroke and must not spam the output channel (or
+  // respawn a known-bad executable) while a failure is fresh.
+  if (!opts.force && lspLastFailureAt > 0 && Date.now() - lspLastFailureAt < 3000) {
+    return null;
+  }
+  const executable = resolveLspExecutable();
+  if (executable === null) {
+    return null;
+  }
+  if (
+    !opts.force &&
+    lspLastFailureExecutable === executable &&
+    Date.now() - lspLastFailureAt < 3000
+  ) {
+    return null;
+  }
+  const folders = vscode.workspace.workspaceFolders || [];
+  const initOptions = {
+    rootUri: folders.length > 0 ? folders[0].uri.toString() : null,
+    workspaceFolders:
+      folders.length > 0
+        ? folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name }))
+        : null,
+    clientVersion: extensionVersion,
+  };
+  const promise = (async () => {
+    try {
+      const caps = await lspClient.start(executable, initOptions);
+      if (caps !== null && caps !== undefined) {
+        lspLastFailureAt = 0;
+        lspLastFailureExecutable = null;
+        syncOpenDocuments();
+        return lspClient;
+      }
+      lspLastFailureAt = Date.now();
+      lspLastFailureExecutable = executable;
+      return null;
+    } catch (err) {
+      lspLastFailureAt = Date.now();
+      lspLastFailureExecutable = executable;
+      logLine(`[yom] LSP start failed unexpectedly: ${err && err.message ? err.message : err}`);
+      return null;
+    } finally {
+      if (lspStartInFlight === promise) {
+        lspStartInFlight = null;
+      }
+    }
+  })();
+  lspStartInFlight = promise;
+  return promise;
+}
+
+// Waits briefly for readiness without making a provider hang on a
+// server that will never answer (for example a configured
+// executable that is not a language server): the start continues
+// in the background and later requests pick it up if it comes up.
+async function awaitLspReady() {
+  let timer = null;
+  const client = await Promise.race([
+    ensureLspStarted(),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 3000);
+    }),
+  ]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  });
+  if (client && client.isReady) {
+    return client;
+  }
+  return lspClient && lspClient.isReady ? lspClient : null;
+}
+
+async function prepareLspRequest(document, token) {
+  if (!document || !lib.isLspDocumentCandidate(document)) {
+    return null;
+  }
+  if (token && token.isCancellationRequested) {
+    return null;
+  }
+  if (!vscode.workspace.isTrusted || !lspEnabled()) {
+    return null;
+  }
+  const client = await awaitLspReady();
+  if (!client || token?.isCancellationRequested) {
+    return null;
+  }
+  // Opening (or catching up) the snapshot for the exact buffer the
+  // user is pointing at; this also re-opens the server-side
+  // document after a tab close whose model VS Code retained.
+  client.syncDocument(lspDocLike(document));
+  if (!client.isDocumentOpen(document.uri.toString())) {
+    return null;
+  }
+  return client;
+}
+
+const LSP_CAPABILITY_BY_METHOD = {
+  'textDocument/completion': 'completionProvider',
+  'textDocument/hover': 'hoverProvider',
+  'textDocument/definition': 'definitionProvider',
+  'textDocument/signatureHelp': 'signatureHelpProvider',
+  'textDocument/formatting': 'documentFormattingProvider',
+};
+
+// One request round-trip with the stale guards: the document
+// version captured synchronously at provider entry must still be
+// current (and the document still open server-side) when the reply
+// arrives, otherwise the reply is discarded wholesale.
+async function lspCall(document, position, method, buildParams, token) {
+  const versionAtStart = document ? document.version : undefined;
+  const uriKey = document ? document.uri.toString() : '';
+  const client = await prepareLspRequest(document, token);
+  if (!client) {
+    return { available: false };
+  }
+  const capability = LSP_CAPABILITY_BY_METHOD[method];
+  if (capability && !client.hasCapability(capability)) {
+    logLine(`[yom] LSP server does not offer ${capability}; ignoring ${method}.`);
+    return { available: false };
+  }
+  const result = await client.request(method, buildParams(document, position), { token });
+  if (token && token.isCancellationRequested) {
+    return { available: true, stale: true };
+  }
+  const current = findTextDocument(uriKey);
+  if (
+    !current ||
+    current.version !== versionAtStart ||
+    !client.isDocumentOpen(uriKey) ||
+    !client.isReady
+  ) {
+    logLine(`[yom] Discarded a stale ${method} reply for ${uriKey}.`);
+    return { available: true, stale: true };
+  }
+  return { available: true, result };
+}
+
+function lspPositionParams(document, position) {
+  return {
+    textDocument: { uri: document.uri.toString() },
+    position: { line: position.line, character: position.character },
+  };
+}
+
+const completionProvider = {
+  async provideCompletionItems(document, position, token, context) {
+    const outcome = await lspCall(document, position, 'textDocument/completion', (doc, pos) => {
+      const params = lspPositionParams(doc, pos);
+      if (context && typeof context.triggerKind === 'number') {
+        params.context = { triggerKind: context.triggerKind };
+        if (typeof context.triggerCharacter === 'string') {
+          params.context.triggerCharacter = context.triggerCharacter;
+        }
+      }
+      return params;
+    }, token);
+    if (!outcome.available || outcome.stale) {
+      return [];
+    }
+    return lib.extractCompletionItems(outcome.result).map((raw) => {
+      const kindName = lib.completionKindName(raw.kind);
+      const kind =
+        kindName && vscode.CompletionItemKind[kindName] !== undefined
+          ? vscode.CompletionItemKind[kindName]
+          : vscode.CompletionItemKind.Text;
+      const item = new vscode.CompletionItem(raw.label, kind);
+      if (typeof raw.detail === 'string') {
+        item.detail = raw.detail;
+      }
+      const documentation = lib.lspDocumentationText(raw.documentation);
+      if (documentation !== null) {
+        item.documentation = toPlainMarkdown(documentation);
+      }
+      if (typeof raw.filterText === 'string' && raw.filterText !== '') {
+        item.filterText = raw.filterText;
+      }
+      if (typeof raw.insertText === 'string' && raw.insertText !== '') {
+        item.insertText =
+          raw.insertTextFormat === 2 ? new vscode.SnippetString(raw.insertText) : raw.insertText;
+      }
+      if (typeof raw.sortText === 'string') {
+        item.sortText = raw.sortText;
+      }
+      return item;
+    });
+  },
+};
+
+function hoverTextOf(contents) {
+  if (typeof contents === 'string') {
+    return contents;
+  }
+  if (Array.isArray(contents)) {
+    const parts = contents
+      .map((entry) => lib.lspDocumentationText(entry))
+      .filter((entry) => entry !== null);
+    return parts.length > 0 ? parts.join('\n\n') : null;
+  }
+  return lib.lspDocumentationText(contents);
+}
+
+const hoverProvider = {
+  async provideHover(document, position, token) {
+    const outcome = await lspCall(document, position, 'textDocument/hover', lspPositionParams, token);
+    if (!outcome.available || outcome.stale) {
+      return undefined;
+    }
+    const result = outcome.result;
+    if (result === null || typeof result !== 'object') {
+      return undefined;
+    }
+    const text = hoverTextOf(result.contents);
+    if (text === null || text === '') {
+      return undefined;
+    }
+    const range = lib.normalizeLspRange(result.range);
+    return new vscode.Hover(
+      toPlainMarkdown(text),
+      range !== null ? toVscodeRange(range) : undefined
+    );
+  },
+};
+
+const definitionProvider = {
+  async provideDefinition(document, position, token) {
+    const outcome = await lspCall(
+      document,
+      position,
+      'textDocument/definition',
+      lspPositionParams,
+      token
+    );
+    if (!outcome.available || outcome.stale) {
+      return undefined;
+    }
+    const locations = [];
+    for (const location of lib.extractDefinitionLocations(outcome.result)) {
+      try {
+        locations.push(
+          new vscode.Location(vscode.Uri.parse(location.uri), toVscodeRange(location.range))
+        );
+      } catch (ignored) {
+        // Skip a malformed URI instead of failing the whole lookup.
+      }
+    }
+    if (locations.length === 0) {
+      return undefined;
+    }
+    return locations.length === 1 ? locations[0] : locations;
+  },
+};
+
+const signatureHelpProvider = {
+  async provideSignatureHelp(document, position, token, context) {
+    const outcome = await lspCall(
+      document,
+      position,
+      'textDocument/signatureHelp',
+      (doc, pos) => {
+        const params = lspPositionParams(doc, pos);
+        if (context && typeof context.triggerKind === 'number') {
+          params.context = { triggerKind: context.triggerKind };
+          if (typeof context.triggerCharacter === 'string') {
+            params.context.triggerCharacter = context.triggerCharacter;
+          }
+          if (typeof context.isRetrigger === 'boolean') {
+            params.context.isRetrigger = context.isRetrigger;
+          }
+        }
+        return params;
+      },
+      token
+    );
+    if (!outcome.available || outcome.stale) {
+      return undefined;
+    }
+    const normalized = lib.normalizeSignatureHelp(outcome.result);
+    if (normalized === null) {
+      return undefined;
+    }
+    const signatures = normalized.signatures.map((signature) => {
+      const info = new vscode.SignatureInformation(
+        signature.label,
+        signature.documentation !== null ? toPlainMarkdown(signature.documentation) : undefined
+      );
+      info.parameters = signature.parameters.map(
+        (parameter) =>
+          new vscode.ParameterInformation(
+            parameter.label,
+            parameter.documentation !== null
+              ? toPlainMarkdown(parameter.documentation)
+              : undefined
+          )
+      );
+      return info;
+    });
+    return new vscode.SignatureHelp(
+      signatures,
+      normalized.activeSignature,
+      normalized.activeParameter
+    );
+  },
+};
+
+const formattingProvider = {
+  async provideDocumentFormattingEdits(document, options, token) {
+    const outcome = await lspCall(
+      document,
+      null,
+      'textDocument/formatting',
+      (doc) => ({
+        textDocument: { uri: doc.uri.toString() },
+        options: {
+          tabSize: options && Number.isFinite(options.tabSize) ? options.tabSize : 4,
+          insertSpaces: !options || options.insertSpaces !== false,
+          trimTrailingWhitespace: Boolean(options && options.trimTrailingWhitespace),
+          properties: {},
+        },
+      }),
+      token
+    );
+    if (!outcome.available || outcome.stale) {
+      return [];
+    }
+    // Standard replies are TextEdit[]; a bare single edit object is
+    // tolerated defensively rather than silently dropped.
+    const rawEdits = Array.isArray(outcome.result)
+      ? outcome.result
+      : outcome.result !== null && typeof outcome.result === 'object'
+        ? [outcome.result]
+        : [];
+    const edits = [];
+    for (const raw of rawEdits) {
+      if (raw === null || typeof raw !== 'object' || typeof raw.newText !== 'string') {
+        continue;
+      }
+      const range = lib.normalizeLspRange(raw.range);
+      if (range === null) {
+        continue;
+      }
+      edits.push(new vscode.TextEdit(toVscodeRange(range), raw.newText));
+    }
+    return edits;
+  },
+};
+
+function registerLspProviders(context) {
+  const selector = { language: 'yom' };
+  const register = (registration) => {
+    if (registration && typeof registration.dispose === 'function') {
+      context.subscriptions.push(registration);
+    }
+  };
+  const languages = vscode.languages || {};
+  if (typeof languages.registerCompletionItemProvider === 'function') {
+    register(languages.registerCompletionItemProvider(selector, completionProvider));
+  }
+  if (typeof languages.registerHoverProvider === 'function') {
+    register(languages.registerHoverProvider(selector, hoverProvider));
+  }
+  if (typeof languages.registerDefinitionProvider === 'function') {
+    register(languages.registerDefinitionProvider(selector, definitionProvider));
+  }
+  if (typeof languages.registerSignatureHelpProvider === 'function') {
+    register(
+      languages.registerSignatureHelpProvider(selector, signatureHelpProvider, '(', ',')
+    );
+  }
+  if (typeof languages.registerDocumentFormattingEditProvider === 'function') {
+    register(
+      languages.registerDocumentFormattingEditProvider(selector, formattingProvider)
+    );
+  }
+}
+
 function activate(context) {
   diagnosticCollection = vscode.languages.createDiagnosticCollection('yom');
   output = vscode.window.createOutputChannel('Yom');
@@ -650,6 +1265,22 @@ function activate(context) {
   statusItem.command = 'yom.check';
   statusItem.show();
   gate = new lib.RequestGate();
+  extensionVersion =
+    context.extension &&
+    context.extension.packageJSON &&
+    typeof context.extension.packageJSON.version === 'string'
+      ? context.extension.packageJSON.version
+      : 'unknown';
+  lspClient = new LspClient({
+    log: (line) => logLine(line),
+    onDiagnostics: (params) => applyLspDiagnostics(params),
+    onSpawn: (child) => activeChildren.add(child),
+    onExit: (child) => activeChildren.delete(child),
+    onProtocolError: (err) =>
+      logLine(`[yom] LSP protocol error: ${err && err.message ? err.message : err}`),
+    killTree: killProcessTree,
+  });
+  registerLspProviders(context);
 
   context.subscriptions.push(
     diagnosticCollection,
@@ -677,6 +1308,11 @@ function activate(context) {
     vscode.workspace.onDidCloseTextDocument((document) => {
       gate.invalidate(document.uri.toString());
       diagnosticCollection.delete(document.uri);
+      // The server forgets this document too; snapshots are gone
+      // before any late reply for the URI can arrive.
+      if (lspClient) {
+        lspClient.closeDocument(document.uri.toString());
+      }
     }),
     // Current VS Code retains document models after the last
     // editor closes, so onDidCloseTextDocument alone may not fire
@@ -685,6 +1321,10 @@ function activate(context) {
     // registration below is guarded so an API surface without a
     // tab-close event cannot abort activation.
     vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      // The language server may only start once trusted; it then
+      // replays didOpen for the open buffers and starts publishing
+      // live diagnostics against their current text.
+      ensureLspStarted({ force: true }).catch(() => undefined);
       const editor = vscode.window.activeTextEditor;
       // canAutoCheckDocument requires a clean (saved) file document:
       // the CLI reads disk bytes, so a dirty buffer's diagnostics
@@ -715,6 +1355,9 @@ function activate(context) {
             if (lib.shouldForgetDocumentOnTabClose(uriKey, remainingOpenUriKeys())) {
               gate.invalidate(uriKey);
               diagnosticCollection.delete(input.uri);
+              if (lspClient) {
+                lspClient.closeDocument(uriKey);
+              }
             } else {
               logLine(`[yom] Kept diagnostics for ${uriKey}: another editor still shows this document.`);
             }
@@ -741,13 +1384,98 @@ function activate(context) {
             diagnosticCollection.delete(doc.uri);
           }
         }
-        logLine('[yom] Workspace trust was revoked; Yom diagnostics were cleared and CLI commands are disabled.');
+        // Restricted Mode must not keep a server running: stop it
+        // immediately (no graceful handshake with a revoked trust),
+        // which also forgets every document snapshot.
+        forgetLspClient('trust-revoked').catch(() => undefined);
+        logLine('[yom] Workspace trust was revoked; Yom diagnostics were cleared, the language server was stopped, and CLI commands are disabled.');
       })
     );
   }
+
+  // Buffer-text sync for the language server. Full sync only: every
+  // change sends the whole current text with its document version,
+  // and the client replaces its immutable snapshot atomically.
+  const onDidOpenTextDocument = vscode.workspace.onDidOpenTextDocument;
+  if (typeof onDidOpenTextDocument === 'function') {
+    context.subscriptions.push(
+      onDidOpenTextDocument.call(vscode.workspace, (document) => {
+        if (lib.isLspDocumentCandidate(document)) {
+          ensureLspStarted()
+            .then((client) => {
+              if (client) {
+                client.syncDocument(lspDocLike(document));
+              }
+            })
+            .catch(() => undefined);
+        }
+      })
+    );
+  }
+  const onDidChangeTextDocument = vscode.workspace.onDidChangeTextDocument;
+  if (typeof onDidChangeTextDocument === 'function') {
+    context.subscriptions.push(
+      onDidChangeTextDocument.call(vscode.workspace, (event) => {
+        const document = event.document;
+        if (!lib.isLspDocumentCandidate(document)) {
+          return;
+        }
+        if (lspClient && lspClient.isDocumentOpen(document.uri.toString())) {
+          lspClient.syncDocument(lspDocLike(document));
+          return;
+        }
+        ensureLspStarted()
+          .then((client) => {
+            if (client) {
+              client.syncDocument(lspDocLike(document));
+            }
+          })
+          .catch(() => undefined);
+      })
+    );
+  }
+
+  // A cliPath or lsp.enabled change restarts the server against the
+  // newly resolved executable and replays the open buffers, so the
+  // old server's snapshots and diagnostics lineage never leak into
+  // the new connection.
+  const onDidChangeConfiguration = vscode.workspace.onDidChangeConfiguration;
+  if (typeof onDidChangeConfiguration === 'function') {
+    context.subscriptions.push(
+      onDidChangeConfiguration.call(vscode.workspace, (event) => {
+        const affects =
+          event &&
+          typeof event.affectsConfiguration === 'function' &&
+          (event.affectsConfiguration('yom.cliPath') ||
+            event.affectsConfiguration('yom.lsp.enabled'));
+        if (!affects) {
+          return;
+        }
+        (async () => {
+          await forgetLspClient('configuration-change');
+          if (vscode.workspace.isTrusted && lspEnabled()) {
+            await ensureLspStarted({ force: true });
+          }
+        })().catch(() => undefined);
+      })
+    );
+  }
+
+  if (vscode.workspace.isTrusted && lspEnabled()) {
+    ensureLspStarted({ force: true }).catch(() => undefined);
+  }
 }
 
-function deactivate() {
+async function deactivate() {
+  if (lspClient) {
+    try {
+      await lspClient.stop({ graceful: true });
+    } catch (ignored) {
+      // Termination below is the backstop.
+    }
+    lspClient = null;
+  }
+  lspStartInFlight = null;
   for (const child of activeChildren) {
     killProcessTree(child, 'SIGTERM');
   }

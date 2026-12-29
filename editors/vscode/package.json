@@ -1,8 +1,8 @@
 {
   "name": "yom",
   "displayName": "Yom",
-  "description": "Basic Yom language support: highlighting, indentation, snippets, explicit CLI commands, and check diagnostics on save.",
-  "version": "0.1.1",
+  "description": "Yom language support: highlighting, indentation, snippets, live diagnostics, completion, hover, go-to-definition, signature help and formatting from the installed `yom lsp` server, plus explicit CLI commands and check diagnostics on save.",
+  "version": "0.2.0",
   "publisher": "yom-language",
   "engines": {
     "vscode": "^1.85.0"
@@ -25,7 +25,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "Language features (highlighting, indentation, snippets) are available in Restricted Mode. All Yom CLI commands and check-on-save are disabled while the workspace is untrusted: the extension refuses to run the CLI until the workspace is trusted."
+      "description": "Language features (highlighting, indentation, snippets) are available in Restricted Mode. The Yom language server is not started and all Yom CLI commands and check-on-save are disabled while the workspace is untrusted: the extension refuses to run the CLI or the server until the workspace is trusted."
     }
   },
   "contributes": {
@@ -102,6 +102,12 @@
           "maximum": 3600,
           "scope": "window",
           "description": "Seconds to wait for a Yom CLI command before cancelling it."
+        },
+        "yom.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "window",
+          "description": "Start the installed `yom lsp` language server for live diagnostics, completion, hover, go-to-definition, signature help and formatting. Queries use the in-memory buffer text only: nothing is saved and user code is never executed to answer them. When disabled (or the CLI has no `lsp` command), highlighting, snippets, explicit commands and check-on-save diagnostics still work."
         }
       }
     }

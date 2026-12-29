@@ -418,6 +418,9 @@ class PackageVsixTests(unittest.TestCase):
             self.assertFalse(name.startswith("extension/tests/"), name)
             self.assertFalse(name.endswith((".py", ".sh", ".map")), name)
 
+        # DX.10: the dependency-free LSP stdio client is runtime
+        # code and must ship in the VSIX (src/**/*.js allowlist).
+        self.assertIn("extension/src/lsp.js", entries)
         real_package = json.loads(entries["extension/package.json"].decode("utf-8"))
         stem = f"{real_package['name']}-{real_package['version']}"
         verified = run_packager(

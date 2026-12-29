@@ -56,11 +56,15 @@ REQUIRED_FILES = [
     "README.md",
     "src/extension.js",
     "src/lib.js",
+    "src/lsp.js",
     "tests/unit.test.js",
     "tests/static_smoke.py",
     "tests/cli_smoke.py",
     "tests/editor_smoke.sh",
     "tests/editor_test_runner.js",
+    "tests/lsp_test_runner.js",
+    "tests/lsp_smoke.py",
+    "tests/lsp_smoke.sh",
 ]
 
 
@@ -113,6 +117,10 @@ def check_package():
           "yom.cliPath is machine-scoped (workspace settings cannot set it)")
     check(props.get("yom.checkOnSave", {}).get("default") is True,
           "yom.checkOnSave defaults to true")
+    lsp_enabled = props.get("yom.lsp.enabled", {})
+    check(lsp_enabled.get("type") == "boolean", "yom.lsp.enabled is a boolean setting")
+    check(lsp_enabled.get("default") is True, "yom.lsp.enabled defaults to true")
+    check(lsp_enabled.get("scope") == "window", "yom.lsp.enabled is window-scoped")
 
     check("onLanguage:yom" in pkg.get("activationEvents", []),
           "extension activates on the yom language")
@@ -239,11 +247,25 @@ def check_javascript_sources():
         check("runCheck(document, 'save')" in save_block, "save runs check")
         check("runExplicit" not in save_block and "buildArgv('run'" not in save_block,
               "save never runs, builds, or tests the program")
+    for needle in ["registerCompletionItemProvider", "registerHoverProvider",
+                   "registerDefinitionProvider", "registerSignatureHelpProvider",
+                   "registerDocumentFormattingEditProvider", "publishDiagnostics",
+                   "didOpen", "didChange", "didClose", "yom lsp"]:
+        check(needle in combined, f"extension/LSP client wires: {needle}")
     lib = read_text("src/lib.js")
     for needle in ["schema_version", "RequestGate", "resolveCliPath", "ignoredWorkspace",
                    "parseCheckJson", "byteOffset", "machineValue", "canAutoCheckDocument",
-                   "isCheckResultCurrent"]:
+                   "isCheckResultCurrent", "LspMessageParser", "encodeLspMessage",
+                   "isPublishDiagnosticsCurrent", "nextSyncAction",
+                   "extractCompletionItems", "normalizeSignatureHelp",
+                   "extractDefinitionLocations", "capabilityEnabled"]:
         check(needle in lib, f"lib.js contains {needle}")
+    lsp_client = read_text("src/lsp.js")
+    for needle in ["textDocument/didOpen", "textDocument/didChange", "textDocument/didClose",
+                   "$/cancelRequest", "shutdown", "closeDocument"]:
+        check(needle in lsp_client, f"lsp.js contains {needle}")
+    check("require('vscode')" not in lsp_client and 'require("vscode")' not in lsp_client,
+          "lsp.js does not require the vscode module (plain-Node testable)")
 
 
 def check_python_runners_parse():
@@ -280,6 +302,16 @@ def check_editor_and_cli_runners():
     runner = read_text("tests/editor_test_runner.js")
     for needle in ["yom.check", "yom.run", "yom.build", "yom.test"]:
         check(needle in runner, f"editor_test_runner.js exercises {needle}")
+    lsp_runner = read_text("tests/lsp_test_runner.js")
+    for needle in ["vscode.executeCompletionItemProvider", "vscode.executeHoverProvider",
+                   "vscode.executeDefinitionProvider", "vscode.executeSignatureHelpProvider",
+                   "vscode.executeDocumentFormattingEditProvider", "YOM_LSP_SMOKE_PASSED",
+                   "YOM_LSP_SMOKE_CLI"]:
+        check(needle in lsp_runner, f"lsp_test_runner.js exercises {needle}")
+    lsp_launcher = read_text("tests/lsp_smoke.py")
+    for needle in ["YOM_LSP_SMOKE_PASSED", "MISSING PREREQUISITE", "extensionTestsPath",
+                   "xvfb-run"]:
+        check(needle in lsp_launcher, f"lsp_smoke.py handles: {needle}")
     ignore = read_text(".vscodeignore")
     check("tests/**" in ignore, ".vscodeignore excludes tests from packaging")
 
@@ -287,6 +319,7 @@ def check_editor_and_cli_runners():
 def check_readme():
     readme = read_text("README.md")
     for needle in ["yom.cliPath", "else if", "len(", "to_string(", "checkOnSave",
+                   "yom.lsp.enabled", "yom lsp", "lsp_smoke.py",
                    "untrusted", "static_smoke.py", "editor_smoke.sh", "cli_smoke.py"]:
         check(needle in readme, f"README documents: {needle}")
 

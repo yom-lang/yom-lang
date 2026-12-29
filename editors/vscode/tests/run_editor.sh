@@ -20,6 +20,11 @@
 #   7. bash editors/vscode/tests/editor_smoke.sh target/debug/yom
 #      (bounded internally; requires the in-host completion marker
 #      written by editor_test_runner.js, verified by editor_smoke.sh)
+#   8. python3 editors/vscode/tests/lsp_smoke.py --cli <abs yom>
+#      --code <VS Code binary> (DX.10 real-server host test:
+#      completion, hover, definition, signature help, formatting,
+#      live diagnostics; requires the YOM_LSP_SMOKE_PASSED marker
+#      written by lsp_test_runner.js, verified by the launcher)
 #
 # The whole pipeline is bounded by YOM_EDITOR_TIMEOUT_SECONDS
 # (default 1800) via timeout(1): rbuild's .rbuild.json schema has
@@ -129,6 +134,11 @@ step "Editor smoke in headless VS Code"
 YOM_EDITOR_SMOKE_TIMEOUT_SECONDS="${YOM_EDITOR_SMOKE_TIMEOUT_SECONDS:-600}" \
   bash editors/vscode/tests/editor_smoke.sh target/debug/yom
 
+step "LSP host smoke in headless VS Code (DX.10, real yom lsp server)"
+python3 editors/vscode/tests/lsp_smoke.py \
+  --cli "$(pwd)/target/debug/yom" \
+  --code "$CODE_BIN"
+
 step "Writing verified completion marker"
 TMP_MARKER="$MARKER_FILE.tmp.$$"
 CARGO_VERSION="$(cargo --version)"
@@ -138,7 +148,7 @@ CARGO_VERSION="$(cargo --version)"
   echo "node=$(node --version)"
   echo "cargo=${CARGO_VERSION%%$'\n'*}"
   echo "code=${CODE_VERSION%%$'\n'*}"
-  echo "steps=static_smoke,unit_tests,cli_build,cli_smoke,textmate_synthetic,textmate_examples,editor_smoke"
+  echo "steps=static_smoke,unit_tests,cli_build,cli_smoke,textmate_synthetic,textmate_examples,editor_smoke,lsp_smoke"
 } > "$TMP_MARKER"
 mv "$TMP_MARKER" "$MARKER_FILE"
 

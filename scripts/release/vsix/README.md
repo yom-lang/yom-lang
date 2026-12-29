@@ -42,6 +42,7 @@ extension/syntaxes/yom.tmLanguage.json
 extension/snippets/yom.json
 extension/src/extension.js
 extension/src/lib.js
+extension/src/lsp.js
 ```
 
 `extension.vsixmanifest` is generated from `package.json` (identity,
@@ -77,7 +78,10 @@ Runtime JavaScript is scanned for static `require(...)` calls:
 relative requires must resolve inside the package, only `vscode` and
 Node.js builtins may be required otherwise, and `package.json` must
 declare no `dependencies`/`devDependencies`. This keeps the P3.24
-dependency-free contract enforceable at packaging time. Dynamic
+dependency-free contract enforceable at packaging time — including
+the DX.10 LSP client (`src/lsp.js`), which speaks stdio JSON-RPC to
+the installed `yom lsp` server using Node builtins only and ships
+inside the VSIX like every other `src/**/*.js` runtime file. Dynamic
 (non-literal) requires are not visible to this scan; the extension's
 own static smoke checks remain the deeper source-level gate.
 
@@ -149,11 +153,11 @@ exact SHA, version and publisher all cross-checked):
 
 ```bash
 python3 -B scripts/release/vsix/package_vsix.py verify \
-  --vsix dist/vsix/yom-0.1.0.vsix \
-  --contents dist/vsix/yom-0.1.0.contents.json \
+  --vsix dist/vsix/yom-0.2.0.vsix \
+  --contents dist/vsix/yom-0.2.0.contents.json \
   --checksum dist/vsix/SHA256SUMS.txt \
   --source-sha "$(git rev-parse HEAD)" \
-  --expected-version 0.1.0 \
+  --expected-version 0.2.0 \
   --expected-publisher yom-language
 ```
 
@@ -162,7 +166,7 @@ be installed separately and found via `PATH` or the user setting
 `yom.cliPath`, exactly as in `editors/vscode/README.md`):
 
 ```text
-code --install-extension dist/vsix/yom-0.1.0.vsix
+code --install-extension dist/vsix/yom-0.2.0.vsix
 ```
 
 Structural verification here is necessary but not sufficient evidence
@@ -217,10 +221,10 @@ rbuild --profile editor python3 scripts/release/vsix/test_package_vsix.py
 rbuild --profile editor python3 scripts/release/vsix/package_vsix.py build \
   --repo . --output-dir dist/vsix --source-sha <exact-commit-sha>
 rbuild --profile editor python3 scripts/release/vsix/package_vsix.py verify \
-  --vsix dist/vsix/yom-0.1.0.vsix \
-  --contents dist/vsix/yom-0.1.0.contents.json \
+  --vsix dist/vsix/yom-0.2.0.vsix \
+  --contents dist/vsix/yom-0.2.0.contents.json \
   --checksum dist/vsix/SHA256SUMS.txt \
-  --source-sha <exact-commit-sha> --expected-version 0.1.0 \
+  --source-sha <exact-commit-sha> --expected-version 0.2.0 \
   --expected-publisher yom-language
 ```
 

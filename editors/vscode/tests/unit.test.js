@@ -894,6 +894,11 @@ test('package.json contributes the yom language, grammar, snippets, and four com
   assert.equal(props['yom.cliPath'].scope, 'machine');
   assert.equal(props['yom.checkOnSave'].type, 'boolean');
   assert.equal(props['yom.checkOnSave'].default, true);
+  // DX.10: the language server can be switched off per window; the
+  // executable it would spawn stays user-setting-only (cliPath).
+  assert.equal(props['yom.lsp.enabled'].type, 'boolean');
+  assert.equal(props['yom.lsp.enabled'].default, true);
+  assert.equal(props['yom.lsp.enabled'].scope, 'window');
 
   assert.ok(pkg.activationEvents.includes('onLanguage:yom'));
 
@@ -1150,4 +1155,519 @@ test('editor_smoke.sh defaults to an absolute CLI path resolved from the repo ro
   // The in-host runner rejects a relative CLI path.
   const runner = fs.readFileSync(path.join(__dirname, 'editor_test_runner.js'), 'utf8');
   assert.ok(runner.includes('path.isAbsolute(cli)'));
+});
+
+// ---------------------------------------------------------------------------
+// DX.10 LSP client helpers and protocol (interface freeze F-A3)
+// ---------------------------------------------------------------------------
+
+const { LspClient } = require('../src/lsp');
+
+test('LSP framing survives byte-by-byte splits and batched messages', () => {
+  const messages = [];
+  const errors = [];
+  const parser = new lib.LspMessageParser(
+    (m) => messages.push(m),
+    (e) => errors.push(e)
+  );
+  const first = lib.encodeLspMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { text: 'é😀' } });
+  const second = lib.encodeLspMessage({ jsonrpc: '2.0', method: 'initialized', params: {} });
+  const wire = Buffer.concat([first, second]);
+  // One byte at a time: splits land inside headers, inside the
+  // multi-byte body, and between the two messages.
+  for (const byte of wire) {
+    parser.push(Buffer.from([byte]));
+  }
+  parser.finish();
+  assert.deepEqual(errors, []);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0].params.text, 'é😀');
+  assert.equal(messages[1].method, 'initialized');
+});
+
+test('LSP framing fails closed on garbage, bad lengths, and oversize bodies', () => {
+  const collect = () => {
+    const errors = [];
+    return {
+      errors,
+      parser: new lib.LspMessageParser(() => assert.fail('no message expected'), (e) => errors.push(e)),
+    };
+  };
+  // A fake CLI that prints plain text is not an LSP server.
+  let { parser, errors } = collect();
+  parser.push(Buffer.from('not json\n'));
+  parser.finish();
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /incomplete/);
+  // After a protocol failure the parser stays failed, even for valid frames.
+  parser.push(lib.encodeLspMessage({ jsonrpc: '2.0', id: 1, result: null }));
+  assert.equal(errors.length, 1);
+
+  ({ parser, errors } = collect());
+  parser.push(Buffer.from('Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{}'));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /Content-Length/);
+
+  ({ parser, errors } = collect());
+  parser.push(Buffer.from(`Content-Length: ${lib.LSP_MAX_MESSAGE_BYTES + 1}\r\n\r\n`));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /out of range/);
+
+  ({ parser, errors } = collect());
+  parser.push(Buffer.from('Content-Length: 5\r\n\r\nnope!'));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /invalid JSON/);
+});
+
+test('extractCompletionItems accepts the frozen [{label}] shape and drops junk', () => {
+  assert.deepEqual(lib.extractCompletionItems(null), []);
+  assert.deepEqual(lib.extractCompletionItems(42), []);
+  assert.deepEqual(lib.extractCompletionItems({}), []);
+  assert.deepEqual(lib.extractCompletionItems([]), []);
+  const items = lib.extractCompletionItems([
+    { label: 'add' },
+    { label: 'print', kind: 3 },
+    { label: '' },
+    { label: 7 },
+    'naked',
+    null,
+  ]);
+  assert.deepEqual(items.map((i) => i.label), ['add', 'print']);
+  // Standard CompletionList is tolerated defensively.
+  assert.deepEqual(
+    lib.extractCompletionItems({ isIncomplete: false, items: [{ label: 'add' }] }).map((i) => i.label),
+    ['add']
+  );
+  assert.equal(lib.completionKindName(1), 'Text');
+  assert.equal(lib.completionKindName(3), 'Function');
+  assert.equal(lib.completionKindName(15), 'Snippet');
+  assert.equal(lib.completionKindName(25), 'TypeParameter');
+  assert.equal(lib.completionKindName(0), null);
+  assert.equal(lib.completionKindName(26), null);
+  assert.equal(lib.completionKindName(undefined), null);
+});
+
+test('normalizeSignatureHelp maps string, object, and offset labels and clamps indexes', () => {
+  const normalized = lib.normalizeSignatureHelp({
+    signatures: [
+      {
+        label: 'add(a: int, b: int) -> int',
+        parameters: [{ label: 'a: int' }, { label: 'b: int' }, 'extra'],
+      },
+      {
+        label: 'add(a: int, b: int) -> int',
+        parameters: [{ label: [4, 9] }],
+      },
+    ],
+    activeSignature: 9,
+    activeParameter: 9,
+  });
+  assert.ok(normalized);
+  // activeSignature 9 clamps to the last signature, whose single
+  // parameter was the offset label [4,9] into the signature label.
+  assert.equal(normalized.activeSignature, 1);
+  assert.equal(normalized.signatures[1].parameters[0].label, 'a: in');
+  assert.equal(normalized.activeParameter, 0);
+  const first = lib.normalizeSignatureHelp({
+    signatures: [
+      {
+        label: 'add(a: int, b: int) -> int',
+        parameters: [{ label: 'a: int' }, { label: 'b: int' }],
+      },
+    ],
+    activeSignature: 0,
+    activeParameter: 1,
+  });
+  assert.equal(first.activeParameter, 1);
+  assert.deepEqual(first.signatures[0].parameters.map((p) => p.label), ['a: int', 'b: int']);
+  assert.equal(lib.normalizeSignatureHelp(null), null);
+  assert.equal(lib.normalizeSignatureHelp({ signatures: [] }), null);
+  assert.equal(lib.normalizeSignatureHelp({ signatures: [{ label: [0, 3] }] }), null);
+});
+
+test('extractDefinitionLocations handles a single Location, lists, and links', () => {
+  const range = { start: { line: 0, character: 3 }, end: { line: 0, character: 6 } };
+  assert.deepEqual(lib.extractDefinitionLocations({ uri: 'file:///a.yom', range }), [
+    { uri: 'file:///a.yom', range },
+  ]);
+  assert.deepEqual(
+    lib.extractDefinitionLocations([
+      { targetUri: 'file:///b.yom', targetSelectionRange: range, targetRange: range },
+      { uri: 42, range },
+      { uri: 'file:///c.yom', range: { start: { line: 2, character: 1 }, end: { line: 1, character: 0 } } },
+    ]),
+    [{ uri: 'file:///b.yom', range }]
+  );
+  assert.deepEqual(lib.extractDefinitionLocations(null), []);
+  assert.equal(lib.normalizeLspRange({ start: { line: -1, character: 0 }, end: { line: 0, character: 0 } }), null);
+  assert.equal(lib.mapLspSeverityName(2), 'warning');
+  assert.equal(lib.mapLspSeverityName(4), 'hint');
+  assert.equal(lib.mapLspSeverityName(undefined), 'error');
+});
+
+test('isPublishDiagnosticsCurrent accepts only the exact open snapshot version', () => {
+  const base = { notificationVersion: 3, snapshotVersion: 3, isOpen: true, workspaceIsTrusted: true };
+  assert.equal(lib.isPublishDiagnosticsCurrent(base), true);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, notificationVersion: 2 }), false);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, notificationVersion: 4 }), false);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, notificationVersion: undefined }), true);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, notificationVersion: null }), true);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, isOpen: false }), false);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, workspaceIsTrusted: false }), false);
+  assert.equal(lib.isPublishDiagnosticsCurrent({ ...base, snapshotVersion: undefined }), false);
+  assert.equal(lib.isPublishDiagnosticsCurrent(null), false);
+});
+
+test('nextSyncAction opens, replaces on newer versions, and ignores stale or same versions', () => {
+  assert.deepEqual(lib.nextSyncAction(null, { version: 1, text: 'a' }), {
+    action: 'open',
+    snapshot: { version: 1, text: 'a' },
+  });
+  const existing = { version: 2, text: 'b' };
+  // Same version (even with different text) and older versions never
+  // downgrade the immutable snapshot.
+  assert.equal(lib.nextSyncAction(existing, { version: 2, text: 'changed' }).action, 'none');
+  assert.equal(lib.nextSyncAction(existing, { version: 1, text: 'old' }).action, 'none');
+  assert.deepEqual(lib.nextSyncAction(existing, { version: 3, text: 'c' }), {
+    action: 'change',
+    snapshot: { version: 3, text: 'c' },
+  });
+  // After a close the snapshot is null, so a reopen is an open again
+  // whatever version the retained model now carries.
+  assert.equal(lib.nextSyncAction(null, { version: 9, text: 'reopened' }).action, 'open');
+  assert.throws(() => lib.nextSyncAction(null, { version: 'x', text: 'a' }), TypeError);
+  assert.equal(lib.isLspDocumentCandidate({ languageId: 'yom', uri: { scheme: 'file' } }), true);
+  assert.equal(lib.isLspDocumentCandidate({ languageId: 'yom', scheme: 'untitled' }), true);
+  assert.equal(lib.isLspDocumentCandidate({ languageId: 'yom', uri: { scheme: 'output' } }), false);
+  assert.equal(lib.isLspDocumentCandidate({ languageId: 'python', uri: { scheme: 'file' } }), false);
+});
+
+function fakeLspChild(onMessage) {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.pid = 424242;
+  child.killedWith = [];
+  child.kill = (signal) => {
+    child.killedWith.push(signal);
+    queueMicrotask(() => child.emit('close', null, signal));
+    return true;
+  };
+  child.sendMessage = (msg) => child.stdout.write(lib.encodeLspMessage(msg));
+  const parser = new lib.LspMessageParser((msg) => onMessage(msg, child));
+  child.stdin.on('data', (chunk) => parser.push(chunk));
+  return child;
+}
+
+function makeFakeLsp(customHandler) {
+  const received = [];
+  const diagnostics = [];
+  const logs = [];
+  const children = [];
+  const spawnImpl = () => {
+    const child = fakeLspChild((msg, serverChild) => {
+      received.push(msg);
+      if (customHandler && customHandler(msg, serverChild) === 'handled') {
+        return;
+      }
+      if (msg.method === 'initialize') {
+        serverChild.sendMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            capabilities: {
+              textDocument: {
+                completionProvider: {},
+                hoverProvider: true,
+                definitionProvider: true,
+                signatureHelpProvider: { triggerCharacters: ['(', ','] },
+                documentFormattingProvider: true,
+              },
+            },
+          },
+        });
+      } else if (msg.method === 'shutdown') {
+        serverChild.sendMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+      } else if (msg.method === 'exit') {
+        queueMicrotask(() => serverChild.emit('close', 0, null));
+      }
+    });
+    children.push(child);
+    return child;
+  };
+  const client = new LspClient({
+    spawnImpl,
+    log: (line) => logs.push(line),
+    onDiagnostics: (params) => diagnostics.push(params),
+    requestTimeoutMs: 1500,
+    shutdownTimeoutMs: 200,
+  });
+  return { client, received, diagnostics, logs, children };
+}
+
+function tick(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms || 30));
+}
+
+test('LSP client handshakes, syncs snapshots, correlates out-of-order replies, and drops stale diagnostics', async () => {
+  const pendingCompletions = [];
+  const { client, received, diagnostics, logs, children } = makeFakeLsp((msg, child) => {
+    if (msg.method === 'textDocument/completion') {
+      pendingCompletions.push({ msg, child });
+      if (pendingCompletions.length === 2) {
+        const [first, second] = pendingCompletions;
+        // Deliberately answer the second request first.
+        second.child.sendMessage({
+          jsonrpc: '2.0',
+          id: second.msg.id,
+          result: [{ label: 'second' }],
+        });
+        first.child.sendMessage({
+          jsonrpc: '2.0',
+          id: first.msg.id,
+          result: [{ label: 'first' }],
+        });
+      }
+      return 'handled';
+    }
+    return undefined;
+  });
+  const uri = 'file:///tmp/dir with spaces/starter.yom';
+  const caps = await client.start('yom', { rootUri: null, workspaceFolders: null, clientVersion: 'test' });
+  assert.ok(caps && caps.textDocument.completionProvider, 'initialize returned capabilities');
+  assert.equal(received[0].method, 'initialize');
+  assert.equal(received[0].params.capabilities.textDocument.publishDiagnostics.versionSupport, true);
+  assert.equal(received[0].params.clientInfo.name, 'yom-vscode');
+  assert.equal(received[1].method, 'initialized');
+  assert.equal(client.hasCapability('hoverProvider'), true);
+  assert.equal(client.hasCapability('renameProvider'), false);
+
+  assert.equal(client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'v1' }), true);
+  let methods = received.map((m) => m.method);
+  assert.ok(methods.includes('textDocument/didOpen'), 'first sync sends didOpen');
+  const openParams = received.find((m) => m.method === 'textDocument/didOpen').params;
+  assert.deepEqual(openParams.textDocument, { uri, languageId: 'yom', version: 1, text: 'v1' });
+
+  // Same version and stale versions send nothing; a newer version
+  // replaces the snapshot with a full didChange.
+  const countAfterOpen = received.length;
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'same-version rewrite' });
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'v1' });
+  assert.equal(received.length, countAfterOpen);
+  client.syncDocument({ uri, languageId: 'yom', version: 2, text: 'v2' });
+  const change = received[received.length - 1];
+  assert.equal(change.method, 'textDocument/didChange');
+  assert.deepEqual(change.params, {
+    textDocument: { uri, version: 2 },
+    contentChanges: [{ text: 'v2' }],
+  });
+  client.syncDocument({ uri, languageId: 'yom', version: 1, text: 'stale' });
+  assert.equal(received[received.length - 1].method, 'textDocument/didChange');
+
+  const first = client.request('textDocument/completion', {
+    textDocument: { uri },
+    position: { line: 0, character: 0 },
+  });
+  const second = client.request('textDocument/completion', {
+    textDocument: { uri },
+    position: { line: 0, character: 1 },
+  });
+  assert.deepEqual(await first, [{ label: 'first' }]);
+  assert.deepEqual(await second, [{ label: 'second' }]);
+
+  // Version 1 diagnostics are stale against snapshot 2; version 2 applies.
+  const publish = (version) =>
+    children[0].sendMessage({
+      jsonrpc: '2.0',
+      method: 'textDocument/publishDiagnostics',
+      params: { uri, version, diagnostics: [{ message: 'm' }] },
+    });
+  publish(1);
+  await tick();
+  assert.equal(diagnostics.length, 0, 'stale publishDiagnostics was discarded');
+  publish(2);
+  await tick();
+  assert.equal(diagnostics.length, 1, 'current publishDiagnostics was applied');
+  assert.ok(logs.some((l) => l.includes('stale publishDiagnostics')), 'stale discard is logged');
+
+  // A held request settles (undefined) when its document closes, and
+  // diagnostics for the closed URI no longer apply.
+  const held = client.request('textDocument/completion', {
+    textDocument: { uri },
+    position: { line: 0, character: 2 },
+  });
+  assert.equal(client.closeDocument(uri), true);
+  assert.equal(await held, undefined);
+  assert.ok(received.some((m) => m.method === 'textDocument/didClose'));
+  assert.equal(client.isDocumentOpen(uri), false);
+  publish(2);
+  await tick();
+  assert.equal(diagnostics.length, 1, 'diagnostics after close do not resurrect');
+  assert.equal(client.closeDocument(uri), false, 'duplicate close sends nothing');
+
+  await client.stop();
+  assert.ok(received.some((m) => m.method === 'shutdown'), 'stop performs the shutdown handshake');
+  assert.equal(client.isReady, false);
+});
+
+test('LSP client sends $/cancelRequest on token cancellation and ignores the late reply', async () => {
+  const { client, received, children } = makeFakeLsp((msg, child) => {
+    if (msg.method === 'textDocument/completion') {
+      // Never answer: only cancellation can settle this request.
+      child._heldCompletion = msg;
+      return 'handled';
+    }
+    return undefined;
+  });
+  await client.start('yom', {});
+  const token = {
+    isCancellationRequested: false,
+    _callback: null,
+    onCancellationRequested(cb) {
+      this._callback = cb;
+      return { dispose() {} };
+    },
+  };
+  const uri = 'file:///tmp/cancel.yom';
+  const pending = client.request(
+    'textDocument/completion',
+    { textDocument: { uri }, position: { line: 0, character: 0 } },
+    { token }
+  );
+  await tick();
+  token.isCancellationRequested = true;
+  token._callback();
+  assert.equal(await pending, undefined);
+  const cancel = received.find((m) => m.method === '$/cancelRequest');
+  assert.ok(cancel, 'cancellation notification was sent');
+  assert.equal(cancel.params.id, children[0]._heldCompletion.id);
+  // The server's late response is discarded without disturbing state.
+  children[0].sendMessage({
+    jsonrpc: '2.0',
+    id: children[0]._heldCompletion.id,
+    result: [{ label: 'late' }],
+  });
+  await tick();
+  await client.stop();
+});
+
+test('LSP client surfaces server errors as undefined and garbage stdout as a stopped client', async () => {
+  const failing = makeFakeLsp((msg, child) => {
+    if (msg.method === 'textDocument/hover') {
+      child.sendMessage({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32000, message: 'boom' },
+      });
+      return 'handled';
+    }
+    return undefined;
+  });
+  await failing.client.start('yom', {});
+  const hover = await failing.client.request('textDocument/hover', {
+    textDocument: { uri: 'file:///tmp/x.yom' },
+    position: { line: 0, character: 0 },
+  });
+  assert.equal(hover, undefined, 'a server error reply resolves to undefined for providers');
+  assert.ok(failing.logs.some((l) => l.includes('textDocument/hover failed: boom')));
+  await failing.client.stop();
+
+  const garbage = makeFakeLsp((msg) => {
+    if (msg.method === 'initialize') {
+      // Hold the handshake so the garbage arrives before readiness.
+      return 'handled';
+    }
+    return undefined;
+  });
+  const startPromise = garbage.client.start('yom', {});
+  await tick();
+  garbage.children[0].stdout.write(Buffer.from('this is not LSP framing\n'));
+  garbage.children[0].emit('close', 1, null);
+  assert.equal(await startPromise, null, 'garbage-framed server never becomes ready');
+  assert.equal(garbage.client.isReady, false);
+  assert.ok(
+    garbage.logs.some((l) => l.includes('protocol error') || l.includes('exited')),
+    `termination was logged: ${garbage.logs.join(' | ')}`
+  );
+});
+
+test('LSP providers stay empty and spawn nothing while untrusted or disabled', async () => {
+  const loadExtension = (trusted, enabled) => {
+    const providers = new Map();
+    let launches = 0;
+    const disposable = () => ({ dispose() {} });
+    const vscode = {
+      StatusBarAlignment: { Left: 1 },
+      DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+      languages: {
+        createDiagnosticCollection: () => ({ set() {}, delete() {}, dispose() {} }),
+        registerCompletionItemProvider: (sel, p) => (providers.set('completion', p), disposable()),
+        registerHoverProvider: (sel, p) => (providers.set('hover', p), disposable()),
+        registerDefinitionProvider: (sel, p) => (providers.set('definition', p), disposable()),
+        registerSignatureHelpProvider: (sel, p) => (providers.set('signature', p), disposable()),
+        registerDocumentFormattingEditProvider: (sel, p) => (providers.set('formatting', p), disposable()),
+      },
+      commands: { registerCommand: () => disposable() },
+      window: {
+        createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
+        createStatusBarItem: () => ({ show() {}, dispose() {} }),
+        showErrorMessage() {},
+        showWarningMessage() {},
+      },
+      workspace: {
+        isTrusted: trusted,
+        textDocuments: [],
+        workspaceFolders: [],
+        getConfiguration: () => ({
+          inspect: () => ({}),
+          get: (key) => (key === 'lsp.enabled' ? enabled : undefined),
+        }),
+        onDidSaveTextDocument: disposable,
+        onDidCloseTextDocument: disposable,
+        onDidGrantWorkspaceTrust: disposable,
+        onDidOpenTextDocument: disposable,
+        onDidChangeTextDocument: disposable,
+        onDidChangeConfiguration: disposable,
+      },
+    };
+    const entry = path.join(EXT_ROOT, 'src', 'extension.js');
+    const load = require('node:vm').compileFunction(fs.readFileSync(entry, 'utf8'), ['require', 'module']);
+    const instance = { exports: {} };
+    load((id) => {
+      if (id === 'vscode') return vscode;
+      if (id === 'child_process') return { spawn() { launches++; assert.fail('unexpected spawn'); } };
+      if (id === './lib') return lib;
+      if (id === './lsp') return require(path.join(EXT_ROOT, 'src', 'lsp.js'));
+      return require(id);
+    }, instance);
+    instance.exports.activate({ subscriptions: [], extension: { packageJSON: { version: 'test' } } });
+    return { providers, instance, launches: () => launches };
+  };
+  const document = {
+    languageId: 'yom',
+    version: 1,
+    uri: { scheme: 'file', fsPath: SOURCE, toString: () => 'file:///tmp/x.yom' },
+    getText: () => 'fn main():\n',
+  };
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose() {} }),
+  };
+  for (const [trusted, enabled] of [[false, true], [true, false]]) {
+    const { providers, instance, launches } = loadExtension(trusted, enabled);
+    assert.deepEqual(
+      await providers.get('completion').provideCompletionItems(document, { line: 0, character: 0 }, token, {}),
+      [],
+      `completion empty when trusted=${trusted} enabled=${enabled}`
+    );
+    assert.equal(
+      await providers.get('hover').provideHover(document, { line: 0, character: 0 }, token),
+      undefined
+    );
+    assert.equal(launches(), 0, 'no server process was spawned');
+    await instance.exports.deactivate();
+  }
 });

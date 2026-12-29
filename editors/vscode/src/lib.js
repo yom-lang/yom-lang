@@ -758,6 +758,384 @@ function createStreamDecoders() {
 }
 
 // ---------------------------------------------------------------------------
+// LSP stdio framing (DX.10, interface freeze F-A3)
+//
+// The server (`yom lsp`, owned by the Lead) speaks JSON-RPC 2.0 over
+// stdio with Content-Length headers and UTF-16 positions. These
+// helpers are the pure client half: message encoding, a streaming
+// frame parser that survives arbitrary pipe-chunk splits, result
+// normalization for the standard wire shapes, and the stale-version
+// guards that keep late replies out of the editor. No editor APIs
+// and no outer I/O live here, so plain Node unit tests cover them.
+// ---------------------------------------------------------------------------
+
+const LSP_MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+const LSP_MAX_HEADER_BYTES = 16384;
+
+function encodeLspMessage(message) {
+  const body = Buffer.from(JSON.stringify(message), 'utf8');
+  const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii');
+  return Buffer.concat([header, body]);
+}
+
+class LspMessageParser {
+  constructor(onMessage, onError) {
+    this._onMessage = onMessage;
+    this._onError = typeof onError === 'function' ? onError : () => undefined;
+    this._buffer = Buffer.alloc(0);
+    this._failed = false;
+  }
+
+  push(chunk) {
+    if (this._failed) {
+      return;
+    }
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    this._buffer =
+      this._buffer.length === 0 ? buf : Buffer.concat([this._buffer, buf]);
+    try {
+      this._drain();
+    } catch (err) {
+      this._failed = true;
+      this._onError(err);
+    }
+  }
+
+  finish() {
+    if (!this._failed && this._buffer.length > 0) {
+      this._failed = true;
+      this._onError(new Error('LSP stream ended with an incomplete message'));
+    }
+  }
+
+  _drain() {
+    for (;;) {
+      const headerEnd = this._buffer.indexOf('\r\n\r\n');
+      if (headerEnd === -1) {
+        if (this._buffer.length > LSP_MAX_HEADER_BYTES) {
+          throw new Error(
+            `LSP header exceeds ${LSP_MAX_HEADER_BYTES} bytes without a header terminator`
+          );
+        }
+        return;
+      }
+      const headerText = this._buffer.subarray(0, headerEnd).toString('ascii');
+      let contentLength = null;
+      for (const line of headerText.split('\r\n')) {
+        const colon = line.indexOf(':');
+        if (colon <= 0) {
+          throw new Error(`malformed LSP header line: ${JSON.stringify(line)}`);
+        }
+        const name = line.slice(0, colon).trim().toLowerCase();
+        const value = line.slice(colon + 1).trim();
+        if (name === 'content-length') {
+          if (!/^\d+$/.test(value)) {
+            throw new Error(`invalid LSP Content-Length: ${JSON.stringify(value)}`);
+          }
+          contentLength = Number(value);
+        }
+      }
+      if (contentLength === null) {
+        throw new Error('LSP message header has no Content-Length');
+      }
+      if (contentLength <= 0 || contentLength > LSP_MAX_MESSAGE_BYTES) {
+        throw new Error(`LSP Content-Length out of range: ${contentLength}`);
+      }
+      const bodyStart = headerEnd + 4;
+      if (this._buffer.length < bodyStart + contentLength) {
+        return;
+      }
+      const body = this._buffer.subarray(bodyStart, bodyStart + contentLength);
+      this._buffer = this._buffer.subarray(bodyStart + contentLength);
+      let message;
+      try {
+        message = JSON.parse(body.toString('utf8'));
+      } catch (err) {
+        throw new Error(`invalid JSON in LSP message: ${err.message}`);
+      }
+      this._onMessage(message);
+    }
+  }
+}
+
+function isValidLspPosition(position) {
+  return (
+    position !== null &&
+    typeof position === 'object' &&
+    Number.isInteger(position.line) &&
+    position.line >= 0 &&
+    Number.isInteger(position.character) &&
+    position.character >= 0
+  );
+}
+
+function normalizeLspRange(range) {
+  if (range === null || typeof range !== 'object') {
+    return null;
+  }
+  if (!isValidLspPosition(range.start) || !isValidLspPosition(range.end)) {
+    return null;
+  }
+  const start = { line: range.start.line, character: range.start.character };
+  const end = { line: range.end.line, character: range.end.character };
+  if (
+    end.line < start.line ||
+    (end.line === start.line && end.character < start.character)
+  ) {
+    return null;
+  }
+  return { start, end };
+}
+
+// LSP CompletionItemKind numbers (1-based) -> vscode.CompletionItemKind
+// property names, so extension.js can map through the real enum.
+const LSP_COMPLETION_KIND_NAMES = [
+  null,
+  'Text', 'Method', 'Function', 'Constructor', 'Field', 'Variable',
+  'Class', 'Interface', 'Module', 'Property', 'Unit', 'Value', 'Enum',
+  'Keyword', 'Snippet', 'Color', 'File', 'Reference', 'Folder',
+  'EnumMember', 'Constant', 'Struct', 'Event', 'Operator', 'TypeParameter',
+];
+
+function completionKindName(kind) {
+  if (!Number.isInteger(kind) || kind < 1 || kind >= LSP_COMPLETION_KIND_NAMES.length) {
+    return null;
+  }
+  return LSP_COMPLETION_KIND_NAMES[kind];
+}
+
+// The frozen server shape is a bare CompletionItem[] of {label}, but a
+// standard CompletionList {items:[...]} is tolerated defensively.
+// Items without a non-empty string label are dropped, never shown.
+function extractCompletionItems(result) {
+  let items = null;
+  if (Array.isArray(result)) {
+    items = result;
+  } else if (result !== null && typeof result === 'object' && Array.isArray(result.items)) {
+    items = result.items;
+  } else {
+    return [];
+  }
+  const out = [];
+  for (const item of items) {
+    if (
+      item !== null &&
+      typeof item === 'object' &&
+      typeof item.label === 'string' &&
+      item.label.length > 0
+    ) {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function mapLspSeverityName(severity) {
+  switch (severity) {
+    case 2:
+      return 'warning';
+    case 3:
+      return 'information';
+    case 4:
+      return 'hint';
+    case 1:
+    default:
+      return 'error';
+  }
+}
+
+// MarkupContent / MarkedString / plain string -> its text, or null.
+function lspDocumentationText(documentation) {
+  if (typeof documentation === 'string') {
+    return documentation;
+  }
+  if (
+    documentation !== null &&
+    typeof documentation === 'object' &&
+    typeof documentation.value === 'string'
+  ) {
+    return documentation.value;
+  }
+  return null;
+}
+
+// A signature/parameter label is either the string itself or a
+// [start, end] pair of offsets into the signature label string.
+function resolveLspLabel(label, baseString) {
+  if (typeof label === 'string') {
+    return label;
+  }
+  if (
+    Array.isArray(label) &&
+    label.length === 2 &&
+    Number.isInteger(label[0]) &&
+    Number.isInteger(label[1]) &&
+    typeof baseString === 'string' &&
+    label[0] >= 0 &&
+    label[1] >= label[0] &&
+    label[1] <= baseString.length
+  ) {
+    return baseString.slice(label[0], label[1]);
+  }
+  return null;
+}
+
+function clampIndex(value, min, max) {
+  if (!Number.isInteger(value)) {
+    return min;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function normalizeSignatureHelp(result) {
+  if (result === null || typeof result !== 'object' || !Array.isArray(result.signatures)) {
+    return null;
+  }
+  const signatures = [];
+  for (const raw of result.signatures) {
+    if (raw === null || typeof raw !== 'object') {
+      continue;
+    }
+    const label = resolveLspLabel(raw.label, null);
+    if (label === null) {
+      continue;
+    }
+    const parameters = [];
+    const rawParameters = Array.isArray(raw.parameters) ? raw.parameters : [];
+    for (const parameter of rawParameters) {
+      if (typeof parameter === 'string') {
+        parameters.push({ label: parameter, documentation: null });
+        continue;
+      }
+      if (parameter === null || typeof parameter !== 'object') {
+        continue;
+      }
+      const parameterLabel = resolveLspLabel(parameter.label, label);
+      if (parameterLabel === null) {
+        continue;
+      }
+      parameters.push({
+        label: parameterLabel,
+        documentation: lspDocumentationText(parameter.documentation),
+      });
+    }
+    signatures.push({
+      label,
+      documentation: lspDocumentationText(raw.documentation),
+      parameters,
+    });
+  }
+  if (signatures.length === 0) {
+    return null;
+  }
+  const activeSignature = clampIndex(result.activeSignature, 0, signatures.length - 1);
+  const activeParameters = signatures[activeSignature].parameters;
+  const activeParameter =
+    activeParameters.length === 0
+      ? 0
+      : clampIndex(result.activeParameter, 0, activeParameters.length - 1);
+  return { signatures, activeSignature, activeParameter };
+}
+
+// A single Location (the frozen shape), an array of them, or
+// LocationLinks ({targetUri, targetSelectionRange|targetRange}).
+function extractDefinitionLocations(result) {
+  if (result === null || result === undefined) {
+    return [];
+  }
+  const entries = Array.isArray(result) ? result : [result];
+  const out = [];
+  for (const entry of entries) {
+    if (entry === null || typeof entry !== 'object') {
+      continue;
+    }
+    if (typeof entry.uri === 'string' && entry.uri !== '') {
+      const range = normalizeLspRange(entry.range);
+      if (range !== null) {
+        out.push({ uri: entry.uri, range });
+      }
+      continue;
+    }
+    if (typeof entry.targetUri === 'string' && entry.targetUri !== '') {
+      const range = normalizeLspRange(entry.targetSelectionRange || entry.targetRange);
+      if (range !== null) {
+        out.push({ uri: entry.targetUri, range });
+      }
+    }
+  }
+  return out;
+}
+
+// Versioned publishDiagnostics guard: a notification applies only to
+// the exact snapshot version it was computed from, only while that
+// document is still open, and never while untrusted. An unversioned
+// notification is tolerated (the extension re-checks the live
+// document version before applying), but a mismatched one never is.
+function isPublishDiagnosticsCurrent(outcome) {
+  if (!outcome || outcome.isOpen !== true) {
+    return false;
+  }
+  if (outcome.workspaceIsTrusted === false) {
+    return false;
+  }
+  const snapshotVersion = outcome.snapshotVersion;
+  if (!Number.isInteger(snapshotVersion) || snapshotVersion < 0) {
+    return false;
+  }
+  const notificationVersion = outcome.notificationVersion;
+  if (notificationVersion === undefined || notificationVersion === null) {
+    return true;
+  }
+  return Number.isInteger(notificationVersion) && notificationVersion === snapshotVersion;
+}
+
+// Full-sync snapshot transition. `existing` is the immutable
+// {version, text} last sent for a URI (null when never opened or
+// already closed); `incoming` is the document's current state.
+function nextSyncAction(existing, incoming) {
+  if (
+    incoming === null ||
+    typeof incoming !== 'object' ||
+    !Number.isInteger(incoming.version) ||
+    incoming.version < 0 ||
+    typeof incoming.text !== 'string'
+  ) {
+    throw new TypeError('sync input must carry an integer version and string text');
+  }
+  const snapshot = { version: incoming.version, text: incoming.text };
+  if (existing === null || existing === undefined) {
+    return { action: 'open', snapshot };
+  }
+  if (incoming.version === existing.version) {
+    return { action: 'none', snapshot: existing };
+  }
+  if (incoming.version < existing.version) {
+    return { action: 'none', snapshot: existing };
+  }
+  return { action: 'change', snapshot };
+}
+
+// Only file and untitled Yom documents are synced to the server:
+// both deliver in-memory text, which is all a query ever needs.
+// Accepts a vscode TextDocument or a plain {languageId, scheme|uri}.
+function isLspDocumentCandidate(documentLike) {
+  if (!documentLike || documentLike.languageId !== 'yom') {
+    return false;
+  }
+  const scheme =
+    documentLike.scheme !== undefined
+      ? documentLike.scheme
+      : documentLike.uri && documentLike.uri.scheme;
+  return scheme === 'file' || scheme === 'untitled';
+}
+
+// Server capabilities may be `true` or an options object; both mean
+// the feature is offered. Absent/null/false mean it is not.
+function capabilityEnabled(capability) {
+  return capability !== undefined && capability !== null && capability !== false;
+}
+
+// ---------------------------------------------------------------------------
 // Stale-response guard. Every check for a URI takes the next token;
 // only the latest token for that URI may apply its diagnostics.
 // Closing a document forgets its token, so a late response for a
@@ -810,5 +1188,22 @@ module.exports = {
   isFileUriScheme,
   canAutoCheckDocument,
   isCheckResultCurrent,
+  // DX.10 LSP helpers (interface freeze F-A3).
+  LSP_MAX_MESSAGE_BYTES,
+  encodeLspMessage,
+  LspMessageParser,
+  isValidLspPosition,
+  normalizeLspRange,
+  completionKindName,
+  extractCompletionItems,
+  mapLspSeverityName,
+  lspDocumentationText,
+  resolveLspLabel,
+  normalizeSignatureHelp,
+  extractDefinitionLocations,
+  isPublishDiagnosticsCurrent,
+  nextSyncAction,
+  isLspDocumentCandidate,
+  capabilityEnabled,
   RequestGate,
 };
