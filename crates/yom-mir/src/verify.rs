@@ -724,13 +724,16 @@ impl Verifier {
     /// Recomputed copyability for verifier metadata checks (ADR-021:
     /// computed from declaration kind and nested fields/payloads,
     /// never trusting the stored bits): scalars are Copy, heap handles
-    /// are not, a resource struct is never Copy, and other nominal
+    /// are not (including the sealed `Arguments`/`ProcessOutput`
+    /// owners of ADR-029, so aggregates containing them are never
+    /// Copy), a resource struct is never Copy, and other nominal
     /// types are Copy exactly when every nested field/payload type is.
     /// Cycles and unknown symbols read as non-Copy here (the cycle and
     /// unknown-type checks reject those modules separately).
     fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
+            Type::Arguments | Type::ProcessOutput => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
                 if !visiting.insert((0, symbol)) {
@@ -1068,6 +1071,11 @@ impl Verifier {
                 Err(format!("type `{ty}` has no physical storage layout"))
             }
             Type::Primitive(_) => slot_layout(ty).map_err(|error| error.to_string()),
+            // Sealed owners (ADR-029): one native pointer slot, like
+            // every other owned handle; `slot_layout` owns the size.
+            Type::Arguments | Type::ProcessOutput => {
+                slot_layout(ty).map_err(|error| error.to_string())
+            }
             Type::Struct(symbol) => {
                 let Some(structure) = self.structs.get(&symbol) else {
                     return Err(format!("references unknown struct symbol {symbol}"));
@@ -3974,6 +3982,8 @@ fn needs_drop_type(ty: Type) -> bool {
         Type::Struct(_)
             | Type::Enum(_)
             | Type::Array { .. }
+            | Type::Arguments
+            | Type::ProcessOutput
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -3981,10 +3991,11 @@ fn needs_drop_type(ty: Type) -> bool {
 /// Whether storing a value of `ty` transfers ownership of its slot.
 /// A MIR store writes the operand's handle slot into the aggregate, so
 /// every handle type that needs dropping (string, buffer, struct,
-/// array) is consumed by the store — including copyable aggregates,
-/// whose lowering first materializes a distinct `Copy` temp for the
-/// store to consume while the original source stays live. Scalar
-/// (Copy) stores duplicate the value and consume nothing.
+/// array, sealed `Arguments`/`ProcessOutput`) is consumed by the
+/// store — including copyable aggregates, whose lowering first
+/// materializes a distinct `Copy` temp for the store to consume while
+/// the original source stays live. Scalar (Copy) stores duplicate
+/// the value and consume nothing.
 fn store_consumes_type(ty: Type) -> bool {
     needs_drop_type(ty)
 }

@@ -25,14 +25,18 @@ pub(crate) struct BorrowMarker {
 /// Whether a read parameter of `ty` is passed as a local handle slot
 /// whose call-duration borrow is marked: string, buffer, array and
 /// struct operands (including physically handle-backed Copy
-/// aggregates, whose values still occupy an 8-byte handle slot).
-/// Ordinary scalar reads are passed by value and carry no marker.
+/// aggregates, whose values still occupy an 8-byte handle slot), plus
+/// the sealed `Arguments` and `ProcessOutput` owners (ADR-029), which
+/// are also single handle slots. Ordinary scalar reads are passed by
+/// value and carry no marker.
 pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
     matches!(
         ty,
         Type::Struct(_)
             | Type::Enum(_)
             | Type::Array { .. }
+            | Type::Arguments
+            | Type::ProcessOutput
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }

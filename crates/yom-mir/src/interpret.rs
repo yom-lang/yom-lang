@@ -70,7 +70,7 @@ impl Interpreter {
         module: &VerifiedMir,
         mode: DetailMode,
     ) -> (ExecutionResult, Option<ContractDetail>) {
-        self.run_main_with_input_and_details(module, &mut std::io::empty(), mode)
+        self.run_main_with_input_and_details(module, &mut std::io::empty(), mode, &[])
     }
 
     /// Executes `main` with an injectable stdin byte stream
@@ -84,8 +84,40 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
     ) -> ExecutionResult {
-        self.run_main_with_input_and_details(module, input, DetailMode::Off)
+        self.run_main_with_input_and_details(module, input, DetailMode::Off, &[])
             .0
+    }
+
+    /// Executes `main` with explicit native argument injection
+    /// (ADR-029), returning the usual execution result.
+    ///
+    /// `arguments` is the argument tail after the executable, as
+    /// native units: each element is one argument exactly as the
+    /// host supplied it, and excluding the executable is the
+    /// caller's job. The interpreter never reads the host process
+    /// arguments. Units are captured undecoded, so invalid text
+    /// alone never fails startup; strict decoding belongs to the
+    /// operation that materializes `Arguments` for Yom code. An
+    /// empty or omitted injection (the default for `run_main`,
+    /// `run_main_with_input`, `run_main_with_details` and every
+    /// `run_test`) observes an empty argument list and allocates no
+    /// snapshot. A non-empty injection is tracked like the native
+    /// startup snapshot (one container allocation plus one per
+    /// argument) and released before the leak check, so balanced
+    /// accounting is unchanged. The stdin stream is
+    /// deterministically empty, exactly as for `run_main`.
+    pub fn run_main_with_arguments(
+        &self,
+        module: &VerifiedMir,
+        arguments: &[Vec<u8>],
+    ) -> ExecutionResult {
+        self.run_main_with_input_and_details(
+            module,
+            &mut std::io::empty(),
+            DetailMode::Off,
+            arguments,
+        )
+        .0
     }
 
     fn run_main_with_input_and_details(
@@ -93,6 +125,7 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
         detail_mode: DetailMode,
+        arguments: &[Vec<u8>],
     ) -> (ExecutionResult, Option<ContractDetail>) {
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
@@ -126,6 +159,7 @@ impl Interpreter {
             self.recursion_limit,
             Box::new(Borrowed(input)),
             detail_mode,
+            arguments,
         );
         let result = runner
             .exec_function(main, Vec::new())
@@ -138,6 +172,18 @@ impl Interpreter {
             )),
             Err(error) => error.into_outcome(self.step_limit, self.recursion_limit),
         };
+        // ADR-029: release the injected startup snapshot before the
+        // leak check, mirroring the native entry wrapper, which
+        // frees its snapshot on the normal-return path first. The
+        // snapshot id is created by this runner and never handed to
+        // Yom code, so release can only fail on internal corruption.
+        if let Some(snapshot) = runner.startup_arguments.take()
+            && runner.drop_value(Value::Arguments(snapshot)).is_err()
+        {
+            outcome = ExecutionOutcome::InternalError(
+                "startup argument snapshot release failed".to_owned(),
+            );
+        }
         if matches!(outcome, ExecutionOutcome::Exited { .. })
             && runner.allocations != runner.deallocations
         {
@@ -468,6 +514,12 @@ enum Value {
         /// Element count.
         length: usize,
     },
+    /// Owned sealed `Arguments` handle (ADR-029): an ordered vector
+    /// of native argument units, excluding the executable.
+    Arguments(u64),
+    /// Owned sealed `ProcessOutput` handle (ADR-029): independent
+    /// stdout/stderr byte streams plus a termination record.
+    ProcessOutput(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -488,6 +540,23 @@ enum HeapObject {
     },
     Array {
         values: Vec<Value>,
+    },
+    /// Sealed `Arguments` storage (ADR-029): one owned entry per
+    /// native argument, in order. Entries are stored as native units
+    /// without decoding; strict text validation belongs to the
+    /// materialization boundary, never to startup.
+    Arguments {
+        entries: Vec<Vec<u8>>,
+    },
+    /// Sealed `ProcessOutput` storage (ADR-029): two independent
+    /// byte streams and the child's termination record (`Exited`
+    /// when `signaled` is false, `Signaled` when it is true; `code`
+    /// is the exit status or signal number).
+    ProcessOutput {
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        signaled: bool,
+        code: i64,
     },
 }
 
@@ -519,7 +588,9 @@ impl Value {
             | Self::Buffer(_)
             | Self::Struct { .. }
             | Self::Enum { .. }
-            | Self::Array { .. } => "<handle>".to_owned(),
+            | Self::Array { .. }
+            | Self::Arguments(_)
+            | Self::ProcessOutput(_) => "<handle>".to_owned(),
         }
     }
 }
@@ -726,6 +797,15 @@ struct Runner<'a, 'i> {
     /// The structured detail captured at a `ContractTrap`, when the
     /// run opted in. A trap is terminal, so at most one is captured.
     contract_detail: Option<ContractDetail>,
+    /// The injected native startup snapshot (ADR-029): a tracked
+    /// sealed `Arguments` heap object holding the caller's argument
+    /// units, or `None` when the run injected no arguments (the
+    /// default for every ordinary entry point, including tests).
+    /// Captured undecoded at runner creation — one container
+    /// allocation plus one per argument, mirroring the native
+    /// startup snapshot — and released before the leak check so an
+    /// injected run balances exactly like the native entry wrapper.
+    startup_arguments: Option<u64>,
 }
 
 impl<'a, 'i> Runner<'a, 'i> {
@@ -736,6 +816,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             recursion_limit,
             Box::new(std::io::empty()),
             DetailMode::Off,
+            &[],
         )
     }
 
@@ -745,8 +826,9 @@ impl<'a, 'i> Runner<'a, 'i> {
         recursion_limit: usize,
         input: Box<dyn std::io::Read + 'i>,
         detail_mode: DetailMode,
+        arguments: &[Vec<u8>],
     ) -> Self {
-        Self {
+        let mut runner = Self {
             module,
             stdout: String::new(),
             stderr: String::new(),
@@ -761,7 +843,50 @@ impl<'a, 'i> Runner<'a, 'i> {
             input,
             detail_mode,
             contract_detail: None,
+            startup_arguments: None,
+        };
+        runner.startup_arguments = runner.capture_startup_arguments(arguments);
+        runner
+    }
+
+    /// Captures the caller's injected native argument units as the
+    /// tracked startup snapshot (ADR-029): the tail after the
+    /// executable, exactly as supplied, with no host argv read and
+    /// no text validation at startup. An empty injection allocates
+    /// nothing and captures no snapshot.
+    fn capture_startup_arguments(&mut self, arguments: &[Vec<u8>]) -> Option<u64> {
+        if arguments.is_empty() {
+            return None;
         }
+        Some(self.allocate_arguments(arguments.to_vec()))
+    }
+
+    /// Allocates one sealed `Arguments` container for `entries`:
+    /// the container allocation plus one tracked allocation per
+    /// owned entry, mirroring native descriptor storage.
+    fn allocate_arguments(&mut self, entries: Vec<Vec<u8>>) -> u64 {
+        self.allocations += entries.len() as u64;
+        self.allocate(HeapObject::Arguments { entries })
+    }
+
+    /// Allocates one sealed `ProcessOutput` container: the
+    /// container allocation plus one tracked capacity allocation
+    /// per non-empty captured stream, mirroring native buffer
+    /// storage. Empty streams own no capacity allocation.
+    fn allocate_process_output(
+        &mut self,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        signaled: bool,
+        code: i64,
+    ) -> u64 {
+        self.allocations += u64::from(!stdout.is_empty()) + u64::from(!stderr.is_empty());
+        self.allocate(HeapObject::ProcessOutput {
+            stdout,
+            stderr,
+            signaled,
+            code,
+        })
     }
 
     fn allocate(&mut self, object: HeapObject) -> u64 {
@@ -870,6 +995,36 @@ impl<'a, 'i> Runner<'a, 'i> {
                     length: *length,
                 })
             }
+            Value::Arguments(id) => {
+                let Some(HeapObject::Arguments { entries }) = self.heap.get(id) else {
+                    return Err(RunError::Internal(format!(
+                        "invalid arguments handle {id}"
+                    )));
+                };
+                // Deep clone: fresh container and entry storage, so
+                // the copy stays valid after the original is dropped
+                // and later growth of either never aliases the other.
+                let entries = entries.clone();
+                let new_id = self.allocate_arguments(entries);
+                Ok(Value::Arguments(new_id))
+            }
+            Value::ProcessOutput(id) => {
+                let Some(HeapObject::ProcessOutput {
+                    stdout,
+                    stderr,
+                    signaled,
+                    code,
+                }) = self.heap.get(id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "invalid process output handle {id}"
+                    )));
+                };
+                let (stdout, stderr, signaled, code) =
+                    (stdout.clone(), stderr.clone(), *signaled, *code);
+                let new_id = self.allocate_process_output(stdout, stderr, signaled, code);
+                Ok(Value::ProcessOutput(new_id))
+            }
         }
     }
 
@@ -938,6 +1093,33 @@ impl<'a, 'i> Runner<'a, 'i> {
                 for value in values.into_iter().rev() {
                     self.drop_value(value)?;
                 }
+                Ok(())
+            }
+            Value::Arguments(id) => {
+                let Some(HeapObject::Arguments { entries }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid arguments handle {id}"
+                    )));
+                };
+                // One deallocation per owned entry plus the container.
+                self.deallocations += entries.len() as u64 + 1;
+                Ok(())
+            }
+            Value::ProcessOutput(id) => {
+                let Some(HeapObject::ProcessOutput {
+                    stdout,
+                    stderr,
+                    ..
+                }) = self.heap.remove(&id)
+                else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid process output handle {id}"
+                    )));
+                };
+                // Container plus one capacity deallocation per
+                // non-empty captured stream, mirroring allocation.
+                self.deallocations +=
+                    1 + u64::from(!stdout.is_empty()) + u64::from(!stderr.is_empty());
                 Ok(())
             }
         }
@@ -2539,8 +2721,29 @@ impl<'a, 'i> Runner<'a, 'i> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RunError, Value};
+    use super::{DetailMode, HeapObject, RunError, Runner, Value};
+    use crate::ir::MirModule;
     use yom_types::ConstValue;
+
+    fn empty_module() -> MirModule {
+        MirModule {
+            structs: Vec::new(),
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    fn make_runner<'m>(module: &'m MirModule, arguments: &[Vec<u8>]) -> Runner<'m, 'static> {
+        Runner::with_input(
+            module,
+            1000,
+            16,
+            Box::new(std::io::empty()),
+            DetailMode::Off,
+            arguments,
+        )
+    }
 
     #[test]
     fn raw_string_constants_are_an_internal_error_not_uninit() {
@@ -2558,5 +2761,160 @@ mod tests {
             Value::from_const(&ConstValue::Int(3)),
             Ok(Value::Int(3))
         ));
+    }
+
+    #[test]
+    fn sealed_arguments_clone_is_independent_and_balanced() {
+        let module = empty_module();
+        let injected = vec![b"a b".to_vec(), Vec::new(), "雪".as_bytes().to_vec()];
+        let mut runner = make_runner(&module, &injected);
+        let snapshot = runner
+            .startup_arguments
+            .expect("non-empty injection captures a snapshot");
+        // One container allocation plus one per injected argument.
+        assert_eq!(runner.allocations, 4);
+
+        let cloned = runner
+            .clone_value(&Value::Arguments(snapshot))
+            .expect("arguments clone");
+        let Value::Arguments(clone_id) = cloned else {
+            panic!("clone must stay an arguments owner");
+        };
+        assert_ne!(clone_id, snapshot);
+        assert_eq!(runner.allocations, 8);
+
+        // Growing the clone's storage leaves the original untouched.
+        match runner.heap.get_mut(&clone_id) {
+            Some(HeapObject::Arguments { entries }) => entries[0].push(b'!'),
+            _ => panic!("cloned arguments object missing"),
+        }
+        match runner.heap.get(&snapshot) {
+            Some(HeapObject::Arguments { entries }) => {
+                assert_eq!(entries.as_slice(), injected.as_slice())
+            }
+            _ => panic!("snapshot object missing"),
+        }
+
+        // The clone stays fully valid after the original is dropped.
+        runner
+            .drop_value(Value::Arguments(snapshot))
+            .expect("drop original");
+        assert_eq!(runner.deallocations, 4);
+        match runner.heap.get(&clone_id) {
+            Some(HeapObject::Arguments { entries }) => {
+                assert_eq!(entries.len(), 3);
+                assert_eq!(entries[0], b"a b!".to_vec());
+                assert_eq!(entries[2], "雪".as_bytes().to_vec());
+            }
+            _ => panic!("cloned arguments object missing"),
+        }
+        runner
+            .drop_value(Value::Arguments(clone_id))
+            .expect("drop clone");
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+        // A second drop of the retired owner is an internal error, not a double free.
+        assert!(matches!(
+            runner.drop_value(Value::Arguments(clone_id)),
+            Err(RunError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn sealed_arguments_default_and_invalid_injections() {
+        let module = empty_module();
+        // The default injection is empty and allocates nothing.
+        let defaulted = make_runner(&module, &[]);
+        assert!(defaulted.startup_arguments.is_none());
+        assert_eq!(defaulted.allocations, 0);
+
+        // Invalid native units are captured undecoded: startup never
+        // rejects them, and release still balances.
+        let mut runner = make_runner(&module, &[vec![0xff, 0xfe]]);
+        let snapshot = runner
+            .startup_arguments
+            .expect("non-empty injection captures a snapshot");
+        match runner.heap.get(&snapshot) {
+            Some(HeapObject::Arguments { entries }) => {
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0], vec![0xff, 0xfe]);
+            }
+            _ => panic!("snapshot object missing"),
+        }
+        runner
+            .drop_value(Value::Arguments(snapshot))
+            .expect("release snapshot");
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn sealed_process_output_clone_is_independent_and_balanced() {
+        let module = empty_module();
+        let mut runner = make_runner(&module, &[]);
+        let original = runner.allocate_process_output(vec![0, 1, 2], Vec::new(), true, 9);
+        // Container plus the non-empty stdout capacity allocation.
+        assert_eq!(runner.allocations, 2);
+
+        let cloned = runner
+            .clone_value(&Value::ProcessOutput(original))
+            .expect("process output clone");
+        let Value::ProcessOutput(clone_id) = cloned else {
+            panic!("clone must stay a process output owner");
+        };
+        assert_ne!(clone_id, original);
+        assert_eq!(runner.allocations, 4);
+
+        // Appending to the clone's stdout leaves the original bytes intact.
+        match runner.heap.get_mut(&clone_id) {
+            Some(HeapObject::ProcessOutput { stdout, .. }) => stdout.push(3),
+            _ => panic!("cloned process output object missing"),
+        }
+        match runner.heap.get(&original) {
+            Some(HeapObject::ProcessOutput { stdout, .. }) => {
+                assert_eq!(stdout.as_slice(), [0, 1, 2].as_slice())
+            }
+            _ => panic!("original process output object missing"),
+        }
+
+        // The clone keeps its bytes and termination record after the
+        // original is dropped.
+        runner
+            .drop_value(Value::ProcessOutput(original))
+            .expect("drop original");
+        assert_eq!(runner.deallocations, 2);
+        match runner.heap.get(&clone_id) {
+            Some(HeapObject::ProcessOutput {
+                stdout,
+                stderr,
+                signaled,
+                code,
+            }) => {
+                assert_eq!(stdout.as_slice(), [0, 1, 2, 3].as_slice());
+                assert!(stderr.is_empty());
+                assert!(*signaled);
+                assert_eq!(*code, 9);
+            }
+            _ => panic!("cloned process output object missing"),
+        }
+        runner
+            .drop_value(Value::ProcessOutput(clone_id))
+            .expect("drop clone");
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+
+        // Exit statuses above the byte range are lossless records,
+        // and empty streams own no capacity allocation.
+        let exited = runner.allocate_process_output(Vec::new(), Vec::new(), false, 2_147_483_648);
+        assert_eq!(runner.allocations, runner.deallocations + 1);
+        let cloned = runner
+            .clone_value(&Value::ProcessOutput(exited))
+            .expect("process output clone");
+        runner
+            .drop_value(Value::ProcessOutput(exited))
+            .expect("drop original");
+        runner.drop_value(cloned).expect("drop clone");
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
     }
 }
