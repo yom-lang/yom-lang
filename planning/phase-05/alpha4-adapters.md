@@ -85,3 +85,64 @@ workspace check passed (`20261229T131447Z-555a76bc6202`) and
 [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52528366578)
 passed (Windows `162515136394`, Linux `162515136751`). Independent re-review
 **ACCEPTED** production host integration through `6765d99`.
+
+## P5.15 production JSON integration
+
+ADR-030 accepts the JSON representation and D-A4-3 operation contract. Extend
+the existing shared trusted-operation descriptor pipeline with eight JSON
+operations (`parse`, `serialize`, `field`, `at`, `as_string`, `as_int`,
+`as_bool`, `is_null`), all with read-only parameters. Public wrappers live in
+`stdlib/std/json.yom` alongside the existing scalar helpers; private names are
+`__json_parse`, `__json_serialize`, `__json_field`, `__json_at`,
+`__json_as_string`, `__json_as_int`, `__json_as_bool`, `__json_is_null`.
+The catalog grants `std.json` exactly its existing `__byte_at`/`__slice` plus
+these eight operations; no other module receives JSON capacity. Preserve the
+existing `quote_string`, `serialize_int`, `serialize_bool`, `serialize_null`
+behavior and private `hex_pair` helper; exact catalog validation covers the
+full export set and rejects extras, duplicates and changed signatures.
+
+`JsonValue` is a new sealed non-Copy owner (handle slot, no literal or user
+constructor, clone deep-copies, drop releases once, usable in locals, fields,
+read/mut/take parameters, returns, Option/Result payloads, never direct array
+elements). `JsonError` is a reserved Copy canonical enum with tags 0–8:
+`InvalidSyntax(int)`, `TrailingData(int)`, `DuplicateKey(int)`,
+`InvalidUnicode(int)`, `LimitExceeded(int)`, `InvalidText(int)`, `WrongKind`,
+`NotInteger`, `OutOfRange`; tag/payload layout is u32 tag at offset 0 and int
+payload at offset 8 when present, size 16, alignment 8. Preserve reservation,
+shadowing, canonical transport, module merge and importer materialization.
+Across local module boundaries allow direct JSON types and exactly
+`Result[JsonValue, JsonError]`, `Result[Option[JsonValue], JsonError]`,
+`Result[string, JsonError]`, `Result[int, JsonError]`,
+`Result[bool, JsonError]`; reject unreviewed shapes with E2024.
+
+Native C ABI (all parameters borrowed validated UTF-8 strings/handles):
+`int64_t yom_json_parse(const char *text, YomJsonValue **out, int64_t *out_detail, int64_t line, int64_t column)`,
+`char *yom_json_serialize(const YomJsonValue *value, int64_t line, int64_t column)`,
+`int64_t yom_json_field(const YomJsonValue *value, const char *key, YomJsonValue **out, int64_t *out_present, int64_t line, int64_t column)`,
+`int64_t yom_json_at(const YomJsonValue *value, int64_t index, YomJsonValue **out, int64_t *out_present, int64_t line, int64_t column)`,
+`int64_t yom_json_as_string(const YomJsonValue *value, char **out, int64_t line, int64_t column)`,
+`int64_t yom_json_as_int(const YomJsonValue *value, int64_t *out, int64_t line, int64_t column)`,
+`int64_t yom_json_as_bool(const YomJsonValue *value, int64_t *out, int64_t line, int64_t column)`,
+`int64_t yom_json_is_null(const YomJsonValue *value)`.
+`serialize` returns a fresh owned string and can fail only by allocation trap.
+The remaining fallible functions return `-1` on success and otherwise the
+exact nonnegative `JsonError` tag; on error clear output pointers, and for
+parse write the offset for tags 0–5 into `out_detail`. `field`/`at` report presence through
+`out_present` and return a fresh independent subtree owner only when present.
+Add `yom_json_clone`/`yom_json_drop` and descriptor leaf 8. Parse and
+serialize must match the private Rust engine byte-for-byte on valid input,
+error tag and offset, canonical serialization, limits, surrogate handling,
+duplicate detection and extraction independence. `JsonValue` handles own
+three tracked allocations (container, compact bytes, node table); clone and
+present extraction allocate three, drop releases three, absent/error paths
+leave tracked counts unchanged, and returned strings own one tracked
+allocation. Interpreter and native layouts/cleanup must agree.
+
+Validation: focused MIR JSON unit tests, new runtime JSON C probes, new
+driver/CLI `os_json` fixtures for parse/round-trip/wrong-kind/typed errors,
+forged MIR, move/clone/drop and allocation parity on interpreter and native,
+8 MiB/depth/value boundaries and maximal common-prefix keys, no effects in
+check/editor/failed builds, then `rbuild --profile check` and dual-host CI.
+After the core passes, migrate `examples/restock` configuration to JSON with
+typed recovery across invocations while preserving the existing decimal-use
+fixture where still meaningful.

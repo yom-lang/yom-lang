@@ -3,12 +3,12 @@
   "phase": 5,
   "title": "JSON support",
   "status": "in_progress",
-  "parallel_scope": "Owner authorized early JSON implementation per ADR-030 and alpha4-adapters.md. Acceptance still depends on P5.14 and P4.",
-  "allowed_files": ["crates/yom-mir/src/interpret.rs", "crates/yom-mir/src/interpret/json.rs", "crates/yom-mir/src/interpret/json/**", "docs/ADR-030.md"],
-  "inputs": ["UTF-8 JSON text and typed queries per D-A4-3"],
-  "outputs": ["Owned compact values, independent subtrees and exact errors per ADR-030"],
-  "fixtures": ["D-A4-3 malformed, round-trip, typed access and size/depth/node boundaries"],
-  "unresolved_semantics": ["Review native parity and compiler grants before catalog exposure."],
+  "parallel_scope": "Owner authorized production JSON integration per ADR-030 and alpha4-adapters.md. Acceptance still depends on P5.14 and P4.",
+  "allowed_files": ["stdlib/std/json.yom", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-hir/**", "crates/yom-mir/**", "crates/yom-ownership/**", "crates/yom-codegen/**", "crates/yom-runtime/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/tests/**", "crates/yom-cli/tests/**", "crates/yom-cli/templates/new/AGENTS.md", "docs/stdlib/json.md", "docs/STDLIB.md", "docs/ADR-030.md", "docs/IR.md", "docs/RUNTIME.md", "docs/TYPE_SYSTEM.md", "docs/TOOLCHAIN.md", "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "docs/RELEASE_README.md", "examples/restock/**", ".github/workflows/alpha3.yml"],
+  "inputs": ["UTF-8 JSON text, typed queries, catalog signatures and private-op descriptors per ADR-030/D-A4-3"],
+  "outputs": ["Production JsonValue sealed owner and JsonError enum", "Eight std.json operations with verified native/interpreter parity and typed recovery"],
+  "fixtures": ["D-A4-3 malformed, round-trip, typed access, size/depth/node boundaries, maximal common-prefix keys, forged MIR and allocation parity", "Restock JSON settings across invocations with typed recovery"],
+  "unresolved_semantics": ["Production implementation review, dual-host validation and Restock JSON migration remain pending."],
   "evidence": ["Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
   "dependencies": [
     "P5.14"
@@ -43,6 +43,8 @@
   ],
   "validation_commands": [
     "rbuild cargo test --locked -p yom-mir --lib interpret::json",
+    "rbuild cargo test --locked -p yom-runtime --test json_production",
+    "rbuild cargo test --locked -p yom-driver --test os_json",
     "rbuild --profile check",
     "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],
