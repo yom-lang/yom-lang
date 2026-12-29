@@ -136,8 +136,8 @@ struct Point:
     y: int = 0
 
 enum Colour:
-    case Red
-    case Green(value: int)
+    Red
+    Green(int)
 
 fn describe(point: Point) -> int:
     # A comment the grammar must colour as a comment.
@@ -406,7 +406,7 @@ def select_latest_artifact(names: list[str], prefix: str) -> str:
     if not candidates:
         raise ValueError(f"no artifact named with prefix {prefix!r}; found {sorted(names)}")
     def attempt_of(name: str) -> int:
-        match = re.search(r"-([0-9]+)$", name[len(prefix) :])
+        match = re.search(r"([0-9]+)$", name[len(prefix) :])
         return int(match.group(1)) if match else 0
     best_attempt = max(attempt_of(name) for name in candidates)
     best = [name for name in candidates if attempt_of(name) == best_attempt]

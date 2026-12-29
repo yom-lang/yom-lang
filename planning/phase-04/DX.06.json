@@ -3,13 +3,16 @@
   "phase": 4,
   "title": "Ship first-program and troubleshooting guides",
   "status": "in_progress",
-  "evidence": ["Windows-first walkthrough drafted at 20cc664, integrated at fb2b006. Provisional copy only; independent installed walkthrough and final copy freeze pending."],
+  "evidence": [
+    "Windows-first walkthrough drafted at 20cc664, integrated at fb2b006. Provisional copy only; independent installed walkthrough and final copy freeze pending.",
+    "Copy frozen at e3a6ec2954552c64b175f6892b44b7bfbd535640 (docs and extension README finalized for Alpha 2; archive root README brought under DX.06). SHA-256: README.md 2bf6074f65971869f578014015a671f6774d4b8d23e58150ee02c77754f54061; docs/GETTING_STARTED.md 5aec27a1109e425be5911d222a2c95fb495f4a254510d78d99f324f816429649; docs/AI_AGENTS.md 2b648a989729aec1d6c6b2a22807b2592310e2e4fcf6ee2585cf1e9c73863cef; docs/RELEASE_README.md d4d44b9efb3d9db2cf9e065a6d49f8e32462005c462ab3664b16273267ad0879; editors/vscode/README.md 1a68e2b400f92fd15e202458cae21ad5e69195c742f29345c1832d1af0e0f2d3; docs/releases/v0.1.0-alpha.2.md d4cedc82346c0d12160a36526048f3734f01f7ff7e0a30dfb6936255c90bdd83. Added stable instruction anchors gs-* and documented archive root README packaging. Independent installed walkthrough against the final candidate and copy verification remain pending."
+  ],
   "dependencies": ["P3.24", "P3.40"],
   "acceptance_dependencies": ["DX.05"],
   "parallel_scope": "Deliver a pre-package copy freeze to DX.04 before DX.05 final tests, independently of task completion. Then verify the frozen tutorial against DX.05. Any correction to package inputs triggers the candidate rebuild and retest protocol in planning/phase-04/parallel.md.",
   "required_phase_gate": "P3",
   "specifications": ["docs/CORE.md", "planning/releases/v0.1.0-alpha.2.md"],
-  "allowed_files": ["README.md", "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "editors/vscode/README.md", "docs/releases/v0.1.0-alpha.2.md"],
+  "allowed_files": ["README.md", "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "docs/RELEASE_README.md", "editors/vscode/README.md", "docs/releases/v0.1.0-alpha.2.md"],
   "scope": ["Lead with Windows PowerShell and desktop VS Code. Show the per-user bin path, editor restart, explicit user override and MSVC setup. Document both hosts' prerequisites, install, discovery, first edit, diagnostics, explicit commands, removal and recovery using the packaged product."],
   "out_of_scope": ["Unverified platforms, unpublished store links and unsupported commands"],
   "inputs": ["DX.05 installed-host observations, starter project and hello.yom"],
