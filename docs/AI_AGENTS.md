@@ -108,9 +108,12 @@ or schema-v1 JSON on stdout with `--json`; stdout/stderr routing is stable.
   `\"`, `\\`, `\n` and `\t`; there is no interpolation or indexing syntax.
 - `print(value)` takes exactly one value. `len(array)` returns a fixed array's
   element count. `clone(value)` explicitly deep-copies an owned value.
-- Imports are direct and bundled: `import std.math` and then
-  `math.min(a, b)`. There is no project module graph, package manager,
-  filesystem module, `std.env`, `std.process` or network API yet.
+- Bundled imports are direct: `import std.math` and then
+  `math.min(a, b)`. Project-local modules use `yom.toml` `[dependencies]`
+  path entries and `import name` (see `TOOLCHAIN.md` and `ADR-010.md`); there
+  is no general package manager or registry, and editor/LSP queries remain
+  single-file in this preview. `std.env`, `std.process`, `std.fs` and network
+  APIs are not available yet.
 
 ## Ownership and cleanup
 

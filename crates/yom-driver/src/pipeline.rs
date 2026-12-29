@@ -127,6 +127,9 @@ pub(crate) struct Analysis {
     pub(crate) verified: Option<VerifiedMir>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) internal: bool,
+    /// Every real input file read for this analysis: source files and
+    /// discovered project manifests. Builds refuse to overwrite any of them.
+    pub(crate) protected_paths: Vec<PathBuf>,
 }
 
 pub(crate) fn analyze_path(path: &Path) -> Analysis {
@@ -136,6 +139,7 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
         Err(error) => Analysis {
             sources,
             verified: None,
+            protected_paths: Vec::new(),
             diagnostics: vec![Diagnostic::from_source_error(&error)],
             internal: false,
         },
@@ -256,6 +260,17 @@ fn build_external_signatures(
     Ok(external_signatures)
 }
 
+fn module_base(
+    prepared: &[PreparedModule],
+    bases: &HashMap<String, usize>,
+    module_path: &[String],
+) -> Option<usize> {
+    prepared
+        .iter()
+        .find(|module| module.loaded.path.as_slice() == module_path)
+        .and_then(|module| bases.get(&module.loaded.identity).copied())
+}
+
 fn materialize_enums(prepared: &[PreparedModule]) -> Vec<(CanonicalType, SourceSpan)> {
     let mut materialize = Vec::new();
     for module in prepared {
@@ -277,10 +292,12 @@ fn analyze_loaded_with_path(
     id: SourceId,
     entry_path: Option<&Path>,
 ) -> Analysis {
+    let mut protected_paths: Vec<PathBuf> = entry_path.map(Path::to_path_buf).into_iter().collect();
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics: vec![internal_diagnostic(
                 "source map lost the freshly loaded file",
             )],
@@ -293,6 +310,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics: lexed.diagnostics,
             internal: false,
         };
@@ -302,6 +320,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics: parsed.diagnostics,
             internal: false,
         };
@@ -311,17 +330,21 @@ fn analyze_loaded_with_path(
     // dependencies before their importers, so every external signature is
     // checked before an importer needs it. Unknown paths fail with `E2024`
     // and no current-directory fallback.
-    let modules = match crate::modules::load_project_modules(&mut sources, &parsed, entry_path) {
-        Ok(loaded) => loaded,
-        Err(diagnostics) => {
-            return Analysis {
-                sources,
-                verified: None,
-                diagnostics,
-                internal: false,
-            };
-        }
-    };
+    let loaded_project =
+        match crate::modules::load_project_modules(&mut sources, &parsed, entry_path) {
+            Ok(loaded) => loaded,
+            Err(diagnostics) => {
+                return Analysis {
+                    sources,
+                    verified: None,
+                    protected_paths: protected_paths.clone(),
+                    diagnostics,
+                    internal: false,
+                };
+            }
+        };
+    let modules = loaded_project.modules;
+    protected_paths = loaded_project.protected_paths;
 
     // Warning-severity diagnostics from an earlier stage (currently
     // the resolver's `W2001` shadow warnings) must not stop the
@@ -351,6 +374,7 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal: false,
             };
@@ -365,6 +389,7 @@ fn analyze_loaded_with_path(
                 return Analysis {
                     sources,
                     verified: None,
+                    protected_paths: protected_paths.clone(),
                     diagnostics,
                     internal,
                 };
@@ -388,6 +413,7 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal: false,
             };
@@ -422,6 +448,7 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal: true,
             };
@@ -438,6 +465,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics,
             internal: false,
         };
@@ -470,6 +498,7 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal,
             };
@@ -488,6 +517,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics,
             internal: false,
         };
@@ -497,15 +527,16 @@ fn analyze_loaded_with_path(
     // module's synthetic `Option[T]`/`Result[T, E]` symbols are known
     // (see above).
     let entry_total = entry_symbol_count + checked.info.synthetic_symbol_count();
-    let mut bases: HashMap<Vec<String>, usize> = HashMap::new();
+    let mut bases: HashMap<String, usize> = HashMap::new();
     let mut next_base = entry_total;
     for prepared in &prepared {
-        bases.insert(prepared.loaded.path.clone(), next_base);
+        bases.insert(prepared.loaded.identity.clone(), next_base);
         next_base += prepared.resolution.symbols().len() + prepared.info.synthetic_symbol_count();
     }
     let mut external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
     for external in resolved.resolution.external_functions() {
-        let base = bases[&external.module_path];
+        let base = module_base(&prepared, &bases, &external.module_path)
+            .expect("checked external module has a merged base");
         external_targets.insert(
             external.symbol,
             SymbolId::from_index(base + external.export_symbol.index()),
@@ -519,32 +550,34 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal: true,
             };
         }
     };
     let mut bundled_hirs = Vec::with_capacity(prepared.len());
-    for prepared in &prepared {
+    for prepared_module in &prepared {
         let mut module_external_targets: HashMap<SymbolId, SymbolId> = HashMap::new();
-        for external in prepared.resolution.external_functions() {
-            let base = bases[&external.module_path];
+        for external in prepared_module.resolution.external_functions() {
+            let base = module_base(&prepared, &bases, &external.module_path)
+                .expect("checked external module has a merged base");
             module_external_targets.insert(
                 external.symbol,
                 SymbolId::from_index(base + external.export_symbol.index()),
             );
         }
         match lower_hir(
-            &prepared.loaded.parsed.module,
-            &prepared.resolution,
-            &prepared.info,
+            &prepared_module.loaded.parsed.module,
+            &prepared_module.resolution,
+            &prepared_module.info,
         ) {
             Ok(hir) => bundled_hirs.push(crate::modules::BundledHir {
-                path: prepared.loaded.path.clone(),
+                path: prepared_module.loaded.path.clone(),
                 hir,
-                symbol_count: prepared.resolution.symbols().len()
-                    + prepared.info.synthetic_symbol_count(),
-                enum_keys: prepared.enum_keys.clone(),
+                symbol_count: prepared_module.resolution.symbols().len()
+                    + prepared_module.info.synthetic_symbol_count(),
+                enum_keys: prepared_module.enum_keys.clone(),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -553,6 +586,7 @@ fn analyze_loaded_with_path(
                 return Analysis {
                     sources,
                     verified: None,
+                    protected_paths: protected_paths.clone(),
                     diagnostics,
                     internal: true,
                 };
@@ -575,6 +609,7 @@ fn analyze_loaded_with_path(
             return Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics,
                 internal: true,
             };
@@ -587,6 +622,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics,
             internal: false,
         };
@@ -605,6 +641,7 @@ fn analyze_loaded_with_path(
         return Analysis {
             sources,
             verified: None,
+            protected_paths: protected_paths.clone(),
             diagnostics,
             internal: false,
         };
@@ -613,6 +650,7 @@ fn analyze_loaded_with_path(
         Ok(verified) => Analysis {
             sources,
             verified: Some(verified),
+            protected_paths: protected_paths.clone(),
             diagnostics: warnings,
             internal: false,
         },
@@ -622,6 +660,7 @@ fn analyze_loaded_with_path(
             Analysis {
                 sources,
                 verified: None,
+                protected_paths: protected_paths.clone(),
                 diagnostics: all,
                 internal: true,
             }
@@ -687,7 +726,7 @@ pub fn build_file(path: &Path, output: &Path) -> BuildOutcome {
         verified,
         EntryPoint::Main,
         output,
-        path,
+        &analysis.protected_paths,
     ) {
         Ok(()) => BuildOutcome {
             diagnostics: analysis.diagnostics.clone(),

@@ -191,9 +191,33 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
                     )
                 })?;
                 match key {
-                    "name" => package_name = Some(parsed),
-                    "version" => version = Some(parsed),
-                    "entry" => entry = Some(parsed),
+                    "name" => {
+                        if package_name.replace(parsed).is_some() {
+                            return Err(format!(
+                                "`{}` line {}: duplicate [package] key `name`",
+                                absolute_path_value.display(),
+                                line_number
+                            ));
+                        }
+                    }
+                    "version" => {
+                        if version.replace(parsed).is_some() {
+                            return Err(format!(
+                                "`{}` line {}: duplicate [package] key `version`",
+                                absolute_path_value.display(),
+                                line_number
+                            ));
+                        }
+                    }
+                    "entry" => {
+                        if entry.replace(parsed).is_some() {
+                            return Err(format!(
+                                "`{}` line {}: duplicate [package] key `entry`",
+                                absolute_path_value.display(),
+                                line_number
+                            ));
+                        }
+                    }
                     other => {
                         return Err(format!(
                             "`{}` line {}: unknown [package] key `{other}`; expected name, version or entry",
@@ -475,7 +499,11 @@ mod tests {
         for source in [
             "schema_version = 2\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n",
             "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"../outside.yom\"\n",
+            "schema_version = 1\n[package]\nname = \"a\"\nname = \"b\"\nversion = \"1\"\nentry = \"src/main.yom\"\n",
+            "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\nentry = \"src/other.yom\"\n",
+            "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nversion = \"2\"\nentry = \"src/main.yom\"\n",
             "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n[dependencies]\nstd = { path = \"../std\" }\n",
+            "schema_version = 1\n[package]\nname = \"std\"\nversion = \"1\"\nentry = \"src/main.yom\"\n",
             "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n[dependencies]\na = { version = \"1\" }\n",
             "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n[unknown]\nx = 1\n",
         ] {

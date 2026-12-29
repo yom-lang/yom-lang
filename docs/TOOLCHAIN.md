@@ -40,12 +40,15 @@ are resolved only from the nearest ancestor `yom.toml`, with paths relative to
 the manifest that declares them (absolute paths are also accepted); there is no
 working-directory or environment fallback. Dependencies are loaded
 deterministically, `pub fn` exports are visible across modules, and private
-exports, undeclared dependencies, `std` shadowing and import cycles fail with
-`E2024`. Transitive local dependencies are supported. Tests declared in an
-imported module are not run by `yom test` on the entry file; run `yom test` on
-the library entry directly. Cross-module signatures currently use the supported
-primitive and reviewed `Option`/`Result` forms. The older `yom.json` shape below
-is still not loaded.
+exports, undeclared dependencies, ambiguous same-named packages, `std`
+shadowing and import cycles fail with `E2024`. Transitive local dependencies are
+supported. Tests declared in an imported module are not run by `yom test` on
+the entry file; run `yom test` on the library entry directly. Cross-module
+signatures currently use the supported primitive and reviewed `Option`/`Result`
+forms. The editor/LSP queries operate on the single open in-memory buffer and do
+not resolve project-local imports in this preview; use `yom check`, `yom build`,
+`yom run` or `yom test` for multi-file projects. The older `yom.json` shape
+below is still not loaded.
 
 `yom.json` manifest example (not loaded by this preview):
 ```json

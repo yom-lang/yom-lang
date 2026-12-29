@@ -117,7 +117,7 @@ pub(crate) fn link_entry_for_source(
     verified: &VerifiedMir,
     entry: EntryPoint,
     output: &Path,
-    source: &Path,
+    protected_sources: &[PathBuf],
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
     link_entry_inner(
         sources,
@@ -125,7 +125,7 @@ pub(crate) fn link_entry_for_source(
         entry,
         output,
         DEFAULT_TARGET,
-        Some(source),
+        protected_sources,
         LinkEnvironment::production(),
     )
 }
@@ -143,7 +143,7 @@ pub(crate) fn link_entry_for_target(
         entry,
         output,
         target,
-        None,
+        &[],
         LinkEnvironment::production(),
     )
 }
@@ -154,10 +154,10 @@ fn link_entry_inner(
     entry: EntryPoint,
     output: &Path,
     target: Target,
-    source: Option<&Path>,
+    protected_sources: &[PathBuf],
     environment: LinkEnvironment<'_>,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    ensure_output_is_distinct(source, output)?;
+    ensure_output_is_distinct(protected_sources, output)?;
     // Reject an unsupported selection or a mismatched runtime archive before
     // emission and before any output directory, temp file or linker run.
     ensure_native_emission_supported(target).map_err(codegen_diagnostic)?;
@@ -193,7 +193,7 @@ fn link_entry_inner(
     }
     // Re-check after directory creation: a path containing `..` or symlinks
     // can resolve to the source only once its missing parent exists.
-    ensure_output_is_distinct(source, output)?;
+    ensure_output_is_distinct(protected_sources, output)?;
     let temp_output = sibling_temp_output(output, &suffix, target)
         .ok_or_else(|| codegen_diagnostic("output path has no file name"))?;
 
@@ -267,13 +267,13 @@ fn sibling_temp_output(output: &Path, suffix: &str, target: Target) -> Option<Pa
 }
 
 fn ensure_output_is_distinct(
-    source: Option<&Path>,
+    protected_sources: &[PathBuf],
     output: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    if let Some(source) = source
-        && let Some(diagnostic) = output_alias_diagnostic(source, output)?
-    {
-        return Err(Box::new(diagnostic));
+    for source in protected_sources {
+        if let Some(diagnostic) = output_alias_diagnostic(source, output)? {
+            return Err(Box::new(diagnostic));
+        }
     }
     Ok(())
 }
@@ -708,7 +708,7 @@ mod tests {
                 EntryPoint::Main,
                 &self.output(),
                 target,
-                Some(&self.source),
+                std::slice::from_ref(&self.source),
                 environment,
             )
             .expect_err("the injected case must be rejected");

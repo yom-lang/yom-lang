@@ -591,10 +591,12 @@ generated project `AGENTS.md`.
 
 Important preview limitations:
 
-- Programs are single-file and imports resolve only to the bundled
-  catalog. There is no project manifest loader, package manager, user
-  module graph, general generics/traits, dynamic lists/maps,
-  async/concurrency, networking or FFI yet.
+- Single-file programs need no manifest; project-local imports use `yom.toml`
+  `[dependencies]` path entries as described in section 4. There is no
+  general package manager, registry or Git dependency resolver yet, and
+  editor/LSP queries remain single-file (local imports are resolved by the
+  CLI commands). General generics/traits, dynamic lists/maps,
+  async/concurrency, networking and FFI are also not included.
 - Code intelligence is single-file and recomputed per request.
   Qualified bundled-import member completion, field hover, incremental
   analysis, automated fixes, references/rename and `yom inspect` are not

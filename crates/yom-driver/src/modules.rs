@@ -86,6 +86,9 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
 pub(crate) struct LoadedModule {
     /// Dotted path segments.
     pub path: Vec<String>,
+    /// Stable identity of the loaded source: `std:<path>` for bundled
+    /// modules, or the canonical entry path for project modules.
+    pub identity: String,
     /// Its parse result (the driver depends on the parser, not directly
     /// on the AST crate, so the parsed module travels inside it).
     pub parsed: ParseResult,
@@ -95,6 +98,13 @@ pub(crate) struct LoadedModule {
     pub trusted_ops: &'static [TrustedPrivateOp],
     /// Whether this module came from the compiler's bundled catalog.
     pub bundled: bool,
+}
+
+/// The dependency graph loaded for one entry module plus every real input
+/// file that a build must never overwrite.
+pub(crate) struct LoadedProject {
+    pub modules: Vec<LoadedModule>,
+    pub protected_paths: Vec<PathBuf>,
 }
 
 impl LoadedModule {
@@ -194,6 +204,7 @@ fn load_bundled_module(
             .iter()
             .map(|part| (*part).to_owned())
             .collect(),
+        identity: format!("std:{dotted}"),
         parsed,
         source_id,
         trusted_ops: source_module.trusted_ops,
@@ -211,7 +222,7 @@ pub(crate) fn load_project_modules(
     sources: &mut SourceMap,
     entry: &ParseResult,
     entry_path: Option<&Path>,
-) -> Result<Vec<LoadedModule>, Vec<Diagnostic>> {
+) -> Result<LoadedProject, Vec<Diagnostic>> {
     let entry_manifest = match entry_path {
         Some(path) => match crate::project::load_project_for_entry(path) {
             Ok(manifest) => manifest,
@@ -224,38 +235,54 @@ pub(crate) fn load_project_modules(
         },
         None => None,
     };
-    let mut loaded: Vec<LoadedModule> = Vec::new();
-    let mut loaded_by_key: HashMap<String, usize> = HashMap::new();
-    let mut stack: Vec<(PathBuf, String)> = Vec::new();
-    if let Some(path) = entry_path
-        && let Ok(canonical) = fs::canonicalize(path)
-    {
-        stack.push((
-            canonical,
-            entry_manifest
-                .as_ref()
-                .map(|manifest| manifest.package_name.clone())
-                .unwrap_or_else(|| path.display().to_string()),
-        ));
+    let mut state = LoadState {
+        loaded: Vec::new(),
+        loaded_by_identity: HashMap::new(),
+        module_identities: HashMap::new(),
+        protected_paths: Vec::new(),
+        stack: Vec::new(),
+    };
+    if let Some(path) = entry_path {
+        record_protected_path(&mut state.protected_paths, path);
+        if let Some(manifest) = &entry_manifest {
+            record_protected_path(&mut state.protected_paths, &manifest.path);
+            if let Ok(canonical) = fs::canonicalize(path) {
+                state.module_identities.insert(
+                    manifest.package_name.clone(),
+                    (canonical.clone(), manifest.path.clone()),
+                );
+                state.stack.push((canonical, manifest.package_name.clone()));
+            }
+        } else if let Ok(canonical) = fs::canonicalize(path) {
+            state.stack.push((canonical, path.display().to_string()));
+        }
     }
-    load_imports(
-        sources,
-        entry,
-        entry_manifest.as_ref(),
-        &mut loaded,
-        &mut loaded_by_key,
-        &mut stack,
-    )?;
-    Ok(loaded)
+    load_imports(sources, entry, entry_manifest.as_ref(), &mut state)?;
+    Ok(LoadedProject {
+        modules: state.loaded,
+        protected_paths: state.protected_paths,
+    })
+}
+
+fn record_protected_path(paths: &mut Vec<PathBuf>, path: &Path) {
+    if !paths.iter().any(|existing| existing == path) {
+        paths.push(path.to_path_buf());
+    }
+}
+
+struct LoadState {
+    loaded: Vec<LoadedModule>,
+    loaded_by_identity: HashMap<String, usize>,
+    module_identities: HashMap<String, (PathBuf, PathBuf)>,
+    protected_paths: Vec<PathBuf>,
+    stack: Vec<(PathBuf, String)>,
 }
 
 fn load_imports(
     sources: &mut SourceMap,
     parsed: &ParseResult,
     manifest: Option<&crate::project::Manifest>,
-    loaded: &mut Vec<LoadedModule>,
-    loaded_by_key: &mut HashMap<String, usize>,
-    stack: &mut Vec<(PathBuf, String)>,
+    state: &mut LoadState,
 ) -> Result<(), Vec<Diagnostic>> {
     for import in &parsed.module.imports {
         let path: Vec<String> = import.path.iter().map(|part| part.name.clone()).collect();
@@ -276,12 +303,12 @@ fn load_imports(
                 .with_span(import.span)]);
             };
             let key = format!("std:{dotted}");
-            if loaded_by_key.contains_key(&key) {
+            if state.loaded_by_identity.contains_key(&key) {
                 continue;
             }
             let module = load_bundled_module(sources, source_module)?;
-            loaded_by_key.insert(key, loaded.len());
-            loaded.push(module);
+            state.loaded_by_identity.insert(key, state.loaded.len());
+            state.loaded.push(module);
             continue;
         }
 
@@ -357,7 +384,8 @@ fn load_imports(
                     Diagnostic::error(
                         DiagnosticCode::UNKNOWN_MODULE,
                         format!(
-                            "local dependency `{name}` entry `{}` cannot be read: {error}",
+                            "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
+                            manifest.path.display(),
                             dependency_manifest.entry.display()
                         ),
                     )
@@ -365,8 +393,41 @@ fn load_imports(
                 ]);
             }
         };
-        if let Some(position) = stack.iter().position(|(path, _)| *path == canonical) {
-            let mut cycle: Vec<String> = stack[position..]
+        if let Some((existing_entry, existing_manifest)) = state.module_identities.get(name) {
+            if *existing_entry != canonical {
+                let mut resolutions = [
+                    format!(
+                        "`{}` (manifest `{}`)",
+                        existing_entry.display(),
+                        existing_manifest.display()
+                    ),
+                    format!(
+                        "`{}` (manifest `{}`)",
+                        canonical.display(),
+                        dependency_manifest.path.display()
+                    ),
+                ];
+                resolutions.sort();
+                return Err(vec![
+                    Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "ambiguous local module `{name}`: it resolves to both {} and {}; \
+                         each dependency name must identify one package",
+                            resolutions[0], resolutions[1]
+                        ),
+                    )
+                    .with_span(import.span),
+                ]);
+            }
+        } else {
+            state.module_identities.insert(
+                name.clone(),
+                (canonical.clone(), dependency_manifest.path.clone()),
+            );
+        }
+        if let Some(position) = state.stack.iter().position(|(path, _)| *path == canonical) {
+            let mut cycle: Vec<String> = state.stack[position..]
                 .iter()
                 .map(|(_, module_name)| module_name.clone())
                 .collect();
@@ -381,9 +442,11 @@ fn load_imports(
             .with_span(import.span)]);
         }
         let key = canonical.to_string_lossy().into_owned();
-        if loaded_by_key.contains_key(&key) {
+        if state.loaded_by_identity.contains_key(&key) {
             continue;
         }
+        record_protected_path(&mut state.protected_paths, &dependency_manifest.path);
+        record_protected_path(&mut state.protected_paths, &dependency_manifest.entry);
         let source_id = match sources.load_file(&dependency_manifest.entry) {
             Ok(id) => id,
             Err(error) => {
@@ -404,20 +467,23 @@ fn load_imports(
         if parsed_dependency.has_errors() {
             return Err(parsed_dependency.diagnostics);
         }
-        stack.push((canonical, dependency_manifest.package_name.clone()));
+        state
+            .stack
+            .push((canonical, dependency_manifest.package_name.clone()));
         let loaded_result = load_imports(
             sources,
             &parsed_dependency,
             Some(&dependency_manifest),
-            loaded,
-            loaded_by_key,
-            stack,
+            state,
         );
-        stack.pop();
+        state.stack.pop();
         loaded_result?;
-        loaded_by_key.insert(key, loaded.len());
-        loaded.push(LoadedModule {
+        state
+            .loaded_by_identity
+            .insert(key.clone(), state.loaded.len());
+        state.loaded.push(LoadedModule {
             path: vec![name.clone()],
+            identity: key,
             parsed: parsed_dependency,
             source_id,
             trusted_ops: &[],

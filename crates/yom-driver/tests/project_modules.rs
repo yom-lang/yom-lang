@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use yom_diagnostics::DiagnosticCode;
 use yom_driver::{build_file, check_file, test_file};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -156,6 +157,18 @@ fn local_dependency_builds_and_library_edits_are_visible() {
         ),
     );
     assert_eq!(run_native("local-edited", &main), "6\n6\n");
+
+    fs::rename(root.join("arithmetic"), root.join("moved")).expect("library moves");
+    let checked = check_file(&main);
+    assert!(checked.has_errors());
+    assert_eq!(checked.diagnostics[0].code, DiagnosticCode::UNKNOWN_MODULE);
+    assert!(
+        checked.diagnostics[0]
+            .message
+            .contains("cannot load local dependency `arithmetic`"),
+        "{}",
+        checked.diagnostics[0].message
+    );
 }
 
 #[test]
@@ -164,7 +177,12 @@ fn local_dependency_graph_is_transitive() {
     root.write("base/yom.toml", &library_manifest("base"));
     root.write(
         "base/src/lib.yom",
-        "pub fn add(a: int, b: int) -> int:\n    return a + b\n",
+        concat!(
+            "import std.math\n",
+            "\n",
+            "pub fn add(a: int, b: int) -> int:\n",
+            "    return math.min(a + b, 100)\n",
+        ),
     );
     root.write(
         "middle/yom.toml",
@@ -210,7 +228,11 @@ fn local_dependency_graph_is_transitive() {
     );
     let checked = check_file(&main);
     assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
-    assert_eq!(checked.sources.len(), 3, "entry plus middle plus base");
+    assert_eq!(
+        checked.sources.len(),
+        4,
+        "entry plus middle plus base plus base's bundled std.math"
+    );
     assert_eq!(run_native("transitive", &main), "6\n");
 }
 
@@ -343,6 +365,257 @@ fn missing_private_cyclic_and_mismatched_dependencies_fail_without_fallback() {
             checked.diagnostics[0].message
         );
     }
+
+    // A local import that is not declared in an existing manifest fails at
+    // the import with the declared dependency list, never falling back.
+    {
+        let root = TempDir::new("undeclared");
+        root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+        root.write(
+            "arithmetic/src/lib.yom",
+            "pub fn add(a: int, b: int) -> int:\n    return a + b\n",
+        );
+        root.write(
+            "app/yom.toml",
+            concat!(
+                "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
+                "other = { path = \"../arithmetic\" }\n",
+            ),
+        );
+        let main = root.write(
+            "app/src/main.yom",
+            "import arithmetic\n\nfn main():\n    print(arithmetic.add(2, 3))\n",
+        );
+        let source = fs::read_to_string(&main).expect("source");
+        let checked = check_file(&main);
+        assert!(checked.has_errors());
+        assert_eq!(checked.diagnostics[0].code, DiagnosticCode::UNKNOWN_MODULE);
+        assert_eq!(
+            span_text(&source, &checked.diagnostics[0]),
+            "import arithmetic"
+        );
+        assert!(
+            checked.diagnostics[0]
+                .message
+                .contains("declares dependencies: other"),
+            "{}",
+            checked.diagnostics[0].message
+        );
+    }
+}
+
+#[test]
+fn build_output_cannot_overwrite_dependency_sources_or_manifests() {
+    let root = TempDir::new("protected");
+    let manifest_path = root.write("arithmetic/yom.toml", &library_manifest("arithmetic"));
+    let lib_path = root.write(
+        "arithmetic/src/lib.yom",
+        "pub fn add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    root.write(
+        "calculator/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"calculator\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
+            "arithmetic = { path = \"../arithmetic\" }\n",
+        ),
+    );
+    let main = root.write(
+        "calculator/src/main.yom",
+        "import arithmetic\n\nfn main():\n    print(arithmetic.add(2, 3))\n",
+    );
+    let manifest_bytes = fs::read(&manifest_path).expect("manifest bytes");
+    let lib_bytes = fs::read(&lib_path).expect("lib bytes");
+    let aliases = root.join("aliases");
+    fs::create_dir_all(&aliases).expect("aliases create");
+
+    for (label, target, expected) in [
+        ("library source", &lib_path, &lib_bytes),
+        ("library manifest", &manifest_path, &manifest_bytes),
+    ] {
+        let built = build_file(&main, target);
+        assert!(built.has_errors(), "{label}: direct alias must fail");
+        assert!(!built.internal, "{label}: {:?}", built.diagnostics);
+        assert_eq!(built.artifact, None, "{label}: no artifact");
+        assert!(
+            built
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::OUTPUT_ALIASES_SOURCE),
+            "{label}: {:?}",
+            built.diagnostics
+        );
+        assert_eq!(fs::read(target).expect("target remains"), *expected);
+
+        let hard = aliases.join(format!("{label}.hard"));
+        fs::hard_link(target, &hard).expect("hard link creates");
+        let built = build_file(&main, &hard);
+        assert!(built.has_errors(), "{label}: hard-link alias must fail");
+        assert!(!built.internal, "{label}: {:?}", built.diagnostics);
+        assert_eq!(built.artifact, None, "{label}: hard-link artifact");
+        assert!(
+            built
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::OUTPUT_ALIASES_SOURCE),
+            "{label}: {:?}",
+            built.diagnostics
+        );
+        assert_eq!(fs::read(target).expect("target remains"), *expected);
+
+        #[cfg(unix)]
+        {
+            let symlink = aliases.join(format!("{label}.symlink"));
+            std::os::unix::fs::symlink(target, &symlink).expect("symlink creates");
+            let built = build_file(&main, &symlink);
+            assert!(built.has_errors(), "{label}: symlink alias must fail");
+            assert!(!built.internal, "{label}: {:?}", built.diagnostics);
+            assert_eq!(built.artifact, None, "{label}: symlink artifact");
+            assert!(
+                built
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == DiagnosticCode::OUTPUT_ALIASES_SOURCE),
+                "{label}: {:?}",
+                built.diagnostics
+            );
+            assert_eq!(fs::read(target).expect("target remains"), *expected);
+        }
+    }
+}
+
+#[test]
+fn ambiguous_same_named_transitive_packages_are_rejected() {
+    let root = TempDir::new("ambiguous");
+    root.write("shared1/yom.toml", &library_manifest("shared"));
+    root.write(
+        "shared1/src/lib.yom",
+        "pub fn value() -> int:\n    return 1\n",
+    );
+    root.write("shared2/yom.toml", &library_manifest("shared"));
+    root.write(
+        "shared2/src/lib.yom",
+        "pub fn value(extra: int) -> int:\n    return extra + 2\n",
+    );
+    root.write(
+        "left/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"left\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "shared = { path = \"../shared1\" }\n",
+        ),
+    );
+    root.write(
+        "left/src/lib.yom",
+        "import shared\n\npub fn from_left() -> int:\n    return shared.value()\n",
+    );
+    root.write(
+        "right/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"right\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "shared = { path = \"../shared2\" }\n",
+        ),
+    );
+    root.write(
+        "right/src/lib.yom",
+        "import shared\n\npub fn from_right() -> int:\n    return shared.value(1)\n",
+    );
+    root.write(
+        "app/yom.toml",
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\n",
+            "left = { path = \"../left\" }\n",
+            "right = { path = \"../right\" }\n",
+        ),
+    );
+    let main = root.write(
+        "app/src/main.yom",
+        concat!(
+            "import left\n",
+            "import right\n",
+            "\n",
+            "fn main():\n",
+            "    print(left.from_left() + right.from_right())\n",
+        ),
+    );
+    let checked = check_file(&main);
+    assert!(checked.has_errors());
+    assert!(!checked.internal);
+    let diagnostic = checked
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::UNKNOWN_MODULE)
+        .expect("ambiguity diagnostic");
+    assert!(
+        diagnostic
+            .message
+            .contains("ambiguous local module `shared`"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.message.contains("shared1"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(
+        diagnostic.message.contains("shared2"),
+        "{}",
+        diagnostic.message
+    );
+    let artifact = root.join("app/program");
+    let built = build_file(&main, &artifact);
+    assert!(built.has_errors());
+    assert_eq!(built.artifact, None);
+    assert!(!artifact.exists());
+}
+
+#[test]
+fn absolute_paths_with_spaces_and_two_apps_share_one_library() {
+    let root = TempDir::new("spaces");
+    root.write("shared library/yom.toml", &library_manifest("arithmetic"));
+    root.write(
+        "shared library/src/lib.yom",
+        "pub fn add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    let library = root
+        .join("shared library")
+        .to_string_lossy()
+        .replace('\\', "/");
+    for (app, name) in [("app one", "one"), ("app two", "two")] {
+        root.write(
+            &format!("{app}/yom.toml"),
+            &format!(
+                "schema_version = 1\n\n[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\narithmetic = {{ path = \"{library}\" }}\n"
+            ),
+        );
+        root.write(
+            &format!("{app}/src/main.yom"),
+            "import arithmetic\n\nfn main():\n    print(arithmetic.add(2, 3))\n",
+        );
+    }
+    let one = root.join("app one/src/main.yom");
+    let two = root.join("app two/src/main.yom");
+    assert_eq!(run_native("space-one", &one), "5\n");
+    assert_eq!(run_native("space-two", &two), "5\n");
+    root.write(
+        "shared library/src/lib.yom",
+        "pub fn add(a: int, b: int) -> int:\n    return a + b + 1\n",
+    );
+    assert_eq!(run_native("space-one-edited", &one), "6\n");
+    assert_eq!(run_native("space-two-edited", &two), "6\n");
+}
+
+#[test]
+fn editor_queries_remain_single_file_for_local_imports() {
+    let source = "import arithmetic\n\nfn main():\n    print(arithmetic.add(2, 3))\n";
+    let facts = yom_driver::editor::analyze(source, source.len());
+    assert!(
+        facts.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UNKNOWN_MODULE
+                && diagnostic.message.contains("no `yom.toml` manifest")
+        }),
+        "{:?}",
+        facts.diagnostics
+    );
 }
 
 #[test]
