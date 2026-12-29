@@ -1,0 +1,156 @@
+name: Package provisional VSIX
+
+# Lightweight packaging-only job (DX.04 early scope): Python standard
+# library only, no Rust build, no publication step of any kind. The
+# uploaded artifact is a personal-preview / DX.05 handoff package, not
+# a release. Real VS Code installation evidence belongs to DX.05.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/package-vsix.yml
+      - editors/vscode/package.json
+      - editors/vscode/.vscodeignore
+      - editors/vscode/README.md
+      - editors/vscode/language-configuration.json
+      - editors/vscode/src/**
+      - editors/vscode/syntaxes/**
+      - editors/vscode/snippets/**
+      - scripts/release/vsix/**
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional expected VSIX version; empty derives it from editors/vscode/package.json (a mismatch fails closed)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  MANUAL_VERSION: ${{ github.event.inputs.version || '' }}
+  EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  package-vsix:
+    name: Build and verify provisional VSIX
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Disable automatic CRLF conversion
+        shell: bash
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.EXPECTED_SHA }}
+          persist-credentials: false
+
+      - name: Verify checkout SHA and clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "event SHA (GITHUB_SHA): ${GITHUB_SHA}"
+          echo "expected head SHA: ${EXPECTED_SHA}"
+          actual="$(git rev-parse HEAD)"
+          echo "checkout SHA (git rev-parse HEAD): ${actual}"
+          test "${actual}" = "${EXPECTED_SHA}"
+          status="$(git status --porcelain)"
+          if [ -n "${status}" ]; then
+            echo "${status}"
+            echo "checkout is not clean" >&2
+            exit 1
+          fi
+          echo "SOURCE_SHA=${actual}" >> "${GITHUB_ENV}"
+          echo "clean checkout verified at ${actual}"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Run packager tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m unittest discover -s scripts/release/vsix -v
+
+      - name: Derive extension identity from package.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B - <<'PYEOF'
+          import json
+          import os
+          import pathlib
+
+          pkg = json.loads(
+              pathlib.Path("editors/vscode/package.json").read_text(encoding="utf-8")
+          )
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+              handle.write("VSIX_NAME=%s\n" % pkg["name"])
+              handle.write("VSIX_PUBLISHER=%s\n" % pkg["publisher"])
+              handle.write("VSIX_VERSION=%s\n" % pkg["version"])
+          PYEOF
+          echo "extension: ${VSIX_PUBLISHER}.${VSIX_NAME}@${VSIX_VERSION}" >> "${GITHUB_STEP_SUMMARY}"
+          echo "source SHA: ${SOURCE_SHA}" >> "${GITHUB_STEP_SUMMARY}"
+          python --version
+
+      - name: Build provisional VSIX twice and compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_version_args=()
+          if [ -n "${MANUAL_VERSION}" ]; then
+            expected_version_args=(--expected-version "${MANUAL_VERSION}")
+          fi
+          python -B scripts/release/vsix/package_vsix.py build \
+            --repo . \
+            --output-dir dist \
+            --source-sha "${SOURCE_SHA}" \
+            "${expected_version_args[@]}"
+          python -B scripts/release/vsix/package_vsix.py build \
+            --repo . \
+            --output-dir dist-repro \
+            --source-sha "${SOURCE_SHA}" \
+            "${expected_version_args[@]}"
+          vsix_name="${VSIX_NAME}-${VSIX_VERSION}.vsix"
+          cmp "dist/${vsix_name}" "dist-repro/${vsix_name}"
+          cmp "dist/${VSIX_NAME}-${VSIX_VERSION}.contents.json" \
+              "dist-repro/${VSIX_NAME}-${VSIX_VERSION}.contents.json"
+          cmp dist/SHA256SUMS.txt dist-repro/SHA256SUMS.txt
+          echo "reproducible build verified for ${vsix_name}" >> "${GITHUB_STEP_SUMMARY}"
+          ls -l dist
+
+      - name: Verify provisional VSIX fail-closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B scripts/release/vsix/package_vsix.py verify \
+            --vsix "dist/${VSIX_NAME}-${VSIX_VERSION}.vsix" \
+            --contents "dist/${VSIX_NAME}-${VSIX_VERSION}.contents.json" \
+            --checksum dist/SHA256SUMS.txt \
+            --source-sha "${SOURCE_SHA}" \
+            --expected-version "${VSIX_VERSION}" \
+            --expected-publisher "${VSIX_PUBLISHER}"
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          {
+            echo "Provisional VSIX (personal preview only; not published):"
+            echo "contents snapshot:"
+            cat "dist/${VSIX_NAME}-${VSIX_VERSION}.contents.json"
+            echo "SHA256SUMS.txt:"
+            cat dist/SHA256SUMS.txt
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload provisional VSIX artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: yom-vsix-provisional-${{ github.run_attempt }}
+          path: |
+            dist/*.vsix
+            dist/SHA256SUMS.txt
+            dist/*.contents.json
+          if-no-files-found: error
+          retention-days: 30
