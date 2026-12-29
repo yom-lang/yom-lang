@@ -199,6 +199,14 @@ identical on both hosts. Option A can hang if a descendant inherits
 stdio. The `hold-pipe` and `overflow` fixtures above guard this case
 using an explicit budget at dispatch.
 
+## Dispatch review
+
+Independent review accepted code and FFI through
+`bc153dcd62ce1e333e550f95abcb3e9011aa67bb`. The workspace passed
+`20261229T155910Z-4103e732a1ba` and [final CI](https://github.com/yom-lang/yom-lang/actions/runs/52558782622)
+passed Windows `162620158419` and Linux `162620158896`. This covers the
+three synchronous calls. The interactive proposal remains open.
+
 ## Dispatch checklist (separate approved row)
 
 - Owner directed both tracks to proceed. Use recommended Option B:

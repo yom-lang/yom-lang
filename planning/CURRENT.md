@@ -126,7 +126,8 @@ through `f8273b8`. The Linux editor profile passed (`20261229T155214Z-74595b5138
 passed after moving watched fixture cleanup to the launcher (`6e03ede`,
 Windows `162616736457`, Linux `162616735992`).
 
-[Process execution](phase-05/process-host.md) passed the Linux workspace
+Independent review accepted [process execution](phase-05/process-host.md)
+and its FFI through `bc153dc`. The implementation passed the Linux workspace
 (`20261229T155910Z-4103e732a1ba`, `bc153dc`) and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52558782622)
 (Windows `162620158419`, Linux `162620158896`). `process.run` captures without
 a fixed byte cutoff, `run_with_limit` opts into a per-stream budget and
