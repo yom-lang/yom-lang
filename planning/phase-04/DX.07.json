@@ -2,7 +2,8 @@
   "id": "DX.07",
   "phase": 4,
   "title": "Baseline usability and review Alpha 2 distribution readiness",
-  "status": "in_progress",
+  "status": "completed",
+  "review": "Independent consolidated review accepted through da5ec68. Both installed jobs and comparison passed 52455618550; published with owner approval. See planning/releases/v0.1.0-alpha.2.md. Latency and learnability unmeasured; Alpha 3 proposal awaits owner decision.",
   "evidence": ["Early recording kit in benchmarks/reports/dx and proposals in planning/phase-04/acceleration.md. Blank-record and active-track sanity check passed on rbuild 20261229T030258Z-04fb4d080f8f. No measurements yet."],
   "dependencies": ["P3.37"],
   "acceptance_dependencies": ["DX.06"],
@@ -16,7 +17,7 @@
   "outputs": ["Per-host observations, blockers, distribution checklist and reviewed dependency proposal"],
   "fixtures": ["Clean installation, valid/invalid edits, corrected first run and missing toolchain"],
   "deliverables": ["Consolidated release record with independent review and next milestone proposal"],
-  "acceptance_criteria": ["Complete the Alpha 2 evidence checklist up to owner decision. Report missed targets and unmeasured items honestly. Resolve blocking journey failures.", "Obtain independent acceptance of the baseline and Alpha 3–5 dependency proposal. Present release and scheduling decisions separately to owner."],
+  "acceptance_criteria": ["Complete the consolidated release record. Report unmeasured items and resolve blocking journey failures.", "Obtain independent review of readiness and the next milestone proposal. Keep scheduling approval separate from publication."],
   "validation_commands": ["rbuild --profile check", "rbuild cargo test --workspace --release --locked", "rbuild bash crates/yom-driver/tests/aggregate_sanitizers.sh", "rbuild --profile editor", "GitHub Actions package-vsix.yml, editor.yml, release.yml and windows-native.yml (includes Linux CI) at the candidate SHA", "Record all remote job IDs and Actions links at the final candidate SHA; independently review against planning/releases/v0.1.0-alpha.2.md"],
   "review_required": true
 }

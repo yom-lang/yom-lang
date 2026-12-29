@@ -16,20 +16,20 @@ started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.
 confirmed Windows plain-text recognition and stale PATH
 separately. DX.04's first VSIX passed a Linux installed smoke test.
 On 2026-12-29 the owner reported successful installation and use on the
-Windows laptop. [Alpha 2 candidate](releases/v0.1.0-alpha.2.md) `d0a1765`
-passed both native CLI clean installs and VSIX packaging. Owner approved
-Alpha 2 on 2026-12-29. Use one consolidated review and the existing package
-evidence; the extended usability study and separate walkthrough are deferred.
+Windows laptop. [Alpha 2](releases/v0.1.0-alpha.2.md) `d0a1765` was
+approved and published on 2026-12-29. DX.04–07 passed consolidated review,
+both installed hosts and comparison passed, and public downloads were verified.
+The extended usability study and separate walkthrough are deferred.
 The 0.1.1 development extension passed native Windows discovery with
 both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.
-Alpha 2 starts with making `.yom` files recognizable in an ordinary VS Code installation.
-P3.24 was a development extension, not a shipped VSIX. DX.01 unlocks DX.02
-and DX.03 together. All seven must finish before P4.01. Publication is pending.
+Next: [Alpha 3 proposal](phase-04/acceleration.md#alpha-3--code-intelligence-p70103-0508-1215-27)
+for parallel formatting, compiler queries and editor integration. Owner
+approval and Phase 4 work orders are required before dispatch.
 
-**Progress:** 111/253 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 115/253 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
