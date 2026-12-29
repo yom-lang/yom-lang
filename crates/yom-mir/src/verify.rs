@@ -7,8 +7,8 @@ use yom_hir::CallTarget;
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
-    ArrayElement, ConstValue, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive, Type,
-    align_up, array_slot_layout, slot_layout, struct_slot_layout,
+    ArrayElement, ConstValue, EnvOp, Layout, MAX_AGGREGATE_BYTES, MAX_ARRAY_LENGTH, Primitive,
+    Type, align_up, array_slot_layout, slot_layout, struct_slot_layout,
 };
 
 use crate::borrow::{BorrowMarker, expected_borrows};
@@ -19,6 +19,9 @@ use crate::ir::{
 };
 
 mod borrow_lifetimes;
+mod env_calls;
+
+pub use env_calls::EnvGrants;
 
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
 ///
@@ -56,12 +59,44 @@ impl VerifiedMir {
 /// derived handle is rejected at the `Drop`, and — structurally,
 /// in every block including unreachable ones — a borrowed handle
 /// parameter (`Read`/`Mut`/`MutReceiver`, never `Take` or a scalar)
-/// may not be returned directly. Malformed
+/// may not be returned directly. Private `std.env` operations
+/// (ADR-029) project the ordinary call window only under a grant
+/// context (see [`verify_module_with_env`]): outside their granted
+/// wrapper they are rejected, and inside one their descriptor
+/// modes, borrow-marker window, destination and canonical enum
+/// shapes are checked exactly. Malformed
 /// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
 pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    let mut verifier = Verifier::new();
+    verify_module_with_grants(module, None)
+}
+
+/// Verifies `module` with a trusted `std.env` grant context
+/// (ADR-029, argument-bindings checkpoint) and returns the same
+/// opaque [`VerifiedMir`] token as [`verify_module`] on success.
+///
+/// In addition to every check [`verify_module`] performs, a
+/// `CallTarget::Env` instruction is accepted only inside the
+/// granted wrapper function for exactly that operation, with the
+/// reviewed descriptor arity, modes, borrow-marker window and
+/// destination, and with the granted canonical enums present at
+/// their exact ADR-029 shapes. Every other env target — including
+/// a well-shaped forgery in an ordinary function — is `E9000`
+/// invalid MIR. Default verification through [`verify_module`]
+/// has no grants and rejects every env target.
+pub fn verify_module_with_env(
+    module: &MirModule,
+    grants: &EnvGrants,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_with_grants(module, Some(grants.clone()))
+}
+
+fn verify_module_with_grants(
+    module: &MirModule,
+    grants: Option<EnvGrants>,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    let mut verifier = Verifier::new_with_grants(grants);
     verifier.verify(module);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
@@ -88,6 +123,9 @@ struct Verifier {
     /// Function symbols claimed as resource destruction hooks
     /// (ADR-021), from either side of the verified correspondence.
     resource_hooks: HashSet<SymbolId>,
+    /// Trusted `std.env` grant context (ADR-029), or `None` for
+    /// default verification, which grants no env operations.
+    env_grants: Option<EnvGrants>,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -99,13 +137,14 @@ pub(super) struct NominalMaps<'a> {
 }
 
 impl Verifier {
-    fn new() -> Self {
+    fn new_with_grants(env_grants: Option<EnvGrants>) -> Self {
         Self {
             signatures: HashMap::new(),
             structs: HashMap::new(),
             enums: HashMap::new(),
             diagnostics: Vec::new(),
             resource_hooks: HashSet::new(),
+            env_grants,
         }
     }
 
@@ -206,6 +245,11 @@ impl Verifier {
             }
             let _ = self.precheck_header(&test.function);
         }
+
+        // Granted `std.env` wrappers and the canonical enums they
+        // need are validated against the complete signature and
+        // enum tables before any body is checked (ADR-029).
+        self.validate_env_grants(module);
 
         // Pass 2: verify bodies against the complete signature table.
         for function in &module.functions {
@@ -3181,6 +3225,13 @@ impl Verifier {
                         self.error(span, "`__slice` destination must be string");
                     }
                 }
+                CallTarget::Env(op) => {
+                    // Private `std.env` operation (ADR-029):
+                    // authorized only inside its granted wrapper,
+                    // with the ordinary call window projected from
+                    // the shared descriptor (see `verify_env_call`).
+                    self.verify_env_call(function, *dest, *op, args, span, initialized);
+                }
                 CallTarget::AllocCount | CallTarget::FreeCount | CallTarget::LiveAllocations => {
                     if !args.is_empty() {
                         self.error(span, "memory counter builtin takes no arguments");
@@ -3196,11 +3247,439 @@ impl Verifier {
         }
     }
 
+    /// Validates the granted `std.env` context against this module
+    /// (ADR-029): every granted wrapper present in the module must
+    /// carry exactly the reviewed operation signature, and the
+    /// canonical enums the present wrappers (or any env call) need
+    /// must match their reviewed shapes and layouts. With no grants
+    /// this is a no-op; each env call is then rejected at its own
+    /// site by [`Self::verify_env_call`].
+    fn validate_env_grants(&mut self, module: &MirModule) {
+        let Some(grants) = self.env_grants.clone() else {
+            return;
+        };
+        let mut needed: HashSet<EnvOp> = HashSet::new();
+        for function in &module.functions {
+            let Some(symbol) = function.symbol else {
+                continue;
+            };
+            let Some(op) = grants.wrappers.get(&symbol).copied() else {
+                continue;
+            };
+            needed.insert(op);
+            let Some(signature) = self.signatures.get(&symbol).cloned() else {
+                continue;
+            };
+            let descriptor = env_calls::descriptor(op, function.span, Some(&grants));
+            let return_matches = match descriptor.return_type {
+                env_calls::EnvReturnShape::Void => signature.return_type.is_void(),
+                env_calls::EnvReturnShape::Type(expected) => signature.return_type == expected,
+                env_calls::EnvReturnShape::Unavailable => true,
+            };
+            if signature.params != descriptor.params
+                || signature.param_modes != descriptor.modes
+                || !return_matches
+            {
+                let span = function.span;
+                self.error(
+                    span,
+                    format!(
+                        "granted env wrapper `{}` (symbol {symbol}) signature does not \
+                         match the reviewed `{}` operation signature",
+                        signature.name,
+                        env_calls::op_spelling(op)
+                    ),
+                );
+            }
+        }
+        for function in module
+            .functions
+            .iter()
+            .chain(module.tests.iter().map(|test| &test.function))
+        {
+            for block in &function.blocks {
+                for instruction in &block.instructions {
+                    if let InstructionKind::Call {
+                        target: CallTarget::Env(op),
+                        ..
+                    } = &instruction.kind
+                    {
+                        needed.insert(*op);
+                    }
+                }
+            }
+        }
+        let needs_args = needed.contains(&EnvOp::Args);
+        let needs_at = needed.contains(&EnvOp::At);
+        if needs_args || needs_at {
+            let errors = env_calls::validate_canonical_shapes(
+                &self.enums,
+                &grants,
+                needs_args,
+                needs_args,
+                needs_at,
+            );
+            for error in errors {
+                self.error_spanless(error);
+            }
+        }
+    }
+
+    /// Verifies one private `std.env` operation call (ADR-029)
+    /// through the ordinary function-call rules: the shared
+    /// descriptor supplies arity, parameter types and modes; the
+    /// call is authorized only inside its granted wrapper; mode
+    /// rules mirror the user-call checks (a forwarded `mut`
+    /// parameter is legitimate, an immutable or borrowed local is
+    /// not; a `take` argument must be an owned local); and exactly
+    /// one fresh destination is required unless the operation is
+    /// void. The matching borrow markers and flow effects are
+    /// handled by `expected_borrows_for` and
+    /// `apply_flow_transition`.
+    fn verify_env_call(
+        &mut self,
+        function: &MirFunction,
+        dest: Option<LocalId>,
+        op: EnvOp,
+        args: &[Operand],
+        span: SourceSpan,
+        initialized: Option<&[LocalFlow]>,
+    ) {
+        let spelling = env_calls::op_spelling(op);
+        match self.env_grants.as_ref() {
+            None => {
+                self.error(
+                    span,
+                    format!(
+                        "env operation `{spelling}` has no grant; default verification \
+                         grants no env operations"
+                    ),
+                );
+            }
+            Some(grants) => {
+                let authorized = function
+                    .symbol
+                    .is_some_and(|symbol| grants.wrappers.get(&symbol) == Some(&op));
+                if !authorized {
+                    let wrapper = grants
+                        .wrappers
+                        .iter()
+                        .find(|(_, granted)| **granted == op)
+                        .map(|(symbol, _)| *symbol);
+                    match (function.symbol, wrapper) {
+                        (Some(symbol), Some(wrapper)) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "env operation `{spelling}` is not authorized in \
+                                     function symbol {symbol}; only its granted wrapper \
+                                     symbol {wrapper} may call it"
+                                ),
+                            );
+                        }
+                        (Some(symbol), None) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "env operation `{spelling}` is not authorized in \
+                                     function symbol {symbol}; no granted wrapper for \
+                                     it is present in the verifier context"
+                                ),
+                            );
+                        }
+                        (None, Some(wrapper)) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "env operation `{spelling}` is not authorized in a \
+                                     test body; only its granted wrapper symbol \
+                                     {wrapper} may call it"
+                                ),
+                            );
+                        }
+                        (None, None) => {
+                            self.error(
+                                span,
+                                format!(
+                                    "env operation `{spelling}` is not authorized in a \
+                                     test body; no granted wrapper for it is present \
+                                     in the verifier context"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let descriptor = env_calls::descriptor(op, span, self.env_grants.as_ref());
+        if descriptor.modes != descriptor.signature_modes {
+            self.error(
+                span,
+                format!(
+                    "env operation `{spelling}` descriptor modes {:?} do not match its \
+                     signature modes {:?}",
+                    descriptor.modes, descriptor.signature_modes
+                ),
+            );
+        }
+        let (expected_params, expected_return) = env_calls::expected_canonical(op);
+        if descriptor.canonical_params != expected_params
+            || descriptor.canonical_return != expected_return
+        {
+            self.error(
+                span,
+                format!(
+                    "env operation `{spelling}` descriptor signature does not match the \
+                     reviewed ADR-029 signature"
+                ),
+            );
+        }
+        if args.len() != descriptor.params.len() {
+            self.error(
+                span,
+                format!(
+                    "env operation `{spelling}` expects {} argument(s), found {}",
+                    descriptor.params.len(),
+                    args.len()
+                ),
+            );
+        }
+        for (index, arg) in args.iter().enumerate() {
+            match descriptor.params.get(index) {
+                Some(expected) => {
+                    self.check_operand(
+                        function,
+                        arg,
+                        *expected,
+                        initialized,
+                        span,
+                        "env call argument",
+                    );
+                    self.check_value_complete(
+                        function,
+                        arg,
+                        initialized,
+                        span,
+                        "env call argument",
+                    );
+                }
+                None => self.check_operand_exists(
+                    function,
+                    arg,
+                    initialized,
+                    span,
+                    "env call argument",
+                ),
+            }
+        }
+        // Mode metadata consistency, mirroring the user-call rules
+        // in `verify_instruction`: `mut` arguments must be mutable
+        // plain slots or forwarded `mut` parameters; `take`
+        // arguments must be owned locals; one local may not appear
+        // twice unless every appearance is a read.
+        {
+            let mut seen_locals: HashMap<LocalId, ParamMode> = HashMap::new();
+            for (index, arg) in args.iter().enumerate() {
+                let Some(mode) = descriptor.modes.get(index).copied() else {
+                    continue;
+                };
+                let Operand::Local(local) = arg else {
+                    if mode != ParamMode::Read {
+                        self.error(
+                            span,
+                            format!(
+                                "env operation `{spelling}`: {mode:?} argument {index} \
+                                 is not a local"
+                            ),
+                        );
+                    }
+                    continue;
+                };
+                if let Some(entry) = function.locals.get(local.index()) {
+                    match mode {
+                        ParamMode::Mut => {
+                            if entry.is_param && entry.param_mode == ParamMode::MutReceiver {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot forward \
+                                         receiver local {local} as a mut argument"
+                                    ),
+                                );
+                            } else if entry.is_param && entry.param_mode != ParamMode::Mut {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot mutably \
+                                         borrow read-only parameter local {local}"
+                                    ),
+                                );
+                            } else if entry.is_borrowed {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot use \
+                                         borrowed local {local} as a mut argument"
+                                    ),
+                                );
+                            } else if !entry.mutable {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot mutably \
+                                         borrow immutable local {local}"
+                                    ),
+                                );
+                            }
+                        }
+                        ParamMode::MutReceiver => {
+                            if entry.is_param && !entry.param_mode.is_exclusive() {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot call \
+                                         mutating method through read-only parameter \
+                                         local {local}"
+                                    ),
+                                );
+                            } else if !entry.is_param && !entry.is_borrowed && !entry.mutable
+                            {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot call \
+                                         mutating method on immutable local {local}"
+                                    ),
+                                );
+                            }
+                        }
+                        ParamMode::Take => {
+                            if entry.is_borrowed {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot move \
+                                         borrowed local {local} into a take argument"
+                                    ),
+                                );
+                            } else if entry.is_param && entry.param_mode != ParamMode::Take {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "env operation `{spelling}`: cannot move out \
+                                         of borrowed parameter local {local}"
+                                    ),
+                                );
+                            }
+                        }
+                        ParamMode::Read => {}
+                    }
+                }
+                match seen_locals.get(local).copied() {
+                    Some(previous) if previous != ParamMode::Read || mode != ParamMode::Read => {
+                        self.error(
+                            span,
+                            format!(
+                                "env operation `{spelling}`: conflicting arguments for \
+                                 local {local} ({previous:?} and {mode:?} in one call)"
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen_locals.insert(*local, mode);
+                    }
+                }
+            }
+        }
+        match descriptor.return_type {
+            env_calls::EnvReturnShape::Void => {
+                if dest.is_some() {
+                    self.error(
+                        span,
+                        format!(
+                            "env operation `{spelling}` returns void but call has a \
+                             destination"
+                        ),
+                    );
+                }
+            }
+            env_calls::EnvReturnShape::Unavailable => {
+                if dest.is_none() {
+                    self.error(
+                        span,
+                        format!(
+                            "env operation `{spelling}` requires exactly one \
+                             destination but call has none"
+                        ),
+                    );
+                }
+            }
+            env_calls::EnvReturnShape::Type(expected) => match dest {
+                None => {
+                    self.error(
+                        span,
+                        format!(
+                            "env operation `{spelling}` requires exactly one \
+                             destination but call has none"
+                        ),
+                    );
+                }
+                Some(dest) => {
+                    if let Some(dest_ty) = self.local_type(function, dest, span)
+                        && dest_ty != expected
+                    {
+                        self.error(
+                            span,
+                            format!(
+                                "env operation `{spelling}` destination type \
+                                 `{dest_ty}` does not match expected `{expected}`"
+                            ),
+                        );
+                    }
+                }
+            },
+        }
+        // A destination may not alias an exclusive argument: the
+        // result write would race the borrow. With the reviewed
+        // env signatures the only exclusive argument belongs to
+        // the void operation, so this is defense in depth.
+        if let Some(dest) = dest {
+            for (index, arg) in args.iter().enumerate() {
+                if descriptor
+                    .modes
+                    .get(index)
+                    .copied()
+                    .is_some_and(|mode| mode.is_exclusive())
+                    && *arg == Operand::Local(dest)
+                {
+                    self.error(
+                        span,
+                        format!(
+                            "env operation `{spelling}`: destination {dest} aliases a \
+                             mut argument"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     /// Expected start markers for a call instruction: `None` only for
     /// a user call whose signature is unknown (its dedicated
     /// unknown-symbol diagnostic stands alone); builtin calls expect
-    /// no markers at all.
-    fn expected_borrows_for(&self, kind: &InstructionKind) -> Option<Vec<BorrowMarker>> {
+    /// no markers at all. Private `std.env` operations are not
+    /// builtins for this purpose: ADR-029 projects the ordinary
+    /// function-call window from the shared descriptor, so an
+    /// append takes `BorrowMut` on argument 0, count/at take
+    /// `Borrow` on argument 0, and `take`/scalar arguments take
+    /// none — exactly as `expected_borrows` derives from a user
+    /// signature with the same modes and types.
+    fn expected_borrows_for(
+        &self,
+        kind: &InstructionKind,
+        span: SourceSpan,
+    ) -> Option<Vec<BorrowMarker>> {
         match kind {
             InstructionKind::Call {
                 target: CallTarget::Function(symbol),
@@ -3213,6 +3692,14 @@ impl Verifier {
                     &signature.params,
                     &signature.param_modes,
                 ))
+            }
+            InstructionKind::Call {
+                target: CallTarget::Env(op),
+                args,
+                ..
+            } => {
+                let descriptor = env_calls::descriptor(*op, span, self.env_grants.as_ref());
+                Some(expected_borrows(args, &descriptor.params, &descriptor.modes))
             }
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,
@@ -3269,7 +3756,8 @@ impl Verifier {
                         continue;
                     }
                     let call_span = instructions[index].span;
-                    let expected = self.expected_borrows_for(&instructions[index].kind);
+                    let expected =
+                        self.expected_borrows_for(&instructions[index].kind, call_span);
                     if let Some(expected) = &expected
                         && *expected != actual
                     {
@@ -3324,7 +3812,8 @@ impl Verifier {
                 }
                 InstructionKind::Call { .. } => {
                     let span = instructions[index].span;
-                    if let Some(expected) = self.expected_borrows_for(&instructions[index].kind)
+                    if let Some(expected) =
+                        self.expected_borrows_for(&instructions[index].kind, span)
                         && !expected.is_empty()
                     {
                         self.error(
@@ -4322,6 +4811,61 @@ fn apply_flow_transition(
                     flag_implies_live: implication,
                     enum_variant: copied_variant,
                     enum_stored: copied_stored,
+                };
+            }
+        }
+        InstructionKind::Call {
+            target: CallTarget::Env(op),
+            args,
+            ..
+        } => {
+            // Private `std.env` operations project the ordinary
+            // call window (ADR-029): a `take` argument (append's
+            // string) transfers ownership and is consumed here, an
+            // exclusive argument (append's list) stays live with
+            // unknown contents, and read arguments (count/at) are
+            // unchanged. The destination, when the operation is
+            // not void, is a fresh initialized value.
+            let modes = op.modes();
+            for (index, arg) in args.iter().enumerate() {
+                let Operand::Local(local) = arg else {
+                    continue;
+                };
+                match modes.get(index).copied() {
+                    Some(ParamMode::Take) => {
+                        if let Some(slot) = state.get_mut(local.index()) {
+                            *slot = LocalFlow {
+                                live: false,
+                                consumed: true,
+                                bool_value: None,
+                                flag_implies_live: false,
+                                enum_variant: None,
+                                enum_stored: None,
+                            };
+                        }
+                        invalidate_flag_implications(function, state, *local, written);
+                    }
+                    Some(ParamMode::Mut | ParamMode::MutReceiver) => {
+                        if let Some(slot) = state.get_mut(local.index()) {
+                            slot.bool_value = None;
+                            slot.flag_implies_live = false;
+                            slot.enum_variant = None;
+                            slot.enum_stored = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(dest) = instruction_dest(kind)
+                && let Some(slot) = state.get_mut(dest.index())
+            {
+                *slot = LocalFlow {
+                    live: true,
+                    consumed: false,
+                    bool_value: None,
+                    flag_implies_live: false,
+                    enum_variant: None,
+                    enum_stored: None,
                 };
             }
         }
