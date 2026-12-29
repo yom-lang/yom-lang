@@ -3,6 +3,7 @@
   "phase": 4,
   "title": "Package a versioned Yom VSIX",
   "status": "in_progress",
+  "evidence": ["Provisional payload at fb2b0062199ee98e9dbfe83ab2c6ea8b7c43692e: remote editor profile 13 packaging tests passed 20261229T030448Z-e5e50ea69276, build 20261229T030552Z-3e847169fe3e, clean Linux VS Code install and listing yom-language.yom@0.1.0 20261229T030625Z-f29eab18e655. Download 20261229T030656Z-8a1231c467cb verified SHA-256 d16ed55a7ba12d8103976c9b96676b1e5ad6c1656103d45dc6780b047a9b2e71. Not final qualification."],
   "dependencies": ["P3.24"],
   "acceptance_dependencies": ["DX.02", "DX.03"],
   "parallel_scope": "Prototype packaging on P3.24 immediately. Own shared manifest integration for DX.02 and DX.03 before their review. Require both acceptances and the DX.06 copy freeze before final packaging. Rebuild the VSIX on candidate revision changes under planning/phase-04/parallel.md.",

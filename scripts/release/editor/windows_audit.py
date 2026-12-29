@@ -348,8 +348,9 @@ def launch_vscode(
         "--disable-crash-reporter",
         "--disable-gpu",
     ]
-    if development_extension is not None:
-        args.append(f"--extensionDevelopmentPath={development_extension}")
+    # VS Code only starts the test runner in extension development mode.
+    # The plain control loads a probe with no contributions, never Yom.
+    args.append(f"--extensionDevelopmentPath={development_extension or probe_runner.parent}")
 
     started = time.monotonic()
     observation: dict | None = None
@@ -810,11 +811,13 @@ def run_audit(args: argparse.Namespace, state: dict) -> int:
             "directoryHasSpaces": " " in str(fixture_dir),
         }
 
-        # Neutral probe copy: a bare file with no package.json above it,
-        # so the test host cannot adopt this checkout's extension as
-        # the test extension in the plain profile.
+        # Neutral test extension outside the checkout for the plain profile.
         probe_dir = work_root / "probe"
         probe_dir.mkdir(parents=True, exist_ok=True)
+        (probe_dir / "package.json").write_text(json.dumps({
+            "name": "audit-control", "publisher": "local", "version": "0.0.1",
+            "engines": {"vscode": "^1.85.0"}
+        }), encoding="utf-8")
         probe_runner = probe_dir / "audit_test_runner.js"
         shutil.copyfile(runner_source, probe_runner)
         state["harness"] = {

@@ -25,6 +25,10 @@ on:
         default: ''
         type: string
 
+concurrency:
+  group: vsix-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -94,7 +98,6 @@ jobs:
               handle.write("VSIX_PUBLISHER=%s\n" % pkg["publisher"])
               handle.write("VSIX_VERSION=%s\n" % pkg["version"])
           PYEOF
-          echo "extension: ${VSIX_PUBLISHER}.${VSIX_NAME}@${VSIX_VERSION}" >> "${GITHUB_STEP_SUMMARY}"
           echo "source SHA: ${SOURCE_SHA}" >> "${GITHUB_STEP_SUMMARY}"
           python --version
 
@@ -102,6 +105,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "extension: ${VSIX_PUBLISHER}.${VSIX_NAME}@${VSIX_VERSION}" >> "${GITHUB_STEP_SUMMARY}"
           expected_version_args=()
           if [ -n "${MANUAL_VERSION}" ]; then
             expected_version_args=(--expected-version "${MANUAL_VERSION}")

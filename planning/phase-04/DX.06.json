@@ -3,6 +3,7 @@
   "phase": 4,
   "title": "Ship first-program and troubleshooting guides",
   "status": "in_progress",
+  "evidence": ["Windows-first walkthrough drafted at 20cc664, integrated at fb2b006. Provisional copy only; independent installed walkthrough and final copy freeze pending."],
   "dependencies": ["P3.24", "P3.40"],
   "acceptance_dependencies": ["DX.05"],
   "parallel_scope": "Deliver a pre-package copy freeze to DX.04 before DX.05 final tests, independently of task completion. Then verify the frozen tutorial against DX.05. Any correction to package inputs triggers the candidate rebuild and retest protocol in planning/phase-04/parallel.md.",

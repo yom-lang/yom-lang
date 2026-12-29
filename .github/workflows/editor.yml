@@ -5,7 +5,7 @@ name: Editor hosts (DX.05 early Windows audit)
 # harness) and exercises the installed native VS Code with clean
 # profiles on windows-2025 -- plain profile versus the P3.24
 # development extension, with stale and refreshed PATH. It builds no
-# sources and duplicates none of the heavy CI in ci.yml,
+# sources and duplicates none of the heavy CI in
 # windows-native.yml or release.yml.
 #
 # Deferred on purpose: the `windows-discovery` job (DX.03, runs on the
@@ -20,6 +20,10 @@ on:
       - .github/workflows/editor.yml
       - scripts/release/editor/**
       - editors/vscode/**
+
+concurrency:
+  group: editor-audit-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -82,7 +86,21 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $work = Join-Path $env:RUNNER_TEMP 'yom-windows-audit-work'
           $audit = Join-Path $env:RUNNER_TEMP 'yom-windows-audit'
+          # Hosted images do not guarantee a desktop VS Code installation.
+          $code = Join-Path $env:ProgramFiles 'Microsoft VS Code\Code.exe'
+          if (!(Test-Path -LiteralPath $code)) {
+            $zip = Join-Path $env:RUNNER_TEMP 'vscode.zip'
+            $dir = Join-Path $env:RUNNER_TEMP 'vscode'
+            Invoke-WebRequest 'https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable' -OutFile $zip
+            Expand-Archive -LiteralPath $zip -DestinationPath $dir
+            $code = Join-Path $dir 'Code.exe'
+            $signature = Get-AuthenticodeSignature -FilePath $code
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
+              throw 'Invalid Visual Studio Code signature'
+            }
+          }
           python -B scripts/release/editor/windows_audit.py `
+            --code-exe $code `
             --work-dir $work `
             --output (Join-Path $audit 'observations.json') `
             --source-sha $env:EXPECTED_SHA

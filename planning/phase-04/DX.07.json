@@ -3,6 +3,7 @@
   "phase": 4,
   "title": "Baseline usability and review Alpha 2 distribution readiness",
   "status": "in_progress",
+  "evidence": ["Early recording kit in benchmarks/reports/dx and proposals in planning/phase-04/acceleration.md. Blank-record and active-track sanity check passed on rbuild 20261229T030258Z-04fb4d080f8f. No measurements yet."],
   "dependencies": ["P3.37"],
   "acceptance_dependencies": ["DX.06"],
   "parallel_scope": "Start measurement protocol, reporting templates and future dependency proposals immediately. Only measure final delivery against the accepted integrated packages and tutorial.",

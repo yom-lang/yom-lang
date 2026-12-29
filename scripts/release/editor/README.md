@@ -24,7 +24,8 @@ absent from the workflow.
   afterwards.
 - Runs the direct installed-CLI sanity checks (`--version`, `check`,
   `run` on the installed `examples/hello.yom`) by absolute `.exe` path.
-- Locates the installed native VS Code on `windows-2025` (no download)
+- Uses system VS Code on `windows-2025` or the Microsoft-signed portable
+  build of VS Code 1.151.1 if the hosted image lacks that installation
   and launches it four times with clean profiles outside the checkout,
   on files under a path containing spaces:
 
@@ -64,9 +65,8 @@ theme rendering and the packaged VSIX are final-DX.05 work.
 
 No sources are built: no Cargo/Rust, no VSIX. The probe in
 `editors/vscode/tests/installed/audit_test_runner.js` is copied to a
-neutral directory outside any extension tree before launch so the
-plain profile cannot accidentally become a development host through a
-neighbouring `package.json`.
+neutral directory outside the checkout. The plain control uses a test
+extension without language contributions so the test host can run without Yom.
 
 ## Running it remotely (Lead)
 
