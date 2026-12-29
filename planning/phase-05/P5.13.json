@@ -5,7 +5,7 @@
   "status": "in_progress",
   "evidence": [
     "CLI, startup and EnvError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
-    "Arguments storage and interpreter injection e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
+    "Arguments storage and interpreter injection e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed independent review, rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
   ],
   "parallel_scope": "Owner approved ADR-029 foundation, 2026-12-29. EnvError, Arguments reservation, native startup and lossless CLI tail only at first checkpoint. File boundaries, input/output fixtures and remote commands in ADR-029; adapter awaits reviewed owners.",
   "acceptance_dependencies": ["P5.12"],
@@ -24,7 +24,7 @@
   "inputs": ["Native argv units, post-source -- delimiter, nested option result with EnvError"],
   "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled"],
-  "unresolved_semantics": ["Storage checkpoint per ADR-029. Private-op bindings and live env.args access await integration review."],
+  "unresolved_semantics": ["Before private bindings: in yom-mir/src/interpret.rs distinguish raw snapshot from validated owners. For 0/1/4/5/8/9 entries expect 1/3/6/8/11/13 total allocations per owner including growth, with 0/0/0/1/1/2 retired arrays. Check clone and drop via rbuild cargo test --locked -p yom-mir --lib --test sealed_owners. Private bindings await review."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"
