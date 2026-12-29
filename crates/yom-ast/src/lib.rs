@@ -487,6 +487,8 @@ pub enum AssignOp {
 /// An expression with its source span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
+    /// Explicit type arguments on a named call's callee, in source order.
+    pub type_args: Option<Box<[TypeExpr]>>,
     /// The expression kind and operands.
     pub kind: ExprKind,
     /// The expression span.
@@ -496,7 +498,11 @@ pub struct Expr {
 impl Expr {
     /// Creates an expression node.
     pub fn new(kind: ExprKind, span: SourceSpan) -> Self {
-        Self { kind, span }
+        Self {
+            kind,
+            span,
+            type_args: None,
+        }
     }
 }
 

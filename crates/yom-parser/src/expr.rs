@@ -345,6 +345,31 @@ impl Parser<'_> {
         expr
     }
 
+    // Only `name[...](...)` supplies types. Ordinary indexing stays an
+    // expression, including when the index contains a nested call.
+    fn starts_explicit_call(&self) -> bool {
+        let mut tokens = self.tokens.iter().skip(self.pos + 1);
+        if !matches!(tokens.next().map(|t| &t.kind), Some(TokenKind::LBracket)) {
+            return false;
+        }
+        let mut depth = 1;
+        while let Some(token) = tokens.next() {
+            match token.kind {
+                TokenKind::LBracket => depth += 1,
+                TokenKind::RBracket if depth == 1 => {
+                    return matches!(tokens.next().map(|t| &t.kind), Some(TokenKind::LParen));
+                }
+                TokenKind::RBracket => depth -= 1,
+                TokenKind::Identifier(_)
+                | TokenKind::Comma
+                | TokenKind::Semicolon
+                | TokenKind::Int(_) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     fn parse_primary(&mut self) -> Expr {
         let kind = self.current().kind.clone();
         match kind {
@@ -367,6 +392,12 @@ impl Parser<'_> {
             TokenKind::Keyword(Keyword::False) => {
                 let span = self.bump().span;
                 self.make_expr(ExprKind::BoolLit(false), span)
+            }
+            TokenKind::Identifier(_) if self.starts_explicit_call() => {
+                let application = self.parse_type_expr();
+                let mut expr = self.make_expr(ExprKind::Name(application.name), application.span);
+                expr.type_args = application.type_args.map(Vec::into_boxed_slice);
+                expr
             }
             TokenKind::Identifier(name) => {
                 let span = self.bump().span;

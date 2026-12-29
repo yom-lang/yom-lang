@@ -2,7 +2,7 @@
   "id": "P4.02",
   "phase": 4,
   "title": "Generic type inference",
-  "status": "ready",
+  "status": "testing",
   "dependencies": [
     "P4.01"
   ],

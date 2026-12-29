@@ -38,5 +38,14 @@ fn malformed_lists_preserve_the_next_declaration() {
         let (_, parsed) = parse_source(&source);
         assert_eq!(parsed.diagnostics[0].code.as_str(), "E1101", "{list}");
         assert_eq!(parsed.module.functions[1].name.name, "good", "{list}");
+        for header in [
+            format!("struct Box{list}:\n    value: int"),
+            format!("enum Choice{list}:\n    Empty"),
+        ] {
+            let source = format!("{header}\nfn good():\n    print(2)\n");
+            let (_, parsed) = parse_source(&source);
+            assert_eq!(parsed.diagnostics[0].code.as_str(), "E1101", "{header}");
+            assert_eq!(parsed.module.functions[0].name.name, "good", "{header}");
+        }
     }
 }

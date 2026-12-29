@@ -1,5 +1,7 @@
 //! Type inference and checking for the Phase 1 foundation.
 
+mod generics;
+
 use std::collections::{HashMap, HashSet};
 
 use yom_ast::{
@@ -1028,6 +1030,7 @@ pub struct EnumInfo {
 /// Side tables produced by type checking for later HIR lowering.
 #[derive(Clone, Debug, Default)]
 pub struct TypeInfo {
+    generic_calls: HashMap<SourceSpan, Vec<Type>>,
     expr_types: Vec<(SourceSpan, Type)>,
     symbol_types: Vec<(SymbolId, Type)>,
     function_returns: Vec<(SymbolId, Type)>,
@@ -1044,6 +1047,11 @@ pub struct TypeInfo {
 }
 
 impl TypeInfo {
+    /// Concrete arguments in declaration order for a resolved generic call.
+    pub fn generic_arguments(&self, span: SourceSpan) -> Option<&[Type]> {
+        self.generic_calls.get(&span).map(Vec::as_slice)
+    }
+
     /// Returns the checked type recorded for an expression span.
     pub fn expr_type(&self, span: SourceSpan) -> Option<Type> {
         self.expr_types
@@ -1399,6 +1407,7 @@ struct FunctionSig {
 }
 
 struct TypeChecker<'a, 'm> {
+    generics: HashMap<SymbolId, generics::Signature<'m>>,
     resolution: &'a Resolution,
     info: TypeInfo,
     diagnostics: Vec<Diagnostic>,
@@ -1496,6 +1505,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             info: TypeInfo::default(),
             diagnostics: Vec::new(),
             signatures: HashMap::new(),
+            generics: HashMap::new(),
             external_signatures: HashMap::new(),
             predicate_helpers: HashSet::new(),
             struct_symbols: HashMap::new(),
@@ -2160,7 +2170,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.finalize_synthetic_enums();
 
         for function in &module.functions {
-            self.declare_function_signature(function);
+            if function.type_params.is_empty() {
+                self.declare_function_signature(function);
+            } else {
+                self.declare_generic(function);
+            }
         }
         for structure in &module.structs {
             let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
@@ -2258,7 +2272,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         for function in &module.functions {
-            self.check_function_body(function, None);
+            if function.type_params.is_empty() {
+                self.check_function_body(function, None);
+            }
         }
 
         for test in &module.tests {
@@ -2268,6 +2284,16 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         self.finalize_synthetic_enums();
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
+        // Never lower an unchecked template, including an unused one.
+        for function in &module.functions {
+            if let Some(first) = function.type_params.first() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "generic function execution is not yet supported; use a concrete function",
+                    first.span,
+                );
+            }
+        }
     }
 
     fn begin_context(&mut self, return_type: Type, self_struct: Option<SymbolId>) {
@@ -2522,37 +2548,47 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn array_type(
+        &mut self,
+        element: Type,
+        length: usize,
+        element_span: SourceSpan,
+        span: SourceSpan,
+    ) -> Type {
+        if element.is_error() {
+            return Type::Error;
+        }
+        if self.is_resource_ty(element) {
+            self.error_resource_storage(element, element_span, "an array element");
+            return Type::Error;
+        }
+        let array_element = match element {
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            _ => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    element_span,
+                );
+                return Type::Error;
+            }
+        };
+        if !self.validate_array_layout(array_element, length, span) {
+            return Type::Error;
+        }
+        Type::Array {
+            element: array_element,
+            length,
+        }
+    }
+
     fn resolve_type(&mut self, ty: &TypeExpr, allow_void: bool) -> Type {
         if let Some(array) = &ty.array {
             let element = self.resolve_type(&array.element, false);
-            if element.is_error() {
-                return Type::Error;
-            }
-            if self.is_resource_ty(element) {
-                self.error_resource_storage(element, array.element.span, "an array element");
-                return Type::Error;
-            }
-            let array_element = match element {
-                Type::Primitive(primitive) if primitive != Primitive::Void => {
-                    ArrayElement::Primitive(primitive)
-                }
-                Type::Struct(symbol) => ArrayElement::Struct(symbol),
-                _ => {
-                    self.error(
-                        DiagnosticCode::UNKNOWN_TYPE,
-                        "array element type must be a primitive or struct type",
-                        array.element.span,
-                    );
-                    return Type::Error;
-                }
-            };
-            if !self.validate_array_layout(array_element, array.length, ty.span) {
-                return Type::Error;
-            }
-            return Type::Array {
-                element: array_element,
-                length: array.length,
-            };
+            return self.array_type(element, array.length, array.element.span, ty.span);
         }
         // Compiler-known `Option[T]` application (ADR-016, P3.08). An
         // existing user struct/enum named `Option` shadows the fallback
@@ -8426,6 +8462,17 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         param_name: &str,
         callee_name: &str,
     ) {
+        let valid = self.check_argument_mode(arg, expected_mode, param_name, callee_name);
+        let _ = self.infer_expr(arg, if valid { expected } else { None });
+    }
+
+    fn check_argument_mode(
+        &mut self,
+        arg: &Expr,
+        expected_mode: ParamMode,
+        param_name: &str,
+        callee_name: &str,
+    ) -> bool {
         let actual = argument_mode(arg);
         if actual != expected_mode {
             let message = match expected_mode {
@@ -8460,11 +8507,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             {
                 let action = format!("pass scoped resource `{source}` as a `move` argument");
                 self.error_scoped_transfer(action, arg.span);
-                let _ = self.infer_expr(arg, None);
-                return;
+                return false;
             }
         }
-        let _ = self.infer_expr(arg, expected);
+        true
     }
 
     /// Validates the binding named by a correctly-spelled `mut`/`move`
@@ -8562,7 +8608,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         expected: Option<Type>,
     ) -> Type {
         match &callee.kind {
-            ExprKind::Name(ident) => self.infer_named_call(ident, callee.span, args, span),
+            ExprKind::Name(ident) => self.infer_named_call(ident, callee, args, span, expected),
             ExprKind::Member { object, field } => {
                 self.info.record_expr(callee.span, Type::Error);
                 // `Enum.Variant(args...)` construction, not a method call.
@@ -8792,11 +8838,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn infer_named_call(
         &mut self,
         ident: &Ident,
-        callee_span: SourceSpan,
+        callee: &Expr,
         args: &[Expr],
         span: SourceSpan,
+        expected: Option<Type>,
     ) -> Type {
-        self.info.record_expr(callee_span, Type::Error);
+        self.info.record_expr(callee.span, Type::Error);
+        if let Some(symbol) = self.resolution.symbol_at(ident.span)
+            && let Some(signature) = self.generics.get(&symbol).cloned()
+        {
+            return self.infer_generic(
+                &signature,
+                callee.type_args.as_deref(),
+                args,
+                span,
+                expected,
+            );
+        }
+        if callee.type_args.is_some() {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                format!("`{}` is not generic; remove the type arguments", ident.name),
+                callee.span,
+            );
+            return Type::Error;
+        }
         let Some(symbol_id) = self.resolution.symbol_at(ident.span) else {
             // Bare fallback `Option(...)` call: resolution records no
             // symbol for the unshadowed name (ADR-016), so diagnose the
@@ -8937,7 +9003,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!("`{name}` is not callable"),
-                    callee_span,
+                    callee.span,
                 );
                 for arg in args {
                     let _ = self.infer_expr(arg, None);

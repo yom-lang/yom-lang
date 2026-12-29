@@ -7,8 +7,12 @@ accepts an optional `type_params = "[" identifier { "," identifier } "]"`.
 For example, `struct IntPair:` can generalize to `struct Pair[A, B]:`
 with field types `A` and `B`. Square brackets match `Option[T]`; here
 they introduce names rather than supply arguments. No empty list, trailing
-comma, method-level parameters or generic resources. This is parser support
-only; see [the semantic gate](TYPE_SYSTEM.md).
+comma, method-level parameters or generic resources.
+
+P4.02 recognizes explicit arguments on a named call:
+`identifier "[" type { "," type } "]" "(" ... ")"`. For example,
+`identity[u8](1)` supplies one type. Without the following call, `a[i]`
+is still indexing. See [inference and the execution gate](TYPE_SYSTEM.md).
 
 ## Core EBNF (foundation subset)
 ```ebnf

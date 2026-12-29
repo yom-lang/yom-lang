@@ -974,7 +974,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_type_expr(&mut self) -> TypeExpr {
+    pub(crate) fn parse_type_expr(&mut self) -> TypeExpr {
         if self.check(&TokenKind::LBracket) {
             // Cascade suppression for an over-deep array type is scoped to
             // this outermost type: unwinding the enclosing levels may need

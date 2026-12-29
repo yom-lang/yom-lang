@@ -1,9 +1,20 @@
 # Type System
 
 [ADR-032](ADR-032.md) defines the Alpha 5 generics and `trait` design.
-P4.01 preserves ordered declaration parameters and rejects duplicates.
-Until substitution and monomorphization are available, resolution rejects
-generic declarations (`E2032`), even when the body never uses the parameter.
+P4.02 checks calls to same-module generic functions from concrete code.
+For `fn identity[T](x: T) -> T`, `identity(1)` defaults to `int`, but
+`let n: u8 = identity(1)` supplies enough information to infer `u8`.
+Writing `identity[u8](1)` explicitly has the same effect. For a repeated
+parameter, a typed `u8` binding constrains a numeric literal in either
+argument order. Two already typed arguments must agree exactly, including
+nominal identity, integer type and fixed array length.
+
+The checker matches nested `Option`, `Result` and fixed array patterns,
+keeps declaration-ordered substitutions by call span, and uses ordinary
+range and argument-mode checks. It does not search implementations.
+Template bodies have not yet been specialized or verified. Type checking
+therefore still rejects every generic function declaration (`E2032`),
+even if unused. Generic struct and enum declarations stop at resolution.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
