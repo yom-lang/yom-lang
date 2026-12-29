@@ -14,8 +14,8 @@ mod primitive;
 
 pub use check::{
     CanonicalType, EnumInfo, EnumPayloadFieldInfo, EnumVariantInfo, EnvOp, ExternalFunctionInfo,
-    FunctionInfo, INPUT_ERROR_VARIANTS, MethodInfo, OsEnum, StructFieldInfo, StructInfo,
-    TypeCheckResult, TypeInfo, check_module, check_module_with_external,
+    FunctionInfo, INPUT_ERROR_VARIANTS, JSON_ERROR_VARIANTS, MethodInfo, OsEnum, StructFieldInfo,
+    StructInfo, TypeCheckResult, TypeInfo, check_module, check_module_with_external,
     check_module_with_external_canonical,
 };
 pub use layout::{

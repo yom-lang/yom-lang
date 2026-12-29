@@ -601,11 +601,12 @@ Important preview limitations:
   Qualified bundled-import member completion, field hover, incremental
   analysis, automated fixes, references/rename and `yom inspect` are not
   included.
-- Alpha 4 development builds add [command-line arguments and environment lookup](stdlib/env.md)
-  plus bounded UTF-8 text files through [std.fs](stdlib/fs.md). Try
+- Alpha 4 development builds add [command-line arguments and environment lookup](stdlib/env.md),
+  bounded UTF-8 text files through [std.fs](stdlib/fs.md), and owned JSON
+  values through [std.json](stdlib/json.md). Try
   `yom run examples/restock/main.yom -- 12 "Green tea" 5` from the repository
-  root, then `--set-target 12` to persist a target. Alpha 3 lacks these
-  modules. `std.process` remains unavailable.
+  root, then `--set-target 12` to persist JSON configuration. Alpha 3 lacks
+  these modules. `std.process` remains unavailable.
 - Contract failures and runtime safety traps abort the process with a
   diagnostic; recoverable I/O/parsing failures use `Result[...]` and must
   be handled (`?`, `match`, `discard_result`).

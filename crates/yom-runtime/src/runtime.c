@@ -89,6 +89,21 @@
  *     most 8 MiB plus one probe byte and only decode after the
  *     size verdict; writes create/truncate, write completely and
  *     flush the already-written bytes to the OS.
+ *   - Production JSON adapters (P5.15, ADR-030, D-A4-3):
+ *     `yom_json_parse(text, out, out_detail, line, column)`,
+ *     `yom_json_serialize(value, line, column)`,
+ *     `yom_json_field(value, key, out, out_present, line, column)`,
+ *     `yom_json_at(value, index, out, out_present, line, column)`,
+ *     `yom_json_as_string(value, out, line, column)`,
+ *     `yom_json_as_int(value, out, line, column)`,
+ *     `yom_json_as_bool(value, out, line, column)`,
+ *     `yom_json_is_null(value)`, plus `yom_json_clone` and
+ *     `yom_json_drop`: borrowed validated UTF-8 text/handles, -1 for
+ *     success and otherwise the exact nonnegative JsonError tag for
+ *     the fallible operations, and exactly three tracked allocations
+ *     per owned JsonValue. See the production JSON section below for
+ *     error precedence, defensive NULL handling and allocation
+ *     accounting.
  */
 
 #if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
@@ -1541,6 +1556,1737 @@ int64_t yom_process_output_termination_value(const YomProcessOutput *output) {
 }
 
 /*
+ * Production JSON values (P5.15, ADR-030, D-A4-3). This native C
+ * engine matches the private Rust engine in
+ * `crates/yom-mir/src/interpret/json.rs` byte for byte on valid
+ * input, error tag and offset, canonical serialization, limits,
+ * surrogate handling, duplicate detection and extraction
+ * independence. A `YomJsonValue` is one non-NULL pointer to a tracked
+ * container owning the compact serialized UTF-8 bytes plus a flat
+ * preorder node table (each row records the node's span in those
+ * bytes, the optional quoted key span of an object member, and the
+ * exclusive end of its subtree). Direct children are found by
+ * starting at the row after a container and jumping to each child's
+ * subtree end, so lookups never reparse text and never recurse.
+ * Extraction copies only the selected subtree's bytes and rows,
+ * rebasing offsets and clearing the subtree root's incoming key, so
+ * an extracted value stays valid after its parent is dropped.
+ * Descriptor leaf kind 8 (below) is a 16-byte header only (`a=b=0`,
+ * size/align unused, 0 like leaves 1/2): the payload is the single
+ * opaque handle and this layout is runtime-private, so
+ * `yom_clone_value`/`yom_drop_value` dispatch leaf 8 directly to
+ * `yom_json_clone`/`yom_json_drop`, including inside an active
+ * enum/Result payload, mirroring leaves 6/7.
+ *
+ * Inputs are borrowed NUL-terminated validated UTF-8 strings (Yom
+ * strings never contain an embedded NUL, so an embedded NUL byte in
+ * a direct C buffer is indistinguishable from the terminator and
+ * simply ends the text/key there). The parser nevertheless
+ * validates raw multi-byte sequences inside strings defensively
+ * (strict forms only: no overlong encodings, no encoded surrogates,
+ * nothing above U+10FFFF, no truncated or stray continuations) and
+ * reports `InvalidSyntax` at the lead byte of a malformed sequence;
+ * a byte-order mark is valid UTF-8 but illegal at a value start, so
+ * it reports `InvalidSyntax` at its offset (0 at the start), exactly
+ * as in Rust. Offsets are zero-based UTF-8 bytes in the original
+ * input, with end of input equal to the input length.
+ *
+ * Error precedence follows D-A4-3 and the Rust engine: an input
+ * longer than 8,388,608 bytes is `LimitExceeded` (tag 4) at offset
+ * 8,388,608 before any other check. Otherwise parsing proceeds left
+ * to right. At each value position, whitespace is skipped, then end
+ * of input or an illegal value start is `InvalidSyntax` (0), then
+ * the 262,144-value limit, then the 64-open-container limit (both
+ * `LimitExceeded` at the value start/delimiter), all before the
+ * token or container contents are validated. A duplicate key is
+ * `DuplicateKey` (2) as soon as the second key has been decoded,
+ * before its colon or value. A decoded NUL (`\u0000`, in keys
+ * included) is `InvalidText` (5) at its backslash; a raw control
+ * byte in a string, a bad escape byte and a bad hex digit are
+ * `InvalidSyntax` at that byte; a truncated token is
+ * `InvalidSyntax` at end of input. An unpaired surrogate escape is
+ * `InvalidUnicode` (3) at its backslash. `TrailingData` (1) is the
+ * first non-whitespace byte after the root. Wrong-kind reads are
+ * tag 6, `as_int` on a fraction/exponent token is tag 7 and on an
+ * out-of-range integer is tag 8. Canonical serialization uses the
+ * `json.quote_string` escapes (short forms, lowercase `\u00xx` for
+ * the remaining controls, raw UTF-8 otherwise) with no whitespace
+ * outside strings, preserves member order and exact numeric tokens,
+ * and never exceeds the input length.
+ *
+ * Duplicate detection keeps one balanced search tree (a treap keyed
+ * by decoded key bytes, with the priority derived from a hash of
+ * the key) per open object, bounding detection by
+ * O((members + decoded key bytes) * log(members + 1)) instead of
+ * rescanning earlier keys byte for byte. All scratch storage (the
+ * growable compact-byte and node buffers, decoded-string buffers
+ * and key trees) goes through `yom_alloc`/`yom_free` and is freed on
+ * every exit path, including parse failure.
+ *
+ * Tracked-allocation accounting: a successful parse owns exactly
+ * three tracked allocations (container, compact bytes, node table;
+ * the final parse buffers are transferred, not copied), as does a
+ * clone and each present `field`/`at` extraction; `yom_json_drop`
+ * releases those three. `yom_json_serialize` and a successful
+ * `yom_json_as_string` each allocate one fresh tracked Yom string.
+ * Absent and error returns from `field`/`at`/`as_*` allocate zero
+ * tracked allocations in this runtime (key matching streams the
+ * canonical decode instead of materializing it, and kind/index
+ * checks run before any allocation). A failed parse frees every
+ * scratch allocation, leaves `*out` NULL and leaves the live
+ * allocation count unchanged (the alloc/free counters both advance
+ * by the scratch growth churn). Allocation failure traps through
+ * `yom_alloc` as everywhere else and never returns a partial value.
+ *
+ * Direct C defensive NULL handling (unreachable through validated
+ * Yom calls, which never pass NULL handles or strings): a NULL
+ * `text` or NULL `out` to `yom_json_parse` is `InvalidSyntax(0)` (detail 0
+ * when `out_detail` is present) with `*out` cleared when possible and
+ * no allocation; a NULL `out_detail` is simply not written, on
+ * success or failure. A NULL value is `WrongKind` (6) for
+ * `field`/`at`/`as_*` (with `*out`/`*out_present`/scalar `*out`
+ * cleared/zeroed when the output pointer itself is non-NULL), NULL
+ * from `yom_json_serialize`/`yom_json_clone`, 0 (false) from
+ * `yom_json_is_null` and a no-op in `yom_json_drop`. A NULL output
+ * or presence pointer is likewise `WrongKind` (6) with no allocation.
+ * A NULL `key` to `yom_json_field` on an object is absence (no
+ * member matches the sentinel; the empty string is a distinct valid
+ * key), while the kind check still runs first, so a NULL key on a
+ * non-object is `WrongKind`.
+ */
+
+#define YOM_JSON_MAX_INPUT_BYTES 8388608ULL
+#define YOM_JSON_MAX_OPEN_CONTAINERS 64ULL
+#define YOM_JSON_MAX_VALUES 262144ULL
+#define YOM_JSON_NO_KEY UINT32_MAX
+
+/* Node kinds, in the Rust engine's `JsonKind` order. */
+#define YOM_JSON_KIND_NULL 0U
+#define YOM_JSON_KIND_BOOL 1U
+#define YOM_JSON_KIND_NUMBER 2U
+#define YOM_JSON_KIND_TEXT 3U
+#define YOM_JSON_KIND_ARRAY 4U
+#define YOM_JSON_KIND_OBJECT 5U
+
+/* JsonError tags (canonical Copy enum order). */
+#define YOM_JSON_ERROR_INVALID_SYNTAX 0
+#define YOM_JSON_ERROR_TRAILING_DATA 1
+#define YOM_JSON_ERROR_DUPLICATE_KEY 2
+#define YOM_JSON_ERROR_INVALID_UNICODE 3
+#define YOM_JSON_ERROR_LIMIT_EXCEEDED 4
+#define YOM_JSON_ERROR_INVALID_TEXT 5
+#define YOM_JSON_ERROR_WRONG_KIND 6
+#define YOM_JSON_ERROR_NOT_INTEGER 7
+#define YOM_JSON_ERROR_OUT_OF_RANGE 8
+
+typedef struct {
+    uint32_t kind;
+    uint32_t start;
+    uint32_t end;
+    uint32_t subtree_end;
+    uint32_t key_start;
+    uint32_t key_end;
+} YomJsonNode;
+
+typedef struct YomJsonValue {
+    unsigned char *bytes;
+    uint64_t byte_len;
+    YomJsonNode *nodes;
+    uint64_t node_count;
+} YomJsonValue;
+
+typedef struct {
+    unsigned char *data;
+    uint64_t length;
+    uint64_t capacity;
+} YomJsonBytes;
+
+typedef struct {
+    YomJsonNode *data;
+    uint64_t length;
+    uint64_t capacity;
+} YomJsonNodes;
+
+typedef struct YomJsonKeyNode {
+    unsigned char *key;
+    uint64_t key_length;
+    uint32_t priority;
+    struct YomJsonKeyNode *left;
+    struct YomJsonKeyNode *right;
+} YomJsonKeyNode;
+
+typedef struct {
+    const unsigned char *input;
+    uint64_t input_length;
+    uint64_t position;
+    YomJsonBytes output;
+    YomJsonNodes nodes;
+    int64_t error_tag;
+    int64_t error_offset;
+    int64_t line;
+    int64_t column;
+} YomJsonParser;
+
+static uint64_t json_encode_codepoint(uint32_t codepoint,
+                                      unsigned char *buffer) {
+    if ((codepoint >= 0xD800U && codepoint <= 0xDFFFU) ||
+        codepoint > 0x10FFFFU) {
+        return 0;
+    }
+    if (codepoint < 0x80U) {
+        buffer[0] = (unsigned char)codepoint;
+        return 1;
+    }
+    if (codepoint < 0x800U) {
+        buffer[0] = (unsigned char)(0xC0U | (codepoint >> 6));
+        buffer[1] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+        return 2;
+    }
+    if (codepoint < 0x10000U) {
+        buffer[0] = (unsigned char)(0xE0U | (codepoint >> 12));
+        buffer[1] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3FU));
+        buffer[2] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+        return 3;
+    }
+    buffer[0] = (unsigned char)(0xF0U | (codepoint >> 18));
+    buffer[1] = (unsigned char)(0x80U | ((codepoint >> 12) & 0x3FU));
+    buffer[2] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3FU));
+    buffer[3] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+    return 4;
+}
+
+static unsigned char json_hex_lower(uint32_t nibble) {
+    if (nibble <= 9U) {
+        return (unsigned char)('0' + nibble);
+    }
+    return (unsigned char)('a' + nibble - 10U);
+}
+
+static int json_hex_digit(unsigned char byte, uint32_t *out_digit) {
+    if (byte >= '0' && byte <= '9') {
+        *out_digit = (uint32_t)(byte - '0');
+        return 1;
+    }
+    if (byte >= 'a' && byte <= 'f') {
+        *out_digit = (uint32_t)(byte - 'a' + 10);
+        return 1;
+    }
+    if (byte >= 'A' && byte <= 'F') {
+        *out_digit = (uint32_t)(byte - 'A' + 10);
+        return 1;
+    }
+    return 0;
+}
+
+static int json_parser_fail(YomJsonParser *parser, int64_t tag,
+                            int64_t offset) {
+    parser->error_tag = tag;
+    parser->error_offset = offset;
+    return 0;
+}
+
+static int json_parser_fail_expected(YomJsonParser *parser) {
+    return json_parser_fail(parser, YOM_JSON_ERROR_INVALID_SYNTAX,
+                            (int64_t)parser->position);
+}
+
+static void json_bytes_reserve(YomJsonBytes *buffer, uint64_t needed,
+                               int64_t line, int64_t column) {
+    uint64_t capacity;
+    unsigned char *data;
+    if (needed <= buffer->capacity) {
+        return;
+    }
+    capacity = buffer->capacity == 0 ? 16 : buffer->capacity;
+    while (capacity < needed) {
+        if (capacity > UINT64_MAX / 2U) {
+            yom_trap(6, line, column);
+        }
+        capacity *= 2U;
+    }
+    if (capacity > (uint64_t)SIZE_MAX) {
+        yom_trap(6, line, column);
+    }
+    data = (unsigned char *)yom_alloc(capacity, 1, line, column);
+    if (buffer->length > 0 && buffer->data != NULL) {
+        memcpy(data, buffer->data, (size_t)buffer->length);
+    }
+    yom_free(buffer->data);
+    buffer->data = data;
+    buffer->capacity = capacity;
+}
+
+static void json_bytes_push(YomJsonBytes *buffer, unsigned char byte,
+                            int64_t line, int64_t column) {
+    if (buffer->length == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    json_bytes_reserve(buffer, buffer->length + 1U, line, column);
+    buffer->data[buffer->length] = byte;
+    buffer->length += 1U;
+}
+
+static void json_bytes_append(YomJsonBytes *buffer, const unsigned char *data,
+                              uint64_t length, int64_t line, int64_t column) {
+    uint64_t needed;
+    if (length == 0) {
+        return;
+    }
+    if (length > UINT64_MAX - buffer->length) {
+        yom_trap(6, line, column);
+    }
+    needed = buffer->length + length;
+    json_bytes_reserve(buffer, needed, line, column);
+    memcpy(buffer->data + buffer->length, data, (size_t)length);
+    buffer->length = needed;
+}
+
+static void json_bytes_free(YomJsonBytes *buffer) {
+    yom_free(buffer->data);
+    buffer->data = NULL;
+    buffer->length = 0;
+    buffer->capacity = 0;
+}
+
+static void json_nodes_reserve(YomJsonNodes *nodes, uint64_t needed,
+                               int64_t line, int64_t column) {
+    uint64_t capacity;
+    YomJsonNode *data;
+    if (needed <= nodes->capacity) {
+        return;
+    }
+    capacity = nodes->capacity == 0 ? 16 : nodes->capacity;
+    while (capacity < needed) {
+        if (capacity > UINT64_MAX / 2U) {
+            yom_trap(6, line, column);
+        }
+        capacity *= 2U;
+    }
+    if (capacity > (uint64_t)SIZE_MAX / (uint64_t)sizeof(YomJsonNode)) {
+        yom_trap(6, line, column);
+    }
+    data = (YomJsonNode *)yom_alloc(capacity * (uint64_t)sizeof(YomJsonNode),
+                                    _Alignof(YomJsonNode), line, column);
+    if (nodes->length > 0 && nodes->data != NULL) {
+        memcpy(data, nodes->data,
+               (size_t)(nodes->length * (uint64_t)sizeof(YomJsonNode)));
+    }
+    yom_free(nodes->data);
+    nodes->data = data;
+    nodes->capacity = capacity;
+}
+
+static uint64_t json_nodes_push(YomJsonNodes *nodes, YomJsonNode node,
+                                int64_t line, int64_t column) {
+    uint64_t index = nodes->length;
+    if (index == UINT64_MAX) {
+        yom_trap(6, line, column);
+    }
+    json_nodes_reserve(nodes, index + 1U, line, column);
+    nodes->data[index] = node;
+    nodes->length = index + 1U;
+    return index;
+}
+
+static void json_nodes_free(YomJsonNodes *nodes) {
+    yom_free(nodes->data);
+    nodes->data = NULL;
+    nodes->length = 0;
+    nodes->capacity = 0;
+}
+
+static void json_push_codepoint(YomJsonBytes *decoded, uint32_t codepoint,
+                                int64_t line, int64_t column) {
+    unsigned char buffer[4];
+    uint64_t length = json_encode_codepoint(codepoint, buffer);
+    uint64_t offset;
+    for (offset = 0; offset < length; offset += 1U) {
+        json_bytes_push(decoded, buffer[offset], line, column);
+    }
+}
+
+/*
+ * Appends the canonical quoted form of `decoded` (the unescaped
+ * string bytes) to `out`: short escapes for `"` `\` and the five
+ * named controls, lowercase `\u00xx` for the remaining bytes below
+ * 0x20, and every other byte (including DEL and raw UTF-8 bytes)
+ * unchanged. Mirrors the Rust engine's `append_quoted`.
+ */
+static void json_append_quoted(YomJsonBytes *out, const unsigned char *decoded,
+                               uint64_t length, int64_t line, int64_t column) {
+    uint64_t index;
+    json_bytes_push(out, '"', line, column);
+    for (index = 0; index < length; index += 1U) {
+        unsigned char byte = decoded[index];
+        switch (byte) {
+        case '"':
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, '"', line, column);
+            break;
+        case '\\':
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, '\\', line, column);
+            break;
+        case 0x08:
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, 'b', line, column);
+            break;
+        case 0x0C:
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, 'f', line, column);
+            break;
+        case '\n':
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, 'n', line, column);
+            break;
+        case '\r':
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, 'r', line, column);
+            break;
+        case '\t':
+            json_bytes_push(out, '\\', line, column);
+            json_bytes_push(out, 't', line, column);
+            break;
+        default:
+            if (byte <= 0x1FU) {
+                json_bytes_push(out, '\\', line, column);
+                json_bytes_push(out, 'u', line, column);
+                json_bytes_push(out, '0', line, column);
+                json_bytes_push(out, '0', line, column);
+                json_bytes_push(out, json_hex_lower((uint32_t)(byte >> 4)),
+                                line, column);
+                json_bytes_push(out, json_hex_lower((uint32_t)(byte & 0x0FU)),
+                                line, column);
+            } else {
+                json_bytes_push(out, byte, line, column);
+            }
+            break;
+        }
+    }
+    json_bytes_push(out, '"', line, column);
+}
+
+/*
+ * The length of the strict UTF-8 sequence starting at `position`, or
+ * 0 when the lead byte starts no valid sequence (overlong forms, an
+ * encoded surrogate, a scalar above U+10FFFF, a truncated sequence
+ * or a stray continuation byte). Applies the same ranges as
+ * `yom_valid_utf8_payload` over the counted input.
+ */
+static int json_utf8_sequence_length(const unsigned char *input,
+                                     uint64_t length, uint64_t position,
+                                     uint64_t *sequence_length) {
+    unsigned char first = input[position];
+    unsigned char low = 0x80;
+    unsigned char high = 0xBF;
+    uint64_t extra;
+    uint64_t offset;
+    if (first >= 0xC2 && first <= 0xDF) {
+        extra = 1;
+    } else if (first == 0xE0) {
+        extra = 2;
+        low = 0xA0;
+    } else if (first >= 0xE1 && first <= 0xEC) {
+        extra = 2;
+    } else if (first == 0xED) {
+        extra = 2;
+        high = 0x9F;
+    } else if (first == 0xEE || first == 0xEF) {
+        extra = 2;
+    } else if (first == 0xF0) {
+        extra = 3;
+        low = 0x90;
+    } else if (first >= 0xF1 && first <= 0xF3) {
+        extra = 3;
+    } else if (first == 0xF4) {
+        extra = 3;
+        high = 0x8F;
+    } else {
+        return 0;
+    }
+    if (position + extra >= length) {
+        return 0;
+    }
+    if (input[position + 1U] < low || input[position + 1U] > high) {
+        return 0;
+    }
+    for (offset = 2; offset <= extra; offset += 1U) {
+        unsigned char continuation = input[position + offset];
+        if (continuation < 0x80 || continuation > 0xBF) {
+            return 0;
+        }
+    }
+    *sequence_length = extra + 1U;
+    return 1;
+}
+
+static int json_peek(const YomJsonParser *parser) {
+    if (parser->position >= parser->input_length) {
+        return -1;
+    }
+    return (int)parser->input[parser->position];
+}
+
+static void json_skip_whitespace(YomJsonParser *parser) {
+    for (;;) {
+        int byte = json_peek(parser);
+        if (byte != ' ' && byte != '\t' && byte != '\n' && byte != '\r') {
+            return;
+        }
+        parser->position += 1U;
+    }
+}
+
+static int json_parse_hex4(YomJsonParser *parser, uint32_t *out_value) {
+    uint32_t value = 0;
+    uint32_t count;
+    for (count = 0; count < 4U; count += 1U) {
+        int byte = json_peek(parser);
+        uint32_t digit;
+        if (byte < 0) {
+            return json_parser_fail_expected(parser);
+        }
+        if (!json_hex_digit((unsigned char)byte, &digit)) {
+            return json_parser_fail(parser, YOM_JSON_ERROR_INVALID_SYNTAX,
+                                    (int64_t)parser->position);
+        }
+        value = value * 16U + digit;
+        parser->position += 1U;
+    }
+    *out_value = value;
+    return 1;
+}
+
+/*
+ * Consumes a following `\uXXXX` low-surrogate escape when one is
+ * present and returns 1. Anything else leaves the input position
+ * untouched and returns 0; malformed following escapes therefore
+ * count as "not a low surrogate" and are reported by the caller at
+ * the high surrogate's backslash, exactly as in Rust.
+ */
+static int json_take_low_surrogate(YomJsonParser *parser,
+                                   uint32_t *out_value) {
+    uint32_t value = 0;
+    uint32_t offset;
+    if (parser->position >= parser->input_length ||
+        parser->input[parser->position] != '\\') {
+        return 0;
+    }
+    if (parser->position + 1U >= parser->input_length ||
+        parser->input[parser->position + 1U] != 'u') {
+        return 0;
+    }
+    for (offset = 0; offset < 4U; offset += 1U) {
+        uint64_t at = parser->position + 2U + offset;
+        uint32_t digit;
+        if (at >= parser->input_length ||
+            !json_hex_digit(parser->input[at], &digit)) {
+            return 0;
+        }
+        value = value * 16U + digit;
+    }
+    if (value >= 0xDC00U && value <= 0xDFFFU) {
+        parser->position += 6U;
+        *out_value = value;
+        return 1;
+    }
+    return 0;
+}
+
+/*
+ * Parses a string token starting at the opening quote and returns
+ * its decoded bytes in `decoded` (zero-initialized by the caller):
+ * escapes resolved, surrogate pairs combined, raw UTF-8 bytes passed
+ * through after strict sequence validation. The decoded bytes never
+ * contain NUL. On failure `decoded` is freed and re-zeroed.
+ */
+static int json_parse_string(YomJsonParser *parser, YomJsonBytes *decoded) {
+    parser->position += 1U;
+    for (;;) {
+        int byte = json_peek(parser);
+        if (byte < 0) {
+            json_bytes_free(decoded);
+            return json_parser_fail_expected(parser);
+        }
+        if (byte == '"') {
+            parser->position += 1U;
+            return 1;
+        }
+        if (byte == '\\') {
+            uint64_t escape_start = parser->position;
+            int escaped;
+            parser->position += 1U;
+            escaped = json_peek(parser);
+            if (escaped < 0) {
+                json_bytes_free(decoded);
+                return json_parser_fail_expected(parser);
+            }
+            switch (escaped) {
+            case '"':
+            case '\\':
+            case '/':
+                json_bytes_push(decoded, (unsigned char)escaped, parser->line,
+                                parser->column);
+                parser->position += 1U;
+                break;
+            case 'b':
+                json_bytes_push(decoded, 0x08, parser->line, parser->column);
+                parser->position += 1U;
+                break;
+            case 'f':
+                json_bytes_push(decoded, 0x0C, parser->line, parser->column);
+                parser->position += 1U;
+                break;
+            case 'n':
+                json_bytes_push(decoded, '\n', parser->line, parser->column);
+                parser->position += 1U;
+                break;
+            case 'r':
+                json_bytes_push(decoded, '\r', parser->line, parser->column);
+                parser->position += 1U;
+                break;
+            case 't':
+                json_bytes_push(decoded, '\t', parser->line, parser->column);
+                parser->position += 1U;
+                break;
+            case 'u': {
+                uint32_t unit;
+                parser->position += 1U;
+                if (!json_parse_hex4(parser, &unit)) {
+                    json_bytes_free(decoded);
+                    return 0;
+                }
+                if (unit >= 0xD800U && unit <= 0xDBFFU) {
+                    uint32_t low;
+                    uint32_t codepoint;
+                    if (!json_take_low_surrogate(parser, &low)) {
+                        json_bytes_free(decoded);
+                        return json_parser_fail(
+                            parser, YOM_JSON_ERROR_INVALID_UNICODE,
+                            (int64_t)escape_start);
+                    }
+                    codepoint =
+                        0x10000U + ((unit - 0xD800U) << 10) + (low - 0xDC00U);
+                    json_push_codepoint(decoded, codepoint, parser->line,
+                                        parser->column);
+                } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+                    json_bytes_free(decoded);
+                    return json_parser_fail(parser,
+                                            YOM_JSON_ERROR_INVALID_UNICODE,
+                                            (int64_t)escape_start);
+                } else if (unit == 0U) {
+                    json_bytes_free(decoded);
+                    return json_parser_fail(parser,
+                                            YOM_JSON_ERROR_INVALID_TEXT,
+                                            (int64_t)escape_start);
+                } else {
+                    json_push_codepoint(decoded, unit, parser->line,
+                                        parser->column);
+                }
+                break;
+            }
+            default:
+                json_bytes_free(decoded);
+                return json_parser_fail(parser,
+                                        YOM_JSON_ERROR_INVALID_SYNTAX,
+                                        (int64_t)parser->position);
+            }
+            continue;
+        }
+        if (byte <= 0x1F) {
+            json_bytes_free(decoded);
+            return json_parser_fail(parser, YOM_JSON_ERROR_INVALID_SYNTAX,
+                                    (int64_t)parser->position);
+        }
+        if (byte < 0x80) {
+            json_bytes_push(decoded, (unsigned char)byte, parser->line,
+                            parser->column);
+            parser->position += 1U;
+            continue;
+        }
+        {
+            uint64_t sequence_length = 0;
+            uint64_t offset;
+            if (!json_utf8_sequence_length(parser->input,
+                                           parser->input_length,
+                                           parser->position,
+                                           &sequence_length)) {
+                json_bytes_free(decoded);
+                return json_parser_fail(parser,
+                                        YOM_JSON_ERROR_INVALID_SYNTAX,
+                                        (int64_t)parser->position);
+            }
+            for (offset = 0; offset < sequence_length; offset += 1U) {
+                json_bytes_push(decoded, parser->input[parser->position + offset],
+                                parser->line, parser->column);
+            }
+            parser->position += sequence_length;
+        }
+    }
+}
+
+static int json_parse_number(YomJsonParser *parser) {
+    int byte;
+    if (json_peek(parser) == '-') {
+        parser->position += 1U;
+    }
+    byte = json_peek(parser);
+    if (byte == '0') {
+        parser->position += 1U;
+    } else if (byte >= '1' && byte <= '9') {
+        parser->position += 1U;
+        while (json_peek(parser) >= '0' && json_peek(parser) <= '9') {
+            parser->position += 1U;
+        }
+    } else {
+        return json_parser_fail_expected(parser);
+    }
+    if (json_peek(parser) == '.') {
+        parser->position += 1U;
+        byte = json_peek(parser);
+        if (byte < '0' || byte > '9') {
+            return json_parser_fail_expected(parser);
+        }
+        while (json_peek(parser) >= '0' && json_peek(parser) <= '9') {
+            parser->position += 1U;
+        }
+    }
+    byte = json_peek(parser);
+    if (byte == 'e' || byte == 'E') {
+        parser->position += 1U;
+        byte = json_peek(parser);
+        if (byte == '+' || byte == '-') {
+            parser->position += 1U;
+        }
+        byte = json_peek(parser);
+        if (byte < '0' || byte > '9') {
+            return json_parser_fail_expected(parser);
+        }
+        while (json_peek(parser) >= '0' && json_peek(parser) <= '9') {
+            parser->position += 1U;
+        }
+    }
+    return 1;
+}
+
+static int json_parse_literal(YomJsonParser *parser,
+                              const unsigned char *expected, uint64_t length) {
+    uint64_t index;
+    for (index = 0; index < length; index += 1U) {
+        if (json_peek(parser) != (int)expected[index]) {
+            return json_parser_fail_expected(parser);
+        }
+        parser->position += 1U;
+    }
+    return 1;
+}
+
+/* Per-object duplicate detection: a treap keyed by decoded bytes. */
+
+static int json_key_compare(const unsigned char *left, uint64_t left_length,
+                            const unsigned char *right, uint64_t right_length) {
+    uint64_t common = left_length < right_length ? left_length : right_length;
+    int compared =
+        common == 0 ? 0 : memcmp(left, right, (size_t)common);
+    if (compared != 0) {
+        return compared;
+    }
+    if (left_length < right_length) {
+        return -1;
+    }
+    if (left_length > right_length) {
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t json_key_priority(const unsigned char *key, uint64_t length) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    uint64_t index;
+    uint32_t priority;
+    for (index = 0; index < length; index += 1U) {
+        hash ^= (uint64_t)key[index];
+        hash *= UINT64_C(1099511628211);
+    }
+    hash ^= length + UINT64_C(0x9E3779B97F4A7C15);
+    hash = (hash ^ (hash >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    hash = (hash ^ (hash >> 27)) * UINT64_C(0x94D049BB133111EB);
+    hash ^= hash >> 31;
+    priority = (uint32_t)(hash >> 32) ^ (uint32_t)hash;
+    return priority == 0U ? 1U : priority;
+}
+
+static void json_key_tree_free(YomJsonKeyNode *root) {
+    YomJsonKeyNode *left;
+    YomJsonKeyNode *right;
+    if (root == NULL) {
+        return;
+    }
+    left = root->left;
+    right = root->right;
+    json_key_tree_free(left);
+    json_key_tree_free(right);
+    yom_free(root->key);
+    yom_free(root);
+}
+
+static int json_key_tree_contains(const YomJsonKeyNode *root,
+                                  const unsigned char *key, uint64_t length) {
+    while (root != NULL) {
+        int compared =
+            json_key_compare(key, length, root->key, root->key_length);
+        if (compared == 0) {
+            return 1;
+        }
+        root = compared < 0 ? root->left : root->right;
+    }
+    return 0;
+}
+
+static void json_key_tree_split(YomJsonKeyNode *root, const unsigned char *key,
+                                uint64_t length, YomJsonKeyNode **left_out,
+                                YomJsonKeyNode **right_out) {
+    int compared;
+    if (root == NULL) {
+        *left_out = NULL;
+        *right_out = NULL;
+        return;
+    }
+    compared = json_key_compare(root->key, root->key_length, key, length);
+    if (compared < 0) {
+        json_key_tree_split(root->right, key, length, &root->right, right_out);
+        *left_out = root;
+    } else {
+        json_key_tree_split(root->left, key, length, left_out, &root->left);
+        *right_out = root;
+    }
+}
+
+static YomJsonKeyNode *json_key_tree_insert(YomJsonKeyNode *root,
+                                            YomJsonKeyNode *node) {
+    int compared;
+    if (root == NULL) {
+        return node;
+    }
+    if (node->priority > root->priority) {
+        json_key_tree_split(root, node->key, node->key_length, &node->left,
+                            &node->right);
+        return node;
+    }
+    compared =
+        json_key_compare(node->key, node->key_length, root->key, root->key_length);
+    if (compared < 0) {
+        root->left = json_key_tree_insert(root->left, node);
+    } else {
+        root->right = json_key_tree_insert(root->right, node);
+    }
+    return root;
+}
+
+static void json_key_tree_insert_copy(YomJsonKeyNode **root,
+                                      const unsigned char *key, uint64_t length,
+                                      int64_t line, int64_t column) {
+    YomJsonKeyNode *node =
+        (YomJsonKeyNode *)yom_alloc(sizeof(YomJsonKeyNode),
+                                    _Alignof(YomJsonKeyNode), line, column);
+    node->key = (unsigned char *)yom_alloc(length == 0 ? 1 : length, 1, line,
+                                           column);
+    if (length > 0) {
+        memcpy(node->key, key, (size_t)length);
+    }
+    node->key_length = length;
+    node->priority = json_key_priority(key, length);
+    node->left = NULL;
+    node->right = NULL;
+    *root = json_key_tree_insert(*root, node);
+}
+
+static void json_push_scalar(YomJsonParser *parser, uint32_t kind,
+                             const unsigned char *token, uint64_t length,
+                             uint64_t *out_index) {
+    YomJsonNode node;
+    uint64_t index = parser->nodes.length;
+    uint32_t start = (uint32_t)parser->output.length;
+    json_bytes_append(&parser->output, token, length, parser->line,
+                      parser->column);
+    node.kind = kind;
+    node.start = start;
+    node.end = (uint32_t)parser->output.length;
+    node.subtree_end = (uint32_t)(index + 1U);
+    node.key_start = YOM_JSON_NO_KEY;
+    node.key_end = YOM_JSON_NO_KEY;
+    *out_index = json_nodes_push(&parser->nodes, node, parser->line,
+                                 parser->column);
+}
+
+static void json_open_container(YomJsonParser *parser, uint32_t kind,
+                                uint64_t *out_index) {
+    YomJsonNode node;
+    uint64_t index = parser->nodes.length;
+    uint32_t start = (uint32_t)parser->output.length;
+    node.kind = kind;
+    node.start = start;
+    node.end = start;
+    node.subtree_end = (uint32_t)(index + 1U);
+    node.key_start = YOM_JSON_NO_KEY;
+    node.key_end = YOM_JSON_NO_KEY;
+    *out_index =
+        json_nodes_push(&parser->nodes, node, parser->line, parser->column);
+}
+
+static void json_finish_container(YomJsonParser *parser, uint64_t index) {
+    parser->nodes.data[index].end = (uint32_t)parser->output.length;
+    parser->nodes.data[index].subtree_end =
+        (uint32_t)parser->nodes.length;
+}
+
+static int json_parse_value(YomJsonParser *parser, uint64_t depth,
+                            uint64_t *out_index);
+static int json_parse_object(YomJsonParser *parser, uint64_t depth,
+                             uint64_t *out_index);
+static int json_parse_array(YomJsonParser *parser, uint64_t depth,
+                            uint64_t *out_index);
+
+static int json_parse_array(YomJsonParser *parser, uint64_t depth,
+                            uint64_t *out_index) {
+    uint64_t index;
+    json_open_container(parser, YOM_JSON_KIND_ARRAY, &index);
+    json_bytes_push(&parser->output, '[', parser->line, parser->column);
+    parser->position += 1U;
+    json_skip_whitespace(parser);
+    if (json_peek(parser) == ']') {
+        parser->position += 1U;
+        json_bytes_push(&parser->output, ']', parser->line, parser->column);
+        json_finish_container(parser, index);
+        *out_index = index;
+        return 1;
+    }
+    for (;;) {
+        uint64_t child_index;
+        int byte;
+        if (!json_parse_value(parser, depth + 1U, &child_index)) {
+            return 0;
+        }
+        (void)child_index;
+        json_skip_whitespace(parser);
+        byte = json_peek(parser);
+        if (byte == ',') {
+            json_bytes_push(&parser->output, ',', parser->line, parser->column);
+            parser->position += 1U;
+            continue;
+        }
+        if (byte == ']') {
+            parser->position += 1U;
+            json_bytes_push(&parser->output, ']', parser->line, parser->column);
+            json_finish_container(parser, index);
+            *out_index = index;
+            return 1;
+        }
+        return json_parser_fail_expected(parser);
+    }
+}
+
+static int json_parse_object(YomJsonParser *parser, uint64_t depth,
+                             uint64_t *out_index) {
+    uint64_t index;
+    YomJsonKeyNode *seen = NULL;
+    int first = 1;
+    json_open_container(parser, YOM_JSON_KIND_OBJECT, &index);
+    json_bytes_push(&parser->output, '{', parser->line, parser->column);
+    parser->position += 1U;
+    json_skip_whitespace(parser);
+    if (json_peek(parser) == '}') {
+        parser->position += 1U;
+        json_bytes_push(&parser->output, '}', parser->line, parser->column);
+        json_finish_container(parser, index);
+        *out_index = index;
+        return 1;
+    }
+    for (;;) {
+        uint64_t key_quote;
+        YomJsonBytes decoded;
+        uint32_t key_start;
+        uint32_t key_end;
+        uint64_t child_index;
+        int byte;
+        int result;
+        json_skip_whitespace(parser);
+        if (json_peek(parser) != '"') {
+            result = json_parser_fail_expected(parser);
+            json_key_tree_free(seen);
+            return result;
+        }
+        key_quote = parser->position;
+        memset(&decoded, 0, sizeof(decoded));
+        if (!json_parse_string(parser, &decoded)) {
+            json_key_tree_free(seen);
+            return 0;
+        }
+        if (json_key_tree_contains(seen, decoded.data, decoded.length)) {
+            json_bytes_free(&decoded);
+            result = json_parser_fail(parser, YOM_JSON_ERROR_DUPLICATE_KEY,
+                                      (int64_t)key_quote);
+            json_key_tree_free(seen);
+            return result;
+        }
+        json_key_tree_insert_copy(&seen, decoded.data, decoded.length,
+                                  parser->line, parser->column);
+        if (!first) {
+            json_bytes_push(&parser->output, ',', parser->line, parser->column);
+        }
+        first = 0;
+        key_start = (uint32_t)parser->output.length;
+        json_append_quoted(&parser->output, decoded.data, decoded.length,
+                           parser->line, parser->column);
+        key_end = (uint32_t)parser->output.length;
+        json_bytes_free(&decoded);
+        json_skip_whitespace(parser);
+        if (json_peek(parser) != ':') {
+            result = json_parser_fail_expected(parser);
+            json_key_tree_free(seen);
+            return result;
+        }
+        parser->position += 1U;
+        json_bytes_push(&parser->output, ':', parser->line, parser->column);
+        if (!json_parse_value(parser, depth + 1U, &child_index)) {
+            json_key_tree_free(seen);
+            return 0;
+        }
+        parser->nodes.data[child_index].key_start = key_start;
+        parser->nodes.data[child_index].key_end = key_end;
+        json_skip_whitespace(parser);
+        byte = json_peek(parser);
+        if (byte == ',') {
+            parser->position += 1U;
+            continue;
+        }
+        if (byte == '}') {
+            parser->position += 1U;
+            json_bytes_push(&parser->output, '}', parser->line, parser->column);
+            json_finish_container(parser, index);
+            json_key_tree_free(seen);
+            *out_index = index;
+            return 1;
+        }
+        result = json_parser_fail_expected(parser);
+        json_key_tree_free(seen);
+        return result;
+    }
+}
+
+static int json_parse_value(YomJsonParser *parser, uint64_t depth,
+                            uint64_t *out_index) {
+    uint64_t start;
+    int byte;
+    json_skip_whitespace(parser);
+    start = parser->position;
+    byte = json_peek(parser);
+    if (byte < 0) {
+        return json_parser_fail_expected(parser);
+    }
+    if (!(byte == '{' || byte == '[' || byte == '"' || byte == '-' ||
+          (byte >= '0' && byte <= '9') || byte == 't' || byte == 'f' ||
+          byte == 'n')) {
+        return json_parser_fail(parser, YOM_JSON_ERROR_INVALID_SYNTAX,
+                                (int64_t)start);
+    }
+    if (parser->nodes.length >= YOM_JSON_MAX_VALUES) {
+        return json_parser_fail(parser, YOM_JSON_ERROR_LIMIT_EXCEEDED,
+                                (int64_t)start);
+    }
+    if ((byte == '{' || byte == '[') && depth >= YOM_JSON_MAX_OPEN_CONTAINERS) {
+        return json_parser_fail(parser, YOM_JSON_ERROR_LIMIT_EXCEEDED,
+                                (int64_t)start);
+    }
+    if (byte == '{') {
+        return json_parse_object(parser, depth, out_index);
+    }
+    if (byte == '[') {
+        return json_parse_array(parser, depth, out_index);
+    }
+    if (byte == '"') {
+        YomJsonBytes decoded;
+        YomJsonBytes token;
+        memset(&decoded, 0, sizeof(decoded));
+        if (!json_parse_string(parser, &decoded)) {
+            return 0;
+        }
+        memset(&token, 0, sizeof(token));
+        json_append_quoted(&token, decoded.data, decoded.length, parser->line,
+                           parser->column);
+        json_bytes_free(&decoded);
+        json_push_scalar(parser, YOM_JSON_KIND_TEXT, token.data, token.length,
+                         out_index);
+        json_bytes_free(&token);
+        return 1;
+    }
+    if (byte == '-' || (byte >= '0' && byte <= '9')) {
+        uint64_t token_start = parser->position;
+        if (!json_parse_number(parser)) {
+            return 0;
+        }
+        json_push_scalar(parser, YOM_JSON_KIND_NUMBER,
+                         parser->input + token_start,
+                         parser->position - token_start, out_index);
+        return 1;
+    }
+    if (byte == 't') {
+        if (!json_parse_literal(parser, (const unsigned char *)"true", 4U)) {
+            return 0;
+        }
+        json_push_scalar(parser, YOM_JSON_KIND_BOOL,
+                         (const unsigned char *)"true", 4U, out_index);
+        return 1;
+    }
+    if (byte == 'f') {
+        if (!json_parse_literal(parser, (const unsigned char *)"false", 5U)) {
+            return 0;
+        }
+        json_push_scalar(parser, YOM_JSON_KIND_BOOL,
+                         (const unsigned char *)"false", 5U, out_index);
+        return 1;
+    }
+    if (!json_parse_literal(parser, (const unsigned char *)"null", 4U)) {
+        return 0;
+    }
+    json_push_scalar(parser, YOM_JSON_KIND_NULL, (const unsigned char *)"null",
+                     4U, out_index);
+    return 1;
+}
+
+static int json_parse_root(YomJsonParser *parser) {
+    uint64_t root_index;
+    if (!json_parse_value(parser, 0, &root_index)) {
+        return 0;
+    }
+    (void)root_index;
+    json_skip_whitespace(parser);
+    if (parser->position < parser->input_length) {
+        return json_parser_fail(parser, YOM_JSON_ERROR_TRAILING_DATA,
+                                (int64_t)parser->position);
+    }
+    return 1;
+}
+
+/* Canonical-token decoding for reads on already-built values. */
+
+static void json_store_decoded_byte(unsigned char *destination,
+                                    uint64_t *position, unsigned char byte) {
+    if (destination != NULL) {
+        destination[*position] = byte;
+    }
+    *position += 1U;
+}
+
+static void json_store_codepoint(unsigned char *destination, uint64_t *position,
+                                 uint32_t codepoint) {
+    unsigned char buffer[4];
+    uint64_t length = json_encode_codepoint(codepoint, buffer);
+    uint64_t offset;
+    for (offset = 0; offset < length; offset += 1U) {
+        json_store_decoded_byte(destination, position, buffer[offset]);
+    }
+}
+
+/*
+ * Decodes the inside of a canonical quoted string (as written by
+ * `json_append_quoted`) back to the plain string bytes and returns
+ * the decoded length. When `destination` is NULL the bytes are only
+ * measured; otherwise the caller provides at least `length` bytes of
+ * capacity (the decoded form is never longer than the canonical
+ * inner text). Canonical tokens are always well formed; incomplete
+ * trailing escapes simply stop the decode rather than overrunning.
+ */
+static uint64_t json_decode_canonical(const unsigned char *inner,
+                                      uint64_t length,
+                                      unsigned char *destination) {
+    uint64_t position = 0;
+    uint64_t index = 0;
+    while (index < length) {
+        unsigned char byte = inner[index];
+        unsigned char escaped;
+        index += 1U;
+        if (byte != '\\') {
+            json_store_decoded_byte(destination, &position, byte);
+            continue;
+        }
+        if (index >= length) {
+            break;
+        }
+        escaped = inner[index];
+        index += 1U;
+        switch (escaped) {
+        case '"':
+        case '\\':
+        case '/':
+            json_store_decoded_byte(destination, &position, escaped);
+            break;
+        case 'b':
+            json_store_decoded_byte(destination, &position, 0x08);
+            break;
+        case 'f':
+            json_store_decoded_byte(destination, &position, 0x0C);
+            break;
+        case 'n':
+            json_store_decoded_byte(destination, &position, '\n');
+            break;
+        case 'r':
+            json_store_decoded_byte(destination, &position, '\r');
+            break;
+        case 't':
+            json_store_decoded_byte(destination, &position, '\t');
+            break;
+        case 'u': {
+            uint32_t value = 0;
+            int complete = 1;
+            uint32_t count;
+            for (count = 0; count < 4U; count += 1U) {
+                uint32_t digit;
+                if (index >= length ||
+                    !json_hex_digit(inner[index], &digit)) {
+                    complete = 0;
+                    break;
+                }
+                value = value * 16U + digit;
+                index += 1U;
+            }
+            if (complete) {
+                json_store_codepoint(destination, &position, value);
+            }
+            break;
+        }
+        default:
+            json_store_decoded_byte(destination, &position, escaped);
+            break;
+        }
+    }
+    return position;
+}
+
+typedef struct {
+    const unsigned char *query;
+    uint64_t query_length;
+    uint64_t query_position;
+    int failed;
+} YomJsonKeyComparison;
+
+static void json_compare_decoded_byte(YomJsonKeyComparison *comparison,
+                                      unsigned char byte) {
+    if (comparison->failed) {
+        return;
+    }
+    if (comparison->query_position >= comparison->query_length ||
+        comparison->query[comparison->query_position] != byte) {
+        comparison->failed = 1;
+    }
+    comparison->query_position += 1U;
+}
+
+static void json_compare_codepoint(YomJsonKeyComparison *comparison,
+                                   uint32_t codepoint) {
+    unsigned char buffer[4];
+    uint64_t length = json_encode_codepoint(codepoint, buffer);
+    uint64_t offset;
+    for (offset = 0; offset < length; offset += 1U) {
+        json_compare_decoded_byte(comparison, buffer[offset]);
+    }
+}
+
+/*
+ * Whether the member key spanning `node->key_start..node->key_end`
+ * in the compact bytes decodes to exactly `query`. Keys without
+ * escapes compare as a direct byte slice comparison; escaped keys
+ * are decoded and compared byte for byte (streamed, with no
+ * allocation), with no Unicode normalization. Mirrors the Rust
+ * engine's `key_matches`/`decode_canonical_inner`.
+ */
+static int json_key_matches(const YomJsonValue *value, const YomJsonNode *node,
+                            const unsigned char *query, uint64_t query_length) {
+    const unsigned char *token;
+    const unsigned char *inner;
+    uint64_t inner_length;
+    const void *backslash;
+    YomJsonKeyComparison comparison;
+    uint64_t index = 0;
+    if (node->key_start == YOM_JSON_NO_KEY || node->key_end == YOM_JSON_NO_KEY) {
+        return 0;
+    }
+    if ((uint64_t)node->key_end < (uint64_t)node->key_start + 2U ||
+        (uint64_t)node->key_end > value->byte_len) {
+        return 0;
+    }
+    token = value->bytes + node->key_start;
+    inner = token + 1;
+    inner_length = (uint64_t)(node->key_end - node->key_start) - 2U;
+    backslash = inner_length == 0 ? NULL : memchr(inner, '\\', (size_t)inner_length);
+    if (backslash == NULL) {
+        return inner_length == query_length &&
+               (inner_length == 0 ||
+                memcmp(inner, query, (size_t)inner_length) == 0);
+    }
+    comparison.query = query;
+    comparison.query_length = query_length;
+    comparison.query_position = 0;
+    comparison.failed = 0;
+    while (index < inner_length && !comparison.failed) {
+        unsigned char byte = inner[index];
+        unsigned char escaped;
+        index += 1U;
+        if (byte != '\\') {
+            json_compare_decoded_byte(&comparison, byte);
+            continue;
+        }
+        if (index >= inner_length) {
+            comparison.failed = 1;
+            break;
+        }
+        escaped = inner[index];
+        index += 1U;
+        switch (escaped) {
+        case '"':
+        case '\\':
+        case '/':
+            json_compare_decoded_byte(&comparison, escaped);
+            break;
+        case 'b':
+            json_compare_decoded_byte(&comparison, 0x08);
+            break;
+        case 'f':
+            json_compare_decoded_byte(&comparison, 0x0C);
+            break;
+        case 'n':
+            json_compare_decoded_byte(&comparison, '\n');
+            break;
+        case 'r':
+            json_compare_decoded_byte(&comparison, '\r');
+            break;
+        case 't':
+            json_compare_decoded_byte(&comparison, '\t');
+            break;
+        case 'u': {
+            uint32_t codepoint = 0;
+            int complete = 1;
+            uint32_t count;
+            for (count = 0; count < 4U; count += 1U) {
+                uint32_t digit;
+                if (index >= inner_length ||
+                    !json_hex_digit(inner[index], &digit)) {
+                    complete = 0;
+                    break;
+                }
+                codepoint = codepoint * 16U + digit;
+                index += 1U;
+            }
+            if (!complete) {
+                comparison.failed = 1;
+            } else {
+                json_compare_codepoint(&comparison, codepoint);
+            }
+            break;
+        }
+        default:
+            json_compare_decoded_byte(&comparison, escaped);
+            break;
+        }
+    }
+    return !comparison.failed &&
+           comparison.query_position == comparison.query_length;
+}
+
+static int json_value_is_usable(const YomJsonValue *value) {
+    return value != NULL && value->nodes != NULL && value->node_count > 0 &&
+           (value->byte_len == 0 || value->bytes != NULL);
+}
+
+static int json_subtree_range_valid(const YomJsonValue *value, uint64_t child,
+                                    const YomJsonNode *node) {
+    return node->start <= node->end &&
+           (uint64_t)node->end <= value->byte_len &&
+           (uint64_t)node->subtree_end > child &&
+           (uint64_t)node->subtree_end <= value->node_count;
+}
+
+static YomJsonValue *json_value_from_owned(unsigned char *bytes,
+                                           uint64_t byte_len,
+                                           YomJsonNode *nodes,
+                                           uint64_t node_count, int64_t line,
+                                           int64_t column) {
+    YomJsonValue *value = (YomJsonValue *)yom_alloc(
+        sizeof(YomJsonValue), _Alignof(YomJsonValue), line, column);
+    value->bytes = bytes;
+    value->byte_len = byte_len;
+    value->nodes = nodes;
+    value->node_count = node_count;
+    return value;
+}
+
+static YomJsonValue *json_extract_subtree(const YomJsonValue *value,
+                                          uint64_t child, int64_t line,
+                                          int64_t column) {
+    YomJsonNode root = value->nodes[child];
+    uint64_t byte_len = (uint64_t)(root.end - root.start);
+    uint64_t node_count = (uint64_t)root.subtree_end - child;
+    uint64_t offset;
+    unsigned char *bytes;
+    YomJsonNode *nodes;
+    if (node_count > (uint64_t)SIZE_MAX / (uint64_t)sizeof(YomJsonNode)) {
+        yom_trap(6, line, column);
+    }
+    bytes = (unsigned char *)yom_alloc(byte_len == 0 ? 1 : byte_len, 1, line,
+                                       column);
+    if (byte_len > 0) {
+        memcpy(bytes, value->bytes + root.start, (size_t)byte_len);
+    }
+    nodes = (YomJsonNode *)yom_alloc(
+        node_count * (uint64_t)sizeof(YomJsonNode), _Alignof(YomJsonNode),
+        line, column);
+    for (offset = 0; offset < node_count; offset += 1U) {
+        YomJsonNode source = value->nodes[child + offset];
+        YomJsonNode *target = &nodes[offset];
+        target->kind = source.kind;
+        target->start = source.start - root.start;
+        target->end = source.end - root.start;
+        target->subtree_end = source.subtree_end - (uint32_t)child;
+        if (offset == 0 || source.key_start == YOM_JSON_NO_KEY) {
+            target->key_start = YOM_JSON_NO_KEY;
+        } else {
+            target->key_start = source.key_start - root.start;
+        }
+        if (offset == 0 || source.key_end == YOM_JSON_NO_KEY) {
+            target->key_end = YOM_JSON_NO_KEY;
+        } else {
+            target->key_end = source.key_end - root.start;
+        }
+    }
+    return json_value_from_owned(bytes, byte_len, nodes, node_count, line,
+                                 column);
+}
+
+YomJsonValue *yom_json_clone(const YomJsonValue *value, int64_t line,
+                             int64_t column) {
+    unsigned char *bytes;
+    YomJsonNode *nodes;
+    if (!json_value_is_usable(value)) {
+        return NULL;
+    }
+    if (value->node_count >
+        (uint64_t)SIZE_MAX / (uint64_t)sizeof(YomJsonNode)) {
+        yom_trap(6, line, column);
+    }
+    bytes = (unsigned char *)yom_alloc(value->byte_len == 0 ? 1 : value->byte_len,
+                                       1, line, column);
+    if (value->byte_len > 0) {
+        memcpy(bytes, value->bytes, (size_t)value->byte_len);
+    }
+    nodes = (YomJsonNode *)yom_alloc(
+        value->node_count * (uint64_t)sizeof(YomJsonNode),
+        _Alignof(YomJsonNode), line, column);
+    memcpy(nodes, value->nodes,
+           (size_t)(value->node_count * (uint64_t)sizeof(YomJsonNode)));
+    return json_value_from_owned(bytes, value->byte_len, nodes,
+                                 value->node_count, line, column);
+}
+
+void yom_json_drop(YomJsonValue *value) {
+    if (value == NULL) {
+        return;
+    }
+    yom_free(value->bytes);
+    yom_free(value->nodes);
+    yom_free(value);
+}
+
+int64_t yom_json_parse(const char *text, YomJsonValue **out,
+                       int64_t *out_detail, int64_t line, int64_t column) {
+    YomJsonParser parser;
+    uint64_t length;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (out == NULL || text == NULL) {
+        if (out_detail != NULL) {
+            *out_detail = 0;
+        }
+        return YOM_JSON_ERROR_INVALID_SYNTAX;
+    }
+    length = (uint64_t)strlen(text);
+    if (length > YOM_JSON_MAX_INPUT_BYTES) {
+        if (out_detail != NULL) {
+            *out_detail = (int64_t)YOM_JSON_MAX_INPUT_BYTES;
+        }
+        return YOM_JSON_ERROR_LIMIT_EXCEEDED;
+    }
+    memset(&parser, 0, sizeof(parser));
+    parser.input = (const unsigned char *)text;
+    parser.input_length = length;
+    parser.line = line;
+    parser.column = column;
+    if (!json_parse_root(&parser)) {
+        int64_t tag = parser.error_tag;
+        int64_t offset = parser.error_offset;
+        json_bytes_free(&parser.output);
+        json_nodes_free(&parser.nodes);
+        if (out_detail != NULL) {
+            *out_detail = offset;
+        }
+        return tag;
+    }
+    *out = json_value_from_owned(parser.output.data, parser.output.length,
+                                 parser.nodes.data, parser.nodes.length, line,
+                                 column);
+    return -1;
+}
+
+char *yom_json_serialize(const YomJsonValue *value, int64_t line,
+                         int64_t column) {
+    if (!json_value_is_usable(value)) {
+        return NULL;
+    }
+    return yom_string_new((const char *)value->bytes, value->byte_len, line,
+                          column);
+}
+
+int64_t yom_json_field(const YomJsonValue *value, const char *key,
+                       YomJsonValue **out, int64_t *out_present, int64_t line,
+                       int64_t column) {
+    YomJsonNode root;
+    uint64_t subtree_end;
+    uint64_t query_length;
+    uint64_t child;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (out_present != NULL) {
+        *out_present = 0;
+    }
+    if (out == NULL || out_present == NULL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (!json_value_is_usable(value)) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    root = value->nodes[0];
+    if (root.kind != YOM_JSON_KIND_OBJECT) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (key == NULL) {
+        return -1;
+    }
+    subtree_end = (uint64_t)root.subtree_end;
+    if (subtree_end > value->node_count) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    query_length = (uint64_t)strlen(key);
+    child = 1;
+    while (child < subtree_end) {
+        YomJsonNode node = value->nodes[child];
+        if (json_key_matches(value, &node, (const unsigned char *)key,
+                             query_length)) {
+            if (!json_subtree_range_valid(value, child, &node)) {
+                return YOM_JSON_ERROR_WRONG_KIND;
+            }
+            *out = json_extract_subtree(value, child, line, column);
+            *out_present = 1;
+            return -1;
+        }
+        if ((uint64_t)node.subtree_end <= child) {
+            return YOM_JSON_ERROR_WRONG_KIND;
+        }
+        child = (uint64_t)node.subtree_end;
+    }
+    return -1;
+}
+
+int64_t yom_json_at(const YomJsonValue *value, int64_t index,
+                    YomJsonValue **out, int64_t *out_present, int64_t line,
+                    int64_t column) {
+    YomJsonNode root;
+    uint64_t subtree_end;
+    uint64_t wanted;
+    uint64_t ordinal = 0;
+    uint64_t child = 1;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (out_present != NULL) {
+        *out_present = 0;
+    }
+    if (out == NULL || out_present == NULL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (!json_value_is_usable(value)) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    root = value->nodes[0];
+    if (root.kind != YOM_JSON_KIND_ARRAY) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (index < 0) {
+        return -1;
+    }
+    subtree_end = (uint64_t)root.subtree_end;
+    if (subtree_end > value->node_count) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    wanted = (uint64_t)index;
+    while (child < subtree_end) {
+        YomJsonNode node = value->nodes[child];
+        if (ordinal == wanted) {
+            if (!json_subtree_range_valid(value, child, &node)) {
+                return YOM_JSON_ERROR_WRONG_KIND;
+            }
+            *out = json_extract_subtree(value, child, line, column);
+            *out_present = 1;
+            return -1;
+        }
+        if ((uint64_t)node.subtree_end <= child) {
+            return YOM_JSON_ERROR_WRONG_KIND;
+        }
+        ordinal += 1U;
+        child = (uint64_t)node.subtree_end;
+    }
+    return -1;
+}
+
+int64_t yom_json_as_string(const YomJsonValue *value, char **out, int64_t line,
+                           int64_t column) {
+    YomJsonNode root;
+    const unsigned char *inner;
+    uint64_t inner_length;
+    uint64_t decoded_length;
+    uint64_t written;
+    char *result;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (out == NULL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (!json_value_is_usable(value)) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    root = value->nodes[0];
+    if (root.kind != YOM_JSON_KIND_TEXT) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if ((uint64_t)root.end < (uint64_t)root.start + 2U ||
+        (uint64_t)root.end > value->byte_len) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    inner = value->bytes + root.start + 1U;
+    inner_length = (uint64_t)(root.end - root.start) - 2U;
+    decoded_length = json_decode_canonical(inner, inner_length, NULL);
+    result = yom_string_new(NULL, decoded_length, line, column);
+    written = json_decode_canonical(inner, inner_length,
+                                    (unsigned char *)result);
+    result[written] = '\0';
+    *out = result;
+    return -1;
+}
+
+int64_t yom_json_as_int(const YomJsonValue *value, int64_t *out, int64_t line,
+                        int64_t column) {
+    YomJsonNode root;
+    uint64_t position;
+    uint64_t end;
+    uint64_t index;
+    uint64_t magnitude = 0;
+    uint64_t limit;
+    int negative = 0;
+    (void)line;
+    (void)column;
+    if (out != NULL) {
+        *out = 0;
+    }
+    if (out == NULL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (!json_value_is_usable(value)) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    root = value->nodes[0];
+    if (root.kind != YOM_JSON_KIND_NUMBER) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if ((uint64_t)root.end > value->byte_len || root.start >= root.end) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    for (index = root.start; index < (uint64_t)root.end; index += 1U) {
+        unsigned char byte = value->bytes[index];
+        if (byte == '.' || byte == 'e' || byte == 'E') {
+            return YOM_JSON_ERROR_NOT_INTEGER;
+        }
+    }
+    position = root.start;
+    end = root.end;
+    if (value->bytes[position] == '-') {
+        negative = 1;
+        position += 1U;
+    }
+    if (position >= end) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    limit = negative ? UINT64_C(9223372036854775808)
+                     : UINT64_C(9223372036854775807);
+    for (; position < end; position += 1U) {
+        unsigned char byte = value->bytes[position];
+        uint64_t digit;
+        if (byte < '0' || byte > '9') {
+            return YOM_JSON_ERROR_WRONG_KIND;
+        }
+        digit = (uint64_t)(byte - '0');
+        if (magnitude > (limit - digit) / 10U) {
+            return YOM_JSON_ERROR_OUT_OF_RANGE;
+        }
+        magnitude = magnitude * 10U + digit;
+    }
+    if (negative) {
+        *out = magnitude == UINT64_C(9223372036854775808)
+                   ? INT64_MIN
+                   : -(int64_t)magnitude;
+    } else {
+        *out = (int64_t)magnitude;
+    }
+    return -1;
+}
+
+int64_t yom_json_as_bool(const YomJsonValue *value, int64_t *out, int64_t line,
+                         int64_t column) {
+    YomJsonNode root;
+    (void)line;
+    (void)column;
+    if (out != NULL) {
+        *out = 0;
+    }
+    if (out == NULL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if (!json_value_is_usable(value)) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    root = value->nodes[0];
+    if (root.kind != YOM_JSON_KIND_BOOL) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    if ((uint64_t)root.end > value->byte_len) {
+        return YOM_JSON_ERROR_WRONG_KIND;
+    }
+    *out =
+        (uint64_t)(root.end - root.start) == 4U &&
+                memcmp(value->bytes + root.start, "true", 4) == 0
+            ? 1
+            : 0;
+    return -1;
+}
+
+int64_t yom_json_is_null(const YomJsonValue *value) {
+    if (!json_value_is_usable(value)) {
+        return 0;
+    }
+    return value->nodes[0].kind == YOM_JSON_KIND_NULL ? 1 : 0;
+}
+
+/*
  * Phase 2 self-contained type descriptors for recursive drop/clone.
  *
  * Descriptor header (16 bytes):
@@ -1553,11 +3299,12 @@ int64_t yom_process_output_termination_value(const YomProcessOutput *output) {
  * discriminant tag at offset 0, followed by u32 discriminant, u32
  * child_count and reverse-order child records per variant in declaration
  * order; only the active variant's children are dropped/cloned),
- * kind 6 = Arguments leaf and kind 7 = ProcessOutput leaf (ADR-029;
- * 16-byte header only, a=b=0, size/align unused: the payload is one
- * opaque handle and the runtime-private layout above owns the
- * children, so leaves carry no child records even inside a kind-5
- * active Result/enum payload).
+ * kind 6 = Arguments leaf, kind 7 = ProcessOutput leaf (ADR-029)
+ * and kind 8 = JsonValue leaf (P5.15, ADR-030; 16-byte header only,
+ * a=b=0, size/align unused: the payload is one opaque handle and
+ * the runtime-private layout above owns the children, so leaves
+ * carry no child records even inside a kind-5 active Result/enum
+ * payload).
  */
 static uint32_t read_u32(const uint8_t *data) {
     uint32_t value = 0;
@@ -1594,6 +3341,10 @@ void yom_drop_value(void *payload, const uint8_t *descriptor) {
     }
     if (kind == 7) {
         yom_process_output_drop((YomProcessOutput *)payload);
+        return;
+    }
+    if (kind == 8) {
+        yom_json_drop((YomJsonValue *)payload);
         return;
     }
     if (kind == 3) {
@@ -1686,6 +3437,9 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
     if (kind == 7) {
         return yom_process_output_clone((const YomProcessOutput *)payload,
                                         line, column);
+    }
+    if (kind == 8) {
+        return yom_json_clone((const YomJsonValue *)payload, line, column);
     }
     if (kind == 3 || kind == 4 || kind == 5) {
         uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);

@@ -2,6 +2,10 @@
 
 Bundled [argument operation verification](ADR-029.md#verifier-boundary)
 requires trusted wrapper identity, canonical enum shapes and call markers.
+[ADR-030](ADR-030.md) JSON operations use the same verified trusted-wrapper
+pipeline: exact `Result[JsonValue, JsonError]` and related canonical shapes,
+`JsonError` tag/payload/layout checks, read-only borrow windows and sealed
+`JsonValue` handle classification; default verification grants none.
 
 **Alpha 1 lowering update (P3.39).** The P3.07 and P3.10 descriptions
 below give the original Copy lowering. For `match` and `?`, a direct

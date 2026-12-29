@@ -146,3 +146,11 @@ check/editor/failed builds, then `rbuild --profile check` and dual-host CI.
 After the core passes, migrate `examples/restock` configuration to JSON with
 typed recovery across invocations while preserving the existing decimal-use
 fixture where still meaningful.
+
+Implementation checkpoint: integrated types/descriptor/ordering, native C
+engine, interpreter allocation parity, codegen shells, strict verifier and
+catalog grants; Restock writes/reads `{"target":N}` with typed recovery.
+`rbuild --profile check` passed `20261229T142801Z-05c9bd9a18b6` (runtime
+`json_production` 6 tests, MIR `env_verify` 45 tests, native/interpreter
+`os_json` fixture, CLI os_env Restock test). Dual-host CI and independent
+review remain pending before acceptance.

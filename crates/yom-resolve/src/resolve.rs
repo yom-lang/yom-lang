@@ -41,8 +41,9 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// One trusted private operation a bundled module may use (ADR-020,
-/// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations and the
-/// `Fs*` operations per ADR-029). These are *not* fallback
+/// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations, the
+/// `Fs*` operations per ADR-029, and the `Json*` operations per
+/// ADR-030). These are *not* fallback
 /// builtins: resolution binds one only when the driver passes the
 /// matching capability for that specific trusted bundled module,
 /// after ordinary lexical lookup, so entry code sees an ordinary
@@ -107,6 +108,40 @@ pub enum TrustedPrivateOp {
     /// bundled source: create or truncate one file with the given
     /// UTF-8 text and flush it.
     FsWriteText,
+    /// `__json_parse(text: string) -> Result[JsonValue, JsonError]`,
+    /// bound only in the trusted `std.json` bundled source
+    /// (ADR-030): validate and parse one JSON text.
+    JsonParse,
+    /// `__json_serialize(value: JsonValue) -> string`, bound only in
+    /// the trusted `std.json` bundled source: the canonical compact
+    /// serialization of one value.
+    JsonSerialize,
+    /// `__json_field(value: JsonValue, key: string) ->
+    /// Result[Option[JsonValue], JsonError]`, bound only in the
+    /// trusted `std.json` bundled source: one owned object member
+    /// subtree, or absence when missing.
+    JsonField,
+    /// `__json_at(value: JsonValue, index: int) ->
+    /// Result[Option[JsonValue], JsonError]`, bound only in the
+    /// trusted `std.json` bundled source: one owned array element
+    /// subtree, or absence out of range.
+    JsonAt,
+    /// `__json_as_string(value: JsonValue) ->
+    /// Result[string, JsonError]`, bound only in the trusted
+    /// `std.json` bundled source: the decoded JSON string.
+    JsonAsString,
+    /// `__json_as_int(value: JsonValue) -> Result[int, JsonError]`,
+    /// bound only in the trusted `std.json` bundled source: the
+    /// exact integer of a JSON integer token.
+    JsonAsInt,
+    /// `__json_as_bool(value: JsonValue) -> Result[bool, JsonError]`,
+    /// bound only in the trusted `std.json` bundled source: the
+    /// boolean of a JSON boolean value.
+    JsonAsBool,
+    /// `__json_is_null(value: JsonValue) -> bool`, bound only in the
+    /// trusted `std.json` bundled source: whether the value is
+    /// present JSON null.
+    JsonIsNull,
 }
 
 impl TrustedPrivateOp {
@@ -130,6 +165,14 @@ impl TrustedPrivateOp {
             Self::EnvGet => "__env_get",
             Self::FsReadText => "__fs_read_text",
             Self::FsWriteText => "__fs_write_text",
+            Self::JsonParse => "__json_parse",
+            Self::JsonSerialize => "__json_serialize",
+            Self::JsonField => "__json_field",
+            Self::JsonAt => "__json_at",
+            Self::JsonAsString => "__json_as_string",
+            Self::JsonAsInt => "__json_as_int",
+            Self::JsonAsBool => "__json_as_bool",
+            Self::JsonIsNull => "__json_is_null",
         }
     }
 }
@@ -934,24 +977,26 @@ impl Resolver {
             // records nothing; the checker synthesizes the one
             // nominal `InputError` enum on demand.
             //
-            // Compiler-known OS enum fallbacks (ADR-029): the same
-            // true-absence rule for the `FileError`, `EnvError`,
-            // `ProcessError` and `Termination` qualifiers. A visible
+            // Compiler-known OS enum fallbacks (ADR-029) and the
+            // `JsonError` fallback (ADR-030): the same true-absence
+            // rule for the `FileError`, `EnvError`, `ProcessError`,
+            // `Termination` and `JsonError` qualifiers. A visible
             // binding of any of those spellings (local, parameter,
             // match binding, module function or import qualifier)
             // keeps its ordinary meaning above, so only true absence
             // reaches here and records nothing; the checker
             // synthesizes the one nominal enum per identity on
             // demand. The sealed-owner names `Arguments` /
-            // `ProcessOutput` are deliberately not fallbacks here:
-            // they have no constructor syntax at this checkpoint, so
-            // an unshadowed use stays an ordinary undefined name.
+            // `ProcessOutput` / `JsonValue` are deliberately not
+            // fallbacks here: they have no constructor syntax, so an
+            // unshadowed use stays an ordinary undefined name.
             None if ident.name == "Option"
                 || ident.name == "Result"
                 || ident.name == "InputError"
                 || ident.name == "FileError"
                 || ident.name == "EnvError"
                 || ident.name == "ProcessError"
+                || ident.name == "JsonError"
                 || ident.name == "Termination" => {}
             // Trusted private operation (ADR-020): only with the
             // explicit capability for this module, and only after the

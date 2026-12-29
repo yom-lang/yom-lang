@@ -1,0 +1,8 @@
+import sample
+
+fn main():
+    match sample.unsupported():
+        case Result.Ok():
+            print("ok")
+        case Result.Err(error):
+            print("err")

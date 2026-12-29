@@ -499,15 +499,16 @@ pub enum CallTarget {
     /// source; checked UTF-8 byte-range slice returning freshly
     /// owned `string` on scalar boundaries.
     StringSlice,
-    /// Trusted private OS operation (ADR-029): one of the eight
-    /// intrinsics (the six `__env_*` operations bound by resolved
-    /// identity only inside the bundled `std.env` source, and
+    /// Trusted private operation (ADR-029/ADR-030): one of the
+    /// sixteen intrinsics (the six `__env_*` operations bound by
+    /// resolved identity only inside the bundled `std.env` source,
     /// `__fs_read_text`/`__fs_write_text` bound only inside the
-    /// bundled `std.fs` source), keyed by the single
-    /// [`EnvOp`](yom_types::EnvOp) descriptor (spelling, modes,
-    /// canonical signature) in `yom-types`. Arguments keep their
-    /// written `mut`/`move` wrappers, exactly as for an ordinary
-    /// call with the descriptor signature.
+    /// bundled `std.fs` source, and the eight `__json_*` operations
+    /// bound only inside the bundled `std.json` source), keyed by
+    /// the single [`EnvOp`](yom_types::EnvOp) descriptor (spelling,
+    /// modes, canonical signature) in `yom-types`. Arguments keep
+    /// their written `mut`/`move` wrappers, exactly as for an
+    /// ordinary call with the descriptor signature.
     Env(yom_types::EnvOp),
 }
 

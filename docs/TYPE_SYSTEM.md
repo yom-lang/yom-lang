@@ -2,6 +2,11 @@
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
+[ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte
+handle slot, move-only, explicit clone, never array element) and the
+compiler-provided Copy enum `JsonError` (tags 0–8; `int` payload for tags
+0–5; size 16, align 8), with canonical round-trip and reviewed local module
+transport.
 
 Static nominal structs and enums; structural tuple types. Primitive bool, int (signed 64), i8/i16/i32/i64, u8/u16/u32/u64, usize (target width), f32/f64, float (f64), string, void. No implicit conversions except contextual literal typing; range check literals. Local inference from initializer, no whole-program inference. Definite initialization and all-path return checking mandatory. Copy types are scalars and aggregates whose fields are Copy; other values move by default, explicit clone for duplication. Shared[T] handles are implicitly retained on assignment; Weak[T] handles likewise. Generic functions monomorphized; explicit trait bounds, coherence: trait or implementing type must be local; no specialization initially. Option[T] = Some(T)|None; Result[T,E] = Ok(T)|Err(E). `Result[void,E]` uses Ok(). Traits Copy, Clone, Transfer, ShareSafe are compiler checked; unsafe foreign implementations require audit. No implicit boxing, dynamic dispatch or subtype inheritance. Generic layout and ABI are not stable across compiler versions.
 

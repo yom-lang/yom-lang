@@ -110,9 +110,10 @@ pub fn array_layout(element: Layout, length: usize) -> Result<Layout, LayoutErro
 /// Returns the checked physical storage slot layout for one value of `ty`.
 ///
 /// Primitive scalars keep their target layout; string/buffer handles, the
-/// sealed `Arguments`/`ProcessOutput` handles (ADR-029), and struct/array
-/// values occupy pointer-sized handle slots because MIR locals and
-/// payload fields store handles, not inline aggregate payloads.
+/// sealed `Arguments`/`ProcessOutput` handles (ADR-029) and the sealed
+/// `JsonValue` handle (ADR-030), and struct/array values occupy
+/// pointer-sized handle slots because MIR locals and payload fields
+/// store handles, not inline aggregate payloads.
 pub fn slot_layout(ty: Type) -> Result<Layout, LayoutError> {
     match ty {
         Type::Primitive(Primitive::Void) | Type::Error => Err(LayoutError::UnsupportedType(ty)),
@@ -121,6 +122,7 @@ pub fn slot_layout(ty: Type) -> Result<Layout, LayoutError> {
         | Type::Enum(_)
         | Type::Arguments
         | Type::ProcessOutput
+        | Type::JsonValue
         | Type::Array { .. } => Ok(HANDLE_LAYOUT),
         Type::Primitive(primitive) => Ok(primitive.layout()),
     }
@@ -258,6 +260,7 @@ mod tests {
         );
         assert_eq!(slot_layout(Type::Arguments), Ok(HANDLE_LAYOUT));
         assert_eq!(slot_layout(Type::ProcessOutput), Ok(HANDLE_LAYOUT));
+        assert_eq!(slot_layout(Type::JsonValue), Ok(HANDLE_LAYOUT));
         assert_eq!(
             slot_layout(Type::void()),
             Err(LayoutError::UnsupportedType(Type::void()))

@@ -11,7 +11,7 @@ use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops}
 use yom_source::{SourceFile, SourceId};
 use yom_types::{EnvOp, Primitive, Type, check_module};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -20,6 +20,14 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvGet,
     TrustedPrivateOp::FsReadText,
     TrustedPrivateOp::FsWriteText,
+    TrustedPrivateOp::JsonParse,
+    TrustedPrivateOp::JsonSerialize,
+    TrustedPrivateOp::JsonField,
+    TrustedPrivateOp::JsonAt,
+    TrustedPrivateOp::JsonAsString,
+    TrustedPrivateOp::JsonAsInt,
+    TrustedPrivateOp::JsonAsBool,
+    TrustedPrivateOp::JsonIsNull,
 ];
 
 struct Lowered {
@@ -355,5 +363,142 @@ fn user_functions_with_get_and_fs_spellings_stay_ordinary_calls() {
         !targets.contains(&CallTarget::Env(EnvOp::ReadText))
             && !targets.contains(&CallTarget::Env(EnvOp::Get))
             && !targets.contains(&CallTarget::Env(EnvOp::WriteText))
+    );
+}
+
+#[test]
+fn trusted_json_calls_lower_to_env_targets_with_read_arguments() {
+    // No new CallTarget variant: every `__json_*` intrinsic lowers
+    // through the existing `CallTarget::Env(EnvOp)` descriptor.
+    // The JsonError constructions exercise fallback enum adoption
+    // in lowering without producing call targets.
+    let source = concat!(
+        "fn parse(text: string) -> Result[JsonValue, JsonError]:\n",
+        "    return __json_parse(text)\n",
+        "fn serialize(value: JsonValue) -> string:\n",
+        "    return __json_serialize(value)\n",
+        "fn field(value: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]:\n",
+        "    return __json_field(value, key)\n",
+        "fn at(value: JsonValue, index: int) -> Result[Option[JsonValue], JsonError]:\n",
+        "    return __json_at(value, index)\n",
+        "fn as_string(value: JsonValue) -> Result[string, JsonError]:\n",
+        "    return __json_as_string(value)\n",
+        "fn as_int(value: JsonValue) -> Result[int, JsonError]:\n",
+        "    return __json_as_int(value)\n",
+        "fn as_bool(value: JsonValue) -> Result[bool, JsonError]:\n",
+        "    return __json_as_bool(value)\n",
+        "fn is_null(value: JsonValue) -> bool:\n",
+        "    return __json_is_null(value)\n",
+        "fn bad() -> JsonError:\n",
+        "    return JsonError.InvalidSyntax(3)\n",
+        "fn wrong() -> JsonError:\n",
+        "    return JsonError.WrongKind\n",
+        "fn main():\n",
+        "    let parsed = __json_parse(\"{}\")\n",
+        "    print(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Env(EnvOp::JsonParse),
+            CallTarget::Env(EnvOp::JsonSerialize),
+            CallTarget::Env(EnvOp::JsonField),
+            CallTarget::Env(EnvOp::JsonAt),
+            CallTarget::Env(EnvOp::JsonAsString),
+            CallTarget::Env(EnvOp::JsonAsInt),
+            CallTarget::Env(EnvOp::JsonAsBool),
+            CallTarget::Env(EnvOp::JsonIsNull),
+            CallTarget::Env(EnvOp::JsonParse),
+            CallTarget::Print,
+        ],
+        "json intrinsics lower only to Env targets"
+    );
+
+    // Every JSON argument stays a plain read: no wrappers, and the
+    // checked types are the descriptor's.
+    let expected_arg_types: Vec<Vec<Type>> = vec![
+        vec![Type::primitive(Primitive::String)],
+        vec![Type::JsonValue],
+        vec![Type::JsonValue, Type::primitive(Primitive::String)],
+        vec![Type::JsonValue, Type::int()],
+        vec![Type::JsonValue],
+        vec![Type::JsonValue],
+        vec![Type::JsonValue],
+        vec![Type::JsonValue],
+        vec![Type::primitive(Primitive::String)],
+        vec![Type::int()],
+    ];
+    assert_eq!(calls.len(), expected_arg_types.len());
+    for (call, expected) in calls.iter().zip(&expected_arg_types) {
+        let arg_types: Vec<Type> = call.args.iter().map(|arg| arg.ty).collect();
+        assert_eq!(&arg_types, expected, "args for {:?}", call.target);
+        for arg in &call.args {
+            assert!(
+                !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),
+                "json call {:?} keeps plain-read arguments",
+                call.target
+            );
+        }
+    }
+    // The parse result carries the JsonValue handle type.
+    assert_eq!(calls[0].target, CallTarget::Env(EnvOp::JsonParse));
+}
+
+#[test]
+fn user_functions_with_json_spellings_stay_ordinary_calls() {
+    let source = concat!(
+        "fn __json_parse(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __json_is_null(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __json_serialize(value: int):\n",
+        "    print(value)\n",
+        "fn main():\n",
+        "    print(__json_parse(41))\n",
+        "    print(__json_is_null(41))\n",
+        "    __json_serialize(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    let parse_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__json_parse")
+        .expect("user __json_parse function");
+    let null_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__json_is_null")
+        .expect("user __json_is_null function");
+    let serialize_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__json_serialize")
+        .expect("user __json_serialize function");
+    assert_eq!(
+        targets,
+        [
+            // The user __json_serialize body: print(value).
+            CallTarget::Print,
+            // main: print(__json_parse(41)), print(__json_is_null(41)), __json_serialize(1).
+            CallTarget::Print,
+            CallTarget::Function(parse_shadow.symbol),
+            CallTarget::Print,
+            CallTarget::Function(null_shadow.symbol),
+            CallTarget::Function(serialize_shadow.symbol),
+        ],
+        "user json declarations carry no env target"
+    );
+    assert!(
+        !targets.contains(&CallTarget::Env(EnvOp::JsonParse))
+            && !targets.contains(&CallTarget::Env(EnvOp::JsonSerialize))
+            && !targets.contains(&CallTarget::Env(EnvOp::JsonIsNull))
     );
 }

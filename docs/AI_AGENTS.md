@@ -113,8 +113,9 @@ or schema-v1 JSON on stdout with `--json`; stdout/stderr routing is stable.
   path entries and `import name` (see `TOOLCHAIN.md` and `ADR-010.md`); there
   is no general package manager or registry, and editor/LSP queries remain
   single-file in this preview. Alpha 4 development builds support command-line
-  arguments and environment lookup through `std.env` and bounded UTF-8 text
-  files through `std.fs`. Alpha 3 does not include these modules.
+  arguments and environment lookup through `std.env`, bounded UTF-8 text
+  files through `std.fs`, and owned JSON values through `std.json`. Alpha 3
+  does not include these modules.
 
 ## Ownership and cleanup
 

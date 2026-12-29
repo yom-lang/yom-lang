@@ -9,7 +9,7 @@
   "outputs": ["Production JsonValue sealed owner and JsonError enum", "Eight std.json operations with verified native/interpreter parity and typed recovery"],
   "fixtures": ["D-A4-3 malformed, round-trip, typed access, size/depth/node boundaries, maximal common-prefix keys, forged MIR and allocation parity", "Restock JSON settings across invocations with typed recovery"],
   "unresolved_semantics": ["Production implementation review, dual-host validation and Restock JSON migration remain pending."],
-  "evidence": ["Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
+  "evidence": ["Production JSON integration passed the full workspace gate 20261229T142801Z-05c9bd9a18b6 including runtime json_production (6 tests), MIR verification (45 tests), native/interpreter fixture parity and Restock JSON persistence. Dual-host CI and independent review pending.", "Independent re-review accepted D-A4-3 design at e3ab9aa and private engine through 81c9e64 including maximal prefix-chain coverage. Both hosts passed per alpha4-adapters.md."],
   "dependencies": [
     "P5.14"
   ],

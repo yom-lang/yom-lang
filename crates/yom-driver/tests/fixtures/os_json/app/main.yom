@@ -1,0 +1,195 @@
+import std.json
+import sample
+
+fn error_label(error: JsonError) -> string:
+    match error:
+        case JsonError.InvalidSyntax(offset):
+            return "syntax:" + to_string(offset)
+        case JsonError.TrailingData(offset):
+            return "trailing:" + to_string(offset)
+        case JsonError.DuplicateKey(offset):
+            return "duplicate:" + to_string(offset)
+        case JsonError.InvalidUnicode(offset):
+            return "unicode:" + to_string(offset)
+        case JsonError.LimitExceeded(offset):
+            return "limit:" + to_string(offset)
+        case JsonError.InvalidText(offset):
+            return "text:" + to_string(offset)
+        case JsonError.WrongKind:
+            return "kind"
+        case JsonError.NotInteger:
+            return "notint"
+        case JsonError.OutOfRange:
+            return "range"
+
+fn show_parse(text: string):
+    match json.parse(text):
+        case Result.Ok(value):
+            print("ok:" + json.serialize(value))
+        case Result.Err(error):
+            print("err:" + error_label(error))
+
+fn show_string(text: string):
+    match json.parse(text):
+        case Result.Ok(value):
+            match json.as_string(value):
+                case Result.Ok(decoded):
+                    print("str:" + decoded)
+                case Result.Err(error):
+                    print("err:" + error_label(error))
+        case Result.Err(error):
+            print("err:" + error_label(error))
+
+fn show_int(text: string):
+    match json.parse(text):
+        case Result.Ok(value):
+            match json.as_int(value):
+                case Result.Ok(number):
+                    print("int:" + to_string(number))
+                case Result.Err(error):
+                    print("err:" + error_label(error))
+        case Result.Err(error):
+            print("err:" + error_label(error))
+
+fn show_bool(text: string):
+    match json.parse(text):
+        case Result.Ok(value):
+            match json.as_bool(value):
+                case Result.Ok(flag):
+                    if flag:
+                        print("bool:true")
+                    else:
+                        print("bool:false")
+                case Result.Err(error):
+                    print("err:" + error_label(error))
+        case Result.Err(error):
+            print("err:" + error_label(error))
+
+fn show_null(text: string):
+    match json.parse(text):
+        case Result.Ok(value):
+            if json.is_null(value):
+                print("null:yes")
+            else:
+                print("null:no")
+        case Result.Err(error):
+            print("err:" + error_label(error))
+
+fn field_summary(document: JsonValue, key: string):
+    match json.field(document, key):
+        case Result.Ok(found):
+            match found:
+                case Option.Some(value):
+                    print("field:" + key + "=some:" + json.serialize(value))
+                case Option.None:
+                    print("field:" + key + "=none")
+        case Result.Err(error):
+            print("field:" + key + "=err:" + error_label(error))
+
+fn at_summary(document: JsonValue, index: int):
+    match json.at(document, index):
+        case Result.Ok(found):
+            match found:
+                case Option.Some(value):
+                    print("at:" + to_string(index) + "=some:" + json.serialize(value))
+                case Option.None:
+                    print("at:" + to_string(index) + "=none")
+        case Result.Err(error):
+            print("at:" + to_string(index) + "=err:" + error_label(error))
+
+fn main():
+    show_parse("{\"name\":\"雪\",\"items\":[null,true,{\"n\":1.20e+3}]}")
+    show_parse("{\"a\":1,\"\\u0061\":2}")
+    show_parse("[1,]")
+    show_parse("{\"雪\":}")
+
+    show_string("\"a\\\"b\\\\c\\n\"")
+    show_string("{\"\\u00e9\":1}")
+    show_string("\"\\ud83d\\ude00\"")
+    show_string("\"\\ud800\"")
+    show_string("\"\\u0000\"")
+    show_string("1")
+
+    show_int("42")
+    show_int("-9223372036854775808")
+    show_int("9223372036854775808")
+    show_int("1.0")
+    show_int("1e0")
+    show_int("true")
+
+    show_bool("true")
+    show_bool("false")
+    show_bool("1")
+
+    show_null("null")
+    show_null("\"null\"")
+
+    show_parse("[1] trailing")
+    show_parse("")
+
+    match json.parse("{\"name\":\"雪\",\"items\":[null,true,{\"n\":1.20e+3}],\"empty\":\"\"}"):
+        case Result.Ok(document):
+            field_summary(document, "name")
+            field_summary(document, "missing")
+            field_summary(document, "empty")
+            field_summary(document, "nullish")
+            at_summary(document, 0)
+            match json.field(document, "items"):
+                case Result.Ok(found):
+                    match found:
+                        case Option.Some(items):
+                            at_summary(items, 0)
+                            at_summary(items, 1)
+                            at_summary(items, 2)
+                            at_summary(items, 3)
+                            at_summary(items, -1)
+                            field_summary(items, "name")
+                            match json.at(items, 2):
+                                case Result.Ok(third):
+                                    match third:
+                                        case Option.Some(object):
+                                            field_summary(object, "n")
+                                        case Option.None:
+                                            print("third=none")
+                                case Result.Err(error):
+                                    print("third=err:" + error_label(error))
+                        case Option.None:
+                            print("items=none")
+                case Result.Err(error):
+                    print("items=err:" + error_label(error))
+            match json.field(document, "empty"):
+                case Result.Ok(found):
+                    match found:
+                        case Option.Some(text):
+                            match json.as_string(text):
+                                case Result.Ok(decoded):
+                                    print("empty:" + decoded)
+                                case Result.Err(error):
+                                    print("empty=err:" + error_label(error))
+                        case Option.None:
+                            print("empty=none")
+                case Result.Err(error):
+                    print("empty=err:" + error_label(error))
+        case Result.Err(error):
+            print("document=err:" + error_label(error))
+
+    match sample.parsed("{\"limit\":12}"):
+        case Result.Ok(document):
+            let copy = sample.copy_value(document)
+            print("sample:" + json.serialize(copy))
+            match sample.field_value(copy, "limit"):
+                case Result.Ok(setting):
+                    match setting:
+                        case Option.Some(value):
+                            match sample.int_value(value):
+                                case Result.Ok(number):
+                                    print("sample-limit:" + to_string(number))
+                                case Result.Err(error):
+                                    print("sample-limit=err:" + error_label(error))
+                        case Option.None:
+                            print("sample-limit=none")
+                case Result.Err(error):
+                    print("sample-limit=err:" + error_label(error))
+            print("sample-original:" + json.serialize(document))
+        case Result.Err(error):
+            print("sample=err:" + error_label(error))

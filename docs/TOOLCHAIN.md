@@ -3,7 +3,8 @@
 Use `yom run app.yom -- "a b" --flag` to pass two arguments to
 [std.env](stdlib/env.md). `yom test` supplies an empty argument list.
 Alpha 4 development builds also provide environment lookup through
-`env.get` and bounded text-file reads/writes through [std.fs](stdlib/fs.md).
+`env.get`, bounded text-file reads/writes through [std.fs](stdlib/fs.md),
+and owned JSON parsing and serialization through [std.json](stdlib/json.md).
 
 Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `lsp`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `inspect` remains recognized but unimplemented (`E0001`, exit 2).
 

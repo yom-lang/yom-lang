@@ -357,11 +357,13 @@ impl Lowerer<'_> {
                 // internal error, never silently lower as the wrong
                 // enum. Checker-accepted fallback constructions always
                 // carry their own specialization name.
-                // `InputError` (ADR-020) adopts only the exact
-                // synthesized type; `Option`/`Result` adopt their
-                // own checked specialization by name prefix.
+                // `InputError` (ADR-020) and `JsonError` (ADR-030)
+                // adopt only the exact synthesized type;
+                // `Option`/`Result` adopt their own checked
+                // specialization by name prefix.
                 let name_matches = |info_name: &str| match ident.name.as_str() {
                     "InputError" => info_name == "InputError",
+                    "JsonError" => info_name == "JsonError",
                     "Option" => info_name.starts_with("Option["),
                     "Result" => info_name.starts_with("Result["),
                     name if name == info_name => matches!(
@@ -1226,7 +1228,7 @@ impl Lowerer<'_> {
             .map(|symbol| (symbol.kind, symbol.name.as_str()))
         {
             Some((SymbolKind::Builtin, name)) => {
-                // Trusted OS operations (ADR-029) dispatch by
+                // Trusted operations (ADR-029/ADR-030) dispatch by
                 // the one descriptor table in `yom-types`, recovered
                 // from the resolved builtin symbol's spelling, so no
                 // second spelling or mode list lives here. A user

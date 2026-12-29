@@ -1,8 +1,10 @@
-//! Trusted `std.env`/`std.fs` operation descriptors and
+//! Trusted `std.env`/`std.fs`/`std.json` operation descriptors and
 //! canonical-shape tables for the MIR verifier (ADR-029,
-//! argument-bindings checkpoint and the P5.11/P5.13 production
-//! integration: `get`, `read_text` and `write_text` join the five
-//! argument operations, eight in all).
+//! argument-bindings checkpoint, the P5.11/P5.13 production
+//! integration — `get`, `read_text` and `write_text` join the five
+//! argument operations — and the P5.15 production JSON integration
+//! of ADR-030/D-A4-3, whose eight read-only JSON operations join
+//! them, sixteen in all).
 //!
 //! The parameter modes and canonical signature come from the one
 //! descriptor table in `yom-types` ([`EnvOp::modes`] and
@@ -25,12 +27,12 @@ use yom_types::{
 
 use crate::ir::{MirEnum, ParamMode};
 
-/// Trusted verifier context for the private `std.env`/`std.fs`
-/// operations (ADR-029): the validated wrapper functions that may
-/// call them, and the canonical enum symbols the operations
-/// produce and consume. The driver builds this from the validated
-/// catalog after symbol remapping and supplies every canonical
-/// enum entry the operations use; default verification
+/// Trusted verifier context for the private `std.env`/`std.fs`/
+/// `std.json` operations (ADR-029/ADR-030): the validated wrapper
+/// functions that may call them, and the canonical enum symbols the
+/// operations produce and consume. The driver builds this from the
+/// validated catalog after symbol remapping and supplies every
+/// canonical enum entry the operations use; default verification
 /// ([`super::verify_module`]) carries no grants at all, so every
 /// `CallTarget::Env` instruction is rejected there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,13 +46,22 @@ pub struct EnvGrants {
     /// verified, for every canonical enum the granted operations
     /// name — directly or nested inside another granted shape
     /// (for example `Option[string]` inside
-    /// `Result[Option[string], EnvError]`): `EnvError`,
-    /// `FileError`, `Option[string]`, `Result[Arguments, EnvError]`,
+    /// `Result[Option[string], EnvError]`, and `JsonError` or
+    /// `Option[JsonValue]` inside the JSON results):
+    /// `EnvError`, `FileError`, `Option[string]`,
+    /// `Result[Arguments, EnvError]`,
     /// `Result[Option[string], EnvError]`, `Result[string,
-    /// FileError]` and the unit-success `Result[void, FileError]`.
-    /// The verifier validates each granted enum's exact shape
-    /// against its canonical key and requires every entry the
-    /// operations in use need to be present here.
+    /// FileError]`, the unit-success `Result[void, FileError]`,
+    /// `JsonError`, `Result[JsonValue, JsonError]`,
+    /// `Option[JsonValue]`,
+    /// `Result[Option[JsonValue], JsonError]`,
+    /// `Result[string, JsonError]`, `Result[int, JsonError]` and
+    /// `Result[bool, JsonError]`. The sealed `JsonValue` owner is
+    /// not an enum and has no entry here: it materializes directly
+    /// as [`Type::JsonValue`], like `Arguments`. The verifier
+    /// validates each granted enum's exact shape against its
+    /// canonical key and requires every entry the operations in
+    /// use need to be present here.
     pub enums: HashMap<CanonicalType, SymbolId>,
 }
 
@@ -96,10 +107,16 @@ pub(super) const fn op_spelling(op: EnvOp) -> &'static str {
     op.trusted().name()
 }
 
-/// The reviewed ADR-029 canonical signature of `op`: `(params,
-/// result)`. The verifier compares the `yom-types` descriptor
-/// against this table, so a descriptor drift is `E9000` invalid
-/// MIR rather than a silently different call contract.
+/// The `Result[success, JsonError]` canonical shape shared by
+/// every fallible JSON operation (ADR-030/D-A4-3).
+fn result_with_json_error(success: CanonicalType) -> CanonicalType {
+    CanonicalType::Result(Box::new(success), Box::new(CanonicalType::JsonError))
+}
+
+/// The reviewed ADR-029/ADR-030 canonical signature of `op`:
+/// `(params, result)`. The verifier compares the `yom-types`
+/// descriptor against this table, so a descriptor drift is `E9000`
+/// invalid MIR rather than a silently different call contract.
 pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalType) {
     match op {
         EnvOp::Args => (
@@ -154,14 +171,57 @@ pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalTyp
                 Box::new(CanonicalType::Os(OsEnum::FileError)),
             ),
         ),
+        // The eight JSON operations (ADR-030/D-A4-3), all with
+        // read-only parameters (`EnvOp::modes` in `yom-types`).
+        EnvOp::JsonParse => (
+            vec![CanonicalType::Primitive(Primitive::String)],
+            result_with_json_error(CanonicalType::JsonValue),
+        ),
+        EnvOp::JsonSerialize => (
+            vec![CanonicalType::JsonValue],
+            CanonicalType::Primitive(Primitive::String),
+        ),
+        EnvOp::JsonField => (
+            vec![
+                CanonicalType::JsonValue,
+                CanonicalType::Primitive(Primitive::String),
+            ],
+            result_with_json_error(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+        ),
+        EnvOp::JsonAt => (
+            vec![
+                CanonicalType::JsonValue,
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            result_with_json_error(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+        ),
+        EnvOp::JsonAsString => (
+            vec![CanonicalType::JsonValue],
+            result_with_json_error(CanonicalType::Primitive(Primitive::String)),
+        ),
+        EnvOp::JsonAsInt => (
+            vec![CanonicalType::JsonValue],
+            result_with_json_error(CanonicalType::Primitive(Primitive::Int)),
+        ),
+        EnvOp::JsonAsBool => (
+            vec![CanonicalType::JsonValue],
+            result_with_json_error(CanonicalType::Primitive(Primitive::Bool)),
+        ),
+        EnvOp::JsonIsNull => (
+            vec![CanonicalType::JsonValue],
+            CanonicalType::Primitive(Primitive::Bool),
+        ),
     }
 }
 
 /// Projects one canonical type into its MIR type through the
 /// granted enum symbols. Primitives and the sealed owners
-/// materialize directly; every enum-bearing canonical type (an OS
-/// enum, `Option[T]`, or `Result[T, E]`, including nested shapes
-/// such as `Result[Option[string], EnvError]` and the unit-success
+/// (`Arguments`, `ProcessOutput` and the `JsonValue` handle of
+/// ADR-030) materialize directly; every enum-bearing canonical
+/// type (an OS enum, `JsonError`, `Option[T]`, or `Result[T, E]`,
+/// including nested shapes such as
+/// `Result[Option[string], EnvError]`,
+/// `Result[Option[JsonValue], JsonError]` and the unit-success
 /// `Result[void, FileError]`) materializes through its entry in
 /// the granted [`EnvGrants::enums`] map. Canonical types with no
 /// enum symbol and no env-operation use (arrays) return `None`.
@@ -170,8 +230,10 @@ fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<
         CanonicalType::Primitive(primitive) => Some(Type::Primitive(*primitive)),
         CanonicalType::Arguments => Some(Type::Arguments),
         CanonicalType::ProcessOutput => Some(Type::ProcessOutput),
+        CanonicalType::JsonValue => Some(Type::JsonValue),
         CanonicalType::InputError
         | CanonicalType::Os(_)
+        | CanonicalType::JsonError
         | CanonicalType::Option(_)
         | CanonicalType::Result(_, _) => grants
             .and_then(|granted| granted.enums.get(canonical).copied())
@@ -218,7 +280,9 @@ struct ExpectedVariant {
 /// Derives the exact reviewed shape of the enum-bearing canonical
 /// type `canonical` from the canonical identity itself: OS enums
 /// carry their closed variant lists (only `Termination` payloads
-/// are non-unit), `Option[T]` is `None`/`Some(T)`, and
+/// are non-unit), `JsonError` carries its nine ADR-030 variants
+/// (tags 0–5 with an `int` byte-offset payload, tags 6–8 unit),
+/// `Option[T]` is `None`/`Some(T)`, and
 /// `Result[T, E]` is `Ok(T)`/`Err(E)` with a `void` success
 /// contributing no payload (the unit-`Ok` form). Nested canonical
 /// types materialize through the granted [`EnvGrants::enums`] map,
@@ -263,6 +327,55 @@ fn expected_variants(
                 },
             })
             .collect()),
+        // Tags 0-5 carry the `int` byte-offset detail payload;
+        // tags 6-8 are unit variants.
+        CanonicalType::JsonError => Ok(vec![
+            ExpectedVariant {
+                name: "InvalidSyntax".to_owned(),
+                discriminant: 0,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "TrailingData".to_owned(),
+                discriminant: 1,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "DuplicateKey".to_owned(),
+                discriminant: 2,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "InvalidUnicode".to_owned(),
+                discriminant: 3,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "LimitExceeded".to_owned(),
+                discriminant: 4,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "InvalidText".to_owned(),
+                discriminant: 5,
+                payload: vec![Type::int()],
+            },
+            ExpectedVariant {
+                name: "WrongKind".to_owned(),
+                discriminant: 6,
+                payload: Vec::new(),
+            },
+            ExpectedVariant {
+                name: "NotInteger".to_owned(),
+                discriminant: 7,
+                payload: Vec::new(),
+            },
+            ExpectedVariant {
+                name: "OutOfRange".to_owned(),
+                discriminant: 8,
+                payload: Vec::new(),
+            },
+        ]),
         CanonicalType::Option(payload) => Ok(vec![
             ExpectedVariant {
                 name: "None".to_owned(),
@@ -304,7 +417,9 @@ fn expected_variants(
 
 /// Whether values of the canonical type are Copy, derived from the
 /// canonical identity alone: string/buffer handles and the sealed
-/// owners are not Copy, a `void` `Result` success is the unit
+/// owners (including `JsonValue`) are not Copy, the canonical
+/// `JsonError` enum is Copy (unit variants and `int` payloads
+/// only), a `void` `Result` success is the unit
 /// payload and contributes no non-Copy field, and every other
 /// shape is Copy exactly when its payloads are.
 fn canonical_copyable(canonical: &CanonicalType) -> bool {
@@ -313,8 +428,8 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError | CanonicalType::Os(_) => true,
-        CanonicalType::Arguments | CanonicalType::ProcessOutput => false,
+        CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
+        CanonicalType::Arguments | CanonicalType::ProcessOutput | CanonicalType::JsonValue => false,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(success.as_ref(), CanonicalType::Primitive(Primitive::Void))
@@ -332,6 +447,7 @@ fn collect_enum_canonicals(canonical: &CanonicalType, into: &mut Vec<CanonicalTy
     match canonical {
         CanonicalType::InputError
         | CanonicalType::Os(_)
+        | CanonicalType::JsonError
         | CanonicalType::Option(_)
         | CanonicalType::Result(_, _) => {
             if !into.contains(canonical) {
@@ -356,9 +472,11 @@ fn collect_enum_canonicals(canonical: &CanonicalType, into: &mut Vec<CanonicalTy
 /// shapes: an `Args` call needs `Result[Arguments, EnvError]` and
 /// `EnvError`, an `At` call needs `Option[string]`, a `Get` call
 /// needs `Result[Option[string], EnvError]`, `Option[string]` and
-/// `EnvError`, and the file operations need their result and
-/// `FileError`. Operations over primitives and sealed owners name
-/// no enums.
+/// `EnvError`, the file operations need their result and
+/// `FileError`, and the JSON operations need `JsonError` nested
+/// inside each of their results plus, for `field`/`at`,
+/// `Option[JsonValue]`. Operations over primitives and sealed
+/// owners (`JsonSerialize`, `JsonIsNull`) name no enums.
 fn required_canonicals(needed: &HashSet<EnvOp>) -> Vec<CanonicalType> {
     let mut required = Vec::new();
     for op in EnvOp::ALL {
@@ -379,7 +497,10 @@ fn required_canonicals(needed: &HashSet<EnvOp>) -> Vec<CanonicalType> {
 /// symbol, and each granted enum must match its exact reviewed
 /// shape: variant names, tags, payload order and types
 /// (including nested enum symbols and the unit `Ok` of a `void`
-/// success), physical layout and copyability. The driver passes
+/// success), physical layout and copyability — for `JsonError`
+/// that is the u32 tag at offset 0, the `int` payload at offset 8
+/// where present, size 16 and alignment 8, recomputed by
+/// [`validate_role`] from the expected payloads. The driver passes
 /// only canonical enums required by the granted operations; no
 /// unrelated or underivable entry is tolerated in a grant map.
 /// Two distinct canonical types may not share one granted symbol.

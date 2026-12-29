@@ -68,16 +68,24 @@ fn restock_persists_only_on_explicit_request() {
     run(&["Tea", "5"], "Set a target with --set-target TARGET.");
     assert!(!settings.exists());
     run(&["--set-target", "12"], "Saved target: 12");
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "12");
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        "{\"target\":12}"
+    );
     run(&["Green tea", "5"], "Green tea: order 7");
     run(
         &["--set-target", "-1"],
         "Target must be a nonnegative integer.",
     );
-    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "12");
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        "{\"target\":12}"
+    );
     std::fs::write(&settings, "oops").unwrap();
     run(&["Tea", "5"], "Invalid saved target.");
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), "oops");
+    std::fs::write(&settings, "{\"target\":-1}").unwrap();
+    run(&["Tea", "5"], "Invalid saved target.");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

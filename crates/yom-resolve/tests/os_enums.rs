@@ -1,8 +1,9 @@
-//! ADR-029 resolver tests: the four OS enum names are true-absence
-//! fallbacks (resolution records nothing and reports nothing when
-//! no visible binding owns the spelling), while any visible
-//! binding keeps its ordinary resolved meaning. The sealed-owner
-//! names `Arguments` / `ProcessOutput` are not fallbacks.
+//! ADR-029/ADR-030 resolver tests: the four OS enum names and
+//! `JsonError` are true-absence fallbacks (resolution records
+//! nothing and reports nothing when no visible binding owns the
+//! spelling), while any visible binding keeps its ordinary
+//! resolved meaning. The sealed-owner names `Arguments` /
+//! `ProcessOutput` / `JsonValue` are not fallbacks.
 
 use yom_ast::Module;
 use yom_lexer::lex;
@@ -214,7 +215,7 @@ fn visible_bindings_shadow_os_enum_fallbacks() {
 
 #[test]
 fn sealed_owner_names_are_not_resolver_fallbacks() {
-    for name in ["Arguments", "ProcessOutput"] {
+    for name in ["Arguments", "ProcessOutput", "JsonValue"] {
         let source = format!("fn main():\n    print({name})\n");
         let output = resolve(&source);
         assert!(
@@ -227,4 +228,98 @@ fn sealed_owner_names_are_not_resolver_fallbacks() {
             None
         );
     }
+}
+
+#[test]
+fn json_error_qualifier_records_nothing_on_true_absence() {
+    for construction in ["JsonError.WrongKind", "JsonError.InvalidSyntax(1)"] {
+        let source = format!("fn main():\n    let value = {construction}\n    print(1)\n");
+        let output = resolve(&source);
+        assert!(
+            output.diagnostics.is_empty(),
+            "{construction}: {:?}",
+            output.diagnostics
+        );
+        assert_eq!(
+            output
+                .resolution
+                .symbol_at(spans_of(&source, "JsonError")[0]),
+            None,
+            "JsonError fallback qualifier must record no symbol"
+        );
+    }
+
+    // Bare fallback name also records nothing (the checker reports
+    // the bare use itself).
+    let source = "fn main():\n    let value = JsonError\n    print(1)\n";
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert_eq!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "JsonError")[0]),
+        None
+    );
+
+    // Match-arm qualifiers follow the same rule.
+    let source = concat!(
+        "fn f(error: int) -> int:\n",
+        "    match error:\n",
+        "        case JsonError.InvalidSyntax(offset):\n",
+        "            return offset\n",
+        "        case JsonError.WrongKind:\n",
+        "            return 6\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    for span in spans_of(source, "JsonError") {
+        assert_eq!(output.resolution.symbol_at(span), None);
+    }
+}
+
+#[test]
+fn visible_bindings_shadow_json_error_fallback() {
+    // Local binding.
+    let source = "fn main():\n    let JsonError = 1\n    print(JsonError)\n";
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "JsonError");
+    assert_eq!(spans.len(), 2);
+    let decl = output.resolution.symbol_at(spans[0]).expect("local decl");
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(decl)
+            .expect("local info")
+            .kind,
+        SymbolKind::Local
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+
+    // Module function.
+    let source = concat!(
+        "fn JsonError() -> int:\n",
+        "    return 1\n",
+        "fn main():\n",
+        "    print(JsonError())\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "JsonError");
+    assert_eq!(spans.len(), 2);
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("function decl");
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(decl)
+            .expect("function info")
+            .kind,
+        SymbolKind::Function
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
 }

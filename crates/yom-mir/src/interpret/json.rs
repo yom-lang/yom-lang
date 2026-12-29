@@ -126,6 +126,22 @@ impl JsonError {
             Self::WrongKind | Self::NotInteger | Self::OutOfRange => None,
         }
     }
+
+    /// The canonical `JsonError` variant spelling of this error, in
+    /// the same tag order as [`Self::tag`].
+    pub(super) const fn variant_name(self) -> &'static str {
+        match self {
+            Self::InvalidSyntax(_) => "InvalidSyntax",
+            Self::TrailingData(_) => "TrailingData",
+            Self::DuplicateKey(_) => "DuplicateKey",
+            Self::InvalidUnicode(_) => "InvalidUnicode",
+            Self::LimitExceeded(_) => "LimitExceeded",
+            Self::InvalidText(_) => "InvalidText",
+            Self::WrongKind => "WrongKind",
+            Self::NotInteger => "NotInteger",
+            Self::OutOfRange => "OutOfRange",
+        }
+    }
 }
 
 /// The kind of one JSON value, as recorded in its node row.
@@ -172,12 +188,14 @@ impl JsonValue {
 
     /// Length of the compact serialized form in bytes. This is the
     /// exact output of [`serialize`], measured in UTF-8 bytes.
+    #[allow(dead_code)]
     pub(super) fn byte_len(&self) -> usize {
         self.bytes.len()
     }
 
     /// Number of value rows in the preorder table, counting this
     /// value's root and every descendant but excluding keys.
+    #[allow(dead_code)]
     pub(super) fn node_count(&self) -> usize {
         self.nodes.len()
     }

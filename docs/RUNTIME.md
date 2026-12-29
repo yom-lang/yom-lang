@@ -84,6 +84,17 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   signed 64-bit status. Clones and accessor results own independent storage.
   The startup snapshot is separate: it preserves native units after argv[0]
   until release before leak checking. Test entries capture an empty list.
+- [ADR-030](ADR-030.md) adds sealed `JsonValue` descriptor leaf kind `8`:
+  one tracked container owns compact immutable UTF-8 bytes and a private
+  preorder node table (three tracked allocations; clone and present
+  extraction copy all three, drop frees them once). Native JSON operations
+  `yom_json_parse`, `yom_json_serialize`, `yom_json_field`, `yom_json_at`,
+  `yom_json_as_string`, `yom_json_as_int`, `yom_json_as_bool`,
+  `yom_json_is_null`, `yom_json_clone` and `yom_json_drop` match the
+  interpreter's parser, canonical serializer, error tags/offsets, bounds
+  and allocation counts. `JsonError` is a compiler-known 16-byte Copy enum
+  (u32 tag at 0, optional int payload at 8); `JsonValue` is never
+  user-constructible and holds no host resources.
 - Self-contained type descriptors emitted by codegen for recursive
   `yom_clone_value` and `yom_drop_value`. Descriptor struct field offsets and
   array strides use the checked physical handle-slot storage layout from

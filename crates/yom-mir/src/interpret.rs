@@ -2,12 +2,10 @@
 //! MIR. It captures stdout, reports traps with source spans and enforces step
 //! and recursion limits to protect host tests.
 
-// The env/fs adapters are production dispatch targets for the
-// verified `EnvOp::Get`, `EnvOp::ReadText` and `EnvOp::WriteText`
-// calls below. The JSON engine remains a test-only checkpoint.
+// The env/fs adapters and the JSON engine are production dispatch
+// targets for the verified `EnvOp` calls below.
 mod env;
 mod fs;
-#[cfg(test)]
 mod json;
 
 use std::collections::HashMap;
@@ -17,7 +15,7 @@ use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
 use yom_types::{
-    ArithmeticError, ArithmeticOp, ArrayElement, ConstValue, EnvOp, Primitive, Type,
+    ArithmeticError, ArithmeticOp, ArrayElement, ConstValue, EnvOp, Layout, Primitive, Type,
     checked_binary, checked_neg,
 };
 
@@ -563,6 +561,10 @@ enum Value {
     /// Owned sealed `ProcessOutput` handle (ADR-029): independent
     /// stdout/stderr byte streams plus a termination record.
     ProcessOutput(u64),
+    /// Owned sealed `JsonValue` handle (ADR-030): immutable compact
+    /// JSON bytes plus a preorder node table, counting three tracked
+    /// allocations (container, compact bytes, node table).
+    Json(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -598,6 +600,11 @@ enum HeapObject {
         signaled: bool,
         code: i64,
     },
+    /// Sealed `JsonValue` storage (ADR-030): the private engine
+    /// value owning the compact bytes and preorder node table.
+    JsonValue {
+        value: json::JsonValue,
+    },
 }
 
 impl Value {
@@ -630,7 +637,8 @@ impl Value {
             | Self::Enum { .. }
             | Self::Array { .. }
             | Self::Arguments(_)
-            | Self::ProcessOutput(_) => "<handle>".to_owned(),
+            | Self::ProcessOutput(_)
+            | Self::Json(_) => "<handle>".to_owned(),
         }
     }
 }
@@ -850,6 +858,21 @@ struct Runner<'a, 'i> {
     environment: env::InjectedEnvironment,
 }
 
+/// The fully validated destination of one JSON `Result` operation
+/// (ADR-030): the result enum symbol with its canonical `Ok`/`Err`
+/// indices, and the canonical `JsonError` enum identity resolved
+/// through the result's `Err` payload. Every JSON operation
+/// resolves this before reading its operands or allocating, so a
+/// forged destination has no effect and no tracked allocation.
+struct JsonResultDestination {
+    dest_local: crate::ir::LocalId,
+    result_symbol: SymbolId,
+    ok_index: usize,
+    err_index: usize,
+    json_symbol: SymbolId,
+    json_info: MirEnum,
+}
+
 impl<'a, 'i> Runner<'a, 'i> {
     fn new(module: &'a MirModule, step_limit: u64, recursion_limit: usize) -> Self {
         Self::with_input(
@@ -977,6 +1000,18 @@ impl<'a, 'i> Runner<'a, 'i> {
             signaled,
             code,
         }))
+    }
+
+    /// Counts a sealed `JsonValue` owner as its three native tracked
+    /// allocations (container, compact bytes and node table),
+    /// mirroring native `yom_json_parse` success, `yom_json_clone`
+    /// and present `field`/`at` extraction. The engine's internal
+    /// `Vec` growth is untracked scratch, exactly like native parse
+    /// scratch that is freed before the owner is handed over; only
+    /// the finished owner's container, bytes and table count.
+    fn allocate_json_value(&mut self, value: json::JsonValue) -> Value {
+        self.allocations += 2;
+        Value::Json(self.allocate(HeapObject::JsonValue { value }))
     }
 
     fn allocate(&mut self, object: HeapObject) -> u64 {
@@ -1111,6 +1146,18 @@ impl<'a, 'i> Runner<'a, 'i> {
                     (stdout.clone(), stderr.clone(), *signaled, *code);
                 Ok(self.allocate_process_output(stdout, stderr, signaled, code))
             }
+            Value::Json(id) => {
+                let Some(HeapObject::JsonValue { value }) = self.heap.get(id) else {
+                    return Err(RunError::Internal(format!(
+                        "invalid json value handle {id}"
+                    )));
+                };
+                // Deep clone: fresh container, compact bytes and node
+                // table, so the copy stays valid after the original
+                // is dropped and counts its own three allocations.
+                let value = value.clone();
+                Ok(self.allocate_json_value(value))
+            }
         }
     }
 
@@ -1200,6 +1247,17 @@ impl<'a, 'i> Runner<'a, 'i> {
                 // Output record, both buffer headers and their capacity storage.
                 self.deallocations +=
                     3 + u64::from(!stdout.is_empty()) + u64::from(!stderr.is_empty());
+                Ok(())
+            }
+            Value::Json(id) => {
+                let Some(HeapObject::JsonValue { .. }) = self.heap.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid json value handle {id}"
+                    )));
+                };
+                // Container, compact bytes and node table: exactly
+                // the three allocations `allocate_json_value` counted.
+                self.deallocations += 3;
                 Ok(())
             }
         }
@@ -2504,6 +2562,342 @@ impl<'a, 'i> Runner<'a, 'i> {
             .ok_or_else(|| RunError::Internal(format!("unknown error enum {error_symbol}")))
     }
 
+    /// Resolves and fully validates the canonical `JsonError` enum
+    /// metadata named by `json_symbol` (ADR-030, D-A4-3): name
+    /// `JsonError`, Copy, payload offset 8, layout 16/8, nine
+    /// variants in tag order whose tags 0..=5 each carry one `int`
+    /// payload at offset 8 and whose tags 6..=8 are unit. Anything
+    /// else — a lookalike with the same spellings but the wrong
+    /// payloads, tags or layout — is an internal error before any
+    /// allocation, exactly like a missing enum.
+    fn json_error_info(&self, json_symbol: SymbolId, name: &str) -> Result<MirEnum, RunError> {
+        let info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == json_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown JsonError enum {json_symbol}")))?;
+        let expected_names = [
+            "InvalidSyntax",
+            "TrailingData",
+            "DuplicateKey",
+            "InvalidUnicode",
+            "LimitExceeded",
+            "InvalidText",
+            "WrongKind",
+            "NotInteger",
+            "OutOfRange",
+        ];
+        if info.name != "JsonError"
+            || !info.copyable
+            || info.payload_offset != 8
+            || info.layout != (Layout { size: 16, align: 8 })
+            || info.variants.len() != expected_names.len()
+        {
+            return Err(RunError::Internal(format!(
+                "`{name}` error enum `{}` is not the canonical JsonError",
+                info.name
+            )));
+        }
+        for (tag, variant) in info.variants.iter().enumerate() {
+            let payload_ok = if tag < 6 {
+                variant.payload.len() == 1
+                    && variant.payload[0].ty == Type::int()
+                    && variant.payload[0].offset == 8
+            } else {
+                variant.payload.is_empty()
+            };
+            if variant.name != expected_names[tag]
+                || variant.discriminant != tag as u32
+                || !payload_ok
+            {
+                return Err(RunError::Internal(format!(
+                    "`{name}` JsonError variant {tag} is not canonical: `{}` tag {}",
+                    variant.name, variant.discriminant
+                )));
+            }
+        }
+        Ok(info)
+    }
+
+    /// Resolves and fully validates the `Result[expected_ok,
+    /// JsonError]` destination of one JSON operation before any
+    /// operand is read or any allocation is counted: destination
+    /// local typed as an enum, exactly `Ok` (tag 0) then `Err`
+    /// (tag 1), payload offset 8, layout 16/8, the expected
+    /// copyability for `expected_ok`, an `Ok` payload of exactly
+    /// `expected_ok` at offset 8, an `Err` payload of exactly the
+    /// canonical `JsonError` enum at offset 8.
+    fn json_result_destination(
+        &self,
+        function: &MirFunction,
+        dest: Option<crate::ir::LocalId>,
+        name: &str,
+        expected_ok: Type,
+        expected_copyable: bool,
+    ) -> Result<JsonResultDestination, RunError> {
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        let Type::Enum(result_symbol) = dest_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not a Result"
+            )));
+        };
+        let result_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == result_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown result enum {result_symbol}")))?;
+        let canonical_shape = matches!(
+            result_info.variants.as_slice(),
+            [ok, err]
+                if ok.name == "Ok"
+                    && ok.discriminant == 0
+                    && err.name == "Err"
+                    && err.discriminant == 1
+        );
+        if !canonical_shape {
+            return Err(RunError::Internal(format!(
+                "`{name}` result enum `{}` is not the canonical Ok/Err shape",
+                result_info.name
+            )));
+        }
+        if result_info.payload_offset != 8
+            || result_info.layout != (Layout { size: 16, align: 8 })
+            || result_info.copyable != expected_copyable
+        {
+            return Err(RunError::Internal(format!(
+                "`{name}` result enum `{}` has the wrong layout or copyability for a JSON result",
+                result_info.name
+            )));
+        }
+        let ok_payload = &result_info.variants[0].payload;
+        if ok_payload.len() != 1 || ok_payload[0].ty != expected_ok || ok_payload[0].offset != 8 {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not `{expected_ok}`"
+            )));
+        }
+        let err_payload = &result_info.variants[1].payload;
+        if err_payload.len() != 1 || err_payload[0].offset != 8 {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no canonical JsonError payload"
+            )));
+        }
+        let Some(Type::Enum(json_symbol)) = err_payload.first().map(|field| field.ty) else {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no canonical JsonError payload"
+            )));
+        };
+        let json_info = self.json_error_info(json_symbol, name)?;
+        Ok(JsonResultDestination {
+            dest_local,
+            result_symbol,
+            ok_index: 0,
+            err_index: 1,
+            json_symbol,
+            json_info,
+        })
+    }
+
+    /// Resolves the nested `Option[JsonValue]` identity of a
+    /// `JsonField`/`JsonAt` destination before the full JSON result
+    /// destination is validated: the result's `Ok` payload must be
+    /// an enum whose variants are exactly unit `None` (tag 0) and
+    /// `Some(JsonValue)` (tag 1, payload at offset 8), with payload
+    /// offset 8, layout 16/8 and non-Copy. Returns the option enum
+    /// symbol and its `None`/`Some` variant indices.
+    fn json_option_destination(
+        &self,
+        function: &MirFunction,
+        dest: Option<crate::ir::LocalId>,
+        name: &str,
+    ) -> Result<(SymbolId, usize, usize), RunError> {
+        let (_dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        let Type::Enum(result_symbol) = dest_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not a Result"
+            )));
+        };
+        let result_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == result_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown result enum {result_symbol}")))?;
+        let canonical_shape = matches!(
+            result_info.variants.as_slice(),
+            [ok, err]
+                if ok.name == "Ok"
+                    && ok.discriminant == 0
+                    && err.name == "Err"
+                    && err.discriminant == 1
+        );
+        if !canonical_shape {
+            return Err(RunError::Internal(format!(
+                "`{name}` result enum `{}` is not the canonical Ok/Err shape",
+                result_info.name
+            )));
+        }
+        let ok_payload = &result_info.variants[0].payload;
+        if ok_payload.len() != 1 || ok_payload[0].offset != 8 {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no Option payload"
+            )));
+        }
+        let Some(Type::Enum(option_symbol)) = ok_payload.first().map(|field| field.ty) else {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no Option payload"
+            )));
+        };
+        let option_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == option_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown option enum {option_symbol}")))?;
+        let canonical_option = matches!(
+            option_info.variants.as_slice(),
+            [none, some]
+                if none.name == "None"
+                    && none.discriminant == 0
+                    && none.payload.is_empty()
+                    && some.name == "Some"
+                    && some.discriminant == 1
+                    && some.payload.len() == 1
+                    && some.payload[0].ty == Type::JsonValue
+                    && some.payload[0].offset == 8
+        );
+        if !canonical_option
+            || option_info.payload_offset != 8
+            || option_info.layout != (Layout { size: 16, align: 8 })
+            || option_info.copyable
+        {
+            return Err(RunError::Internal(format!(
+                "`{name}` Option payload is not Option[JsonValue]"
+            )));
+        }
+        Ok((option_symbol, 0, 1))
+    }
+
+    /// Returns the heap id of a JSON operand value, or an internal
+    /// error when the operand is not a sealed `JsonValue` handle.
+    fn json_value_id(value: &Value, name: &str) -> Result<u64, RunError> {
+        match value {
+            Value::Json(id) => Ok(*id),
+            _ => Err(RunError::Internal(format!("`{name}` needs a JSON value"))),
+        }
+    }
+
+    /// Allocates the canonical `JsonError` shell for `error` inside
+    /// a validated JSON result destination. Tags 0..=5 carry the
+    /// engine offset as their single `int` payload; tags 6..=8 are
+    /// unit. The variant is resolved by canonical name and tag
+    /// before the shell allocation is counted.
+    fn allocate_json_error_value(
+        &mut self,
+        destination: &JsonResultDestination,
+        error: json::JsonError,
+    ) -> Result<Value, RunError> {
+        let variant_index = Self::checked_os_error_variant(
+            &destination.json_info,
+            error.variant_name(),
+            error.tag(),
+        )?;
+        let fields = match error.offset() {
+            Some(offset) if error.tag() < 6 => vec![Value::Int(offset)],
+            None if error.tag() >= 6 => Vec::new(),
+            other => {
+                return Err(RunError::Internal(format!(
+                    "JsonError tag {} carries offset {other:?}, which does not match its payload shape",
+                    error.tag()
+                )));
+            }
+        };
+        let id = self.allocate(HeapObject::Enum {
+            variant_index,
+            fields,
+        });
+        Ok(Value::Enum {
+            id,
+            ty: destination.json_symbol,
+        })
+    }
+
+    /// Allocates the `Ok(payload)` shell of a validated JSON result.
+    fn json_result_ok(&mut self, destination: &JsonResultDestination, payload: Value) -> Value {
+        let id = self.allocate(HeapObject::Enum {
+            variant_index: destination.ok_index,
+            fields: vec![payload],
+        });
+        Value::Enum {
+            id,
+            ty: destination.result_symbol,
+        }
+    }
+
+    /// Allocates the `Err(JsonError)` shells of a validated JSON
+    /// result: one error shell, then the result shell.
+    fn json_result_err(
+        &mut self,
+        destination: &JsonResultDestination,
+        error: json::JsonError,
+    ) -> Result<Value, RunError> {
+        let error_value = self.allocate_json_error_value(destination, error)?;
+        let id = self.allocate(HeapObject::Enum {
+            variant_index: destination.err_index,
+            fields: vec![error_value],
+        });
+        Ok(Value::Enum {
+            id,
+            ty: destination.result_symbol,
+        })
+    }
+
+    /// Builds the `Result[Option[JsonValue], JsonError]` value of a
+    /// `field`/`at` extraction: present allocates the fresh subtree
+    /// owner (three tracked allocations) plus the `Some` and
+    /// result shells, absent allocates only the two shells, and a
+    /// wrong-kind error allocates only the error and result shells.
+    fn json_extract_result(
+        &mut self,
+        destination: &JsonResultDestination,
+        option_symbol: SymbolId,
+        none_index: usize,
+        some_index: usize,
+        extracted: Result<Option<json::JsonValue>, json::JsonError>,
+    ) -> Result<Value, RunError> {
+        match extracted {
+            Ok(Some(value)) => {
+                let payload = self.allocate_json_value(value);
+                let option_id = self.allocate(HeapObject::Enum {
+                    variant_index: some_index,
+                    fields: vec![payload],
+                });
+                let option_value = Value::Enum {
+                    id: option_id,
+                    ty: option_symbol,
+                };
+                Ok(self.json_result_ok(destination, option_value))
+            }
+            Ok(None) => {
+                let option_id = self.allocate(HeapObject::Enum {
+                    variant_index: none_index,
+                    fields: Vec::new(),
+                });
+                let option_value = Value::Enum {
+                    id: option_id,
+                    ty: option_symbol,
+                };
+                Ok(self.json_result_ok(destination, option_value))
+            }
+            Err(error) => self.json_result_err(destination, error),
+        }
+    }
+
     #[inline(never)]
     fn exec_env_op(
         &mut self,
@@ -2514,21 +2908,24 @@ impl<'a, 'i> Runner<'a, 'i> {
         args: &[Operand],
         values: &[Value],
     ) -> Result<(), RunError> {
-        // Trusted private operations (ADR-029): the five argument
-        // operations plus `Get`, `ReadText` and `WriteText`,
-        // dispatched by the verified `EnvOp` identity, never by name
-        // spelling. Arity and modes come from the one descriptor
-        // table (`EnvOp::modes`, mirrored by `EnvOp::signature`);
-        // the verifier has already enforced exact shapes, borrow
-        // windows and destinations, and this interpreter re-checks
-        // the parts it relies on before touching the heap or (for
-        // the filesystem operations) the host filesystem. No host
+        // Trusted private operations (ADR-029, ADR-030): the five
+        // argument operations, `Get`, `ReadText` and `WriteText`,
+        // and the eight JSON operations, dispatched by the verified
+        // `EnvOp` identity, never by name spelling. Arity and modes
+        // come from the one descriptor table (`EnvOp::modes`,
+        // mirrored by `EnvOp::signature`); the verifier has already
+        // enforced exact shapes, borrow windows and destinations,
+        // and this interpreter re-checks the parts it relies on
+        // before touching the heap or (for the filesystem
+        // operations) the host filesystem. The JSON operations are
+        // pure: they re-check every destination identity before any
+        // tracked allocation and never touch the host. No host
         // arguments or process environment are read: `Args`
         // materializes only the explicitly injected startup
         // snapshot, and `Get` consults only the injected child
-        // environment. The lookup/filesystem helpers are separate
-        // `#[inline(never)]` functions (below) so their frames
-        // stay off the recursive instruction path.
+        // environment. The lookup/filesystem/JSON helpers are
+        // separate `#[inline(never)]` functions (below) so their
+        // frames stay off the recursive instruction path.
         let name = op.trusted().name();
         let modes = op.modes();
         if args.len() != modes.len() || values.len() != modes.len() {
@@ -2657,6 +3054,22 @@ impl<'a, 'i> Runner<'a, 'i> {
             EnvOp::ReadText => self.exec_fs_read_text(function, locals, dest, values, modes, name),
             EnvOp::WriteText => {
                 self.exec_fs_write_text(function, locals, dest, values, modes, name)
+            }
+            EnvOp::JsonParse => self.exec_json_parse(function, locals, dest, values, modes, name),
+            EnvOp::JsonSerialize => {
+                self.exec_json_serialize(function, locals, dest, values, modes, name)
+            }
+            EnvOp::JsonField => self.exec_json_field(function, locals, dest, values, modes, name),
+            EnvOp::JsonAt => self.exec_json_at(function, locals, dest, values, modes, name),
+            EnvOp::JsonAsString => {
+                self.exec_json_as_string(function, locals, dest, values, modes, name)
+            }
+            EnvOp::JsonAsInt => self.exec_json_as_int(function, locals, dest, values, modes, name),
+            EnvOp::JsonAsBool => {
+                self.exec_json_as_bool(function, locals, dest, values, modes, name)
+            }
+            EnvOp::JsonIsNull => {
+                self.exec_json_is_null(function, locals, dest, values, modes, name)
             }
         }
     }
@@ -3094,6 +3507,368 @@ impl<'a, 'i> Runner<'a, 'i> {
             }
         };
         Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_parse(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.parse(text)` ->
+        // `Result[JsonValue, JsonError]` over the private engine.
+        // The text operand is read-only and stays live; the result
+        // destination and its canonical `JsonError` are fully
+        // validated before the text is read, and tracked allocations
+        // happen only for the validated outcome (success: the owner,
+        // three allocations, plus the result shell; failure: the
+        // error and result shells, carrying the engine offset for
+        // tags 0..=5). Parser scratch inside the engine is untracked
+        // and dropped on every exit path.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its string operand"
+            )));
+        }
+        let destination =
+            self.json_result_destination(function, dest, name, Type::JsonValue, false)?;
+        let Some(Value::String(text_id)) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a string text")));
+        };
+        let text = self.text_of(*text_id)?;
+        let result_value = match json::parse(&text) {
+            Ok(value) => {
+                let payload = self.allocate_json_value(value);
+                self.json_result_ok(&destination, payload)
+            }
+            Err(error) => self.json_result_err(&destination, error)?,
+        };
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_serialize(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.serialize`
+        // `(value)` -> `string`, the compact form copied out of the
+        // owner. The destination must be exactly `string` before
+        // the value is read; the fresh string counts its one
+        // ordinary tracked allocation and the operand stays live.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its JSON operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        if dest_ty != Type::primitive(Primitive::String) {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not string"
+            )));
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let text = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::serialize(value),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let string_id = self.allocate(HeapObject::String(text));
+        Self::write_local(locals, dest_local, Value::String(string_id))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_field(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.field(value,
+        // key)` -> `Result[Option[JsonValue], JsonError]`. Both
+        // operands are read-only and stay live; the nested
+        // `Option[JsonValue]` and canonical `JsonError` identities
+        // are validated before either operand is read. A present
+        // member allocates a fresh independent subtree owner plus
+        // the two shells, absence allocates only the shells, and a
+        // non-object wrong kind allocates only the error shells.
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        let (option_symbol, none_index, some_index) =
+            self.json_option_destination(function, dest, name)?;
+        let destination =
+            self.json_result_destination(function, dest, name, Type::Enum(option_symbol), false)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let Some(Value::String(key_id)) = values.get(1) else {
+            return Err(RunError::Internal(format!("`{name}` needs a string key")));
+        };
+        let key = self.text_of(*key_id)?;
+        let extracted = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::field(value, &key),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let result_value = self.json_extract_result(
+            &destination,
+            option_symbol,
+            none_index,
+            some_index,
+            extracted,
+        )?;
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_at(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.at(value,
+        // index)` -> `Result[Option[JsonValue], JsonError]`, the
+        // indexed counterpart of `field`: a present element is a
+        // fresh independent subtree owner, a negative or past-end
+        // index is absence, and a non-array is `WrongKind`.
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        let (option_symbol, none_index, some_index) =
+            self.json_option_destination(function, dest, name)?;
+        let destination =
+            self.json_result_destination(function, dest, name, Type::Enum(option_symbol), false)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let index = match values.get(1) {
+            Some(Value::Int(index)) => *index,
+            _ => {
+                return Err(RunError::Internal(format!("`{name}` needs an int index")));
+            }
+        };
+        let extracted = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::at(value, index),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let result_value = self.json_extract_result(
+            &destination,
+            option_symbol,
+            none_index,
+            some_index,
+            extracted,
+        )?;
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_as_string(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.as_string(value)`
+        // -> `Result[string, JsonError]`. Success allocates the fresh
+        // decoded string (one allocation) plus the result shell;
+        // a wrong kind allocates only the unit error and result
+        // shells.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its JSON operand"
+            )));
+        }
+        let destination = self.json_result_destination(
+            function,
+            dest,
+            name,
+            Type::primitive(Primitive::String),
+            false,
+        )?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let decoded = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::as_string(value),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let result_value = match decoded {
+            Ok(text) => {
+                let string_id = self.allocate(HeapObject::String(text));
+                self.json_result_ok(&destination, Value::String(string_id))
+            }
+            Err(error) => self.json_result_err(&destination, error)?,
+        };
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_as_int(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.as_int(value)`
+        // -> `Result[int, JsonError]`. Success allocates only the
+        // result shell; `WrongKind`, `NotInteger` and `OutOfRange`
+        // are unit errors allocating the error and result shells.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its JSON operand"
+            )));
+        }
+        let destination = self.json_result_destination(function, dest, name, Type::int(), true)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let decoded = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::as_int(value),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let result_value = match decoded {
+            Ok(number) => self.json_result_ok(&destination, Value::Int(number)),
+            Err(error) => self.json_result_err(&destination, error)?,
+        };
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_as_bool(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.as_bool(value)`
+        // -> `Result[bool, JsonError]`, like `as_int` but with only
+        // the `WrongKind` unit error.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its JSON operand"
+            )));
+        }
+        let destination = self.json_result_destination(function, dest, name, Type::bool(), true)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let decoded = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::as_bool(value),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        let result_value = match decoded {
+            Ok(flag) => self.json_result_ok(&destination, Value::Bool(flag)),
+            Err(error) => self.json_result_err(&destination, error)?,
+        };
+        Self::write_local(locals, destination.dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_json_is_null(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-030): `json.is_null(value)`
+        // -> `bool`, the one infallible JSON read. The destination
+        // must be exactly `bool` before the value is read, and the
+        // operation allocates nothing.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its JSON operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        if dest_ty != Type::bool() {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not bool"
+            )));
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a JSON value")));
+        };
+        let id = Self::json_value_id(value, name)?;
+        let flag = match self.heap.get(&id) {
+            Some(HeapObject::JsonValue { value }) => json::is_null(value),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid json value handle {id}"
+                )));
+            }
+        };
+        Self::write_local(locals, dest_local, Value::Bool(flag))?;
         Ok(())
     }
 
@@ -4547,8 +5322,20 @@ mod tests {
 
     #[test]
     fn env_get_present_empty_absent_invalid_name_and_invalid_text() {
-        assert_eq!(EnvOp::ALL.len(), 8);
-        for op in [EnvOp::Get, EnvOp::ReadText, EnvOp::WriteText] {
+        assert_eq!(EnvOp::ALL.len(), 16);
+        for op in [
+            EnvOp::Get,
+            EnvOp::ReadText,
+            EnvOp::WriteText,
+            EnvOp::JsonParse,
+            EnvOp::JsonSerialize,
+            EnvOp::JsonField,
+            EnvOp::JsonAt,
+            EnvOp::JsonAsString,
+            EnvOp::JsonAsInt,
+            EnvOp::JsonAsBool,
+            EnvOp::JsonIsNull,
+        ] {
             assert!(EnvOp::ALL.contains(&op), "EnvOp::ALL contains {op:?}");
         }
         let module = env_module();
@@ -4911,5 +5698,1196 @@ mod tests {
         assert_eq!(runner.allocations, runner.deallocations);
         assert!(runner.heap.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const JSON_ERROR_SYMBOL: usize = 100;
+    const JSON_PARSE_RESULT_SYMBOL: usize = 101;
+    const JSON_OPTION_SYMBOL: usize = 102;
+    const JSON_EXTRACT_RESULT_SYMBOL: usize = 103;
+    const JSON_STRING_RESULT_SYMBOL: usize = 104;
+    const JSON_INT_RESULT_SYMBOL: usize = 105;
+    const JSON_BOOL_RESULT_SYMBOL: usize = 106;
+
+    /// The canonical `JsonError` metadata (ADR-030): tags 0..=5
+    /// carry one `int` payload, tags 6..=8 are unit, layout 16/8.
+    fn json_error_enum() -> MirEnum {
+        MirEnum {
+            symbol: SymbolId::from_index(JSON_ERROR_SYMBOL),
+            name: "JsonError".to_owned(),
+            variants: vec![
+                env_variant("InvalidSyntax", 0, &[Type::int()]),
+                env_variant("TrailingData", 1, &[Type::int()]),
+                env_variant("DuplicateKey", 2, &[Type::int()]),
+                env_variant("InvalidUnicode", 3, &[Type::int()]),
+                env_variant("LimitExceeded", 4, &[Type::int()]),
+                env_variant("InvalidText", 5, &[Type::int()]),
+                env_variant("WrongKind", 6, &[]),
+                env_variant("NotInteger", 7, &[]),
+                env_variant("OutOfRange", 8, &[]),
+            ],
+            copyable: true,
+            payload_offset: 8,
+            layout: Layout { size: 16, align: 8 },
+        }
+    }
+
+    fn json_result_enum(symbol: usize, name: &str, ok_ty: Type, copyable: bool) -> MirEnum {
+        MirEnum {
+            symbol: SymbolId::from_index(symbol),
+            name: name.to_owned(),
+            variants: vec![
+                env_variant("Ok", 0, &[ok_ty]),
+                env_variant(
+                    "Err",
+                    1,
+                    &[Type::Enum(SymbolId::from_index(JSON_ERROR_SYMBOL))],
+                ),
+            ],
+            copyable,
+            payload_offset: 8,
+            layout: Layout { size: 16, align: 8 },
+        }
+    }
+
+    /// Hand-built canonical JSON metadata: `JsonError`,
+    /// `Result[JsonValue, JsonError]`, `Option[JsonValue]`,
+    /// `Result[Option[JsonValue], JsonError]`,
+    /// `Result[string, JsonError]`, `Result[int, JsonError]` and
+    /// `Result[bool, JsonError]`.
+    fn json_module() -> MirModule {
+        MirModule {
+            structs: Vec::new(),
+            enums: vec![
+                json_error_enum(),
+                json_result_enum(
+                    JSON_PARSE_RESULT_SYMBOL,
+                    "Result[JsonValue, JsonError]",
+                    Type::JsonValue,
+                    false,
+                ),
+                MirEnum {
+                    symbol: SymbolId::from_index(JSON_OPTION_SYMBOL),
+                    name: "Option[JsonValue]".to_owned(),
+                    variants: vec![
+                        env_variant("None", 0, &[]),
+                        env_variant("Some", 1, &[Type::JsonValue]),
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                json_result_enum(
+                    JSON_EXTRACT_RESULT_SYMBOL,
+                    "Result[Option[JsonValue], JsonError]",
+                    Type::Enum(SymbolId::from_index(JSON_OPTION_SYMBOL)),
+                    false,
+                ),
+                json_result_enum(
+                    JSON_STRING_RESULT_SYMBOL,
+                    "Result[string, JsonError]",
+                    Type::primitive(Primitive::String),
+                    false,
+                ),
+                json_result_enum(
+                    JSON_INT_RESULT_SYMBOL,
+                    "Result[int, JsonError]",
+                    Type::int(),
+                    true,
+                ),
+                json_result_enum(
+                    JSON_BOOL_RESULT_SYMBOL,
+                    "Result[bool, JsonError]",
+                    Type::bool(),
+                    true,
+                ),
+            ],
+            functions: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    fn json_value_id_of(value: &Value) -> u64 {
+        let Value::Json(id) = value else {
+            panic!("expected a json value, got {value:?}");
+        };
+        *id
+    }
+
+    fn json_serialized(runner: &Runner<'_, '_>, value: &Value) -> String {
+        let id = json_value_id_of(value);
+        match runner.heap.get(&id) {
+            Some(HeapObject::JsonValue { value: engine }) => super::json::serialize(engine),
+            _ => panic!("json value handle {id} is missing"),
+        }
+    }
+
+    fn set_json_local(
+        runner: &mut Runner<'_, '_>,
+        locals: &mut [Option<Value>],
+        index: usize,
+        text: &str,
+    ) -> u64 {
+        let engine = super::json::parse(text).expect("valid test JSON");
+        let value = runner.allocate_json_value(engine);
+        let id = json_value_id_of(&value);
+        locals[index] = Some(value);
+        id
+    }
+
+    fn assert_json_error(runner: &Runner<'_, '_>, result: &Value, tag: usize, payload: &[Value]) {
+        let (variant, fields) = heap_enum(runner, result);
+        assert_eq!(variant, 1, "Err");
+        assert_eq!(fields.len(), 1, "Err payload");
+        let (error_variant, error_fields) = heap_enum(runner, &fields[0]);
+        assert_eq!(error_variant, tag, "JsonError tag");
+        assert_eq!(error_fields.as_slice(), payload, "JsonError payload");
+    }
+
+    fn json_object_count(runner: &Runner<'_, '_>) -> usize {
+        runner
+            .heap
+            .values()
+            .filter(|object| matches!(object, HeapObject::JsonValue { .. }))
+            .count()
+    }
+
+    /// The serialized payload of an `Ok(Some(JsonValue))` extract
+    /// result, asserting both shells on the way.
+    fn json_some_serialized(runner: &Runner<'_, '_>, result: &Value) -> String {
+        let (variant, fields) = heap_enum(runner, result);
+        assert_eq!(variant, 0, "Ok");
+        assert_eq!(fields.len(), 1);
+        let (option_variant, option_fields) = heap_enum(runner, &fields[0]);
+        assert_eq!(option_variant, 1, "Some");
+        assert_eq!(option_fields.len(), 1);
+        json_serialized(runner, &option_fields[0])
+    }
+
+    /// Asserts an `Ok(None)` extract result: unit `None` inside `Ok`.
+    fn assert_json_none_result(runner: &Runner<'_, '_>, result: &Value) {
+        let (variant, fields) = heap_enum(runner, result);
+        assert_eq!(variant, 0, "Ok");
+        assert_eq!(fields.len(), 1);
+        let (option_variant, option_fields) = heap_enum(runner, &fields[0]);
+        assert_eq!(option_variant, 0, "None");
+        assert!(option_fields.is_empty());
+    }
+
+    fn unpack_enum(
+        runner: &mut Runner<'_, '_>,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        object: usize,
+        enum_symbol: usize,
+        variant_index: usize,
+        dest: usize,
+    ) {
+        let instruction = Instruction {
+            kind: InstructionKind::EnumUnpack {
+                object: LocalId::from_index(object),
+                enum_symbol: SymbolId::from_index(enum_symbol),
+                variant_index,
+                dests: vec![LocalId::from_index(dest)],
+            },
+            span: env_span(),
+        };
+        runner
+            .exec_instruction(function, locals, &instruction)
+            .expect("enum unpack");
+    }
+
+    fn assert_json_balanced(runner: &Runner<'_, '_>) {
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn json_parse_success_and_error_tags_allocate_exactly() {
+        let module = json_module();
+        let mut runner = make_runner(&module, &[]);
+        let parse_result_ty = Type::Enum(SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(parse_result_ty),
+            env_local(Type::primitive(Primitive::String)),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+
+        set_string_local(&mut runner, &mut locals, 1, "{\"a\":[1,null]}");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonParse,
+            vec![local(1)],
+        )
+        .expect("parse success");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
+        assert_eq!(variant, 0, "Ok");
+        assert_eq!(fields.len(), 1);
+        assert_eq!(json_serialized(&runner, &fields[0]), "{\"a\":[1,null]}");
+        assert_eq!(
+            runner.allocations - runner.deallocations,
+            5,
+            "input string + JsonValue owner (3) + Result shell"
+        );
+        assert!(locals[1].is_some(), "read operand stays live");
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        assert_json_balanced(&runner);
+
+        // Every parse error tag carries its engine offset; none of
+        // them allocates a JsonValue owner or a string.
+        let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+        let cases: Vec<(&str, usize, i64)> = vec![
+            ("", 0, 0),
+            ("{}x", 1, 2),
+            ("{\"a\":1,\"a\":2}", 2, 7),
+            ("\"\\uD800\"", 3, 1),
+            ("\"\\u0000\"", 5, 1),
+            (deep.as_str(), 4, 64),
+        ];
+        for (text, tag, offset) in cases {
+            set_string_local(&mut runner, &mut locals, 1, text);
+            assert_eq!(runner.allocations - runner.deallocations, 1);
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::JsonParse,
+                vec![local(1)],
+            )
+            .expect("parse failure is a typed Err");
+            assert_json_error(
+                &runner,
+                locals[0].as_ref().expect("result"),
+                tag,
+                &[Value::Int(offset)],
+            );
+            assert_eq!(
+                runner.allocations - runner.deallocations,
+                3,
+                "input string + JsonError/Result shells for {text:?}"
+            );
+            assert_eq!(json_object_count(&runner), 0, "no owner for {text:?}");
+            runner.drop_value(take_local(&mut locals, 0)).unwrap();
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            assert_json_balanced(&runner);
+        }
+    }
+
+    #[test]
+    fn json_field_at_present_absent_wrong_kind_and_parent_independence() {
+        let module = json_module();
+        let mut runner = make_runner(&module, &[]);
+        let extract_result_ty = Type::Enum(SymbolId::from_index(JSON_EXTRACT_RESULT_SYMBOL));
+        let option_ty = Type::Enum(SymbolId::from_index(JSON_OPTION_SYMBOL));
+        let function = env_function(vec![
+            env_local(extract_result_ty),
+            env_local(Type::JsonValue),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::JsonValue),
+            env_local(Type::JsonValue),
+            env_local(option_ty),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None, None, None, None];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+
+        set_json_local(
+            &mut runner,
+            &mut locals,
+            1,
+            "{\"name\":\"雪\",\"items\":[null,true,{\"n\":1.20e+3}],\"nothing\":null}",
+        );
+
+        // Present member: fresh subtree owner (3) + Some + Result.
+        set_string_local(&mut runner, &mut locals, 2, "name");
+        let live = runner.allocations - runner.deallocations;
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(1), local(2)],
+        )
+        .expect("field present");
+        assert_eq!(runner.allocations - runner.deallocations, live + 5);
+        assert_eq!(
+            json_some_serialized(&runner, locals[0].as_ref().expect("result")),
+            "\"雪\""
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // A present JSON null is a value, distinct from absence.
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        set_string_local(&mut runner, &mut locals, 2, "nothing");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(1), local(2)],
+        )
+        .expect("field present null");
+        assert_eq!(
+            json_some_serialized(&runner, locals[0].as_ref().expect("result")),
+            "null"
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // Chain: field "items" unpacked through both shells into a
+        // standalone owner, freeing only the two shells.
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        set_string_local(&mut runner, &mut locals, 2, "items");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(1), local(2)],
+        )
+        .expect("field items");
+        unpack_enum(
+            &mut runner,
+            &function,
+            &mut locals,
+            0,
+            JSON_EXTRACT_RESULT_SYMBOL,
+            0,
+            5,
+        );
+        unpack_enum(
+            &mut runner,
+            &function,
+            &mut locals,
+            5,
+            JSON_OPTION_SYMBOL,
+            1,
+            3,
+        );
+        assert!(locals[0].is_none() && locals[5].is_none());
+        assert_eq!(
+            json_serialized(&runner, locals[3].as_ref().expect("items")),
+            "[null,true,{\"n\":1.20e+3}]"
+        );
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+
+        // at 0 is present null; at 2 is the nested object.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonAt,
+            vec![local(3), Operand::Const(ConstValue::Int(0))],
+        )
+        .expect("at present null");
+        assert_eq!(
+            json_some_serialized(&runner, locals[0].as_ref().expect("result")),
+            "null"
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonAt,
+            vec![local(3), Operand::Const(ConstValue::Int(2))],
+        )
+        .expect("at present object");
+        unpack_enum(
+            &mut runner,
+            &function,
+            &mut locals,
+            0,
+            JSON_EXTRACT_RESULT_SYMBOL,
+            0,
+            5,
+        );
+        unpack_enum(
+            &mut runner,
+            &function,
+            &mut locals,
+            5,
+            JSON_OPTION_SYMBOL,
+            1,
+            4,
+        );
+        assert_eq!(
+            json_serialized(&runner, locals[4].as_ref().expect("nested")),
+            "{\"n\":1.20e+3}"
+        );
+
+        // field on the nested object keeps its exact number token.
+        set_string_local(&mut runner, &mut locals, 2, "n");
+        let live = runner.allocations - runner.deallocations;
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(4), local(2)],
+        )
+        .expect("nested field");
+        assert_eq!(runner.allocations - runner.deallocations, live + 5);
+        assert_eq!(
+            json_some_serialized(&runner, locals[0].as_ref().expect("result")),
+            "1.20e+3"
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // Absence allocates only the two shells and no new owner:
+        // a missing top-level key ("n" is not a member of the root),
+        // a past-end index and a negative index.
+        let owners_before = json_object_count(&runner);
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(1), local(2)],
+        )
+        .expect("field absent is Ok(None)");
+        assert_json_none_result(&runner, locals[0].as_ref().expect("result"));
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        for index in [3i64, -1] {
+            let live = runner.allocations - runner.deallocations;
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::JsonAt,
+                vec![local(3), Operand::Const(ConstValue::Int(index))],
+            )
+            .expect("at absent is Ok(None)");
+            assert_json_none_result(&runner, locals[0].as_ref().expect("result"));
+            assert_eq!(
+                runner.allocations - runner.deallocations,
+                live + 2,
+                "absence allocates only Option/Result shells"
+            );
+            runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        }
+        assert_eq!(json_object_count(&runner), owners_before);
+
+        // Wrong kind allocates only the unit error and result shells.
+        for (op, first) in [(EnvOp::JsonField, 3usize), (EnvOp::JsonAt, 1usize)] {
+            let args = if op == EnvOp::JsonField {
+                vec![local(first), local(2)]
+            } else {
+                vec![local(first), Operand::Const(ConstValue::Int(0))]
+            };
+            let live = runner.allocations - runner.deallocations;
+            env_call(&mut runner, &function, &mut locals, Some(0), op, args)
+                .expect("wrong kind is a typed Err");
+            assert_json_error(&runner, locals[0].as_ref().expect("result"), 6, &[]);
+            assert_eq!(runner.allocations - runner.deallocations, live + 2);
+            runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        }
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+
+        // The extracted nested object stays valid and usable after
+        // its parent and grandparent are dropped.
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        assert_eq!(
+            json_object_count(&runner),
+            1,
+            "only the extracted owner remains"
+        );
+        assert_eq!(
+            json_serialized(&runner, locals[4].as_ref().expect("nested")),
+            "{\"n\":1.20e+3}"
+        );
+        set_string_local(&mut runner, &mut locals, 2, "n");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonField,
+            vec![local(4), local(2)],
+        )
+        .expect("extracted subtree works after parent drop");
+        assert_eq!(
+            json_some_serialized(&runner, locals[0].as_ref().expect("result")),
+            "1.20e+3"
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        assert_json_balanced(&runner);
+    }
+
+    #[test]
+    fn json_serialize_and_is_null_allocate_exactly() {
+        let module = json_module();
+        let mut runner = make_runner(&module, &[]);
+        let function = env_function(vec![
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::bool()),
+            env_local(Type::JsonValue),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+
+        set_json_local(&mut runner, &mut locals, 2, "{\"b\":[1, 2]}");
+        let before = runner.allocations;
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonSerialize,
+            vec![local(2)],
+        )
+        .expect("serialize");
+        assert_eq!(runner.allocations, before + 1, "one fresh string");
+        let Some(Value::String(string_id)) = locals[0].as_ref() else {
+            panic!("serialize payload must be a string");
+        };
+        assert_eq!(runner.text_of(*string_id).unwrap(), "{\"b\":[1,2]}");
+        assert!(locals[2].is_some(), "read operand stays live");
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        assert_json_balanced(&runner);
+
+        for (text, expected) in [("null", true), ("0", false), ("\"x\"", false)] {
+            set_json_local(&mut runner, &mut locals, 2, text);
+            let before = runner.allocations;
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::JsonIsNull,
+                vec![local(2)],
+            )
+            .expect("is_null");
+            assert_eq!(runner.allocations, before, "is_null allocates nothing");
+            assert_eq!(locals[1], Some(Value::Bool(expected)), "is_null({text})");
+            assert!(locals[2].is_some(), "read operand stays live");
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            assert_json_balanced(&runner);
+        }
+    }
+
+    #[test]
+    fn json_as_string_int_bool_results_and_unit_errors() {
+        let module = json_module();
+        let mut runner = make_runner(&module, &[]);
+        let function = env_function(vec![
+            env_local(Type::Enum(SymbolId::from_index(JSON_STRING_RESULT_SYMBOL))),
+            env_local(Type::Enum(SymbolId::from_index(JSON_INT_RESULT_SYMBOL))),
+            env_local(Type::Enum(SymbolId::from_index(JSON_BOOL_RESULT_SYMBOL))),
+            env_local(Type::JsonValue),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None, None];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+
+        // as_string success: decoded string (1) + Result shell (1).
+        set_json_local(&mut runner, &mut locals, 3, "\"héllo \\uD83D\\uDE00\"");
+        let live = runner.allocations - runner.deallocations;
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonAsString,
+            vec![local(3)],
+        )
+        .expect("as_string success");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
+        assert_eq!(variant, 0, "Ok");
+        assert_eq!(fields.len(), 1);
+        let Some(Value::String(string_id)) = fields.first() else {
+            panic!("Ok payload must be a string");
+        };
+        assert_eq!(runner.text_of(*string_id).unwrap(), "héllo 😀");
+        assert_eq!(runner.allocations - runner.deallocations, live + 2);
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        assert_json_balanced(&runner);
+
+        // as_string wrong kind: only the unit error and result shells.
+        set_json_local(&mut runner, &mut locals, 3, "1");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::JsonAsString,
+            vec![local(3)],
+        )
+        .expect("as_string wrong kind is a typed Err");
+        assert_json_error(&runner, locals[0].as_ref().expect("result"), 6, &[]);
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        assert_json_balanced(&runner);
+
+        // as_int: success allocates only the shell; NotInteger,
+        // OutOfRange and WrongKind are unit errors.
+        let int_cases: [(&str, Result<i64, usize>); 6] = [
+            ("42", Ok(42)),
+            ("-0", Ok(0)),
+            ("1.0", Err(7)),
+            ("1e0", Err(7)),
+            ("9223372036854775808", Err(8)),
+            ("\"1\"", Err(6)),
+        ];
+        for (text, expected) in int_cases {
+            set_json_local(&mut runner, &mut locals, 3, text);
+            let live = runner.allocations - runner.deallocations;
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::JsonAsInt,
+                vec![local(3)],
+            )
+            .unwrap_or_else(|error| panic!("as_int on {text} failed: {error:?}"));
+            match expected {
+                Ok(number) => {
+                    let (variant, fields) = heap_enum(&runner, locals[1].as_ref().expect("result"));
+                    assert_eq!(variant, 0, "Ok for {text}");
+                    assert_eq!(fields, vec![Value::Int(number)], "payload for {text}");
+                    assert_eq!(runner.allocations - runner.deallocations, live + 1);
+                }
+                Err(tag) => {
+                    assert_json_error(&runner, locals[1].as_ref().expect("result"), tag, &[]);
+                    assert_eq!(runner.allocations - runner.deallocations, live + 2);
+                }
+            }
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+            assert_json_balanced(&runner);
+        }
+
+        // as_bool: success allocates only the shell.
+        let bool_cases: [(&str, Result<bool, usize>); 3] =
+            [("true", Ok(true)), ("false", Ok(false)), ("0", Err(6))];
+        for (text, expected) in bool_cases {
+            set_json_local(&mut runner, &mut locals, 3, text);
+            let live = runner.allocations - runner.deallocations;
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::JsonAsBool,
+                vec![local(3)],
+            )
+            .unwrap_or_else(|error| panic!("as_bool on {text} failed: {error:?}"));
+            match expected {
+                Ok(flag) => {
+                    let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("result"));
+                    assert_eq!(variant, 0, "Ok for {text}");
+                    assert_eq!(fields, vec![Value::Bool(flag)], "payload for {text}");
+                    assert_eq!(runner.allocations - runner.deallocations, live + 1);
+                }
+                Err(tag) => {
+                    assert_json_error(&runner, locals[2].as_ref().expect("result"), tag, &[]);
+                    assert_eq!(runner.allocations - runner.deallocations, live + 2);
+                }
+            }
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+            assert_json_balanced(&runner);
+        }
+    }
+
+    #[test]
+    fn json_clone_is_independent_and_move_errors_are_internal() {
+        let module = json_module();
+        let mut runner = make_runner(&module, &[]);
+
+        // Clone: a fresh three-allocation owner, independent of the
+        // original and valid after the original is dropped.
+        let engine = super::json::parse("{\"a\":[1,2]}").expect("valid JSON");
+        let source = runner.allocate_json_value(engine);
+        let source_id = json_value_id_of(&source);
+        assert_eq!(runner.allocations, 3, "container + bytes + node table");
+        assert_eq!(source.format_for_print(), "<handle>");
+        let cloned = runner.clone_value(&source).expect("json clone");
+        let clone_id = json_value_id_of(&cloned);
+        assert_ne!(clone_id, source_id);
+        assert_eq!(runner.allocations, 6, "clone counts its own three");
+        assert_eq!(json_serialized(&runner, &source), "{\"a\":[1,2]}");
+        assert_eq!(json_serialized(&runner, &cloned), "{\"a\":[1,2]}");
+        runner.drop_value(source).expect("drop original");
+        assert_eq!(runner.deallocations, 3, "drop releases three");
+        assert_eq!(
+            json_serialized(&runner, &cloned),
+            "{\"a\":[1,2]}",
+            "clone stays valid after the original is dropped"
+        );
+        runner.drop_value(cloned).expect("drop clone");
+        assert_json_balanced(&runner);
+        // A second drop of the retired owner is an internal error,
+        // and cloning a forged handle allocates nothing.
+        assert_internal(
+            runner.drop_value(Value::Json(clone_id)),
+            "double drop or invalid json value",
+        );
+        let before = runner.allocations;
+        assert_internal(
+            runner.clone_value(&Value::Json(999_999)).map(|_| ()),
+            "invalid json value handle",
+        );
+        assert_eq!(runner.allocations, before);
+
+        // Move errors at the MIR level: after a move, the source
+        // local is empty, so a second move, a clone read and a drop
+        // are all internal errors with no allocation change.
+        let function = env_function(vec![
+            env_local(Type::JsonValue),
+            env_local(Type::JsonValue),
+            env_local(Type::JsonValue),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None];
+        set_json_local(&mut runner, &mut locals, 0, "[1,2]");
+        let move_instruction = |dest: usize, source: usize| Instruction {
+            kind: InstructionKind::Move {
+                dest: LocalId::from_index(dest),
+                source: LocalId::from_index(source),
+            },
+            span: env_span(),
+        };
+        runner
+            .exec_instruction(&function, &mut locals, &move_instruction(1, 0))
+            .expect("first move");
+        assert!(locals[0].is_none() && locals[1].is_some());
+        let live = runner.allocations - runner.deallocations;
+        assert_eq!(live, 3, "the moved owner is the only live allocation");
+        assert_internal(
+            runner.exec_instruction(&function, &mut locals, &move_instruction(2, 0)),
+            "move from uninitialized/moved",
+        );
+        assert_internal(
+            runner.exec_instruction(
+                &function,
+                &mut locals,
+                &Instruction {
+                    kind: InstructionKind::Clone {
+                        dest: LocalId::from_index(2),
+                        source: Operand::Local(LocalId::from_index(0)),
+                    },
+                    span: env_span(),
+                },
+            ),
+            "uninitialized",
+        );
+        assert_internal(
+            runner.exec_instruction(
+                &function,
+                &mut locals,
+                &Instruction {
+                    kind: InstructionKind::Drop {
+                        local: LocalId::from_index(0),
+                    },
+                    span: env_span(),
+                },
+            ),
+            "drop of uninitialized",
+        );
+        assert_eq!(
+            runner.allocations - runner.deallocations,
+            live,
+            "rejected moves allocate and free nothing"
+        );
+        assert!(locals[2].is_none());
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        assert_json_balanced(&runner);
+    }
+
+    #[test]
+    fn json_ops_reject_forged_calls_without_allocations_or_effects() {
+        // Missing/extra arguments, wrong destination types and wrong
+        // operand kinds are rejected before any allocation.
+        {
+            let module = json_module();
+            let mut runner = make_runner(&module, &[]);
+            let function = env_function(vec![
+                env_local(Type::Enum(SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))),
+                env_local(Type::primitive(Primitive::String)),
+                env_local(Type::int()),
+                env_local(Type::JsonValue),
+                env_local(Type::bool()),
+                env_local(Type::primitive(Primitive::String)),
+                env_local(Type::Enum(SymbolId::from_index(JSON_EXTRACT_RESULT_SYMBOL))),
+            ]);
+            let mut locals: Vec<Option<Value>> =
+                vec![None, None, Some(Value::Int(3)), None, None, None, None];
+            let local = |index: usize| Operand::Local(LocalId::from_index(index));
+            set_string_local(&mut runner, &mut locals, 1, "a");
+            set_json_local(&mut runner, &mut locals, 3, "{}");
+            let baseline = runner.allocations;
+
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    None,
+                    EnvOp::JsonParse,
+                    vec![local(1)],
+                ),
+                "no destination",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(2),
+                    EnvOp::JsonParse,
+                    vec![local(1)],
+                ),
+                "is not a Result",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonParse,
+                    vec![],
+                ),
+                "expects 1 argument",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonParse,
+                    vec![local(3)],
+                ),
+                "needs a string text",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(6),
+                    EnvOp::JsonField,
+                    vec![local(3)],
+                ),
+                "expects 2 argument",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(6),
+                    EnvOp::JsonField,
+                    vec![local(1), local(1)],
+                ),
+                "needs a JSON value",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(6),
+                    EnvOp::JsonField,
+                    vec![local(3), local(2)],
+                ),
+                "needs a string key",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(6),
+                    EnvOp::JsonAt,
+                    vec![local(3), local(1)],
+                ),
+                "needs an int index",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(5),
+                    EnvOp::JsonSerialize,
+                    vec![local(1)],
+                ),
+                "needs a JSON value",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(2),
+                    EnvOp::JsonSerialize,
+                    vec![local(3)],
+                ),
+                "is not string",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(2),
+                    EnvOp::JsonIsNull,
+                    vec![local(3)],
+                ),
+                "is not bool",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonAsInt,
+                    vec![local(3)],
+                ),
+                "wrong layout or copyability",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonAsString,
+                    vec![local(3)],
+                ),
+                "Ok payload is not",
+            );
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonField,
+                    vec![local(3), local(1)],
+                ),
+                "has no Option payload",
+            );
+
+            assert_eq!(
+                runner.allocations, baseline,
+                "forged calls allocate nothing"
+            );
+            assert_eq!(runner.deallocations, 0);
+            assert!(locals[0].is_none() && locals[5].is_none() && locals[6].is_none());
+            assert!(
+                locals[1].is_some() && locals[3].is_some(),
+                "read operands stay live"
+            );
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+            assert_json_balanced(&runner);
+        }
+
+        // Missing or wrong canonical JsonError shapes are rejected
+        // before the parse runs, even for valid input.
+        for case in 0..6usize {
+            let mut module = json_module();
+            {
+                let error_info = module
+                    .enums
+                    .iter_mut()
+                    .find(|info| info.symbol == SymbolId::from_index(JSON_ERROR_SYMBOL))
+                    .expect("json error enum");
+                match case {
+                    // Tag 0 lost its int payload.
+                    0 => error_info.variants[0] = env_variant("InvalidSyntax", 0, &[]),
+                    // A unit tag wrongly carries an int payload.
+                    1 => {
+                        error_info.variants[6] = env_variant("WrongKind", 6, &[Type::int()]);
+                    }
+                    // The last tag carries the wrong discriminant.
+                    2 => error_info.variants[8] = env_variant("OutOfRange", 9, &[]),
+                    3 => error_info.layout = Layout { size: 8, align: 8 },
+                    4 => error_info.name = "JsonErr".to_owned(),
+                    _ => {}
+                }
+            }
+            if case == 5 {
+                module
+                    .enums
+                    .retain(|info| info.symbol != SymbolId::from_index(JSON_ERROR_SYMBOL));
+            }
+            let needle = match case {
+                0 => "JsonError variant 0 is not canonical",
+                1 => "JsonError variant 6 is not canonical",
+                2 => "JsonError variant 8 is not canonical",
+                5 => "unknown JsonError enum",
+                _ => "is not the canonical JsonError",
+            };
+            let mut runner = make_runner(&module, &[]);
+            let function = env_function(vec![
+                env_local(Type::Enum(SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))),
+                env_local(Type::primitive(Primitive::String)),
+            ]);
+            let mut locals: Vec<Option<Value>> = vec![None, None];
+            set_string_local(&mut runner, &mut locals, 1, "{}");
+            let baseline = runner.allocations;
+            assert_internal(
+                env_call(
+                    &mut runner,
+                    &function,
+                    &mut locals,
+                    Some(0),
+                    EnvOp::JsonParse,
+                    vec![Operand::Local(LocalId::from_index(1))],
+                ),
+                needle,
+            );
+            assert_eq!(
+                runner.allocations, baseline,
+                "case {case} allocates nothing"
+            );
+            assert!(locals[0].is_none());
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            assert_json_balanced(&runner);
+        }
+
+        // Wrong Result/Option payloads and layouts are rejected.
+        for case in 0..5usize {
+            let mut module = json_module();
+            match case {
+                0 => {
+                    let result = module
+                        .enums
+                        .iter_mut()
+                        .find(|info| info.symbol == SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))
+                        .expect("parse result enum");
+                    result.variants[0] =
+                        env_variant("Ok", 0, &[Type::primitive(Primitive::String)]);
+                }
+                1 => {
+                    let result = module
+                        .enums
+                        .iter_mut()
+                        .find(|info| info.symbol == SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))
+                        .expect("parse result enum");
+                    result.layout = Layout { size: 24, align: 8 };
+                }
+                2 => {
+                    let result = module
+                        .enums
+                        .iter_mut()
+                        .find(|info| info.symbol == SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))
+                        .expect("parse result enum");
+                    result.variants[1] = env_variant("Err", 1, &[Type::int()]);
+                }
+                3 => {
+                    let option = module
+                        .enums
+                        .iter_mut()
+                        .find(|info| info.symbol == SymbolId::from_index(JSON_OPTION_SYMBOL))
+                        .expect("option enum");
+                    option.variants[1] =
+                        env_variant("Some", 1, &[Type::primitive(Primitive::String)]);
+                }
+                _ => {
+                    let result = module
+                        .enums
+                        .iter_mut()
+                        .find(|info| {
+                            info.symbol == SymbolId::from_index(JSON_EXTRACT_RESULT_SYMBOL)
+                        })
+                        .expect("extract result enum");
+                    result.variants[0] = env_variant("Ok", 0, &[Type::int()]);
+                }
+            }
+            let mut runner = make_runner(&module, &[]);
+            if case < 3 {
+                let needle = match case {
+                    0 => "Ok payload is not",
+                    1 => "wrong layout or copyability",
+                    _ => "no canonical JsonError payload",
+                };
+                let function = env_function(vec![
+                    env_local(Type::Enum(SymbolId::from_index(JSON_PARSE_RESULT_SYMBOL))),
+                    env_local(Type::primitive(Primitive::String)),
+                ]);
+                let mut locals: Vec<Option<Value>> = vec![None, None];
+                set_string_local(&mut runner, &mut locals, 1, "{}");
+                let baseline = runner.allocations;
+                assert_internal(
+                    env_call(
+                        &mut runner,
+                        &function,
+                        &mut locals,
+                        Some(0),
+                        EnvOp::JsonParse,
+                        vec![Operand::Local(LocalId::from_index(1))],
+                    ),
+                    needle,
+                );
+                assert_eq!(
+                    runner.allocations, baseline,
+                    "case {case} allocates nothing"
+                );
+                assert!(locals[0].is_none());
+                runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            } else {
+                let needle = if case == 3 {
+                    "Option payload is not Option[JsonValue]"
+                } else {
+                    "has no Option payload"
+                };
+                let function = env_function(vec![
+                    env_local(Type::Enum(SymbolId::from_index(JSON_EXTRACT_RESULT_SYMBOL))),
+                    env_local(Type::JsonValue),
+                    env_local(Type::primitive(Primitive::String)),
+                ]);
+                let mut locals: Vec<Option<Value>> = vec![None, None, None];
+                set_json_local(&mut runner, &mut locals, 1, "{}");
+                set_string_local(&mut runner, &mut locals, 2, "a");
+                let baseline = runner.allocations;
+                assert_internal(
+                    env_call(
+                        &mut runner,
+                        &function,
+                        &mut locals,
+                        Some(0),
+                        EnvOp::JsonField,
+                        vec![
+                            Operand::Local(LocalId::from_index(1)),
+                            Operand::Local(LocalId::from_index(2)),
+                        ],
+                    ),
+                    needle,
+                );
+                assert_eq!(
+                    runner.allocations, baseline,
+                    "case {case} allocates nothing"
+                );
+                assert!(locals[0].is_none());
+                runner.drop_value(take_local(&mut locals, 1)).unwrap();
+                runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            }
+            assert_json_balanced(&runner);
+        }
     }
 }

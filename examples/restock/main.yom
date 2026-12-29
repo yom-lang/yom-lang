@@ -1,6 +1,7 @@
 import std.convert
 import std.env
 import std.fs
+import std.json
 import stock
 
 fn argument(args: Arguments, index: int) -> string:
@@ -27,24 +28,50 @@ fn order(target: int, item: string, current: int):
     let amount = stock.needed(target, current)
     print(item + ": order " + to_string(amount))
 
-fn settings(path: string, item: string, number: int):
-    if item == "--set-target":
-        if number < 0:
-            print("Target must be a nonnegative integer.")
-            return
-        match fs.write_text(path, to_string(number)):
-            case Result.Ok():
-                print("Saved target: " + to_string(number))
-            case Result.Err(error):
-                print("Could not save target.")
+fn saved_target(text: string) -> Option[int]:
+    match json.parse(text):
+        case Result.Ok(document):
+            match json.field(document, "target"):
+                case Result.Ok(found):
+                    match found:
+                        case Option.Some(value):
+                            match json.as_int(value):
+                                case Result.Ok(target):
+                                    if target < 0:
+                                        return Option.None
+                                    return Option.Some(target)
+                                case Result.Err(error):
+                                    return Option.None
+                        case Option.None:
+                            return Option.None
+                case Result.Err(error):
+                    return Option.None
+        case Result.Err(error):
+            return Option.None
+
+fn save_target(path: string, number: int):
+    if number < 0:
+        print("Target must be a nonnegative integer.")
         return
+    let encoded = "{\"target\":" + to_string(number) + "}"
+    match json.parse(encoded):
+        case Result.Ok(document):
+            match fs.write_text(path, json.serialize(document)):
+                case Result.Ok():
+                    print("Saved target: " + to_string(number))
+                case Result.Err(error):
+                    print("Could not save target.")
+        case Result.Err(error):
+            print("Could not save target.")
+
+fn load_target(path: string, item: string, number: int):
     match fs.read_text(path):
         case Result.Ok(text):
-            let target = quantity(text)
-            if target < 0:
-                print("Invalid saved target.")
-                return
-            order(target, item, number)
+            match saved_target(text):
+                case Option.Some(target):
+                    order(target, item, number)
+                case Option.None:
+                    print("Invalid saved target.")
         case Result.Err(error):
             match error:
                 case FileError.NotFound:
@@ -59,6 +86,12 @@ fn settings(path: string, item: string, number: int):
                     print("Settings file is too large.")
                 case FileError.Io:
                     print("Could not read settings.")
+
+fn settings(path: string, item: string, number: int):
+    if item == "--set-target":
+        save_target(path, number)
+        return
+    load_target(path, item, number)
 
 fn report(args: Arguments):
     if env.count(args) == 3:

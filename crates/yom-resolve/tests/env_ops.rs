@@ -14,7 +14,7 @@ use yom_resolve::{
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -23,6 +23,14 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvGet,
     TrustedPrivateOp::FsReadText,
     TrustedPrivateOp::FsWriteText,
+    TrustedPrivateOp::JsonParse,
+    TrustedPrivateOp::JsonSerialize,
+    TrustedPrivateOp::JsonField,
+    TrustedPrivateOp::JsonAt,
+    TrustedPrivateOp::JsonAsString,
+    TrustedPrivateOp::JsonAsInt,
+    TrustedPrivateOp::JsonAsBool,
+    TrustedPrivateOp::JsonIsNull,
 ];
 
 fn parse_source(source: &str) -> Module {
@@ -89,6 +97,14 @@ fn env_trusted_op_spellings_are_exact() {
     assert_eq!(TrustedPrivateOp::EnvGet.name(), "__env_get");
     assert_eq!(TrustedPrivateOp::FsReadText.name(), "__fs_read_text");
     assert_eq!(TrustedPrivateOp::FsWriteText.name(), "__fs_write_text");
+    assert_eq!(TrustedPrivateOp::JsonParse.name(), "__json_parse");
+    assert_eq!(TrustedPrivateOp::JsonSerialize.name(), "__json_serialize");
+    assert_eq!(TrustedPrivateOp::JsonField.name(), "__json_field");
+    assert_eq!(TrustedPrivateOp::JsonAt.name(), "__json_at");
+    assert_eq!(TrustedPrivateOp::JsonAsString.name(), "__json_as_string");
+    assert_eq!(TrustedPrivateOp::JsonAsInt.name(), "__json_as_int");
+    assert_eq!(TrustedPrivateOp::JsonAsBool.name(), "__json_as_bool");
+    assert_eq!(TrustedPrivateOp::JsonIsNull.name(), "__json_is_null");
 }
 
 #[test]
@@ -366,4 +382,154 @@ fn user_declarations_shadow_get_and_fs_ops_even_with_capability() {
         );
         assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
     }
+}
+
+#[test]
+fn json_ops_bind_as_shared_builtins_only_with_capability() {
+    let source = concat!(
+        "fn probe(v: int) -> int:\n",
+        "    let a = __json_parse(v)\n",
+        "    let b = __json_serialize(v)\n",
+        "    let c = __json_field(v, v)\n",
+        "    let d = __json_at(v, v)\n",
+        "    let e = __json_as_string(v)\n",
+        "    let g = __json_as_int(v)\n",
+        "    let h = __json_as_bool(v)\n",
+        "    let i = __json_is_null(v)\n",
+        "    let again = __json_parse(v)\n",
+        "    return v\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "granted json ops resolve cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in [
+        "__json_serialize",
+        "__json_field",
+        "__json_at",
+        "__json_as_string",
+        "__json_as_int",
+        "__json_as_bool",
+        "__json_is_null",
+    ] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 1, "{name}");
+        let symbol = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} use must record a symbol"));
+        assert_eq!(
+            output.resolution.symbols().get(symbol).map(|s| s.kind),
+            Some(SymbolKind::Builtin),
+            "{name} binds as a builtin under capability"
+        );
+    }
+    // Repeated uses of one operation share one builtin symbol.
+    let parse_spans = spans_of(source, "__json_parse");
+    assert_eq!(parse_spans.len(), 2);
+    let first_symbol = output
+        .resolution
+        .symbol_at(parse_spans[0])
+        .expect("first parse use");
+    assert_eq!(
+        output.resolution.symbol_at(parse_spans[1]),
+        Some(first_symbol)
+    );
+
+    // Without any capability every json spelling is an ordinary
+    // undefined name.
+    let module = parse_source(source);
+    let ungranted = resolve_module(&module);
+    let undefined = codes(&ungranted)
+        .iter()
+        .filter(|code| code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined,
+        9,
+        "nine ungranted json uses are nine E2002s: {:?}",
+        codes(&ungranted)
+    );
+    assert_eq!(
+        ungranted
+            .resolution
+            .symbol_at(spans_of(source, "__json_parse")[0]),
+        None
+    );
+
+    // A partial capability binds only the granted operation.
+    let output = resolve_trusted(source, &[TrustedPrivateOp::JsonParse]);
+    assert_eq!(
+        codes(&output).len(),
+        7,
+        "only the granted parse op binds: {:?}",
+        output.diagnostics
+    );
+    assert!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "__json_parse")[0])
+            .is_some()
+    );
+    assert_eq!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "__json_is_null")[0]),
+        None
+    );
+}
+
+#[test]
+fn user_declarations_shadow_json_ops_even_with_capability() {
+    let source = concat!(
+        "fn __json_parse(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __json_is_null(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__json_parse(41))\n",
+        "    print(__json_is_null(41))\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "the user declarations shadow cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in ["__json_parse", "__json_is_null"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 2, "{name}");
+        let decl = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} user declaration"));
+        assert_eq!(
+            output.resolution.symbols().get(decl).map(|s| s.kind),
+            Some(SymbolKind::Function),
+            "{name} is the user's function, not a builtin"
+        );
+        assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+    }
+
+    // A local binding of the same spelling shadows identically.
+    let source = concat!(
+        "fn main():\n",
+        "    let __json_serialize = 3\n",
+        "    print(__json_serialize)\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "__json_serialize");
+    assert_eq!(spans.len(), 2);
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("local declaration");
+    assert_eq!(
+        output.resolution.symbols().get(decl).map(|s| s.kind),
+        Some(SymbolKind::Local)
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
 }

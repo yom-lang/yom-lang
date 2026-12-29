@@ -152,6 +152,8 @@ mod argument_inputs;
 
 #[cfg(test)]
 mod os_host;
+#[cfg(test)]
+mod os_json;
 
 #[cfg(test)]
 #[test]
@@ -219,6 +221,7 @@ fn host_grants(
         match canonical {
             CanonicalType::InputError
             | CanonicalType::Os(_)
+            | CanonicalType::JsonError
             | CanonicalType::Option(_)
             | CanonicalType::Result(_, _) => {
                 if !into.insert(canonical.clone()) {
@@ -242,6 +245,7 @@ fn host_grants(
     for (name, operations) in [
         ("std:std.env", EnvOp::ENV.as_slice()),
         ("std:std.fs", EnvOp::FS.as_slice()),
+        ("std:std.json", EnvOp::JSON.as_slice()),
     ] {
         let identity = ModuleIdentity::Bundled(name.into());
         let Some(module) = prepared.iter().find(|m| m.loaded.identity == identity) else {
@@ -1390,16 +1394,32 @@ fn canonical_external_signature(
                 )
         )
     }
+    fn is_json_result_shape(success: &CanonicalType, error: &CanonicalType) -> bool {
+        matches!(error, CanonicalType::JsonError)
+            && (matches!(
+                success,
+                CanonicalType::JsonValue
+                    | CanonicalType::Primitive(
+                        Primitive::String | Primitive::Int | Primitive::Bool
+                    )
+            ) || matches!(
+                success,
+                CanonicalType::Option(inner) if matches!(**inner, CanonicalType::JsonValue)
+            ))
+    }
     fn is_allowed_param(canonical: &CanonicalType) -> bool {
         match canonical {
             CanonicalType::Primitive(_)
             | CanonicalType::Os(_)
             | CanonicalType::Arguments
-            | CanonicalType::ProcessOutput => true,
+            | CanonicalType::ProcessOutput
+            | CanonicalType::JsonValue
+            | CanonicalType::JsonError => true,
             CanonicalType::Option(_) => is_option_int_or_string(canonical),
             CanonicalType::Result(success, error) => {
-                matches!(**success, CanonicalType::Primitive(Primitive::Int))
-                    && matches!(**error, CanonicalType::InputError)
+                (matches!(**success, CanonicalType::Primitive(Primitive::Int))
+                    && matches!(**error, CanonicalType::InputError))
+                    || is_json_result_shape(success, error)
             }
             _ => false,
         }
@@ -1417,7 +1437,9 @@ fn canonical_external_signature(
         CanonicalType::Primitive(_)
         | CanonicalType::Os(_)
         | CanonicalType::Arguments
-        | CanonicalType::ProcessOutput => true,
+        | CanonicalType::ProcessOutput
+        | CanonicalType::JsonValue
+        | CanonicalType::JsonError => true,
         CanonicalType::Option(_) => is_option_int_or_string(&return_type),
         CanonicalType::Result(success, error) => match &**error {
             CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
@@ -1436,6 +1458,7 @@ fn canonical_external_signature(
             CanonicalType::Os(yom_types::OsEnum::ProcessError) => {
                 matches!(**success, CanonicalType::ProcessOutput)
             }
+            CanonicalType::JsonError => is_json_result_shape(success, error),
             _ => false,
         },
         _ => false,

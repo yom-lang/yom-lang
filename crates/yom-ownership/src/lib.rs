@@ -227,6 +227,7 @@ fn needs_drop_type(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -247,7 +248,7 @@ fn is_copy_type(
         visiting: &mut std::collections::HashSet<(u8, SymbolId)>,
     ) -> bool {
         match ty {
-            Type::Arguments | Type::ProcessOutput => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
@@ -607,7 +608,7 @@ fn display_type(
 ) -> String {
     match ty {
         Type::Primitive(primitive) => primitive.name().to_owned(),
-        Type::Arguments | Type::ProcessOutput => ty.name(),
+        Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
         Type::Struct(symbol) => structs
             .get(&symbol)
             .map(|structure| structure.name.clone())
@@ -2530,6 +2531,159 @@ mod tests {
                         .contains("conflicting arguments for `args`")
             }),
             "{duplicate:?}"
+        );
+    }
+
+    #[test]
+    fn json_value_is_move_only_cloneable_and_read_borrowed_by_json_ops() {
+        let string_ty = Type::primitive(yom_types::Primitive::String);
+        // 0 `text`, 1 `value`, 2 `snapshot`, 3 `moved`, 4 `flag`,
+        // 5 `after`.
+        let locals = vec![
+            env_test_local(string_ty, "text", false, false, ParamMode::Read, false),
+            env_test_local(
+                Type::JsonValue,
+                "value",
+                false,
+                false,
+                ParamMode::Read,
+                false,
+            ),
+            env_test_local(
+                Type::JsonValue,
+                "snapshot",
+                false,
+                false,
+                ParamMode::Read,
+                false,
+            ),
+            env_test_local(
+                Type::JsonValue,
+                "moved",
+                false,
+                false,
+                ParamMode::Read,
+                false,
+            ),
+            env_test_local(Type::bool(), "flag", false, false, ParamMode::Read, false),
+            env_test_local(
+                Type::JsonValue,
+                "after",
+                false,
+                false,
+                ParamMode::Read,
+                false,
+            ),
+        ];
+        let build = |tail: InstructionKind| {
+            env_main_module(
+                Vec::new(),
+                locals.clone(),
+                vec![
+                    inst(InstructionKind::MakeString {
+                        dest: LocalId::from_index(0),
+                        value: "{}".to_owned(),
+                    }),
+                    env_call(EnvOp::JsonParse, Some(1), vec![env_local(0)]),
+                    inst(tail),
+                ],
+            )
+        };
+
+        // Clean: explicit clone deep-copies (source stays live), a
+        // move transfers the single owner, and the all-read JSON
+        // operations neither consume nor mutably borrow it.
+        let clean = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(0),
+                    value: "{}".to_owned(),
+                }),
+                env_call(EnvOp::JsonParse, Some(1), vec![env_local(0)]),
+                inst(InstructionKind::Clone {
+                    dest: LocalId::from_index(2),
+                    source: env_local(1),
+                }),
+                inst(InstructionKind::Move {
+                    dest: LocalId::from_index(3),
+                    source: LocalId::from_index(1),
+                }),
+                env_call(EnvOp::JsonIsNull, Some(4), vec![env_local(3)]),
+                inst(InstructionKind::Drop {
+                    local: LocalId::from_index(3),
+                }),
+            ],
+        ));
+        assert!(clean.is_empty(), "{clean:?}");
+
+        // A second drop of the same owner is rejected: the single
+        // drop releases the value exactly once.
+        let double_drop = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(0),
+                    value: "{}".to_owned(),
+                }),
+                env_call(EnvOp::JsonParse, Some(1), vec![env_local(0)]),
+                inst(InstructionKind::Drop {
+                    local: LocalId::from_index(1),
+                }),
+                inst(InstructionKind::Drop {
+                    local: LocalId::from_index(1),
+                }),
+            ],
+        ));
+        assert!(
+            double_drop.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic
+                        .message
+                        .contains("drop of moved or uninitialized value `value`")
+            }),
+            "{double_drop:?}"
+        );
+
+        // Implicit copy of the non-Copy owner is rejected.
+        let copied = validate_module(&build(InstructionKind::Copy {
+            dest: LocalId::from_index(5),
+            source: env_local(1),
+        }));
+        assert!(
+            copied.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::IMPLICIT_COPY
+                    && diagnostic.message.contains("`JsonValue`")
+                    && diagnostic.message.contains("use `clone(...)`")
+            }),
+            "{copied:?}"
+        );
+
+        // Reading the moved-from owner afterwards is use-after-move.
+        let moved_use = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(0),
+                    value: "{}".to_owned(),
+                }),
+                env_call(EnvOp::JsonParse, Some(1), vec![env_local(0)]),
+                inst(InstructionKind::Move {
+                    dest: LocalId::from_index(3),
+                    source: LocalId::from_index(1),
+                }),
+                env_call(EnvOp::JsonIsNull, Some(4), vec![env_local(1)]),
+            ],
+        ));
+        assert!(
+            moved_use.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic.message.contains("use of moved value `value`")
+            }),
+            "{moved_use:?}"
         );
     }
 }

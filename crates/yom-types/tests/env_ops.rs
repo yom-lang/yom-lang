@@ -19,7 +19,7 @@ use yom_types::{
     check_module_with_external_canonical,
 };
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -28,6 +28,14 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvGet,
     TrustedPrivateOp::FsReadText,
     TrustedPrivateOp::FsWriteText,
+    TrustedPrivateOp::JsonParse,
+    TrustedPrivateOp::JsonSerialize,
+    TrustedPrivateOp::JsonField,
+    TrustedPrivateOp::JsonAt,
+    TrustedPrivateOp::JsonAsString,
+    TrustedPrivateOp::JsonAsInt,
+    TrustedPrivateOp::JsonAsBool,
+    TrustedPrivateOp::JsonIsNull,
 ];
 
 fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -103,6 +111,14 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::Get,
             EnvOp::ReadText,
             EnvOp::WriteText,
+            EnvOp::JsonParse,
+            EnvOp::JsonSerialize,
+            EnvOp::JsonField,
+            EnvOp::JsonAt,
+            EnvOp::JsonAsString,
+            EnvOp::JsonAsInt,
+            EnvOp::JsonAsBool,
+            EnvOp::JsonIsNull,
         ]
     );
     assert_eq!(
@@ -122,6 +138,20 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         [EnvOp::ReadText, EnvOp::WriteText],
         "FS is the two std.fs operations"
     );
+    assert_eq!(
+        EnvOp::JSON,
+        [
+            EnvOp::JsonParse,
+            EnvOp::JsonSerialize,
+            EnvOp::JsonField,
+            EnvOp::JsonAt,
+            EnvOp::JsonAsString,
+            EnvOp::JsonAsInt,
+            EnvOp::JsonAsBool,
+            EnvOp::JsonIsNull,
+        ],
+        "JSON is the eight std.json operations"
+    );
     let mut seen = HashSet::new();
     for op in EnvOp::ALL {
         assert!(seen.insert(op), "EnvOp is Hash/Eq");
@@ -136,6 +166,14 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "__env_get",
         "__fs_read_text",
         "__fs_write_text",
+        "__json_parse",
+        "__json_serialize",
+        "__json_field",
+        "__json_at",
+        "__json_as_string",
+        "__json_as_int",
+        "__json_as_bool",
+        "__json_is_null",
     ];
     let expected_public_names = [
         "args",
@@ -146,6 +184,14 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "get",
         "read_text",
         "write_text",
+        "parse",
+        "serialize",
+        "field",
+        "at",
+        "as_string",
+        "as_int",
+        "as_bool",
+        "is_null",
     ];
     let expected_trusted = [
         TrustedPrivateOp::EnvArgs,
@@ -156,6 +202,14 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         TrustedPrivateOp::EnvGet,
         TrustedPrivateOp::FsReadText,
         TrustedPrivateOp::FsWriteText,
+        TrustedPrivateOp::JsonParse,
+        TrustedPrivateOp::JsonSerialize,
+        TrustedPrivateOp::JsonField,
+        TrustedPrivateOp::JsonAt,
+        TrustedPrivateOp::JsonAsString,
+        TrustedPrivateOp::JsonAsInt,
+        TrustedPrivateOp::JsonAsBool,
+        TrustedPrivateOp::JsonIsNull,
     ];
     for (((op, name), trusted), public) in EnvOp::ALL
         .into_iter()
@@ -169,6 +223,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         assert_eq!(
             name.strip_prefix("__env_")
                 .or_else(|| name.strip_prefix("__fs_"))
+                .or_else(|| name.strip_prefix("__json_"))
                 .unwrap(),
             public,
             "one spelling source for {op:?}"
@@ -186,6 +241,18 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         EnvOp::WriteText.modes(),
         &[ParamMode::Read, ParamMode::Read]
     );
+    // Every JSON operation is all-read (ADR-030).
+    assert_eq!(EnvOp::JsonParse.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::JsonSerialize.modes(), &[ParamMode::Read]);
+    assert_eq!(
+        EnvOp::JsonField.modes(),
+        &[ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(EnvOp::JsonAt.modes(), &[ParamMode::Read, ParamMode::Read]);
+    assert_eq!(EnvOp::JsonAsString.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::JsonAsInt.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::JsonAsBool.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::JsonIsNull.modes(), &[ParamMode::Read]);
 
     let span = descriptor_span();
     for op in EnvOp::ALL {
@@ -301,6 +368,87 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             Box::new(CanonicalType::Os(OsEnum::FileError)),
         ),
         "WriteText returns exactly Result[void, FileError]"
+    );
+
+    // The eight JSON signatures are exact (ADR-030, D-A4-3).
+    let json_err = || Box::new(CanonicalType::JsonError);
+    let parse = EnvOp::JsonParse.signature(span);
+    assert_eq!(parse.params, [CanonicalType::Primitive(Primitive::String)]);
+    assert_eq!(parse.param_names, ["text"]);
+    assert_eq!(parse.param_modes, [ParamMode::Read]);
+    assert_eq!(
+        parse.return_type,
+        CanonicalType::Result(Box::new(CanonicalType::JsonValue), json_err())
+    );
+
+    let serialize = EnvOp::JsonSerialize.signature(span);
+    assert_eq!(serialize.params, [CanonicalType::JsonValue]);
+    assert_eq!(serialize.param_names, ["value"]);
+    assert_eq!(
+        serialize.return_type,
+        CanonicalType::Primitive(Primitive::String)
+    );
+
+    let field = EnvOp::JsonField.signature(span);
+    assert_eq!(
+        field.params,
+        [
+            CanonicalType::JsonValue,
+            CanonicalType::Primitive(Primitive::String),
+        ]
+    );
+    assert_eq!(field.param_names, ["value", "key"]);
+    assert_eq!(field.param_modes, [ParamMode::Read, ParamMode::Read]);
+    assert_eq!(
+        field.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+            json_err(),
+        )
+    );
+
+    let json_at = EnvOp::JsonAt.signature(span);
+    assert_eq!(
+        json_at.params,
+        [
+            CanonicalType::JsonValue,
+            CanonicalType::Primitive(Primitive::Int),
+        ]
+    );
+    assert_eq!(json_at.param_names, ["value", "index"]);
+    assert_eq!(
+        json_at.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+            json_err(),
+        )
+    );
+
+    for (op, expected) in [
+        (
+            EnvOp::JsonAsString,
+            CanonicalType::Primitive(Primitive::String),
+        ),
+        (EnvOp::JsonAsInt, CanonicalType::Primitive(Primitive::Int)),
+        (EnvOp::JsonAsBool, CanonicalType::Primitive(Primitive::Bool)),
+    ] {
+        let signature = op.signature(span);
+        assert_eq!(signature.params, [CanonicalType::JsonValue], "{op:?}");
+        assert_eq!(signature.param_names, ["value"], "{op:?}");
+        assert_eq!(signature.param_modes, [ParamMode::Read], "{op:?}");
+        assert_eq!(
+            signature.return_type,
+            CanonicalType::Result(Box::new(expected), json_err()),
+            "{op:?}"
+        );
+    }
+
+    let is_null = EnvOp::JsonIsNull.signature(span);
+    assert_eq!(is_null.params, [CanonicalType::JsonValue]);
+    assert_eq!(is_null.param_names, ["value"]);
+    assert_eq!(
+        is_null.return_type,
+        CanonicalType::Primitive(Primitive::Bool)
     );
 }
 
@@ -1023,6 +1171,264 @@ fn without_capability_get_and_fs_spellings_are_not_granted() {
     assert_eq!(
         undefined, 3,
         "ungranted get/fs spellings are ordinary undefined names: {:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn trusted_json_calls_check_clean_through_exact_wrapper_shapes() {
+    let checked = expect_clean(concat!(
+        "fn parse(text: string) -> Result[JsonValue, JsonError]:\n",
+        "    return __json_parse(text)\n",
+        "fn serialize(value: JsonValue) -> string:\n",
+        "    return __json_serialize(value)\n",
+        "fn field(value: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]:\n",
+        "    return __json_field(value, key)\n",
+        "fn at(value: JsonValue, index: int) -> Result[Option[JsonValue], JsonError]:\n",
+        "    return __json_at(value, index)\n",
+        "fn as_string(value: JsonValue) -> Result[string, JsonError]:\n",
+        "    return __json_as_string(value)\n",
+        "fn as_int(value: JsonValue) -> Result[int, JsonError]:\n",
+        "    return __json_as_int(value)\n",
+        "fn as_bool(value: JsonValue) -> Result[bool, JsonError]:\n",
+        "    return __json_as_bool(value)\n",
+        "fn is_null(value: JsonValue) -> bool:\n",
+        "    return __json_is_null(value)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    // The materialized specializations share identity with the same
+    // annotations and carry the exact canonical JSON shapes.
+    for (name, expected) in [
+        (
+            "Result[JsonValue, JsonError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::JsonValue),
+                Box::new(CanonicalType::JsonError),
+            ),
+        ),
+        (
+            "Result[Option[JsonValue], JsonError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+                Box::new(CanonicalType::JsonError),
+            ),
+        ),
+        (
+            "Result[string, JsonError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::String)),
+                Box::new(CanonicalType::JsonError),
+            ),
+        ),
+    ] {
+        let info = checked
+            .info
+            .enum_by_name(name)
+            .unwrap_or_else(|| panic!("{name} specialization"));
+        assert_eq!(
+            checked
+                .info
+                .canonical_type_of(yom_types::Type::Enum(info.symbol)),
+            Some(expected),
+            "canonical shape for {name}"
+        );
+        assert!(!info.copyable, "{name} carries JsonValue/string");
+    }
+    let option = checked
+        .info
+        .enum_by_name("Option[JsonValue]")
+        .expect("Option[JsonValue] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(option.symbol)),
+        Some(CanonicalType::Option(Box::new(CanonicalType::JsonValue)))
+    );
+    assert!(!option.copyable, "Option[JsonValue] is non-Copy");
+}
+
+#[test]
+fn json_read_parameter_mode_arity_and_type_errors_are_exact() {
+    // Explicit modifiers on the all-read JSON parameters are E2010.
+    expect_message(
+        concat!(
+            "fn f(text: string) -> int:\n",
+            "    let value = __json_parse(mut text)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+        "ordinary read parameter",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(value: JsonValue) -> int:\n",
+            "    let text = __json_serialize(move value)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(take value: JsonValue) -> bool:\n",
+            "    return __json_is_null(move value) == false\n",
+        ),
+        "E2010",
+    );
+    // Arity is each descriptor's.
+    expect_any_code(
+        "fn main():\n    let value = __json_parse()\n    print(1)\n",
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(value: JsonValue) -> Result[Option[JsonValue], JsonError]:\n",
+            "    return __json_field(value)\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(value: JsonValue) -> bool:\n",
+            "    let flag = __json_is_null(value, value)\n",
+            "    return flag\n",
+        ),
+        "E2010",
+    );
+    // Argument types are the descriptors': wrong owner and wrong
+    // scalar kinds are E2005.
+    expect_any_code(
+        "fn main():\n    let value = __json_parse(1)\n    print(1)\n",
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> string:\n",
+            "    return __json_serialize(args)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(value: JsonValue) -> Result[Option[JsonValue], JsonError]:\n",
+            "    return __json_field(value, 1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(value: JsonValue) -> Result[Option[JsonValue], JsonError]:\n",
+            "    return __json_at(value, \"x\")\n",
+        ),
+        "E2005",
+    );
+    // Return shapes are exact: near misses are E2005.
+    expect_any_code(
+        concat!(
+            "fn parse(text: string) -> JsonValue:\n",
+            "    return __json_parse(text)\n",
+            "fn main():\n",
+            "    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn field(value: JsonValue, key: string) -> Result[JsonValue, JsonError]:\n",
+            "    return __json_field(value, key)\n",
+            "fn main():\n",
+            "    print(1)\n",
+        ),
+        "E2005",
+    );
+}
+
+#[test]
+fn json_calls_are_excluded_from_contract_predicates() {
+    for (params, expr) in [
+        ("text: string", "__json_parse(text)"),
+        ("value: JsonValue", "__json_serialize(value)"),
+        ("value: JsonValue", "__json_is_null(value)"),
+        ("value: JsonValue, key: string", "__json_field(value, key)"),
+        ("value: JsonValue", "__json_as_int(value)"),
+    ] {
+        expect_any_code(
+            &format!("fn f({params}):\n    requires {expr}\n    print(1)\n"),
+            "E2013",
+        );
+        expect_any_code(
+            &format!("fn f({params}):\n    ensures old({expr})\n    print(1)\n"),
+            "E2019",
+        );
+    }
+    // Through an ordinary wrapper the call is still not a checked
+    // predicate helper.
+    expect_any_code(
+        concat!(
+            "fn is_null(value: JsonValue) -> bool:\n",
+            "    return __json_is_null(value)\n",
+            "fn f(value: JsonValue) -> int:\n",
+            "    requires is_null(value)\n",
+            "    return 0\n",
+        ),
+        "E2013",
+    );
+}
+
+#[test]
+fn user_declarations_shadow_json_spellings() {
+    expect_clean(concat!(
+        "fn __json_parse(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __json_is_null(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__json_parse(41))\n",
+        "    print(__json_is_null(41))\n",
+    ));
+    expect_clean(concat!(
+        "fn __json_field(value: int, key: int):\n",
+        "    print(value)\n",
+        "fn main():\n",
+        "    __json_field(1, 2)\n",
+    ));
+    expect_clean(concat!(
+        "fn main():\n",
+        "    let __json_serialize = 3\n",
+        "    print(__json_serialize)\n",
+    ));
+}
+
+#[test]
+fn without_capability_json_spellings_are_not_granted() {
+    // Resolution alone is what this test measures; plain int
+    // arguments keep the missing grant the only resolution problem.
+    let source = concat!(
+        "fn f(v: int) -> int:\n",
+        "    let a = __json_parse(v)\n",
+        "    let b = __json_serialize(v)\n",
+        "    let c = __json_field(v, v)\n",
+        "    let d = __json_at(v, v)\n",
+        "    let e = __json_as_string(v)\n",
+        "    let g = __json_as_int(v)\n",
+        "    let h = __json_as_bool(v)\n",
+        "    let i = __json_is_null(v)\n",
+        "    return v\n",
+    );
+    let file = SourceFile::new(SourceId::from_index(0), "env_ops.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    let undefined = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 8,
+        "eight ungranted json uses are eight E2002s: {:?}",
         resolved.diagnostics
     );
 }

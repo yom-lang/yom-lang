@@ -64,6 +64,30 @@ pub fn serialize_bool(value: bool) -> string:
 pub fn serialize_null() -> string:
     return "null"
 
+pub fn parse(text: string) -> Result[JsonValue, JsonError]:
+    return __json_parse(text)
+
+pub fn serialize(value: JsonValue) -> string:
+    return __json_serialize(value)
+
+pub fn field(value: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]:
+    return __json_field(value, key)
+
+pub fn at(value: JsonValue, index: int) -> Result[Option[JsonValue], JsonError]:
+    return __json_at(value, index)
+
+pub fn as_string(value: JsonValue) -> Result[string, JsonError]:
+    return __json_as_string(value)
+
+pub fn as_int(value: JsonValue) -> Result[int, JsonError]:
+    return __json_as_int(value)
+
+pub fn as_bool(value: JsonValue) -> Result[bool, JsonError]:
+    return __json_as_bool(value)
+
+pub fn is_null(value: JsonValue) -> bool:
+    return __json_is_null(value)
+
 fn hex_pair(value: int) -> string:
     let digits = "0123456789abcdef"
     return __slice(digits, value / 16, value / 16 + 1) + __slice(digits, value % 16, value % 16 + 1)

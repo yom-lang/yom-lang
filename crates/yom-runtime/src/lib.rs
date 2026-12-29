@@ -23,13 +23,21 @@
 //! reached from generated code only through descriptor clone/drop
 //! leaves 6/7 in this checkpoint, plus `yom_arguments_from_startup`,
 //! which strictly validates the whole raw snapshot before allocating
-//! and returns NULL with no partial list on invalid text), and the
+//! and returns NULL with no partial list on invalid text), the
 //! production OS adapters (`yom_env_get`, `yom_fs_read_text`,
 //! `yom_fs_write_text`; P5.11/P5.13: borrowed UTF-8 inputs, one newly
 //! owned string through `out` on a successful lookup/read, -1 for
 //! success, -2 only for an absent environment name, otherwise the
 //! exact nonnegative EnvError/FileError tag, with `*out` cleared on
-//! absence and failure), and descriptor-driven aggregate
+//! absence and failure), the production JSON adapters
+//! (`yom_json_parse`, `yom_json_serialize`, `yom_json_field`,
+//! `yom_json_at`, `yom_json_as_string`, `yom_json_as_int`,
+//! `yom_json_as_bool`, `yom_json_is_null`, plus `yom_json_clone` /
+//! `yom_json_drop`; P5.15/ADR-030/D-A4-3: borrowed validated UTF-8
+//! text, -1 for success and otherwise the exact nonnegative
+//! JsonError tag for the fallible operations, exactly three tracked
+//! allocations per owned `JsonValue` and descriptor leaf kind 8),
+//! and descriptor-driven aggregate
 //! clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
 //! consistently; the Linux build keeps `libyom_runtime.a`.
@@ -361,6 +369,16 @@ mod tests {
             b"yom_process_output_stderr".as_slice(),
             b"yom_process_output_termination_kind".as_slice(),
             b"yom_process_output_termination_value".as_slice(),
+            b"yom_json_parse".as_slice(),
+            b"yom_json_serialize".as_slice(),
+            b"yom_json_field".as_slice(),
+            b"yom_json_at".as_slice(),
+            b"yom_json_as_string".as_slice(),
+            b"yom_json_as_int".as_slice(),
+            b"yom_json_as_bool".as_slice(),
+            b"yom_json_is_null".as_slice(),
+            b"yom_json_clone".as_slice(),
+            b"yom_json_drop".as_slice(),
             b"yom_drop_value".as_slice(),
             b"yom_clone_value".as_slice(),
         ] {

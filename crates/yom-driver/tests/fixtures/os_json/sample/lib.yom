@@ -1,0 +1,13 @@
+import std.json
+
+pub fn parsed(text: string) -> Result[JsonValue, JsonError]:
+    return json.parse(text)
+
+pub fn field_value(document: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]:
+    return json.field(document, key)
+
+pub fn int_value(document: JsonValue) -> Result[int, JsonError]:
+    return json.as_int(document)
+
+pub fn copy_value(document: JsonValue) -> JsonValue:
+    return clone(document)

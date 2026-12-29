@@ -1,4 +1,4 @@
-# `std.json` — JSON serialization of strings and scalars (P3.40)
+# `std.json` — scalar serialization and owned JSON values
 
 ```yom
 import std.json
@@ -7,23 +7,28 @@ pub fn quote_string(text: string) -> string
 pub fn serialize_int(value: int) -> string
 pub fn serialize_bool(value: bool) -> string
 pub fn serialize_null() -> string
+pub fn parse(text: string) -> Result[JsonValue, JsonError]
+pub fn serialize(value: JsonValue) -> string
+pub fn field(value: JsonValue, key: string) -> Result[Option[JsonValue], JsonError]
+pub fn at(value: JsonValue, index: int) -> Result[Option[JsonValue], JsonError]
+pub fn as_string(value: JsonValue) -> Result[string, JsonError]
+pub fn as_int(value: JsonValue) -> Result[int, JsonError]
+pub fn as_bool(value: JsonValue) -> Result[bool, JsonError]
+pub fn is_null(value: JsonValue) -> bool
 ```
 
 Import the module once, then call through its final path segment,
 exactly as with `std.math`. All parameters are ordinary reads: the
-caller keeps its text, and every returned string is freshly owned
-by the caller. The functions are pure text building — no I/O, no
-whitespace or pretty-printing choices.
+caller keeps its arguments, and every returned string or `JsonValue`
+is freshly owned by the caller.
 
 The implementation is ordinary bundled Yom
-([`stdlib/std/json.yom`](../../stdlib/std/json.yom)) over two
-trusted private operations, `__byte_at(text, index) -> int` and
-`__slice(text, start, end) -> string` (`end` exclusive), bound by
-resolved identity only inside bundled modules — never as
-user-callable functions. `quote_string` slices only at ASCII
-bytes that need an escape (or at the ends of the text), so
-multibyte UTF-8 passes through byte for byte and is never cut
-inside a scalar.
+([`stdlib/std/json.yom`](../../stdlib/std/json.yom)) over the trusted
+private operations `__byte_at`, `__slice` and the JSON operations
+bound only inside the bundled module — never as user-callable
+functions. `quote_string` slices only at ASCII bytes that need an
+escape (or at the ends of the text), so multibyte UTF-8 passes through
+byte for byte and is never cut inside a scalar.
 
 ## Example
 
@@ -79,20 +84,71 @@ for any input text.
 - `serialize_bool(value)` returns `true` or `false`.
 - `serialize_null()` returns `null`.
 
-Composing objects and arrays is the caller's own string building
-with these pieces, for example
-`quote_string("score") + ":" + serialize_int(score)`.
+## JSON values and errors
 
-## Limits
+`JsonValue` is a sealed, non-Copy owner holding compact canonical UTF-8
+and an internal node index. It cannot be constructed from an integer or
+buffer. Passing it as a read parameter borrows it; move and explicit
+`clone(value)` follow ordinary ownership, and each clone or extracted
+subtree is independent.
 
-Serialization only: there is deliberately no JSON parser in this
-slice, because turning JSON text back into values needs a dynamic
-value type the bundled modules do not have yet. Floats are also
-absent — the language has no exact decimal spelling for them —
-and there are no object/array helpers or pretty-printing. For
-configuration-shaped data, emit the scalars above in your own
-fixed layout and parse with a stricter tool until a value type
-lands.
+```yom
+import std.json
+
+fn main():
+    match json.parse("{\"limit\":12}"):
+        case Result.Ok(config):
+            match json.field(config, "limit"):
+                case Result.Ok(setting):
+                    match setting:
+                        case Option.Some(value):
+                            match json.as_int(value):
+                                case Result.Ok(limit):
+                                    print(limit)
+                                case Result.Err(error):
+                                    print("not an integer")
+                        case Option.None:
+                            print("missing")
+                case Result.Err(error):
+                    print("wrong kind")
+        case Result.Err(error):
+            print("invalid JSON")
+```
+
+`parse` validates the whole input and returns `Ok(JsonValue)` or a typed
+`JsonError`. `serialize` emits compact canonical JSON with no whitespace
+outside strings, preserves member order and exact number tokens, and
+uses the same escapes as `quote_string`. `field`/`at` return `Ok(None)`
+for a missing key or negative/past-end index on the right container;
+JSON `null` is present as a value (`is_null(value)`). Wrong containers
+and wrong scalar reads return `WrongKind`; `as_int` rejects decimal or
+exponent tokens (`NotInteger`) and signed 64-bit overflow
+(`OutOfRange`).
+
+`JsonError` is a compiler-provided Copy enum:
+
+| Tag | Variant | Meaning |
+|---|---|---|
+| 0 | `InvalidSyntax(offset)` | unexpected byte, bad escape, BOM or EOF |
+| 1 | `TrailingData(offset)` | first non-whitespace byte after root |
+| 2 | `DuplicateKey(offset)` | opening quote of the second decoded key |
+| 3 | `InvalidUnicode(offset)` | unpaired surrogate escape at its backslash |
+| 4 | `LimitExceeded(offset)` | first excess input byte, container or value |
+| 5 | `InvalidText(offset)` | decoded NUL at its backslash, including keys |
+| 6 | `WrongKind` | wrong container or scalar kind |
+| 7 | `NotInteger` | decimal or exponent number passed to `as_int` |
+| 8 | `OutOfRange` | integer token outside signed 64-bit range |
+
+Offsets are zero-based UTF-8 byte offsets in the original input; EOF is
+the input length. Input is limited to 8,388,608 bytes, 64 simultaneously
+open containers and 262,144 values. A leading BOM is rejected. Decoded
+`\u0000` is `InvalidText`. `std.json` performs no I/O and has no effects
+during checking or editor analysis.
+
+Floats remain unsupported for direct scalar conversion: `as_int` treats
+every fractional or exponent token as `NotInteger`, while serialization
+preserves the original number token. There is no pretty printer,
+arbitrary object builder or enumeration API.
 
 ## Conformance fixture
 

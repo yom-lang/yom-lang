@@ -1,9 +1,10 @@
 # Stdlib
 
-[std.env](stdlib/env.md) provides command-line arguments and environment lookup in Alpha 4 development builds. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes.
+[std.env](stdlib/env.md) provides command-line arguments and environment lookup in Alpha 4 development builds. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes. [std.json](stdlib/json.md) provides owned parsed JSON values alongside its scalar serialization helpers.
 
-[ADR-029](ADR-029.md) specifies the OS foundation. `std.path` remains
-lexical. `std.process` remains a target, not yet an import.
+[ADR-029](ADR-029.md) specifies the OS foundation and [ADR-030](ADR-030.md)
+the JSON value representation. `std.path` remains lexical. `std.process`
+remains a target, not yet an import.
 
 ## Required for Core v0.1
 
@@ -76,11 +77,11 @@ This reuses the ordinary qualified call and propagation rules. `trim`
 is ASCII-only. Search offsets are UTF-8 bytes. See the [runnable
 fixture](../fixtures/phase-3/library/score.yom).
 
-`std.env` and `std.fs` now expose the reviewed host operations and typed
-failures. `std.process` still needs owned argument lists, captured output
-and distinct launch and child-exit outcomes. General lists/maps, list-based
-split and join, arbitrary record sorting, nested JSON values and generic
-outcome helpers need richer exported types or collection storage.
+`std.env`, `std.fs` and `std.json` now expose the reviewed operations and
+typed failures, including owned JSON values. `std.process` still needs owned
+argument lists, captured output and distinct launch and child-exit outcomes.
+General lists/maps, list-based split and join, arbitrary record sorting and
+generic outcome helpers need richer exported types or collection storage.
 
 ## Early bundled slice (P3.26, ADR-015)
 

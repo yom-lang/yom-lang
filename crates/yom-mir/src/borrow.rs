@@ -47,6 +47,7 @@ pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }

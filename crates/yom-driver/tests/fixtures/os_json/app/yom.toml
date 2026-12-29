@@ -1,0 +1,9 @@
+schema_version = 1
+
+[package]
+name = "app"
+version = "0.1.0"
+entry = "main.yom"
+
+[dependencies]
+sample = { path = "../sample" }

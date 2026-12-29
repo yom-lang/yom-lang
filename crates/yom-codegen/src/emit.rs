@@ -2090,6 +2090,18 @@ impl<'a> CodegenContext<'a> {
     /// rather than absence because the branch keys on the status
     /// and never on the handle, and `WriteText` success stores
     /// only the unit `Ok` tag of `Result[void, FileError]`.
+    ///
+    /// The production JSON operations (ADR-030) follow the same
+    /// discipline with read-only borrowed operands that stay live
+    /// for their normal drop: shells are resolved and operands
+    /// type-checked before any host call, every out slot is
+    /// pre-zeroed, `parse` stores its detail offset only for
+    /// error tags 0-5 at the checked payload offset,
+    /// `field`/`at` branch on the present flag (never on the
+    /// handle) so a present JSON null stays distinct from
+    /// absence, `as_bool` reduces its `i64` output to the `bool`
+    /// payload width, and `is_null` compares its `i64` result
+    /// with zero.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors emit_call's threaded emission context"
@@ -2575,6 +2587,449 @@ impl<'a> CodegenContext<'a> {
                 builder.switch_to_block(continuation);
                 Ok(())
             }
+            EnvOp::JsonParse => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_parse` call has no destination".to_owned())
+                })?;
+                let shell = resolve_json_parse_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::primitive(Primitive::String))?;
+                let text = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                // The text is borrowed for the call only; its slot
+                // stays live for its normal drop. Both out slots
+                // are pre-zeroed: the runtime writes the fresh
+                // owned handle on success (and clears it on
+                // error), and the detail offset for tags 0-5.
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (detail_slot, detail_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let parse_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_parse, builder.func);
+                let call = builder.ins().call(
+                    parse_fn,
+                    &[text, out_addr, detail_addr, line_value, column_value],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_parse returned no value".to_owned())
+                })?;
+                // Private status: -1 success (the out slot holds
+                // the fresh `JsonValue` handle), otherwise the
+                // exact nonnegative `JsonError` tag. For tags
+                // 0-5 the detail slot holds the byte offset,
+                // stored at the checked payload offset of the
+                // error shell; tags 6-8 are unit and store
+                // nothing, so no NULL detail ever lands in a
+                // payload field.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let detail_block = builder.create_block();
+                let unit_block = builder.create_block();
+                let error_join_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let handle = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    handle,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.json_error_layout, status, span)?;
+                let detail = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, detail_slot, 0);
+                let has_detail = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, status, 5);
+                builder
+                    .ins()
+                    .brif(has_detail, detail_block, &[], unit_block, &[]);
+                builder.switch_to_block(detail_block);
+                let detail_offset = field_offset(shell.detail_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), detail, error_ptr, detail_offset);
+                builder.ins().jump(error_join_block, &[]);
+                builder.switch_to_block(unit_block);
+                builder.ins().jump(error_join_block, &[]);
+                builder.switch_to_block(error_join_block);
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::JsonSerialize => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__json_serialize` call has no destination".to_owned(),
+                    )
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::primitive(Primitive::String) {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__json_serialize` destination `{dest_ty}` is not `string`"
+                    )));
+                }
+                check_operand(0, Type::JsonValue)?;
+                // The value is borrowed for the call only; its
+                // slot stays live for its normal drop. The
+                // runtime returns one fresh owned string (it can
+                // fail only by allocation trap), stored directly.
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let serialize_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_serialize, builder.func);
+                let call = builder
+                    .ins()
+                    .call(serialize_fn, &[value, line_value, column_value]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_serialize returned no value".to_owned())
+                })?;
+                store_local(builder, dest_local, slots, handle)
+            }
+            EnvOp::JsonField => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_field` call has no destination".to_owned())
+                })?;
+                let shell = resolve_json_field_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::JsonValue)?;
+                check_operand(1, Type::primitive(Primitive::String))?;
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                let key = self.emit_operand(
+                    builder,
+                    env_arg(1)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                // Both operands are borrowed for the call only
+                // and stay live for their normal drop. Both out
+                // slots are pre-zeroed (handle and present flag).
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (present_slot, present_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let field_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_field, builder.func);
+                let call = builder.ins().call(
+                    field_fn,
+                    &[value, key, out_addr, present_addr, line_value, column_value],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_field returned no value".to_owned())
+                })?;
+                self.emit_json_option_result(
+                    builder,
+                    &shell,
+                    dest_local,
+                    slots,
+                    out_slot,
+                    present_slot,
+                    status,
+                    span,
+                )
+            }
+            EnvOp::JsonAt => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_at` call has no destination".to_owned())
+                })?;
+                let shell = resolve_json_at_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::JsonValue)?;
+                check_operand(1, Type::int())?;
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                let index =
+                    self.emit_operand(builder, env_arg(1)?, Type::int(), function, slots)?;
+                // Both operands are borrowed/evaluated for the
+                // call only and stay live for their normal drop.
+                // Both out slots are pre-zeroed.
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (present_slot, present_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let at_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_at, builder.func);
+                let call = builder.ins().call(
+                    at_fn,
+                    &[
+                        value,
+                        index,
+                        out_addr,
+                        present_addr,
+                        line_value,
+                        column_value,
+                    ],
+                );
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_at returned no value".to_owned())
+                })?;
+                self.emit_json_option_result(
+                    builder,
+                    &shell,
+                    dest_local,
+                    slots,
+                    out_slot,
+                    present_slot,
+                    status,
+                    span,
+                )
+            }
+            EnvOp::JsonAsString => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__json_as_string` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell =
+                    resolve_json_as_string_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::JsonValue)?;
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                // The value is borrowed for the call only; the
+                // pre-zeroed out slot receives one fresh owned
+                // string on success (cleared on error).
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let as_string_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_as_string, builder.func);
+                let call = builder
+                    .ins()
+                    .call(as_string_fn, &[value, out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_as_string returned no value".to_owned())
+                })?;
+                // Private status: -1 success (the out slot holds
+                // the fresh string), otherwise the exact
+                // nonnegative `JsonError` tag.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let string_ptr = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    string_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.json_error_layout, status, span)?;
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::JsonAsInt => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_as_int` call has no destination".to_owned())
+                })?;
+                let shell = resolve_json_as_int_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::JsonValue)?;
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                // The value is borrowed for the call only; the
+                // pre-zeroed out slot receives the integer on
+                // success (cleared on error).
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let as_int_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_as_int, builder.func);
+                let call = builder
+                    .ins()
+                    .call(as_int_fn, &[value, out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_as_int returned no value".to_owned())
+                })?;
+                // Private status: -1 success (the out slot holds
+                // the integer), otherwise the exact nonnegative
+                // `JsonError` tag.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let int_value = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    int_value,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.json_error_layout, status, span)?;
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::JsonAsBool => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_as_bool` call has no destination".to_owned())
+                })?;
+                let shell =
+                    resolve_json_as_bool_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::JsonValue)?;
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                // The value is borrowed for the call only; the
+                // pre-zeroed out slot receives the `i64` truth
+                // value on success (cleared on error).
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let as_bool_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_as_bool, builder.func);
+                let call = builder
+                    .ins()
+                    .call(as_bool_fn, &[value, out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_as_bool returned no value".to_owned())
+                })?;
+                // Private status: -1 success (the out slot holds
+                // the `i64` truth value), otherwise the exact
+                // nonnegative `JsonError` tag. The success value
+                // is reduced to the payload's machine width when
+                // that width is `I8` (`bool`), using the payload
+                // type resolved from the verified shell.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let raw = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let payload = if machine_type_for_target(self.target, shell.ok_payload_ty)
+                    == Some(types::I8)
+                {
+                    builder.ins().ireduce(types::I8, raw)
+                } else {
+                    raw
+                };
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    payload,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.json_error_layout, status, span)?;
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::JsonIsNull => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__json_is_null` call has no destination".to_owned())
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::bool() {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__json_is_null` destination `{dest_ty}` is not `bool`"
+                    )));
+                }
+                check_operand(0, Type::JsonValue)?;
+                // The value is borrowed for the call only; its
+                // slot stays live for its normal drop. The `i64`
+                // result is reduced to the `bool` destination by
+                // comparison with zero.
+                let value =
+                    self.emit_operand(builder, env_arg(0)?, Type::JsonValue, function, slots)?;
+                let is_null_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.json_is_null, builder.func);
+                let call = builder.ins().call(is_null_fn, &[value]);
+                let raw = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_json_is_null returned no value".to_owned())
+                })?;
+                let is_null = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
+                store_local(builder, dest_local, slots, is_null)
+            }
         }
     }
 
@@ -2613,6 +3068,142 @@ impl<'a> CodegenContext<'a> {
         let tag = builder.ins().ireduce(types::I32, status);
         builder.ins().store(MemFlagsData::new(), tag, ptr, 0);
         Ok(ptr)
+    }
+
+    /// Allocates a verified result shell with discriminant
+    /// `discriminant` and stores `value` at `offset` (ADR-030
+    /// JSON emission; the shell resolvers have already verified
+    /// the payload type and offset from MIR metadata).
+    fn emit_result_with_payload(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: Layout,
+        discriminant: u32,
+        offset: usize,
+        value: CraneliftValue,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let ptr = self.emit_tagged_shell(builder, layout, discriminant, span)?;
+        let offset = field_offset(offset)?;
+        builder.ins().store(MemFlagsData::new(), value, ptr, offset);
+        Ok(ptr)
+    }
+
+    /// Builds the `Ok(Some/None)` or `Err` destination for a
+    /// completed `__json_field` / `__json_at` call (ADR-030) from
+    /// the private status and the pre-zeroed out slots: status
+    /// `-1` with `*out_present` 1 is `Ok(Some(handle))`, with 0
+    /// is `Ok(None)`, and any other present value is the unit
+    /// `Err(JsonError.WrongKind)`; any other status is
+    /// `Err(JsonError)` storing the exact runtime tag. The
+    /// handled runtime path has already cleared the out slots on
+    /// absence/error, and no cleared NULL handle is ever stored:
+    /// the `Some` block is reachable only on present = 1.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_json_option_result(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        shell: &JsonOptionResultShell,
+        dest_local: LocalId,
+        slots: &[StackSlot],
+        out_slot: StackSlot,
+        present_slot: StackSlot,
+        status: CraneliftValue,
+        span: SourceSpan,
+    ) -> Result<(), CodegenError> {
+        let present_check_block = builder.create_block();
+        let absent_check_block = builder.create_block();
+        let some_block = builder.create_block();
+        let none_block = builder.create_block();
+        let wrong_kind_block = builder.create_block();
+        let failure_block = builder.create_block();
+        let continuation = builder.create_block();
+        let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+        builder
+            .ins()
+            .brif(is_success, present_check_block, &[], failure_block, &[]);
+        builder.switch_to_block(present_check_block);
+        let present = builder
+            .ins()
+            .stack_load(types::I64, types::I64, present_slot, 0);
+        let is_one = builder.ins().icmp_imm_s(IntCC::Equal, present, 1);
+        builder
+            .ins()
+            .brif(is_one, some_block, &[], absent_check_block, &[]);
+        builder.switch_to_block(absent_check_block);
+        let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, present, 0);
+        builder
+            .ins()
+            .brif(is_zero, none_block, &[], wrong_kind_block, &[]);
+        builder.switch_to_block(some_block);
+        let handle = builder
+            .ins()
+            .stack_load(types::I64, types::I64, out_slot, 0);
+        let option_ptr = self.emit_result_with_payload(
+            builder,
+            shell.option_layout,
+            shell.some_discriminant,
+            shell.some_offset,
+            handle,
+            span,
+        )?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.ok_discriminant,
+            shell.ok_offset,
+            option_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(none_block);
+        let option_ptr =
+            self.emit_tagged_shell(builder, shell.option_layout, shell.none_discriminant, span)?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.ok_discriminant,
+            shell.ok_offset,
+            option_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(wrong_kind_block);
+        let error_ptr = self.emit_tagged_shell(
+            builder,
+            shell.json_error_layout,
+            shell.wrong_kind_discriminant,
+            span,
+        )?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.err_discriminant,
+            shell.err_offset,
+            error_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(failure_block);
+        let error_ptr = self.emit_error_shell(builder, shell.json_error_layout, status, span)?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.err_discriminant,
+            shell.err_offset,
+            error_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        Ok(())
     }
 
     fn emit_alloc(
@@ -2928,7 +3519,8 @@ fn is_heap_type(ty: Type) -> bool {
     // ADR-029: the sealed `Arguments`/`ProcessOutput` owners are heap
     // handles like `string`/`buffer`, so copies clone and owners drop
     // through their descriptors (leaves 6/7 below), including when
-    // nested as the active payload of a `Result` enum.
+    // nested as the active payload of a `Result` enum. ADR-030:
+    // `JsonValue` is a third sealed heap handle (leaf 8 below).
     matches!(
         ty,
         Type::Struct(_)
@@ -2936,6 +3528,7 @@ fn is_heap_type(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -2977,11 +3570,13 @@ fn env_call_location(
     )
 }
 
-/// Creates the zero-initialized `char **` out slot passed to
-/// `yom_env_get`/`yom_fs_read_text` and returns it with its
-/// address: the runtime writes one newly owned string there on
-/// success and clears it on absence or error, so pre-zeroing makes
-/// the cleared state explicit on every path.
+/// Creates one zero-initialized 8-byte out slot and returns it
+/// with its address: for `yom_env_get`/`yom_fs_read_text` a
+/// `char **` slot the runtime writes one newly owned string into
+/// on success and clears on absence or error, and for the ADR-030
+/// JSON helpers a `JsonValue **`, `char **` or `i64 *` slot with
+/// the same clear-on-error contract, so pre-zeroing makes the
+/// cleared state explicit on every path.
 fn env_out_slot(builder: &mut FunctionBuilder) -> (StackSlot, CraneliftValue) {
     let out_slot = builder
         .func
@@ -3095,6 +3690,95 @@ struct FsWriteTextShell {
     /// `Err` payload offset carrying the `FileError` shell.
     err_offset: usize,
 }
+
+/// Resolved `Result[T, JsonError]` shell facts shared by the
+/// single-payload JSON results (ADR-030, P5.15): `Ok` carries
+/// exactly the operation's payload type, `Err` carries the
+/// canonical `JsonError` shell, and the `JsonError` facts needed
+/// here are its layout and the checked common payload offset of
+/// its six payload-carrying variants (tags 0-5, where `parse`
+/// stores the detail offset).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JsonResultShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `JsonError` enum allocation layout.
+    json_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the success payload.
+    ok_offset: usize,
+    /// Resolved `Ok` payload type (the operation's success type).
+    ok_payload_ty: Type,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `JsonError` shell.
+    err_offset: usize,
+    /// Checked common payload offset of `JsonError` tags 0-5.
+    detail_offset: usize,
+}
+
+/// Resolved `JsonError` shell facts (ADR-030): allocation layout,
+/// the checked common payload offset of tags 0-5, and the
+/// `WrongKind` discriminant used for a present/absent outcome
+/// that is neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JsonErrorShell {
+    /// `JsonError` enum allocation layout.
+    layout: Layout,
+    /// Checked common payload offset of tags 0-5.
+    detail_offset: usize,
+    /// `JsonError.WrongKind` discriminant (tag 6).
+    wrong_kind_discriminant: u32,
+}
+
+/// Resolved `Result[Option[JsonValue], JsonError]` shell facts
+/// for `__json_field` / `__json_at` emission (ADR-030): the outer
+/// result shell, the nested `Option[JsonValue]` shell its `Ok`
+/// payload carries, and the `JsonError` shell its `Err` payload
+/// carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JsonOptionResultShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `JsonError` enum allocation layout.
+    json_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the `Option` shell.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `JsonError` shell.
+    err_offset: usize,
+    /// `JsonError.WrongKind` discriminant (tag 6).
+    wrong_kind_discriminant: u32,
+    /// Nested `Option` enum allocation layout.
+    option_layout: Layout,
+    /// `None` variant discriminant stored at offset 0.
+    none_discriminant: u32,
+    /// `Some` variant discriminant stored at offset 0.
+    some_discriminant: u32,
+    /// `Some` payload offset carrying the `JsonValue` handle.
+    some_offset: usize,
+}
+
+/// Canonical `JsonError` variant names in tag order (ADR-030):
+/// the runtime status tag of an error is the index in this list.
+/// Tags 0-5 (`InvalidSyntax` through `InvalidText`) each carry
+/// one `int` payload; tags 6-8 (`WrongKind`, `NotInteger`,
+/// `OutOfRange`) are unit.
+const JSON_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 9] = [
+    "InvalidSyntax",
+    "TrailingData",
+    "DuplicateKey",
+    "InvalidUnicode",
+    "LimitExceeded",
+    "InvalidText",
+    "WrongKind",
+    "NotInteger",
+    "OutOfRange",
+];
 
 /// Canonical `EnvError` variant names in tag order (ADR-029): the
 /// runtime status tag of an error is the index in this list.
@@ -3406,6 +4090,248 @@ fn resolve_fs_write_text_shell(
     })
 }
 
+/// Resolves the canonical `JsonError` shell from verified MIR
+/// metadata (ADR-030): exactly nine variants whose names in tag
+/// order are [`JSON_ERROR_VARIANTS_IN_TAG_ORDER`], discriminants
+/// exactly 0-8, tags 0-5 each carrying exactly one `int` payload
+/// at the one checked payload offset (the enum's payload offset),
+/// tags 6-8 unit, and the canonical layout (u32 tag at 0, `int`
+/// payload at offset 8, size 16, alignment 8). That equality is
+/// what licenses emission to store the runtime's nonnegative
+/// status tag directly as the error discriminant and, for
+/// `parse`, the detail offset at the checked payload offset: a
+/// lookalike enum with a renamed, missing, payload-carrying,
+/// re-tagged or re-laid-out variant is rejected here, before any
+/// host call is emitted.
+fn resolve_json_error_shell(
+    mir: &MirModule,
+    err_ty: Type,
+    op: &str,
+) -> Result<JsonErrorShell, CodegenError> {
+    let owner = format!("{op} error");
+    let enumeration = mir_enum_for_type(mir, err_ty, &format!("{op} `Err` payload"))?;
+    let canonical = Layout { size: 16, align: 8 };
+    if enumeration.layout != canonical {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} layout is `{}`/`{}`, not the canonical JsonError layout \
+             (size 16, align 8)",
+            enumeration.layout.size, enumeration.layout.align
+        )));
+    }
+    if enumeration.payload_offset != 8 {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} payload offset {} is not the canonical offset 8",
+            enumeration.payload_offset
+        )));
+    }
+    if enumeration.variants.len() != JSON_ERROR_VARIANTS_IN_TAG_ORDER.len() {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} must have exactly {} variants, found {}",
+            JSON_ERROR_VARIANTS_IN_TAG_ORDER.len(),
+            enumeration.variants.len()
+        )));
+    }
+    let mut detail_offset: Option<usize> = None;
+    let mut wrong_kind_discriminant: Option<u32> = None;
+    for (tag, name) in JSON_ERROR_VARIANTS_IN_TAG_ORDER.iter().enumerate() {
+        let variant = env_variant(enumeration, name, &owner)?;
+        let expected = u32::try_from(tag).map_err(|_| {
+            CodegenError::Unsupported(format!(
+                "{owner} has more variants than fit in a discriminant"
+            ))
+        })?;
+        if variant.discriminant != expected {
+            return Err(CodegenError::Unsupported(format!(
+                "{owner} variant `{name}` discriminant {} is not its canonical tag {expected}",
+                variant.discriminant
+            )));
+        }
+        if tag < 6 {
+            let field = env_single_payload(variant, &owner)?;
+            if field.ty != Type::int() {
+                return Err(CodegenError::Unsupported(format!(
+                    "{owner} variant `{name}` payload type `{}` is not `int`",
+                    field.ty
+                )));
+            }
+            if field.offset != enumeration.payload_offset {
+                return Err(CodegenError::Unsupported(format!(
+                    "{owner} variant `{name}` payload offset {} is not the \
+                     checked payload offset {}",
+                    field.offset, enumeration.payload_offset
+                )));
+            }
+            match detail_offset {
+                None => detail_offset = Some(field.offset),
+                Some(previous) if previous == field.offset => {}
+                Some(previous) => {
+                    return Err(CodegenError::Unsupported(format!(
+                        "{owner} variant `{name}` payload offset {} disagrees with \
+                         the checked payload offset {previous}",
+                        field.offset
+                    )));
+                }
+            }
+        } else {
+            env_unit_variant(variant, &owner)?;
+            if *name == "WrongKind" {
+                wrong_kind_discriminant = Some(variant.discriminant);
+            }
+        }
+    }
+    Ok(JsonErrorShell {
+        layout: enumeration.layout,
+        detail_offset: detail_offset.ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "{owner} has no payload-carrying variant to carry a detail offset"
+            ))
+        })?,
+        wrong_kind_discriminant: wrong_kind_discriminant.ok_or_else(|| {
+            CodegenError::Unsupported(format!("{owner} has no `WrongKind` variant"))
+        })?,
+    })
+}
+
+/// Resolves a single-payload `Result[T, JsonError]` shell for one
+/// JSON operation from verified MIR metadata: `Ok` must carry
+/// exactly one payload of type `expected_ok`, `Err` exactly one
+/// canonical `JsonError` payload (see [`resolve_json_error_shell`]).
+fn resolve_json_result_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    op: &str,
+    expected_ok: Type,
+) -> Result<JsonResultShell, CodegenError> {
+    let owner = format!("{op} result");
+    let result = mir_enum_for_type(mir, dest_ty, &owner)?;
+    let ok_variant = env_variant(result, "Ok", &owner)?;
+    let ok_field = env_single_payload(ok_variant, &owner)?;
+    if ok_field.ty != expected_ok {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} `Ok` payload type `{}` is not `{expected_ok}`",
+            ok_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", &owner)?;
+    let err_field = env_single_payload(err_variant, &owner)?;
+    let error = resolve_json_error_shell(mir, err_field.ty, op)?;
+    Ok(JsonResultShell {
+        result_layout: result.layout,
+        json_error_layout: error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        ok_payload_ty: ok_field.ty,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+        detail_offset: error.detail_offset,
+    })
+}
+
+/// Resolves the `Result[JsonValue, JsonError]` shell for a
+/// `__json_parse` destination from verified MIR metadata.
+fn resolve_json_parse_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonResultShell, CodegenError> {
+    resolve_json_result_shell(mir, dest_ty, "`__json_parse`", Type::JsonValue)
+}
+
+/// Resolves the `Result[string, JsonError]` shell for a
+/// `__json_as_string` destination from verified MIR metadata.
+fn resolve_json_as_string_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonResultShell, CodegenError> {
+    resolve_json_result_shell(
+        mir,
+        dest_ty,
+        "`__json_as_string`",
+        Type::primitive(Primitive::String),
+    )
+}
+
+/// Resolves the `Result[int, JsonError]` shell for a
+/// `__json_as_int` destination from verified MIR metadata.
+fn resolve_json_as_int_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonResultShell, CodegenError> {
+    resolve_json_result_shell(mir, dest_ty, "`__json_as_int`", Type::int())
+}
+
+/// Resolves the `Result[bool, JsonError]` shell for a
+/// `__json_as_bool` destination from verified MIR metadata.
+fn resolve_json_as_bool_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonResultShell, CodegenError> {
+    resolve_json_result_shell(mir, dest_ty, "`__json_as_bool`", Type::bool())
+}
+
+/// Resolves the `Result[Option[JsonValue], JsonError]` shell for
+/// a `__json_field` / `__json_at` destination from verified MIR
+/// metadata: `Ok` must carry exactly one nested
+/// `Option[JsonValue]` payload (unit `None`, `Some` of exactly
+/// one `JsonValue`), `Err` exactly one canonical `JsonError`
+/// payload.
+fn resolve_json_option_result_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    op: &str,
+) -> Result<JsonOptionResultShell, CodegenError> {
+    let owner = format!("{op} result");
+    let result = mir_enum_for_type(mir, dest_ty, &owner)?;
+    let ok_variant = env_variant(result, "Ok", &owner)?;
+    let ok_field = env_single_payload(ok_variant, &owner)?;
+    let option_owner = format!("{op} `Ok` payload");
+    let option = mir_enum_for_type(mir, ok_field.ty, &option_owner)?;
+    let nested_owner = format!("{op} option");
+    let none_variant = env_variant(option, "None", &nested_owner)?;
+    env_unit_variant(none_variant, &nested_owner)?;
+    let some_variant = env_variant(option, "Some", &nested_owner)?;
+    let some_field = env_single_payload(some_variant, &nested_owner)?;
+    if some_field.ty != Type::JsonValue {
+        return Err(CodegenError::Unsupported(format!(
+            "{nested_owner} `Some` payload type `{}` is not `JsonValue`",
+            some_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", &owner)?;
+    let err_field = env_single_payload(err_variant, &owner)?;
+    let error = resolve_json_error_shell(mir, err_field.ty, op)?;
+    Ok(JsonOptionResultShell {
+        result_layout: result.layout,
+        json_error_layout: error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+        wrong_kind_discriminant: error.wrong_kind_discriminant,
+        option_layout: option.layout,
+        none_discriminant: none_variant.discriminant,
+        some_discriminant: some_variant.discriminant,
+        some_offset: some_field.offset,
+    })
+}
+
+/// Resolves the `Result[Option[JsonValue], JsonError]` shell for
+/// a `__json_field` destination from verified MIR metadata.
+fn resolve_json_field_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonOptionResultShell, CodegenError> {
+    resolve_json_option_result_shell(mir, dest_ty, "`__json_field`")
+}
+
+/// Resolves the `Result[Option[JsonValue], JsonError]` shell for
+/// a `__json_at` destination from verified MIR metadata.
+fn resolve_json_at_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<JsonOptionResultShell, CodegenError> {
+    resolve_json_option_result_shell(mir, dest_ty, "`__json_at`")
+}
+
 fn field_offset(offset: usize) -> Result<i32, CodegenError> {
     i32::try_from(offset).map_err(|_| {
         CodegenError::Unsupported(format!(
@@ -3474,8 +4400,12 @@ fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, Codege
         // nest these leaves for heap fields by recursing through
         // this function, so an active `Result` payload carrying a
         // sealed owner clones/drops through the matching leaf.
+        // ADR-030: `JsonValue` is kind 8, routed by the runtime's
+        // generic clone/drop dispatch to `yom_json_clone` /
+        // `yom_json_drop`.
         Type::Arguments => Ok(Some(descriptor_header(0, 0, 6, 0, 0))),
         Type::ProcessOutput => Ok(Some(descriptor_header(0, 0, 7, 0, 0))),
+        Type::JsonValue => Ok(Some(descriptor_header(0, 0, 8, 0, 0))),
         Type::Struct(symbol) => {
             let structure = mir
                 .structs
@@ -3825,8 +4755,11 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::{
-        descriptor_bytes, is_heap_type, resolve_env_args_shell, resolve_env_at_shell,
-        resolve_env_get_shell, resolve_fs_read_text_shell, resolve_fs_write_text_shell,
+        JsonResultShell, descriptor_bytes, is_heap_type, resolve_env_args_shell,
+        resolve_env_at_shell, resolve_env_get_shell, resolve_fs_read_text_shell,
+        resolve_fs_write_text_shell, resolve_json_as_bool_shell, resolve_json_as_int_shell,
+        resolve_json_as_string_shell, resolve_json_at_shell, resolve_json_error_shell,
+        resolve_json_field_shell, resolve_json_parse_shell,
     };
     use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
@@ -4044,14 +4977,18 @@ mod tests {
     }
 
     #[test]
-    fn sealed_owner_descriptors_are_leaves_6_and_7() {
+    fn sealed_owner_descriptors_are_leaves_6_7_and_8() {
         let module = MirModule {
             structs: Vec::new(),
             enums: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
         };
-        for (ty, kind) in [(Type::Arguments, 6u8), (Type::ProcessOutput, 7u8)] {
+        for (ty, kind) in [
+            (Type::Arguments, 6u8),
+            (Type::ProcessOutput, 7u8),
+            (Type::JsonValue, 8u8),
+        ] {
             assert!(is_heap_type(ty), "{ty}");
             let bytes = descriptor_bytes(&module, ty)
                 .expect("sealed descriptor")
@@ -4070,7 +5007,11 @@ mod tests {
 
     #[test]
     fn enum_descriptors_nest_sealed_owner_result_payloads() {
-        for (payload_ty, kind) in [(Type::Arguments, 6u8), (Type::ProcessOutput, 7u8)] {
+        for (payload_ty, kind) in [
+            (Type::Arguments, 6u8),
+            (Type::ProcessOutput, 7u8),
+            (Type::JsonValue, 8u8),
+        ] {
             let result = SymbolId::from_index(3);
             let module = MirModule {
                 structs: Vec::new(),
@@ -4108,7 +5049,7 @@ mod tests {
             assert_eq!(bytes[6], 5, "{payload_ty}");
             // Active `Ok` variant at byte 16: discriminant 0, one
             // heap child at offset 8 whose descriptor is the sealed
-            // leaf (16 bytes, kind 6 or 7).
+            // leaf (16 bytes, kind 6, 7 or 8).
             assert_eq!(read_u32(&bytes, 16), 0, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 20), 1, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 24), 8, "{payload_ty}");
@@ -4377,6 +5318,66 @@ mod tests {
             true,
             Layout { size: 8, align: 4 },
         )
+    }
+
+    fn json_error_enum(symbol: SymbolId) -> MirEnum {
+        // Canonical ADR-030 shell: tags 0-5 each carry one `int`
+        // payload at offset 8, tags 6-8 are unit, layout 16/8.
+        let mut variants: Vec<MirVariant> = [
+            "InvalidSyntax",
+            "TrailingData",
+            "DuplicateKey",
+            "InvalidUnicode",
+            "LimitExceeded",
+            "InvalidText",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(tag, name)| payload_variant(name, u32::try_from(tag).expect("tag"), Type::int()))
+        .collect();
+        variants.extend(
+            [("WrongKind", 6), ("NotInteger", 7), ("OutOfRange", 8)]
+                .iter()
+                .map(|(name, discriminant)| unit_variant(name, *discriminant)),
+        );
+        enum_shell(
+            symbol,
+            "JsonError",
+            variants,
+            true,
+            Layout { size: 16, align: 8 },
+        )
+    }
+
+    fn json_result_module(
+        ok_payload: Vec<MirEnumField>,
+        err_ty: Type,
+        json_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(70);
+        let json = SymbolId::from_index(71);
+        let module = module_with_enums(vec![
+            result_enum_with(result, ok_payload, err_ty),
+            json_error.unwrap_or_else(|| json_error_enum(json)),
+        ]);
+        (module, Type::Enum(result))
+    }
+
+    fn json_option_result_module(
+        ok_ty: Type,
+        err_ty: Type,
+        option: Option<MirEnum>,
+        json_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(72);
+        let option_symbol = SymbolId::from_index(73);
+        let json = SymbolId::from_index(71);
+        let module = module_with_enums(vec![
+            result_enum_with(result, vec![payload_field(ok_ty)], err_ty),
+            option.unwrap_or_else(|| option_enum_with(option_symbol, Vec::new(), Type::JsonValue)),
+            json_error.unwrap_or_else(|| json_error_enum(json)),
+        ]);
+        (module, Type::Enum(result))
     }
 
     fn option_enum_with(
@@ -4710,5 +5711,336 @@ mod tests {
             .expect_err("re-tagged InvalidPath must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         assert!(error.to_string().contains("discriminant"), "{error}");
+    }
+
+    #[test]
+    fn json_error_shell_reads_canonical_tags_payloads_and_layout() {
+        // Positive (ADR-030): tags 0-5 carry one `int` payload at
+        // the checked offset 8, tags 6-8 are unit, discriminants
+        // are exactly 0-8 and the layout is size 16, align 8.
+        let json = SymbolId::from_index(71);
+        let module = module_with_enums(vec![json_error_enum(json)]);
+        let shell = resolve_json_error_shell(&module, Type::Enum(json), "`__json_parse`")
+            .expect("json error shell resolves");
+        assert_eq!(shell.layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.detail_offset, 8);
+        assert_eq!(shell.wrong_kind_discriminant, 6);
+    }
+
+    #[test]
+    fn json_error_shell_rejects_forged_variant_shapes_and_layouts() {
+        // Negative: a missing variant, an extra variant, a
+        // re-tagged variant, a unit payload variant, a
+        // payload-carrying unit variant, a wrong payload type, a
+        // wrong payload offset, a wrong payload_offset and a
+        // wrong size/alignment layout all fail before emission.
+        let json = SymbolId::from_index(71);
+        let resolve = |enumeration: MirEnum| {
+            let module = module_with_enums(vec![enumeration]);
+            resolve_json_error_shell(&module, Type::Enum(json), "`__json_parse`")
+        };
+
+        let mut missing = json_error_enum(json);
+        missing
+            .variants
+            .retain(|variant| variant.name != "NotInteger");
+        let error = resolve(missing).expect_err("missing NotInteger must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+
+        let mut extra = json_error_enum(json);
+        extra.variants.push(unit_variant("Extra", 9));
+        let error = resolve(extra).expect_err("extra variant must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+
+        let mut retagged = json_error_enum(json);
+        retagged.variants[8].discriminant = 2;
+        let error = resolve(retagged).expect_err("re-tagged OutOfRange must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let mut unit_payload = json_error_enum(json);
+        unit_payload.variants[0].payload = Vec::new();
+        let error = resolve(unit_payload).expect_err("unit InvalidSyntax must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+
+        let mut payload_unit = json_error_enum(json);
+        payload_unit.variants[6].payload = vec![payload_field(Type::int())];
+        let error = resolve(payload_unit).expect_err("payload WrongKind must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("unit"), "{error}");
+
+        let mut wrong_payload_ty = json_error_enum(json);
+        wrong_payload_ty.variants[2].payload[0].ty = Type::primitive(Primitive::String);
+        let error = resolve(wrong_payload_ty).expect_err("string detail payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`int`"), "{error}");
+
+        let mut wrong_offset = json_error_enum(json);
+        wrong_offset.variants[3].payload[0].offset = 16;
+        let error = resolve(wrong_offset).expect_err("wrong payload offset must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("offset"), "{error}");
+
+        let mut wrong_payload_offset = json_error_enum(json);
+        wrong_payload_offset.payload_offset = 4;
+        let error =
+            resolve(wrong_payload_offset).expect_err("wrong payload_offset must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("offset"), "{error}");
+
+        for layout in [
+            Layout { size: 8, align: 4 },
+            Layout { size: 24, align: 8 },
+            Layout { size: 16, align: 4 },
+        ] {
+            let mut wrong_layout = json_error_enum(json);
+            wrong_layout.layout = layout;
+            let error = resolve(wrong_layout).expect_err("wrong layout must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("layout"), "{error}");
+        }
+
+        let module = module_with_enums(vec![json_error_enum(json)]);
+        let error = resolve_json_error_shell(&module, Type::int(), "`__json_parse`")
+            .expect_err("non-enum error payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+    }
+
+    #[test]
+    fn json_parse_shell_reads_json_value_result_from_metadata() {
+        // Positive (ADR-030): Ok 0 carries `JsonValue` @8, Err 1
+        // carries `JsonError` @8, the detail payload offset is
+        // the checked offset 8 and `WrongKind` is tag 6.
+        let json = SymbolId::from_index(71);
+        let (module, dest_ty) =
+            json_result_module(vec![payload_field(Type::JsonValue)], Type::Enum(json), None);
+        let shell = resolve_json_parse_shell(&module, dest_ty).expect("parse shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.json_error_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.ok_payload_ty, Type::JsonValue);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+        assert_eq!(shell.detail_offset, 8);
+    }
+
+    #[test]
+    fn json_parse_shell_rejects_forged_result_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that
+        // is not `JsonValue` (the unit-`Ok` misuse and the
+        // `Arguments`/`ProcessOutput` owner swaps included), a
+        // non-enum `Err` payload, and a forged `JsonError` all
+        // fail before emission.
+        let json = SymbolId::from_index(71);
+        let (module, _) =
+            json_result_module(vec![payload_field(Type::JsonValue)], Type::Enum(json), None);
+        for bad_dest in [Type::JsonValue, Type::int(), Type::Arguments] {
+            let error = resolve_json_parse_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_payload in [
+            Vec::new(),
+            vec![payload_field(Type::Arguments)],
+            vec![payload_field(Type::ProcessOutput)],
+            vec![payload_field(Type::int())],
+            vec![payload_field(Type::primitive(Primitive::String))],
+        ] {
+            let (module, dest_ty) = json_result_module(ok_payload, Type::Enum(json), None);
+            let error = resolve_json_parse_shell(&module, dest_ty)
+                .expect_err("wrong Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) =
+            json_result_module(vec![payload_field(Type::JsonValue)], Type::int(), None);
+        let error = resolve_json_parse_shell(&module, dest_ty).expect_err("non-enum Err rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut retagged = json_error_enum(json);
+        retagged.variants[7].discriminant = 0;
+        let (module, dest_ty) = json_result_module(
+            vec![payload_field(Type::JsonValue)],
+            Type::Enum(json),
+            Some(retagged),
+        );
+        let error =
+            resolve_json_parse_shell(&module, dest_ty).expect_err("forged JsonError rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+    }
+
+    #[test]
+    fn json_typed_read_shells_read_payloads_from_metadata() {
+        // Positive (ADR-030): `as_string` Ok carries `string`,
+        // `as_int` Ok carries `int` and `as_bool` Ok carries
+        // `bool`, each at offset 8 over a `JsonError` Err.
+        let json = SymbolId::from_index(71);
+        type ResolveJson = fn(&MirModule, Type) -> Result<JsonResultShell, CodegenError>;
+        for (ok_ty, resolve) in [
+            (
+                Type::primitive(Primitive::String),
+                resolve_json_as_string_shell as ResolveJson,
+            ),
+            (Type::int(), resolve_json_as_int_shell as ResolveJson),
+            (Type::bool(), resolve_json_as_bool_shell as ResolveJson),
+        ] {
+            let (module, dest_ty) =
+                json_result_module(vec![payload_field(ok_ty)], Type::Enum(json), None);
+            let shell = resolve(&module, dest_ty).expect("typed-read shell resolves");
+            assert_eq!(shell.ok_payload_ty, ok_ty, "{ok_ty}");
+            assert_eq!(shell.ok_offset, 8, "{ok_ty}");
+            assert_eq!(shell.detail_offset, 8, "{ok_ty}");
+        }
+    }
+
+    #[test]
+    fn json_typed_read_shells_reject_swapped_and_unit_ok_payloads() {
+        // Negative: each typed read rejects the other reads'
+        // payloads, the `JsonValue`/sealed-owner swaps, a
+        // payload-carrying wrong shape and the unit-`Ok` misuse.
+        let json = SymbolId::from_index(71);
+        let string = Type::primitive(Primitive::String);
+        type ResolveJson = fn(&MirModule, Type) -> Result<JsonResultShell, CodegenError>;
+        let cases: [(ResolveJson, Type, Type); 3] = [
+            (
+                resolve_json_as_string_shell as ResolveJson,
+                Type::int(),
+                Type::bool(),
+            ),
+            (
+                resolve_json_as_int_shell as ResolveJson,
+                string,
+                Type::bool(),
+            ),
+            (
+                resolve_json_as_bool_shell as ResolveJson,
+                Type::int(),
+                string,
+            ),
+        ];
+        for (resolve, wrong_one, wrong_two) in cases {
+            for ok_ty in [
+                wrong_one,
+                wrong_two,
+                Type::JsonValue,
+                Type::Arguments,
+                Type::ProcessOutput,
+            ] {
+                let (module, dest_ty) =
+                    json_result_module(vec![payload_field(ok_ty)], Type::Enum(json), None);
+                let error =
+                    resolve(&module, dest_ty).expect_err("swapped Ok payload must be rejected");
+                assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+                assert!(error.to_string().contains("`Ok` payload"), "{error}");
+            }
+            let (module, dest_ty) = json_result_module(Vec::new(), Type::Enum(json), None);
+            let error = resolve(&module, dest_ty).expect_err("unit Ok misuse must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn json_field_at_shells_read_nested_option_from_metadata() {
+        // Positive (ADR-030): Ok 0 carries the nested
+        // `Option[JsonValue]` shell @8 (None 0 unit, Some 1
+        // `JsonValue` @8), Err 1 carries `JsonError` @8.
+        let option = SymbolId::from_index(73);
+        let json = SymbolId::from_index(71);
+        for resolve in [resolve_json_field_shell, resolve_json_at_shell] {
+            let (module, dest_ty) =
+                json_option_result_module(Type::Enum(option), Type::Enum(json), None, None);
+            let shell = resolve(&module, dest_ty).expect("field/at shell resolves");
+            assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+            assert_eq!(shell.option_layout, Layout { size: 16, align: 8 });
+            assert_eq!(shell.json_error_layout, Layout { size: 16, align: 8 });
+            assert_eq!(shell.ok_discriminant, 0);
+            assert_eq!(shell.ok_offset, 8);
+            assert_eq!(shell.err_discriminant, 1);
+            assert_eq!(shell.err_offset, 8);
+            assert_eq!(shell.wrong_kind_discriminant, 6);
+            assert_eq!(shell.none_discriminant, 0);
+            assert_eq!(shell.some_discriminant, 1);
+            assert_eq!(shell.some_offset, 8);
+        }
+    }
+
+    #[test]
+    fn json_field_at_shells_reject_forged_nested_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that
+        // is the bare `JsonValue` handle instead of the nested
+        // `Option`, a payload-carrying `None`, a `Some` payload
+        // that is not `JsonValue` (the `Arguments` /
+        // `ProcessOutput` owner swaps included), a non-enum
+        // `Err` payload, and a forged `JsonError` all fail.
+        let option = SymbolId::from_index(73);
+        let json = SymbolId::from_index(71);
+        for resolve in [resolve_json_field_shell, resolve_json_at_shell] {
+            let (module, _) =
+                json_option_result_module(Type::Enum(option), Type::Enum(json), None, None);
+            for bad_dest in [Type::JsonValue, Type::int()] {
+                let error =
+                    resolve(&module, bad_dest).expect_err("non-enum destination must be rejected");
+                assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            }
+
+            let (module, dest_ty) =
+                json_option_result_module(Type::JsonValue, Type::Enum(json), None, None);
+            let error =
+                resolve(&module, dest_ty).expect_err("bare JsonValue Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Ok` payload"), "{error}");
+
+            for some_ty in [
+                Type::Arguments,
+                Type::ProcessOutput,
+                Type::int(),
+                Type::primitive(Primitive::String),
+            ] {
+                let bad_option = option_enum_with(option, Vec::new(), some_ty);
+                let (module, dest_ty) = json_option_result_module(
+                    Type::Enum(option),
+                    Type::Enum(json),
+                    Some(bad_option),
+                    None,
+                );
+                let error =
+                    resolve(&module, dest_ty).expect_err("wrong Some payload must be rejected");
+                assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+                assert!(error.to_string().contains("`Some` payload"), "{error}");
+            }
+
+            let bad_option =
+                option_enum_with(option, vec![payload_field(Type::int())], Type::JsonValue);
+            let (module, dest_ty) = json_option_result_module(
+                Type::Enum(option),
+                Type::Enum(json),
+                Some(bad_option),
+                None,
+            );
+            let error =
+                resolve(&module, dest_ty).expect_err("payload-carrying None must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("unit"), "{error}");
+
+            let (module, dest_ty) =
+                json_option_result_module(Type::Enum(option), Type::int(), None, None);
+            let error = resolve(&module, dest_ty).expect_err("non-enum Err rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+            let mut wrong_layout = json_error_enum(json);
+            wrong_layout.layout = Layout { size: 8, align: 4 };
+            let (module, dest_ty) = json_option_result_module(
+                Type::Enum(option),
+                Type::Enum(json),
+                None,
+                Some(wrong_layout),
+            );
+            let error = resolve(&module, dest_ty).expect_err("forged JsonError rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("layout"), "{error}");
+        }
     }
 }

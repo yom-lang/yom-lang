@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use super::{
-    BUNDLED_MODULES, BundledModuleSource, ENV_TRUSTED_OPS, load_bundled_modules,
+    BUNDLED_MODULES, BundledModuleSource, ENV_TRUSTED_OPS, JSON_TRUSTED_OPS, load_bundled_modules,
     validate_bundled_module, validate_env_trusted_grant,
 };
 use yom_diagnostics::Diagnostic;
@@ -89,10 +89,13 @@ fn canonical_option(payload: CanonicalType) -> CanonicalType {
 fn env_op_descriptor_table_matches_adr_029() {
     let span = test_span();
     let names: HashSet<&str> = EnvOp::ALL.into_iter().map(|op| op.name()).collect();
-    assert_eq!(names.len(), 8);
+    assert_eq!(EnvOp::ALL.len(), 16);
+    // `at` is shared by std.env and std.json as a public wrapper name.
+    assert_eq!(names.len(), 15);
+    assert!(names.contains("parse") && names.contains("is_null"));
     let trusted: HashSet<TrustedPrivateOp> =
         EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-    assert_eq!(trusted.len(), 8);
+    assert_eq!(trusted.len(), 16);
 
     for op in EnvOp::ALL {
         let (
@@ -202,6 +205,99 @@ fn env_op_descriptor_table_matches_adr_029() {
                 ),
                 vec!["path", "text"],
             ),
+            EnvOp::JsonParse => (
+                TrustedPrivateOp::JsonParse,
+                "parse",
+                "__json_parse",
+                vec![canonical_primitive(Primitive::String)],
+                vec![ParamMode::Read],
+                canonical_result(CanonicalType::JsonValue, CanonicalType::JsonError),
+                vec!["text"],
+            ),
+            EnvOp::JsonSerialize => (
+                TrustedPrivateOp::JsonSerialize,
+                "serialize",
+                "__json_serialize",
+                vec![CanonicalType::JsonValue],
+                vec![ParamMode::Read],
+                canonical_primitive(Primitive::String),
+                vec!["value"],
+            ),
+            EnvOp::JsonField => (
+                TrustedPrivateOp::JsonField,
+                "field",
+                "__json_field",
+                vec![
+                    CanonicalType::JsonValue,
+                    canonical_primitive(Primitive::String),
+                ],
+                vec![ParamMode::Read; 2],
+                canonical_result(
+                    canonical_option(CanonicalType::JsonValue),
+                    CanonicalType::JsonError,
+                ),
+                vec!["value", "key"],
+            ),
+            EnvOp::JsonAt => (
+                TrustedPrivateOp::JsonAt,
+                "at",
+                "__json_at",
+                vec![
+                    CanonicalType::JsonValue,
+                    canonical_primitive(Primitive::Int),
+                ],
+                vec![ParamMode::Read; 2],
+                canonical_result(
+                    canonical_option(CanonicalType::JsonValue),
+                    CanonicalType::JsonError,
+                ),
+                vec!["value", "index"],
+            ),
+            EnvOp::JsonAsString => (
+                TrustedPrivateOp::JsonAsString,
+                "as_string",
+                "__json_as_string",
+                vec![CanonicalType::JsonValue],
+                vec![ParamMode::Read],
+                canonical_result(
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::JsonError,
+                ),
+                vec!["value"],
+            ),
+            EnvOp::JsonAsInt => (
+                TrustedPrivateOp::JsonAsInt,
+                "as_int",
+                "__json_as_int",
+                vec![CanonicalType::JsonValue],
+                vec![ParamMode::Read],
+                canonical_result(
+                    canonical_primitive(Primitive::Int),
+                    CanonicalType::JsonError,
+                ),
+                vec!["value"],
+            ),
+            EnvOp::JsonAsBool => (
+                TrustedPrivateOp::JsonAsBool,
+                "as_bool",
+                "__json_as_bool",
+                vec![CanonicalType::JsonValue],
+                vec![ParamMode::Read],
+                canonical_result(
+                    canonical_primitive(Primitive::Bool),
+                    CanonicalType::JsonError,
+                ),
+                vec!["value"],
+            ),
+            EnvOp::JsonIsNull => (
+                TrustedPrivateOp::JsonIsNull,
+                "is_null",
+                "__json_is_null",
+                vec![CanonicalType::JsonValue],
+                vec![ParamMode::Read],
+                canonical_primitive(Primitive::Bool),
+                vec!["value"],
+            ),
         };
         assert!(
             op.trusted() == expected_trusted,
@@ -241,7 +337,7 @@ fn env_op_descriptor_table_matches_adr_029() {
     }
 
     let targets: Vec<CallTarget> = EnvOp::ALL.into_iter().map(CallTarget::Env).collect();
-    assert_eq!(targets.len(), 8);
+    assert_eq!(targets.len(), 16);
     assert!(targets.contains(&CallTarget::Env(EnvOp::Count)));
     assert!(targets.contains(&CallTarget::Env(EnvOp::Args)));
 }
@@ -261,10 +357,17 @@ fn host_catalog_grants_are_disjoint_and_signatures_are_exact() {
         .find(|m| m.path == ["std", "fs"])
         .unwrap();
     assert_eq!(fs.trusted_ops, EnvOp::FS.map(EnvOp::trusted));
+    let json = BUNDLED_MODULES
+        .iter()
+        .find(|m| m.path == ["std", "json"])
+        .unwrap();
+    assert_eq!(json.trusted_ops, JSON_TRUSTED_OPS);
     for (name, wrong) in [
         ("std.env", fs.trusted_ops),
         ("std.fs", env.trusted_ops),
         ("std.io", fs.trusted_ops),
+        ("std.json", env.trusted_ops),
+        ("std.math", json.trusted_ops),
     ] {
         assert!(!validate_env_trusted_grant(name, wrong, test_span()).is_empty());
     }
@@ -276,6 +379,13 @@ fn host_catalog_grants_are_disjoint_and_signatures_are_exact() {
         ),
         ("std.fs", fs.source.replace("void", "string")),
         ("std.fs", fs.source.replace("FileError", "EnvError")),
+        ("std.json", json.source.replace("bool", "int")),
+        ("std.json", json.source.replace("as_int", "as_number")),
+        (
+            "std.json",
+            json.source
+                .replace("pub fn serialize(value", "fn serialize(value"),
+        ),
     ] {
         assert!(!validate_bundled_module(module, &parse_source(&source)).is_empty());
     }
@@ -615,6 +725,16 @@ fn env_grant_validation_is_exact() {
             }),
             "{dotted}: {diagnostics:?}"
         );
+    }
+    let fs_ops: Vec<TrustedPrivateOp> = EnvOp::FS.into_iter().map(EnvOp::trusted).collect();
+    let json_ops = JSON_TRUSTED_OPS.to_vec();
+    assert!(validate_env_trusted_grant("std.json", &json_ops, span).is_empty());
+    for wrong in [
+        env_ops.clone(),
+        fs_ops.clone(),
+        vec![TrustedPrivateOp::ByteAt],
+    ] {
+        assert!(!validate_env_trusted_grant("std.json", &wrong, span).is_empty());
     }
     assert!(validate_env_trusted_grant("std.math", &[], span).is_empty());
     assert!(validate_env_trusted_grant("std.io", &[TrustedPrivateOp::ReadLine], span).is_empty());

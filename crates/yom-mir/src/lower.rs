@@ -366,6 +366,7 @@ fn needs_drop_type(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -707,8 +708,8 @@ impl<'a> FunctionLowerer<'a> {
     fn is_copy_type(&self, ty: Type) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer) => false,
-            // Sealed owners (ADR-029): uniquely owned handles, never Copy.
-            Type::Arguments | Type::ProcessOutput => false,
+            // Sealed owners (ADR-029/030): uniquely owned handles, never Copy.
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
             Type::Primitive(Primitive::Void) => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => self
@@ -1359,6 +1360,7 @@ impl<'a> FunctionLowerer<'a> {
                 | Type::Enum(_)
                 | Type::Arguments
                 | Type::ProcessOutput
+                | Type::JsonValue
                 | Type::Primitive(_)
                 | Type::Error => {}
             }

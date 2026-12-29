@@ -156,25 +156,26 @@ fn os_enum_from_name(name: &str) -> Option<OsEnum> {
     OsEnum::ALL.into_iter().find(|os| os.name() == name)
 }
 
-/// Returns whether `name` is one of the two sealed-owner type
-/// names `Arguments` / `ProcessOutput` (ADR-029). The names remain
-/// reserved against struct/enum declarations (`E2023`); in type
-/// position they denote the sealed owner types returned by
-/// [`sealed_os_type_from_name`], and in value position they have no
-/// constructor syntax at all.
-fn is_reserved_sealed_os_type(name: &str) -> bool {
-    matches!(name, "Arguments" | "ProcessOutput")
+/// Returns whether `name` is one of the sealed-owner type names
+/// `Arguments` / `ProcessOutput` (ADR-029) or `JsonValue`
+/// (ADR-030). The names remain reserved against struct/enum
+/// declarations (`E2023`); in type position they denote the sealed
+/// owner types returned by [`sealed_type_from_name`], and in value
+/// position they have no constructor syntax at all.
+fn is_reserved_sealed_type(name: &str) -> bool {
+    matches!(name, "Arguments" | "ProcessOutput" | "JsonValue")
 }
 
-/// Returns the sealed owned type named `name` (ADR-029), if it is
-/// one of the two sealed-owner spellings. Neither sealed type is a
+/// Returns the sealed owned type named `name` (ADR-029/ADR-030), if
+/// it is one of the sealed-owner spellings. No sealed type is a
 /// primitive, an array element or a constructor type: values are
-/// obtainable only from the compiler-provided OS operations, or by
-/// an explicit `clone` of such a value.
-fn sealed_os_type_from_name(name: &str) -> Option<Type> {
+/// obtainable only from the compiler-provided operations, or by an
+/// explicit `clone` of such a value.
+fn sealed_type_from_name(name: &str) -> Option<Type> {
     match name {
         "Arguments" => Some(Type::Arguments),
         "ProcessOutput" => Some(Type::ProcessOutput),
+        "JsonValue" => Some(Type::JsonValue),
         _ => None,
     }
 }
@@ -186,6 +187,39 @@ fn os_variant_payload(os: OsEnum, _tag: usize) -> Vec<Type> {
         OsEnum::Termination => vec![Type::int()],
         OsEnum::FileError | OsEnum::EnvError | OsEnum::ProcessError => Vec::new(),
     }
+}
+
+/// The `JsonError` variant names in tag order (ADR-030, D-A4-3).
+pub const JSON_ERROR_VARIANTS: [&str; 9] = [
+    "InvalidSyntax",
+    "TrailingData",
+    "DuplicateKey",
+    "InvalidUnicode",
+    "LimitExceeded",
+    "InvalidText",
+    "WrongKind",
+    "NotInteger",
+    "OutOfRange",
+];
+
+/// Returns the payload type of `JsonError`'s variant at `tag`:
+/// `int` for tags 0-5 (the parse offsets), empty for the unit
+/// variants 6-8.
+fn json_error_variant_payload(tag: usize) -> Vec<Type> {
+    if tag < 6 {
+        vec![Type::int()]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns the payload arity of the `JsonError` variant named
+/// `variant`, if it is one of the nine canonical variants.
+fn json_error_variant_arity(variant: &str) -> Option<usize> {
+    JSON_ERROR_VARIANTS
+        .iter()
+        .position(|name| *name == variant)
+        .map(|tag| json_error_variant_payload(tag).len())
 }
 
 /// A symbol-independent canonical type descriptor (ADR-020, P3.23):
@@ -205,6 +239,11 @@ pub enum CanonicalType {
     Arguments,
     /// The sealed `ProcessOutput` owned handle (ADR-029).
     ProcessOutput,
+    /// The sealed `JsonValue` owned handle (ADR-030).
+    JsonValue,
+    /// The compiler-provided `JsonError` Copy enum (ADR-030):
+    /// tags 0-5 carry one `int` payload, 6-8 are unit variants.
+    JsonError,
     /// `Option[T]` keyed by its canonical payload.
     Option(Box<CanonicalType>),
     /// `Result[T, E]` keyed by its canonical ordered payload pair.
@@ -222,6 +261,8 @@ impl CanonicalType {
             Self::Os(os) => os.name().to_owned(),
             Self::Arguments => "Arguments".to_owned(),
             Self::ProcessOutput => "ProcessOutput".to_owned(),
+            Self::JsonValue => "JsonValue".to_owned(),
+            Self::JsonError => "JsonError".to_owned(),
             Self::Option(payload) => format!("Option[{}]", payload.display_name()),
             Self::Result(success, error) => {
                 format!(
@@ -257,16 +298,17 @@ pub struct ExternalFunctionInfo {
     pub span: SourceSpan,
 }
 
-/// One trusted private OS operation (ADR-029): the six compiler
-/// intrinsics behind the bundled `std.env` wrappers (the five
-/// argument-list operations plus environment lookup) and the two
-/// behind the bundled `std.fs` text-file wrappers. This enum is the
-/// single descriptor source for the operation spellings, parameter
-/// modes, parameter names, canonical parameter types and result
-/// shared by the resolver identities ([`TrustedPrivateOp`]), the
-/// catalog signatures materialized for importers, the checker call
-/// path and HIR lowering; no peer crate keeps a second mode or
-/// signature list.
+/// One trusted private operation (ADR-029/ADR-030): the six
+/// compiler intrinsics behind the bundled `std.env` wrappers (the
+/// five argument-list operations plus environment lookup), the two
+/// behind the bundled `std.fs` text-file wrappers, and the eight
+/// behind the bundled `std.json` wrappers. This enum is the single
+/// descriptor source for the operation spellings, parameter modes,
+/// parameter names, canonical parameter types and result shared by
+/// the resolver identities ([`TrustedPrivateOp`]), the catalog
+/// signatures materialized for importers, the checker call path and
+/// HIR lowering; no peer crate keeps a second mode or signature
+/// list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvOp {
     /// `__env_args() -> Result[Arguments, EnvError]`: snapshot the
@@ -295,12 +337,47 @@ pub enum EnvOp {
     /// given text and flush it (bound only in the trusted `std.fs`
     /// source).
     WriteText,
+    /// `__json_parse(text: string) -> Result[JsonValue, JsonError]`:
+    /// validate and parse one JSON text into an owned value (bound
+    /// only in the trusted `std.json` source, ADR-030).
+    JsonParse,
+    /// `__json_serialize(value: JsonValue) -> string`: the canonical
+    /// compact serialization of one owned value (bound only in the
+    /// trusted `std.json` source).
+    JsonSerialize,
+    /// `__json_field(value: JsonValue, key: string) ->
+    /// Result[Option[JsonValue], JsonError]`: an independent owned
+    /// subtree for one object member, or absence when missing
+    /// (bound only in the trusted `std.json` source).
+    JsonField,
+    /// `__json_at(value: JsonValue, index: int) ->
+    /// Result[Option[JsonValue], JsonError]`: an independent owned
+    /// subtree for one array element, or absence out of range
+    /// (bound only in the trusted `std.json` source).
+    JsonAt,
+    /// `__json_as_string(value: JsonValue) ->
+    /// Result[string, JsonError]`: the decoded string of a JSON
+    /// string value (bound only in the trusted `std.json` source).
+    JsonAsString,
+    /// `__json_as_int(value: JsonValue) -> Result[int, JsonError]`:
+    /// the exact integer of a JSON integer token (bound only in the
+    /// trusted `std.json` source).
+    JsonAsInt,
+    /// `__json_as_bool(value: JsonValue) -> Result[bool, JsonError]`:
+    /// the boolean of a JSON boolean value (bound only in the
+    /// trusted `std.json` source).
+    JsonAsBool,
+    /// `__json_is_null(value: JsonValue) -> bool`: whether the value
+    /// is present JSON null (bound only in the trusted `std.json`
+    /// source).
+    JsonIsNull,
 }
 
 impl EnvOp {
-    /// All eight trusted OS operations, in catalog order: the six
-    /// `std.env` operations followed by the two `std.fs` operations.
-    pub const ALL: [EnvOp; 8] = [
+    /// All sixteen trusted operations, in catalog order: the six
+    /// `std.env` operations, the two `std.fs` operations, then the
+    /// eight `std.json` operations.
+    pub const ALL: [EnvOp; 16] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
         EnvOp::Append,
@@ -309,6 +386,14 @@ impl EnvOp {
         EnvOp::Get,
         EnvOp::ReadText,
         EnvOp::WriteText,
+        EnvOp::JsonParse,
+        EnvOp::JsonSerialize,
+        EnvOp::JsonField,
+        EnvOp::JsonAt,
+        EnvOp::JsonAsString,
+        EnvOp::JsonAsInt,
+        EnvOp::JsonAsBool,
+        EnvOp::JsonIsNull,
     ];
 
     /// The six trusted `std.env` operations, in catalog order: the
@@ -325,6 +410,18 @@ impl EnvOp {
     /// The two trusted `std.fs` operations, in catalog order.
     pub const FS: [EnvOp; 2] = [EnvOp::ReadText, EnvOp::WriteText];
 
+    /// The eight trusted `std.json` operations, in catalog order.
+    pub const JSON: [EnvOp; 8] = [
+        EnvOp::JsonParse,
+        EnvOp::JsonSerialize,
+        EnvOp::JsonField,
+        EnvOp::JsonAt,
+        EnvOp::JsonAsString,
+        EnvOp::JsonAsInt,
+        EnvOp::JsonAsBool,
+        EnvOp::JsonIsNull,
+    ];
+
     /// Returns the resolver-side trusted identity of this operation.
     pub const fn trusted(self) -> TrustedPrivateOp {
         match self {
@@ -336,11 +433,20 @@ impl EnvOp {
             EnvOp::Get => TrustedPrivateOp::EnvGet,
             EnvOp::ReadText => TrustedPrivateOp::FsReadText,
             EnvOp::WriteText => TrustedPrivateOp::FsWriteText,
+            EnvOp::JsonParse => TrustedPrivateOp::JsonParse,
+            EnvOp::JsonSerialize => TrustedPrivateOp::JsonSerialize,
+            EnvOp::JsonField => TrustedPrivateOp::JsonField,
+            EnvOp::JsonAt => TrustedPrivateOp::JsonAt,
+            EnvOp::JsonAsString => TrustedPrivateOp::JsonAsString,
+            EnvOp::JsonAsInt => TrustedPrivateOp::JsonAsInt,
+            EnvOp::JsonAsBool => TrustedPrivateOp::JsonAsBool,
+            EnvOp::JsonIsNull => TrustedPrivateOp::JsonIsNull,
         }
     }
 
-    /// Public wrapper name within its `std.env` / `std.fs` module.
-    /// Private spellings come from `trusted().name()`.
+    /// Public wrapper name within its `std.env` / `std.fs` /
+    /// `std.json` module. Private spellings come from
+    /// `trusted().name()`.
     pub const fn name(self) -> &'static str {
         match self {
             EnvOp::Args => "args",
@@ -351,19 +457,37 @@ impl EnvOp {
             EnvOp::Get => "get",
             EnvOp::ReadText => "read_text",
             EnvOp::WriteText => "write_text",
+            EnvOp::JsonParse => "parse",
+            EnvOp::JsonSerialize => "serialize",
+            EnvOp::JsonField => "field",
+            EnvOp::JsonAt => "at",
+            EnvOp::JsonAsString => "as_string",
+            EnvOp::JsonAsInt => "as_int",
+            EnvOp::JsonAsBool => "as_bool",
+            EnvOp::JsonIsNull => "is_null",
         }
     }
 
     /// Returns the parameter ownership modes in declaration order:
     /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`, and
-    /// all-read parameters for `Count`/`At`/`Get`/`ReadText`/
-    /// `WriteText`.
+    /// all-read parameters for every other operation, including all
+    /// eight JSON operations (ADR-030).
     pub const fn modes(self) -> &'static [ParamMode] {
         match self {
             EnvOp::Args | EnvOp::EmptyArgs => &[],
             EnvOp::Append => &[ParamMode::Mut, ParamMode::Take],
-            EnvOp::Count | EnvOp::Get | EnvOp::ReadText => &[ParamMode::Read],
-            EnvOp::At | EnvOp::WriteText => &[ParamMode::Read, ParamMode::Read],
+            EnvOp::Count
+            | EnvOp::Get
+            | EnvOp::ReadText
+            | EnvOp::JsonParse
+            | EnvOp::JsonSerialize
+            | EnvOp::JsonAsString
+            | EnvOp::JsonAsInt
+            | EnvOp::JsonAsBool
+            | EnvOp::JsonIsNull => &[ParamMode::Read],
+            EnvOp::At | EnvOp::WriteText | EnvOp::JsonField | EnvOp::JsonAt => {
+                &[ParamMode::Read, ParamMode::Read]
+            }
         }
     }
 
@@ -378,14 +502,22 @@ impl EnvOp {
             EnvOp::Get => &["name"],
             EnvOp::ReadText => &["path"],
             EnvOp::WriteText => &["path", "text"],
+            EnvOp::JsonParse => &["text"],
+            EnvOp::JsonSerialize => &["value"],
+            EnvOp::JsonField => &["value", "key"],
+            EnvOp::JsonAt => &["value", "index"],
+            EnvOp::JsonAsString | EnvOp::JsonAsInt | EnvOp::JsonAsBool | EnvOp::JsonIsNull => {
+                &["value"]
+            }
         }
     }
 
     /// Returns this operation's complete signature in canonical form,
     /// keyed at `span`: the same parameters (types, modes and names)
-    /// and result the trusted `std.env`/`std.fs` wrapper declarations
-    /// must declare exactly, and the signature the checker projects
-    /// into the ordinary function-call path for direct trusted calls.
+    /// and result the trusted `std.env`/`std.fs`/`std.json` wrapper
+    /// declarations must declare exactly, and the signature the
+    /// checker projects into the ordinary function-call path for
+    /// direct trusted calls.
     pub fn signature(self, span: SourceSpan) -> ExternalFunctionInfo {
         let (params, return_type): (Vec<CanonicalType>, CanonicalType) = match self {
             EnvOp::Args => (
@@ -440,6 +572,62 @@ impl EnvOp {
                     Box::new(CanonicalType::Os(OsEnum::FileError)),
                 ),
             ),
+            EnvOp::JsonParse => (
+                vec![CanonicalType::Primitive(Primitive::String)],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::JsonValue),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonSerialize => (
+                vec![CanonicalType::JsonValue],
+                CanonicalType::Primitive(Primitive::String),
+            ),
+            EnvOp::JsonField => (
+                vec![
+                    CanonicalType::JsonValue,
+                    CanonicalType::Primitive(Primitive::String),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonAt => (
+                vec![
+                    CanonicalType::JsonValue,
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Option(Box::new(CanonicalType::JsonValue))),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonAsString => (
+                vec![CanonicalType::JsonValue],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::String)),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonAsInt => (
+                vec![CanonicalType::JsonValue],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Int)),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonAsBool => (
+                vec![CanonicalType::JsonValue],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Bool)),
+                    Box::new(CanonicalType::JsonError),
+                ),
+            ),
+            EnvOp::JsonIsNull => (
+                vec![CanonicalType::JsonValue],
+                CanonicalType::Primitive(Primitive::Bool),
+            ),
         };
         ExternalFunctionInfo {
             params,
@@ -455,8 +643,8 @@ impl EnvOp {
     }
 }
 
-/// Returns the trusted OS operation bound to the private source
-/// spelling `name`, if any (ADR-029). Dispatch is always by
+/// Returns the trusted operation bound to the private source
+/// spelling `name`, if any (ADR-029/ADR-030). Dispatch is always by
 /// resolved builtin identity at the call sites; this lookup only
 /// recovers which operation a builtin symbol denotes.
 fn env_op_from_name(name: &str) -> Option<EnvOp> {
@@ -619,10 +807,11 @@ impl TypeInfo {
     /// type checked in this module, if it has one (ADR-020, P3.23).
     ///
     /// Primitives, fixed arrays of primitives, the compiler-known
-    /// enums (`InputError`, the ADR-029 OS enums, `Option[T]`,
-    /// `Result[T, E]`, keyed structurally by kind and recursively
-    /// canonical payloads) and the sealed ADR-029 owners
-    /// (`Arguments`, `ProcessOutput`) have
+    /// enums (`InputError`, the ADR-029 OS enums, the ADR-030
+    /// `JsonError` enum, `Option[T]`, `Result[T, E]`, keyed
+    /// structurally by kind and recursively canonical payloads) and
+    /// the sealed owners (`Arguments`, `ProcessOutput`, and the
+    /// ADR-030 `JsonValue`) have
     /// canonical forms; user structs/enums and arrays of them do not,
     /// because their identity is the declaring module's symbol, never
     /// an exporter-local number another checker could reuse. This is
@@ -668,15 +857,15 @@ impl TypeInfo {
     }
 
     /// Returns whether values of `ty` are trivially Copy in this module.
-    /// The sealed `Arguments`/`ProcessOutput` owners are never Copy
-    /// (ADR-029), so every aggregate or specialization containing
-    /// one is non-Copy as well.
+    /// The sealed `Arguments`/`ProcessOutput`/`JsonValue` owners are
+    /// never Copy (ADR-029/ADR-030), so every aggregate or
+    /// specialization containing one is non-Copy as well.
     pub fn is_copy_type(&self, ty: Type) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer) => false,
             Type::Primitive(Primitive::Void) => false,
             Type::Primitive(_) => true,
-            Type::Arguments | Type::ProcessOutput => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
             Type::Struct(symbol) => self
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
@@ -986,6 +1175,9 @@ struct TypeChecker<'a, 'm> {
     /// on demand like `InputError` above; at most one symbol per
     /// [`OsEnum`] identity in this checker.
     os_enum_symbols: HashMap<OsEnum, SymbolId>,
+    /// The one compiler-provided `JsonError` enum symbol (ADR-030),
+    /// interned on demand like `InputError` above.
+    json_error_symbol: Option<SymbolId>,
     /// First synthetic symbol index (the resolution table size).
     synthetic_base: usize,
     /// Next synthetic symbol index to allocate.
@@ -1023,6 +1215,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             result_pair_by_symbol: HashMap::new(),
             input_error_symbol: None,
             os_enum_symbols: HashMap::new(),
+            json_error_symbol: None,
             synthetic_base: resolution.symbols().len(),
             next_synthetic: resolution.symbols().len(),
         }
@@ -1147,13 +1340,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // struct/enum declaration of that name is `E2023` before any
         // ordinary type lookup could be shadowed by it. Fields,
         // methods, locals and functions keep their ordinary meaning.
-        // The four OS enums and the two sealed-owner names
-        // `Arguments` / `ProcessOutput` are reserved the same way
-        // (ADR-029): existing programs declaring such types must
-        // rename them.
+        // The four OS enums, the sealed-owner names
+        // `Arguments` / `ProcessOutput`, and the ADR-030 names
+        // `JsonValue` / `JsonError` are reserved the same way
+        // (ADR-029/ADR-030): existing programs declaring such types
+        // must rename them.
         if name.name == "InputError"
+            || name.name == "JsonError"
             || os_enum_from_name(&name.name).is_some()
-            || is_reserved_sealed_os_type(&name.name)
+            || is_reserved_sealed_type(&name.name)
         {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
@@ -2165,19 +2360,43 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             return self.intern_os_enum(os, ty.span);
         }
-        // Sealed owned OS types (ADR-029): `Arguments` and
-        // `ProcessOutput` are compiler-provided sealed handles,
+        // Compiler-provided `JsonError` (ADR-030): available in type
+        // position everywhere, even without imports, and reserved
+        // against struct/enum declarations (`E2023` above) before
+        // ordinary lookup, so no user type shadows it here. Like
+        // `InputError` and the OS enums, it takes no type arguments.
+        if ty.name.name == "JsonError" {
+            if let Some(args) = &ty.type_args {
+                for arg in args {
+                    let _ = self.resolve_type(arg, false);
+                }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`JsonError` does not take type arguments, found {}; \
+                         write `JsonError` as the type",
+                        args.len()
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self.intern_json_error(ty.span);
+        }
+        // Sealed owned types (ADR-029/ADR-030): `Arguments`,
+        // `ProcessOutput` and `JsonValue` are compiler-provided
+        // sealed handles,
         // available in type position everywhere, even without
         // imports, and reserved against struct/enum declarations
         // (`E2023` above) before ordinary lookup, so no user type
         // shadows them here. Like the OS enums, they take no type
-        // arguments. Neither is a primitive or an array element
-        // (the array branch above rejects them), and neither has
+        // arguments. None is a primitive or an array element
+        // (the array branch above rejects them), and none has
         // any constructor or implicit conversion: values come only
-        // from the compiler-provided OS operations, or an explicit
+        // from the compiler-provided operations, or an explicit
         // `clone` of such a value — never from integers, buffers,
         // member syntax or a call.
-        if let Some(sealed_ty) = sealed_os_type_from_name(&ty.name.name) {
+        if let Some(sealed_ty) = sealed_type_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
                     let _ = self.resolve_type(arg, false);
@@ -2319,7 +2538,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .enum_by_symbol(symbol)
                 .map(|info| info.name.clone())
                 .unwrap_or_else(|| ty.name()),
-            Type::Arguments | Type::ProcessOutput => ty.name(),
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
             Type::Array { element, length } => {
                 format!("[{}; {length}]", self.display_type(element.to_type()))
             }
@@ -4062,6 +4281,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         && self.result_pair(expected).is_some())
                     || (self.is_input_error_fallback_name(&arm.enum_name)
                         && self.is_input_error_symbol(expected))
+                    || (self.is_json_error_fallback_name(&arm.enum_name)
+                        && self.is_json_error_symbol(expected))
                     || matches!(
                         self.os_fallback_enum_name(&arm.enum_name),
                         Some(os) if self.os_enum_of_symbol(expected) == Some(os)
@@ -4992,6 +5213,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     | Type::Enum(_)
                     | Type::Arguments
                     | Type::ProcessOutput
+                    | Type::JsonValue
                     | Type::Array { .. }
                     | Type::Primitive(Primitive::String | Primitive::Buffer)
             )
@@ -5222,6 +5444,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         | Type::Enum(_)
                         | Type::Arguments
                         | Type::ProcessOutput
+                        | Type::JsonValue
                         | Type::Array { .. }
                         | Type::Primitive(Primitive::String | Primitive::Buffer)
                 );
@@ -5251,6 +5474,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 | Type::Enum(_)
                 | Type::Arguments
                 | Type::ProcessOutput
+                | Type::JsonValue
                 | Type::Array { .. }
                 | Type::Primitive(Primitive::String | Primitive::Buffer)
         );
@@ -5434,6 +5658,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if self.input_error_fallback_ident(object).is_some() {
                     return Some(0);
                 }
+                if self.json_error_fallback_ident(object).is_some() {
+                    return json_error_variant_arity(&field.name);
+                }
                 if let Some(os) = self.os_fallback_enum(object) {
                     return os
                         .variants()
@@ -5539,6 +5766,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 if self.input_error_fallback_ident(object).is_some() {
                     let enum_symbol = match self.intern_input_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
+                if self.json_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_json_error(object.span) {
                         Type::Enum(symbol) => symbol,
                         _ => return Type::Error,
                     };
@@ -6000,6 +6235,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.input_error_symbol == Some(symbol)
     }
 
+    /// Returns the identifier when `object` is exactly the fallback
+    /// `JsonError` name (ADR-030), under the same true-absence rule
+    /// as [`Self::input_error_fallback_ident`]: a lexical binding
+    /// named `JsonError` (local, parameter, match binding, module
+    /// function or import qualifier) wins and is never reinterpreted.
+    fn json_error_fallback_ident<'b>(&self, object: &'b Expr) -> Option<&'b Ident> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.is_json_error_fallback_name(ident).then_some(ident)
+    }
+
+    /// Returns whether `ident` is the fallback `JsonError` name
+    /// (ADR-030): exact spelling, no resolved symbol at all, and no
+    /// user struct/enum type of that name (such a declaration is
+    /// separately rejected `E2023`).
+    fn is_json_error_fallback_name(&self, ident: &Ident) -> bool {
+        self.is_fallback_name(ident, "JsonError")
+    }
+
+    /// Returns whether `symbol` is this module's interned `JsonError`.
+    fn is_json_error_symbol(&self, symbol: SymbolId) -> bool {
+        self.json_error_symbol == Some(symbol)
+    }
+
     /// Returns the OS enum when `object` is exactly a fallback OS
     /// enum name (ADR-029), under the same true-absence rule as
     /// [`Self::input_error_fallback_ident`]: a lexical binding named
@@ -6041,21 +6301,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     /// Returns the sealed type `ident` denotes as a fallback name
-    /// (ADR-029): exact `Arguments`/`ProcessOutput` spelling, no
-    /// resolved symbol at all, and no user struct/enum type of that
-    /// name (such a declaration is separately rejected `E2023`). A
-    /// lexical binding of the same spelling keeps its ordinary
-    /// meaning and is never reinterpreted as the sealed type. This
-    /// identifies a *rejected* construction use of the name in value
-    /// position — the sealed types have no constructor syntax.
+    /// (ADR-029/ADR-030): exact `Arguments`/`ProcessOutput`/
+    /// `JsonValue` spelling, no resolved symbol at all, and no user
+    /// struct/enum type of that name (such a declaration is
+    /// separately rejected `E2023`). A lexical binding of the same
+    /// spelling keeps its ordinary meaning and is never
+    /// reinterpreted as the sealed type. This identifies a
+    /// *rejected* construction use of the name in value position —
+    /// the sealed types have no constructor syntax.
     fn sealed_fallback_type_name(&self, ident: &Ident) -> Option<Type> {
-        let ty = sealed_os_type_from_name(&ident.name)?;
+        let ty = sealed_type_from_name(&ident.name)?;
         self.is_fallback_name(ident, &ident.name).then_some(ty)
     }
 
     /// Returns the sealed type when `object` is exactly a fallback
-    /// sealed-owner name (ADR-029), under the same true-absence rule
-    /// as [`Self::sealed_fallback_type_name`].
+    /// sealed-owner name (ADR-029/ADR-030), under the same
+    /// true-absence rule as [`Self::sealed_fallback_type_name`].
     fn sealed_fallback_type(&self, object: &Expr) -> Option<Type> {
         let ExprKind::Name(ident) = &object.kind else {
             return None;
@@ -6136,6 +6397,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             || self.result_pair(symbol).is_some()
             || self.is_input_error_symbol(symbol)
             || self.is_os_enum_symbol(symbol)
+            || self.is_json_error_symbol(symbol)
     }
 
     /// Readable type name using the early nominal table, for naming
@@ -6148,7 +6410,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .get(&symbol)
                 .cloned()
                 .unwrap_or_else(|| ty.name()),
-            Type::Arguments | Type::ProcessOutput => ty.name(),
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
             Type::Array { element, length } => {
                 format!(
                     "[{}; {length}]",
@@ -6171,17 +6433,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
             Type::Primitive(_) => true,
-            // Sealed owners are never Copy (ADR-029), so any
+            // Sealed owners are never Copy (ADR-029/ADR-030), so any
             // specialization carrying one is non-Copy too.
-            Type::Arguments | Type::ProcessOutput => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
             Type::Struct(symbol) => self
                 .info
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
             Type::Enum(symbol) => {
-                if self.is_input_error_symbol(symbol) || self.is_os_enum_symbol(symbol) {
-                    // Unit variants, or `Termination`'s `int`
-                    // payloads: always Copy (ADR-020, ADR-029).
+                if self.is_input_error_symbol(symbol)
+                    || self.is_os_enum_symbol(symbol)
+                    || self.is_json_error_symbol(symbol)
+                {
+                    // Unit variants, or `Termination`'s / `JsonError`'s
+                    // `int` payloads: always Copy (ADR-020/029/030).
                     true
                 } else if let Some(payload) = self.option_payload(symbol) {
                     self.synthetic_copyable(payload)
@@ -6456,6 +6721,38 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         ty
     }
 
+    /// Interns the one compiler-provided `JsonError` enum (ADR-030):
+    /// tags 0-5 `InvalidSyntax(int)`, `TrailingData(int)`,
+    /// `DuplicateKey(int)`, `InvalidUnicode(int)`,
+    /// `LimitExceeded(int)`, `InvalidText(int)`, then unit
+    /// `WrongKind`, `NotInteger`, `OutOfRange`. Every payload is
+    /// Copy (`int` or none), so the enum is Copy; the ordinary
+    /// ADR-012 layout gives the u32 tag at offset 0, the sole `int`
+    /// payload at offset 8, size 16 and alignment 8. Synthesized on
+    /// demand alongside `InputError`; there is no source declaration
+    /// anywhere.
+    fn intern_json_error(&mut self, span: SourceSpan) -> Type {
+        if let Some(symbol) = self.json_error_symbol {
+            return Type::Enum(symbol);
+        }
+        let variants = JSON_ERROR_VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| {
+                (
+                    (*name).to_owned(),
+                    tag as u32,
+                    json_error_variant_payload(tag),
+                )
+            })
+            .collect();
+        let ty = self.intern_synthetic_enum("JsonError".to_owned(), variants, span);
+        if let Type::Enum(symbol) = ty {
+            self.json_error_symbol = Some(symbol);
+        }
+        ty
+    }
+
     /// Materializes a canonical type descriptor (ADR-020) with this
     /// checker's own interners, so an imported signature and a local
     /// annotation of the same semantic type share one symbol. Nested
@@ -6468,6 +6765,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             CanonicalType::Os(os) => self.intern_os_enum(*os, span),
             CanonicalType::Arguments => Type::Arguments,
             CanonicalType::ProcessOutput => Type::ProcessOutput,
+            CanonicalType::JsonValue => Type::JsonValue,
+            CanonicalType::JsonError => self.intern_json_error(span),
             CanonicalType::Option(payload) => {
                 let payload_ty = self.materialize_canonical(payload, span);
                 self.intern_option(payload_ty, span)
@@ -7171,7 +7470,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             // Enum array elements stay deferred in P3.06 (ADR-012),
             // and the sealed owners are never array elements either
             // (ADR-029).
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput => {
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -7243,7 +7542,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // not `E2016` (B3).
         if matches!(
             value_ty,
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue
         ) {
             self.error(
                 DiagnosticCode::UNKNOWN_TYPE,
@@ -7270,7 +7569,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             // Enum array elements stay deferred in P3.06 (ADR-012),
             // and the sealed owners are never array elements either
             // (ADR-029).
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput => {
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -7369,6 +7668,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_json_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`JsonError` alone is not a value; construct a variant \
+                     such as `JsonError.WrongKind` (the type `JsonError` needs \
+                     no import)",
+                    ident.span,
+                );
+            }
             if let Some(os) = self.os_fallback_enum_name(ident) {
                 let example = match os {
                     OsEnum::Termination => "Termination.Exited(0)".to_owned(),
@@ -7394,7 +7702,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     format!(
                         "`{}` alone is not a value; it is a sealed \
                          compiler-provided type and cannot be constructed \
-                         — obtain it from the compiler-provided OS operations",
+                         — obtain it from the compiler-provided operations",
                         sealed_ty.name()
                     ),
                     ident.span,
@@ -7909,6 +8217,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, args, span, false);
                 }
+                // `JsonError.Variant(...)` construction (ADR-030):
+                // ordinary construction against the one synthesized
+                // enum, so payload arity is `E2010`, payload types
+                // are `E2005` and unknown variants are `E2022`.
+                if self.json_error_fallback_ident(object).is_some() {
+                    let enum_symbol = match self.intern_json_error(object.span) {
+                        Type::Enum(symbol) => symbol,
+                        _ => return Type::Error,
+                    };
+                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
+                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                }
                 // `FileError.Variant(...)` / `Termination.Exited(...)`
                 // construction (ADR-029): ordinary construction
                 // against the one synthesized enum, so payload arity
@@ -8127,6 +8447,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ident.span,
                 );
             }
+            if self.is_json_error_fallback_name(ident) {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "`JsonError` alone is not callable; construct a variant \
+                     such as `JsonError.WrongKind`",
+                    ident.span,
+                );
+            }
             if let Some(os) = self.os_fallback_enum_name(ident) {
                 let example = match os {
                     OsEnum::Termination => "Termination.Exited(0)".to_owned(),
@@ -8151,7 +8479,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     format!(
                         "`{}` alone is not callable; it is a sealed \
                          compiler-provided type and cannot be constructed \
-                         — obtain it from the compiler-provided OS operations",
+                         — obtain it from the compiler-provided operations",
                         sealed_ty.name()
                     ),
                     ident.span,
@@ -8239,9 +8567,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    /// Checks one trusted OS call (the six `__env_*` operations and
-    /// `__fs_read_text`/`__fs_write_text`)
-    /// against its [`EnvOp`] descriptor (ADR-029): the canonical
+    /// Checks one trusted call (the six `__env_*` operations, the
+    /// two `__fs_*` operations, and the eight `__json_*` operations)
+    /// against its [`EnvOp`] descriptor (ADR-029/ADR-030): the canonical
     /// signature is materialized with this checker's interners and
     /// projected into the ordinary function-call argument path, so
     /// arity (`E2010`), explicit modes (`E2010` for a plain read
@@ -8616,6 +8944,7 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
         Type::Arguments => Some(CanonicalType::Arguments),
         Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
+        Type::JsonValue => Some(CanonicalType::JsonValue),
         Type::Array { element, length } => match element {
             ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
                 Box::new(CanonicalType::Primitive(primitive)),
@@ -8635,6 +8964,21 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
                 })
             {
                 return Some(CanonicalType::InputError);
+            }
+            if info.name == "JsonError"
+                && info.variants.len() == JSON_ERROR_VARIANTS.len()
+                && info.variants.iter().enumerate().all(|(tag, actual)| {
+                    actual.name == JSON_ERROR_VARIANTS[tag]
+                        && actual.discriminant as usize == tag
+                        && actual
+                            .payload
+                            .iter()
+                            .map(|field| field.ty)
+                            .collect::<Vec<_>>()
+                            == json_error_variant_payload(tag)
+                })
+            {
+                return Some(CanonicalType::JsonError);
             }
             for os in OsEnum::ALL {
                 if info.name == os.name()
@@ -8825,7 +9169,8 @@ fn type_layout_and_copy(
         )),
         Type::Primitive(Primitive::String | Primitive::Buffer)
         | Type::Arguments
-        | Type::ProcessOutput => Ok((Layout { size: 8, align: 8 }, false)),
+        | Type::ProcessOutput
+        | Type::JsonValue => Ok((Layout { size: 8, align: 8 }, false)),
         Type::Primitive(primitive) => Ok((primitive.layout(), true)),
         Type::Struct(symbol) => {
             if let Some(found) = cache.get(&symbol) {

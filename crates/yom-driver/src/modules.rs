@@ -76,6 +76,30 @@ pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
 const FS_TRUSTED_OPS: &[TrustedPrivateOp] =
     &[TrustedPrivateOp::FsReadText, TrustedPrivateOp::FsWriteText];
 
+const JSON_ONLY_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::JsonParse,
+    TrustedPrivateOp::JsonSerialize,
+    TrustedPrivateOp::JsonField,
+    TrustedPrivateOp::JsonAt,
+    TrustedPrivateOp::JsonAsString,
+    TrustedPrivateOp::JsonAsInt,
+    TrustedPrivateOp::JsonAsBool,
+    TrustedPrivateOp::JsonIsNull,
+];
+
+const JSON_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::ByteAt,
+    TrustedPrivateOp::Slice,
+    TrustedPrivateOp::JsonParse,
+    TrustedPrivateOp::JsonSerialize,
+    TrustedPrivateOp::JsonField,
+    TrustedPrivateOp::JsonAt,
+    TrustedPrivateOp::JsonAsString,
+    TrustedPrivateOp::JsonAsInt,
+    TrustedPrivateOp::JsonAsBool,
+    TrustedPrivateOp::JsonIsNull,
+];
+
 pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("math"),
     bundled!("testing"),
@@ -93,7 +117,10 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("time", MonotonicNs, UnixNs),
     bundled!("path", ByteAt, Slice),
     bundled!("csv", ByteAt, Slice),
-    bundled!("json", ByteAt, Slice),
+    BundledModuleSource {
+        trusted_ops: JSON_TRUSTED_OPS,
+        ..bundled!("json")
+    },
     bundled!("log", WriteStderr),
     BundledModuleSource {
         trusted_ops: ENV_TRUSTED_OPS,
@@ -784,9 +811,17 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
     let operations: &[EnvOp] = match dotted {
         "std.env" => &EnvOp::ENV,
         "std.fs" => &EnvOp::FS,
+        "std.json" => &EnvOp::JSON,
         _ => &[],
     };
     if !operations.is_empty() {
+        let legacy_names = [
+            "quote_string",
+            "serialize_int",
+            "serialize_bool",
+            "serialize_null",
+            "hex_pair",
+        ];
         // Exact public wrappers of the `EnvOp` descriptor table, each
         // paired with the trusted private operation of the same
         // signature. The descriptor (`name`, `modes`, `signature`)
@@ -829,7 +864,9 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             .map(|&op| rendered_signature(op, &op.signature(module.span)))
             .collect();
         for function in &module.functions {
-            if !operations.iter().any(|op| function.name.name == op.name()) {
+            let is_legacy =
+                dotted == "std.json" && legacy_names.contains(&function.name.name.as_str());
+            if !is_legacy && !operations.iter().any(|op| function.name.name == op.name()) {
                 reject(
                     &mut diagnostics,
                     function.name.span,
@@ -840,6 +877,69 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                         expected.join(", ")
                     ),
                 );
+            }
+        }
+        if dotted == "std.json" {
+            type LegacySignature = (
+                &'static str,
+                bool,
+                &'static [(&'static str, &'static str)],
+                &'static str,
+            );
+            let legacy: &[LegacySignature] = &[
+                ("quote_string", true, &[("text", "string")], "string"),
+                ("serialize_int", true, &[("value", "int")], "string"),
+                ("serialize_bool", true, &[("value", "bool")], "string"),
+                ("serialize_null", true, &[], "string"),
+                ("hex_pair", false, &[("value", "int")], "string"),
+            ];
+            for &(name, is_pub, params, result) in legacy {
+                let found: Vec<_> = module
+                    .functions
+                    .iter()
+                    .filter(|function| function.name.name == name)
+                    .collect();
+                let Some(function) = found.first() else {
+                    reject(
+                        &mut diagnostics,
+                        module.span,
+                        &format!("missing the reviewed std.json function `{name}`"),
+                    );
+                    continue;
+                };
+                for duplicate in found.iter().skip(1) {
+                    reject(
+                        &mut diagnostics,
+                        duplicate.name.span,
+                        &format!("duplicate function `{name}` in std.json"),
+                    );
+                }
+                let params_exact = function.params.len() == params.len()
+                    && function.params.iter().zip(params.iter()).all(
+                        |(param, (expected_name, expected_type))| {
+                            param.mode == yom_hir::ParamMode::Read
+                                && param.name.name == *expected_name
+                                && param.ty.array.is_none()
+                                && param.ty.type_args.is_none()
+                                && param.ty.name.name == *expected_type
+                        },
+                    );
+                let return_exact = function.return_type.as_ref().is_some_and(|ty| {
+                    ty.array.is_none() && ty.type_args.is_none() && ty.name.name == result
+                });
+                if function.is_pub != is_pub
+                    || function.receiver.is_some()
+                    || !params_exact
+                    || !return_exact
+                {
+                    reject(
+                        &mut diagnostics,
+                        function.name.span,
+                        &format!(
+                            "function `{name}` does not match its reviewed std.json signature"
+                        ),
+                    );
+                }
             }
         }
         for &op in operations {
@@ -1188,6 +1288,7 @@ pub(crate) fn validate_env_trusted_grant(
     let env_ops = match dotted {
         "std.env" => ENV_TRUSTED_OPS,
         "std.fs" => FS_TRUSTED_OPS,
+        "std.json" => JSON_TRUSTED_OPS,
         _ => &[],
     };
     if !env_ops.is_empty() {
@@ -1211,10 +1312,11 @@ pub(crate) fn validate_env_trusted_grant(
                 .with_span(span),
             ]
         }
-    } else if trusted_ops
-        .iter()
-        .any(|op| ENV_TRUSTED_OPS.contains(op) || FS_TRUSTED_OPS.contains(op))
-    {
+    } else if trusted_ops.iter().any(|op| {
+        ENV_TRUSTED_OPS.contains(op)
+            || FS_TRUSTED_OPS.contains(op)
+            || JSON_ONLY_TRUSTED_OPS.contains(op)
+    }) {
         vec![
             Diagnostic::error(
                 DiagnosticCode::UNKNOWN_MODULE,
@@ -1400,6 +1502,7 @@ fn canonical_of_local_type(
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
         Type::Arguments => Some(CanonicalType::Arguments),
         Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
+        Type::JsonValue => Some(CanonicalType::JsonValue),
         Type::Enum(symbol) => enum_keys.get(&symbol).cloned(),
         Type::Array { element, length } => match element {
             ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
@@ -1421,8 +1524,8 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             primitive,
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
-        CanonicalType::InputError | CanonicalType::Os(_) => true,
-        CanonicalType::Arguments | CanonicalType::ProcessOutput => false,
+        CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
+        CanonicalType::Arguments | CanonicalType::ProcessOutput | CanonicalType::JsonValue => false,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(**success, CanonicalType::Primitive(Primitive::Void))
@@ -1455,8 +1558,10 @@ fn merged_type_for_canonical(
         CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
         CanonicalType::Arguments => Type::Arguments,
         CanonicalType::ProcessOutput => Type::ProcessOutput,
+        CanonicalType::JsonValue => Type::JsonValue,
         CanonicalType::InputError
         | CanonicalType::Os(_)
+        | CanonicalType::JsonError
         | CanonicalType::Option(_)
         | CanonicalType::Result(..) => Type::Enum(ensure_merged_enum(
             canonical,
@@ -1725,7 +1830,11 @@ fn remap_type(ty: &mut Type, map: &dyn Fn(SymbolId) -> SymbolId) {
                 *symbol = map(*symbol);
             }
         }
-        Type::Primitive(_) | Type::Arguments | Type::ProcessOutput | Type::Error => {}
+        Type::Primitive(_)
+        | Type::Arguments
+        | Type::ProcessOutput
+        | Type::JsonValue
+        | Type::Error => {}
     }
 }
 

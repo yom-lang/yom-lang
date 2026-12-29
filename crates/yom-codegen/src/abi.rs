@@ -31,8 +31,9 @@ pub(crate) fn machine_type_for_target(target: Target, ty: Type) -> Option<Machin
         // ADR-029 sealed owned handles cross the ABI as the same
         // pointer-sized handle values as `string`/`buffer`; neither is
         // a primitive or an array element, and no foreign call is
-        // declared for them at this checkpoint.
-        Type::Arguments | Type::ProcessOutput => pointer,
+        // declared for them at this checkpoint. ADR-030 `JsonValue`
+        // is the same kind of sealed pointer-sized handle.
+        Type::Arguments | Type::ProcessOutput | Type::JsonValue => pointer,
     }
 }
 
@@ -99,6 +100,22 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) env_get: FuncId,
     pub(crate) fs_read_text: FuncId,
     pub(crate) fs_write_text: FuncId,
+    // ADR-030 production JSON adapters (P5.15): the eight trusted
+    // JSON runtime helpers, declared through the same table so
+    // generated code can reach them only through a verified
+    // `CallTarget::Env`. `yom_json_clone`/`yom_json_drop` are not
+    // declared here: like the ADR-029 sealed owners (descriptor
+    // kinds 6/7), `JsonValue` clone/drop reach the runtime through
+    // the generic `yom_clone_value`/`yom_drop_value` descriptor
+    // dispatch, which routes the kind-8 leaf to those helpers.
+    pub(crate) json_parse: FuncId,
+    pub(crate) json_serialize: FuncId,
+    pub(crate) json_field: FuncId,
+    pub(crate) json_at: FuncId,
+    pub(crate) json_as_string: FuncId,
+    pub(crate) json_as_int: FuncId,
+    pub(crate) json_as_bool: FuncId,
+    pub(crate) json_is_null: FuncId,
 }
 
 fn declare_import(
@@ -211,6 +228,29 @@ pub(crate) fn declare_startup_release(
 ///   path and text are both borrowed, there is no out parameter,
 ///   and the status is `-1` success or otherwise the exact
 ///   nonnegative `FileError` tag.
+/// * `JsonParse` → `yom_json_parse(char*, JsonValue**, i64*, L, C)
+///   -> i64`: the text is borrowed, `*out` receives a fresh owned
+///   handle on success, `*out_detail` receives the byte offset for
+///   error tags 0-5, and the status is `-1` success or otherwise
+///   the exact nonnegative `JsonError` tag (ADR-030).
+/// * `JsonSerialize` → `yom_json_serialize(JsonValue*, L, C) ->
+///   char*`: the value is borrowed and a fresh owned string is
+///   returned directly (allocation failure traps in the runtime).
+/// * `JsonField` → `yom_json_field(JsonValue*, char*, JsonValue**,
+///   i64*, L, C) -> i64` and `JsonAt` → `yom_json_at(JsonValue*,
+///   i64, JsonValue**, i64*, L, C) -> i64`: value/key/index are
+///   borrowed, `*out_present` reports presence (1/0) on the `-1`
+///   success status with a fresh independent subtree in `*out`
+///   only when present, and any other status is the exact
+///   nonnegative `JsonError` tag; outputs are cleared otherwise.
+/// * `JsonAsString` → `yom_json_as_string(JsonValue*, char**, L,
+///   C) -> i64`, `JsonAsInt` → `yom_json_as_int(JsonValue*, i64*,
+///   L, C) -> i64` and `JsonAsBool` → `yom_json_as_bool(JsonValue*,
+///   i64*, L, C) -> i64`: the value is borrowed, the typed payload
+///   lands in the out slot on the `-1` success status, and any
+///   other status is the exact nonnegative `JsonError` tag.
+/// * `JsonIsNull` → `yom_json_is_null(JsonValue*) -> i64`: the
+///   value is borrowed and a nonzero result is JSON null.
 pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
     match op {
         EnvOp::Args => "yom_arguments_from_startup",
@@ -221,6 +261,14 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::Get => "yom_env_get",
         EnvOp::ReadText => "yom_fs_read_text",
         EnvOp::WriteText => "yom_fs_write_text",
+        EnvOp::JsonParse => "yom_json_parse",
+        EnvOp::JsonSerialize => "yom_json_serialize",
+        EnvOp::JsonField => "yom_json_field",
+        EnvOp::JsonAt => "yom_json_at",
+        EnvOp::JsonAsString => "yom_json_as_string",
+        EnvOp::JsonAsInt => "yom_json_as_int",
+        EnvOp::JsonAsBool => "yom_json_as_bool",
+        EnvOp::JsonIsNull => "yom_json_is_null",
     }
 }
 
@@ -252,14 +300,39 @@ pub(crate) fn env_runtime_params(
         EnvOp::Get | EnvOp::ReadText | EnvOp::WriteText => {
             vec![pointer, pointer, types::I64, types::I64]
         }
+        // ADR-030: borrowed text/handle, `char **`/`JsonValue **`
+        // and `i64 *` out slots are the target pointer type; the
+        // `at` index and the `L, C` pair are plain `i64`.
+        EnvOp::JsonParse => vec![pointer, pointer, pointer, types::I64, types::I64],
+        EnvOp::JsonSerialize => vec![pointer, types::I64, types::I64],
+        EnvOp::JsonField => {
+            vec![pointer, pointer, pointer, pointer, types::I64, types::I64]
+        }
+        EnvOp::JsonAt => {
+            vec![
+                pointer,
+                types::I64,
+                pointer,
+                pointer,
+                types::I64,
+                types::I64,
+            ]
+        }
+        EnvOp::JsonAsString | EnvOp::JsonAsInt | EnvOp::JsonAsBool => {
+            vec![pointer, pointer, types::I64, types::I64]
+        }
+        EnvOp::JsonIsNull => vec![pointer],
     })
 }
 
 /// Returns the machine return type of [`env_runtime_symbol`] on
-/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At`, the
-/// `i64` entry count for `Count`, the `i64` private status
+/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At` and the
+/// fresh serialized string for `JsonSerialize`, the `i64` entry
+/// count for `Count`, the `i64` private status
 /// (`-1`/`-2`/nonnegative error tag) for `Get`/`ReadText`/
-/// `WriteText`, and no result for the in-place `Append`.
+/// `WriteText` and the fallible JSON operations, an `i64`
+/// null truth value for `JsonIsNull`, and no result for the
+/// in-place `Append`.
 pub(crate) fn env_runtime_return(
     target: Target,
     op: EnvOp,
@@ -272,8 +345,18 @@ pub(crate) fn env_runtime_return(
         ))
     })?;
     Ok(match op {
-        EnvOp::Args | EnvOp::EmptyArgs | EnvOp::At => Some(pointer),
-        EnvOp::Count | EnvOp::Get | EnvOp::ReadText | EnvOp::WriteText => Some(types::I64),
+        EnvOp::Args | EnvOp::EmptyArgs | EnvOp::At | EnvOp::JsonSerialize => Some(pointer),
+        EnvOp::Count
+        | EnvOp::Get
+        | EnvOp::ReadText
+        | EnvOp::WriteText
+        | EnvOp::JsonParse
+        | EnvOp::JsonField
+        | EnvOp::JsonAt
+        | EnvOp::JsonAsString
+        | EnvOp::JsonAsInt
+        | EnvOp::JsonAsBool
+        | EnvOp::JsonIsNull => Some(types::I64),
         EnvOp::Append => None,
     })
 }
@@ -553,6 +636,17 @@ impl RuntimeSymbols {
             env_get: declare_env_import(module, target, EnvOp::Get)?,
             fs_read_text: declare_env_import(module, target, EnvOp::ReadText)?,
             fs_write_text: declare_env_import(module, target, EnvOp::WriteText)?,
+            // ADR-030: declared through the one `EnvOp` ABI table
+            // above, under the selected target's C calling
+            // convention like every other runtime import.
+            json_parse: declare_env_import(module, target, EnvOp::JsonParse)?,
+            json_serialize: declare_env_import(module, target, EnvOp::JsonSerialize)?,
+            json_field: declare_env_import(module, target, EnvOp::JsonField)?,
+            json_at: declare_env_import(module, target, EnvOp::JsonAt)?,
+            json_as_string: declare_env_import(module, target, EnvOp::JsonAsString)?,
+            json_as_int: declare_env_import(module, target, EnvOp::JsonAsInt)?,
+            json_as_bool: declare_env_import(module, target, EnvOp::JsonAsBool)?,
+            json_is_null: declare_env_import(module, target, EnvOp::JsonIsNull)?,
         })
     }
 }
@@ -577,9 +671,10 @@ mod tests {
         // ADR-029: `Args` is the new startup decode; the other four
         // argument operations are the sealed-storage helpers, and
         // `Get`/`ReadText`/`WriteText` are the production OS
-        // adapters (P5.11/P5.13). `EnvOp::ALL` holds exactly these
-        // eight operations, no two share a symbol, and no symbol is
-        // a pre-existing unrelated helper.
+        // adapters (P5.11/P5.13). ADR-030 adds the eight production
+        // JSON operations (P5.15). `EnvOp::ALL` holds exactly these
+        // sixteen operations, no two share a symbol, and no symbol
+        // is a pre-existing unrelated helper.
         let cases = [
             (EnvOp::Args, "yom_arguments_from_startup"),
             (EnvOp::EmptyArgs, "yom_arguments_new"),
@@ -589,11 +684,21 @@ mod tests {
             (EnvOp::Get, "yom_env_get"),
             (EnvOp::ReadText, "yom_fs_read_text"),
             (EnvOp::WriteText, "yom_fs_write_text"),
+            (EnvOp::JsonParse, "yom_json_parse"),
+            (EnvOp::JsonSerialize, "yom_json_serialize"),
+            (EnvOp::JsonField, "yom_json_field"),
+            (EnvOp::JsonAt, "yom_json_at"),
+            (EnvOp::JsonAsString, "yom_json_as_string"),
+            (EnvOp::JsonAsInt, "yom_json_as_int"),
+            (EnvOp::JsonAsBool, "yom_json_as_bool"),
+            (EnvOp::JsonIsNull, "yom_json_is_null"),
         ];
         assert_eq!(EnvOp::ALL.len(), cases.len());
+        let mut symbols = std::collections::HashSet::new();
         for (op, symbol) in cases {
             assert!(EnvOp::ALL.contains(&op), "{op:?} is in EnvOp::ALL");
             assert_eq!(env_runtime_symbol(op), symbol);
+            assert!(symbols.insert(symbol), "{symbol} is unique");
         }
     }
 
@@ -609,7 +714,7 @@ mod tests {
         // machine shape with different pointer meanings.
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
-            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 8] = [
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 16] = [
                 (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
                 (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
@@ -638,6 +743,58 @@ mod tests {
                     &[pointer, pointer, types::I64, types::I64],
                     Some(types::I64),
                 ),
+                // ADR-030: `parse` takes `(text, out, out_detail,
+                // L, C)` and returns the `i64` status; `serialize`
+                // takes `(value, L, C)` and returns the fresh
+                // string pointer; `field` takes `(value, key, out,
+                // out_present, L, C)` and `at` takes `(value, index,
+                // out, out_present, L, C)`, both returning the `i64`
+                // status; the three typed reads take `(value, out,
+                // L, C)` returning the `i64` status; `is_null` takes
+                // `(value)` returning the `i64` truth value.
+                (
+                    EnvOp::JsonParse,
+                    &[pointer, pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::JsonSerialize,
+                    &[pointer, types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (
+                    EnvOp::JsonField,
+                    &[pointer, pointer, pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::JsonAt,
+                    &[
+                        pointer,
+                        types::I64,
+                        pointer,
+                        pointer,
+                        types::I64,
+                        types::I64,
+                    ],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::JsonAsString,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::JsonAsInt,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::JsonAsBool,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (EnvOp::JsonIsNull, &[pointer], Some(types::I64)),
             ];
             for (op, params, returns) in cases {
                 assert_eq!(
@@ -695,6 +852,53 @@ mod tests {
             assert!(
                 matches!(signature.return_type, yom_types::CanonicalType::Result(..)),
                 "{op:?} returns a Result"
+            );
+        }
+    }
+
+    #[test]
+    fn json_call_validation_uses_all_read_descriptors() {
+        // Positive (ADR-030): every JSON operation is all-read
+        // (`parse` one text, `serialize`/`as_*`/`is_null` one
+        // value, `field` value+key, `at` value+index) and every
+        // one takes a destination (`string` for `serialize`,
+        // `bool` for `is_null`, a `Result` for the rest). The
+        // exact canonical result shapes are resolved from the
+        // verified MIR shells at emission time, so this test pins
+        // only the descriptor modes, arity and destination
+        // presence that codegen itself consumes.
+        let cases: [(EnvOp, usize); 8] = [
+            (EnvOp::JsonParse, 1),
+            (EnvOp::JsonSerialize, 1),
+            (EnvOp::JsonField, 2),
+            (EnvOp::JsonAt, 2),
+            (EnvOp::JsonAsString, 1),
+            (EnvOp::JsonAsInt, 1),
+            (EnvOp::JsonAsBool, 1),
+            (EnvOp::JsonIsNull, 1),
+        ];
+        for (op, arity) in cases {
+            // `Read` is the only mode with an empty source
+            // modifier that is not exclusive (`Mut`/`MutReceiver`
+            // spell `mut `, `Take` spells `take `).
+            assert!(
+                op.modes()
+                    .iter()
+                    .all(|mode| mode.modifier().is_empty() && !mode.is_exclusive()),
+                "{op:?} is all-read"
+            );
+            assert_eq!(op.modes().len(), arity, "{op:?}");
+            let signature =
+                validate_env_call(op, span(), arity, true).expect("json shape validates");
+            assert_eq!(signature.params.len(), arity, "{op:?}");
+            assert_eq!(signature.param_names.len(), arity, "{op:?}");
+            // Negative: no JSON operation is destination-less.
+            let error = validate_env_call(op, span(), arity, false)
+                .expect_err("destination-less json call must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(
+                error.to_string().contains(env_runtime_symbol(op)),
+                "{error}"
             );
         }
     }

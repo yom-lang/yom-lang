@@ -59,13 +59,13 @@ impl VerifiedMir {
 /// derived handle is rejected at the `Drop`, and — structurally,
 /// in every block including unreachable ones — a borrowed handle
 /// parameter (`Read`/`Mut`/`MutReceiver`, never `Take` or a scalar)
-/// may not be returned directly. Private `std.env`/`std.fs`
-/// operations (ADR-029) project the ordinary call window only
-/// under a grant context (see [`verify_module_with_env`]): outside
-/// their granted wrapper they are rejected, and inside one their
-/// descriptor
-/// modes, borrow-marker window, destination and canonical enum
-/// shapes are checked exactly. Malformed
+/// may not be returned directly. Private `std.env`/`std.fs`/
+/// `std.json` operations (ADR-029/ADR-030) project the ordinary
+/// call window only under a grant context (see
+/// [`verify_module_with_env`]): outside their granted wrapper they
+/// are rejected, and inside one their descriptor modes,
+/// borrow-marker window, destination and canonical enum shapes
+/// are checked exactly. Malformed
 /// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
@@ -73,9 +73,10 @@ pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>>
     verify_module_with_grants(module, None)
 }
 
-/// Verifies `module` with a trusted `std.env`/`std.fs` grant
-/// context (ADR-029, argument-bindings checkpoint and the
-/// P5.11/P5.13 production integration) and returns the same
+/// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`
+/// grant context (ADR-029, argument-bindings checkpoint, the
+/// P5.11/P5.13 production integration and the P5.15 production
+/// JSON integration of ADR-030) and returns the same
 /// opaque [`VerifiedMir`] token as [`verify_module`] on success.
 ///
 /// In addition to every check [`verify_module`] performs, a
@@ -83,7 +84,7 @@ pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>>
 /// granted wrapper function for exactly that operation, with the
 /// reviewed descriptor arity, modes, borrow-marker window and
 /// destination, and with the granted canonical enums present at
-/// their exact ADR-029 shapes. Every other env target — including
+/// their exact ADR-029/ADR-030 shapes. Every other env target — including
 /// a well-shaped forgery in an ordinary function — is `E9000`
 /// invalid MIR. Default verification through [`verify_module`]
 /// has no grants and rejects every env target.
@@ -771,7 +772,8 @@ impl Verifier {
     /// computed from declaration kind and nested fields/payloads,
     /// never trusting the stored bits): scalars are Copy, heap handles
     /// are not (including the sealed `Arguments`/`ProcessOutput`
-    /// owners of ADR-029, so aggregates containing them are never
+    /// owners of ADR-029 and the sealed `JsonValue` owner of
+    /// ADR-030, so aggregates containing them are never
     /// Copy), a resource struct is never Copy, and other nominal
     /// types are Copy exactly when every nested field/payload type is.
     /// Cycles and unknown symbols read as non-Copy here (the cycle and
@@ -779,7 +781,7 @@ impl Verifier {
     fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
-            Type::Arguments | Type::ProcessOutput => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
                 if !visiting.insert((0, symbol)) {
@@ -1117,9 +1119,10 @@ impl Verifier {
                 Err(format!("type `{ty}` has no physical storage layout"))
             }
             Type::Primitive(_) => slot_layout(ty).map_err(|error| error.to_string()),
-            // Sealed owners (ADR-029): one native pointer slot, like
-            // every other owned handle; `slot_layout` owns the size.
-            Type::Arguments | Type::ProcessOutput => {
+            // Sealed owners (ADR-029/ADR-030): one native pointer
+            // slot, like every other owned handle; `slot_layout`
+            // owns the size.
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
                 slot_layout(ty).map_err(|error| error.to_string())
             }
             Type::Struct(symbol) => {
@@ -3228,7 +3231,8 @@ impl Verifier {
                     }
                 }
                 CallTarget::Env(op) => {
-                    // Private `std.env` operation (ADR-029):
+                    // Private `std.env`/`std.fs`/`std.json` operation
+                    // (ADR-029/ADR-030):
                     // authorized only inside its granted wrapper,
                     // with the ordinary call window projected from
                     // the shared descriptor (see `verify_env_call`).
@@ -3249,15 +3253,17 @@ impl Verifier {
         }
     }
 
-    /// Validates the granted `std.env`/`std.fs` context against
-    /// this module (ADR-029): every granted wrapper present in
-    /// the module must carry exactly the reviewed operation
-    /// signature, and the canonical enums the present wrappers
-    /// (or any env call) need — including nested shapes and the
-    /// unit success of `Result[void, FileError]` — must be
-    /// granted and match their reviewed shapes and layouts. With
-    /// no grants this is a no-op; each env call is then rejected
-    /// at its own site by [`Self::verify_env_call`].
+    /// Validates the granted `std.env`/`std.fs`/`std.json` context
+    /// against this module (ADR-029/ADR-030): every granted wrapper
+    /// present in the module must carry exactly the reviewed
+    /// operation signature, and the canonical enums the present
+    /// wrappers (or any env call) need — including nested shapes,
+    /// the unit success of `Result[void, FileError]` and the
+    /// nested `JsonError`/`Option[JsonValue]` shapes of the JSON
+    /// results — must be granted and match their reviewed shapes
+    /// and layouts. With no grants this is a no-op; each env call
+    /// is then rejected at its own site by
+    /// [`Self::verify_env_call`].
     fn validate_env_grants(&mut self, module: &MirModule) {
         let Some(grants) = self.env_grants.clone() else {
             return;
@@ -3319,7 +3325,8 @@ impl Verifier {
         }
     }
 
-    /// Verifies one private `std.env` operation call (ADR-029)
+    /// Verifies one private `std.env`/`std.fs`/`std.json` operation
+    /// call (ADR-029/ADR-030)
     /// through the ordinary function-call rules: the shared
     /// descriptor supplies arity, parameter types and modes; the
     /// call is authorized only inside its granted wrapper; mode
@@ -3424,7 +3431,7 @@ impl Verifier {
                 span,
                 format!(
                     "env operation `{spelling}` descriptor signature does not match the \
-                     reviewed ADR-029 signature"
+                     reviewed ADR-029/ADR-030 signature"
                 ),
             );
         }
@@ -3657,13 +3664,15 @@ impl Verifier {
     /// Expected start markers for a call instruction: `None` only for
     /// a user call whose signature is unknown (its dedicated
     /// unknown-symbol diagnostic stands alone); builtin calls expect
-    /// no markers at all. Private `std.env` operations are not
-    /// builtins for this purpose: ADR-029 projects the ordinary
-    /// function-call window from the shared descriptor, so an
-    /// append takes `BorrowMut` on argument 0, count/at take
-    /// `Borrow` on argument 0, and `take`/scalar arguments take
-    /// none — exactly as `expected_borrows` derives from a user
-    /// signature with the same modes and types.
+    /// no markers at all. Private `std.env`/`std.fs`/`std.json`
+    /// operations are not builtins for this purpose: ADR-029/
+    /// ADR-030 project the ordinary function-call window from the
+    /// shared descriptor, so an append takes `BorrowMut` on
+    /// argument 0, count/at and the read-only JSON operations take
+    /// `Borrow` on each handle argument 0 (and argument 1 where it
+    /// is a string), and `take`/scalar arguments take none —
+    /// exactly as `expected_borrows` derives from a user signature
+    /// with the same modes and types.
     fn expected_borrows_for(
         &self,
         kind: &InstructionKind,
@@ -4465,6 +4474,7 @@ fn needs_drop_type(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -4472,7 +4482,7 @@ fn needs_drop_type(ty: Type) -> bool {
 /// Whether storing a value of `ty` transfers ownership of its slot.
 /// A MIR store writes the operand's handle slot into the aggregate, so
 /// every handle type that needs dropping (string, buffer, struct,
-/// array, sealed `Arguments`/`ProcessOutput`) is consumed by the
+/// array, sealed `Arguments`/`ProcessOutput`/`JsonValue`) is consumed by the
 /// store — including copyable aggregates, whose lowering first
 /// materializes a distinct `Copy` temp for the store to consume while
 /// the original source stays live. Scalar (Copy) stores duplicate
@@ -4811,8 +4821,9 @@ fn apply_flow_transition(
             args,
             ..
         } => {
-            // Private `std.env` operations project the ordinary
-            // call window (ADR-029): a `take` argument (append's
+            // Private `std.env`/`std.fs`/`std.json` operations
+            // project the ordinary call window (ADR-029/ADR-030):
+            // a `take` argument (append's
             // string) transfers ownership and is consumed here, an
             // exclusive argument (append's list) stays live with
             // unknown contents, and read arguments (count/at) are

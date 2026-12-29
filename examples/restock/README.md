@@ -18,5 +18,7 @@ yom run examples/restock/main.yom -- "Green tea" 5
 
 Only `--set-target` creates or overwrites the file. The default is
 `restock.target` in the working directory when `RESTOCK_SETTINGS` is unset.
-The file contains a single nonnegative decimal integer without a newline.
-The three-argument form bypasses settings entirely.
+The file contains compact JSON configuration such as `{"target":12}` with
+no trailing newline. Reading missing, malformed or out-of-range settings
+reports a typed recovery message and leaves the file untouched. The
+three-argument form bypasses settings entirely.

@@ -1,7 +1,8 @@
-//! MIR forgery tests for the private `std.env`/`std.fs`
-//! operations (ADR-029, argument-bindings checkpoint and the
-//! P5.11/P5.13 production integration): hand-built modules
-//! exercising `verify_module_with_env` positively for all eight
+//! MIR forgery tests for the private `std.env`/`std.fs`/
+//! `std.json` operations (ADR-029, argument-bindings checkpoint,
+//! the P5.11/P5.13 production integration and the P5.15 production
+//! JSON integration of ADR-030/D-A4-3): hand-built modules
+//! exercising `verify_module_with_env` positively for all sixteen
 //! operations inside their granted wrappers, and negatively for
 //! ungranted or wrong-wrapper targets, descriptor arity, nonlocal
 //! and wrongly typed operands, mode and alias violations, reused
@@ -9,8 +10,11 @@
 //! destinations, owner swaps, and lookalike canonical enums
 //! (wrong variants, tags, payloads, layouts or copyability),
 //! including the nested `Result[Option[string], EnvError]` shape
-//! of `get` and the unit-`Ok` `Result[void, FileError]` shape of
-//! `write_text`.
+//! of `get`, the unit-`Ok` `Result[void, FileError]` shape of
+//! `write_text`, and the JSON shapes (`JsonError` with its
+//! `int`-payload and unit variants, `Option[JsonValue]` nested
+//! inside `Result[Option[JsonValue], JsonError]`, and the sealed
+//! non-Copy `JsonValue` payloads).
 
 use std::collections::HashMap;
 
@@ -41,6 +45,21 @@ const WRAPPER_AT: usize = 24;
 const WRAPPER_GET: usize = 25;
 const WRAPPER_READ_TEXT: usize = 26;
 const WRAPPER_WRITE_TEXT: usize = 27;
+const JSON_ERROR: usize = 30;
+const PARSE_RESULT: usize = 31;
+const JSON_OPTION: usize = 32;
+const JSON_FIELD_RESULT: usize = 33;
+const AS_STRING_RESULT: usize = 34;
+const AS_INT_RESULT: usize = 35;
+const AS_BOOL_RESULT: usize = 36;
+const WRAPPER_JSON_PARSE: usize = 40;
+const WRAPPER_JSON_SERIALIZE: usize = 41;
+const WRAPPER_JSON_FIELD: usize = 42;
+const WRAPPER_JSON_AT: usize = 43;
+const WRAPPER_JSON_AS_STRING: usize = 44;
+const WRAPPER_JSON_AS_INT: usize = 45;
+const WRAPPER_JSON_AS_BOOL: usize = 46;
+const WRAPPER_JSON_IS_NULL: usize = 47;
 
 fn sym(index: usize) -> SymbolId {
     SymbolId::from_index(index)
@@ -292,9 +311,119 @@ fn write_text_result_enum() -> MirEnum {
     }
 }
 
+fn json_error_enum() -> MirEnum {
+    // ADR-030/D-A4-3: tags 0-5 carry an `int` byte-offset payload at
+    // offset 8, tags 6-8 are unit; u32 tag at offset 0, size 16,
+    // alignment 8, Copy.
+    MirEnum {
+        symbol: sym(JSON_ERROR),
+        name: "JsonError".to_owned(),
+        variants: vec![
+            payload_variant("InvalidSyntax", 0, Type::int()),
+            payload_variant("TrailingData", 1, Type::int()),
+            payload_variant("DuplicateKey", 2, Type::int()),
+            payload_variant("InvalidUnicode", 3, Type::int()),
+            payload_variant("LimitExceeded", 4, Type::int()),
+            payload_variant("InvalidText", 5, Type::int()),
+            unit_variant("WrongKind", 6),
+            unit_variant("NotInteger", 7),
+            unit_variant("OutOfRange", 8),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn parse_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(PARSE_RESULT),
+        name: "Result[JsonValue, JsonError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::JsonValue),
+            payload_variant("Err", 1, Type::Enum(sym(JSON_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn json_option_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(JSON_OPTION),
+        name: "Option[JsonValue]".to_owned(),
+        variants: vec![
+            unit_variant("None", 0),
+            payload_variant("Some", 1, Type::JsonValue),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn json_field_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(JSON_FIELD_RESULT),
+        name: "Result[Option[JsonValue], JsonError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::Enum(sym(JSON_OPTION))),
+            payload_variant("Err", 1, Type::Enum(sym(JSON_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn as_string_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(AS_STRING_RESULT),
+        name: "Result[string, JsonError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::primitive(Primitive::String)),
+            payload_variant("Err", 1, Type::Enum(sym(JSON_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn as_int_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(AS_INT_RESULT),
+        name: "Result[int, JsonError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::int()),
+            payload_variant("Err", 1, Type::Enum(sym(JSON_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn as_bool_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(AS_BOOL_RESULT),
+        name: "Result[bool, JsonError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::bool()),
+            payload_variant("Err", 1, Type::Enum(sym(JSON_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
 /// The canonical enums in fixed order: `EnvError`, the arguments
 /// result, the string option, then `FileError` and the
-/// `get`/`read_text`/`write_text` results.
+/// `get`/`read_text`/`write_text` results, followed by the JSON
+/// enums (`JsonError`, the parse result, the JSON option, the
+/// field/at result and the `as_*` results) at indices 7-13.
 fn canonical_enums() -> Vec<MirEnum> {
     vec![
         env_error_enum(),
@@ -304,6 +433,13 @@ fn canonical_enums() -> Vec<MirEnum> {
         get_result_enum(),
         read_text_result_enum(),
         write_text_result_enum(),
+        json_error_enum(),
+        parse_result_enum(),
+        json_option_enum(),
+        json_field_result_enum(),
+        as_string_result_enum(),
+        as_int_result_enum(),
+        as_bool_result_enum(),
     ]
 }
 
@@ -345,6 +481,42 @@ fn write_text_result_key() -> CanonicalType {
     )
 }
 
+fn json_error_key() -> CanonicalType {
+    CanonicalType::JsonError
+}
+
+fn json_value_key() -> CanonicalType {
+    CanonicalType::JsonValue
+}
+
+fn json_option_key() -> CanonicalType {
+    CanonicalType::Option(Box::new(json_value_key()))
+}
+
+fn json_result_key(success: CanonicalType) -> CanonicalType {
+    CanonicalType::Result(Box::new(success), Box::new(json_error_key()))
+}
+
+fn parse_result_key() -> CanonicalType {
+    json_result_key(json_value_key())
+}
+
+fn json_field_result_key() -> CanonicalType {
+    json_result_key(json_option_key())
+}
+
+fn as_string_result_key() -> CanonicalType {
+    json_result_key(string_key())
+}
+
+fn as_int_result_key() -> CanonicalType {
+    json_result_key(CanonicalType::Primitive(Primitive::Int))
+}
+
+fn as_bool_result_key() -> CanonicalType {
+    json_result_key(CanonicalType::Primitive(Primitive::Bool))
+}
+
 fn grants() -> EnvGrants {
     EnvGrants {
         wrappers: HashMap::from([
@@ -356,6 +528,14 @@ fn grants() -> EnvGrants {
             (sym(WRAPPER_GET), EnvOp::Get),
             (sym(WRAPPER_READ_TEXT), EnvOp::ReadText),
             (sym(WRAPPER_WRITE_TEXT), EnvOp::WriteText),
+            (sym(WRAPPER_JSON_PARSE), EnvOp::JsonParse),
+            (sym(WRAPPER_JSON_SERIALIZE), EnvOp::JsonSerialize),
+            (sym(WRAPPER_JSON_FIELD), EnvOp::JsonField),
+            (sym(WRAPPER_JSON_AT), EnvOp::JsonAt),
+            (sym(WRAPPER_JSON_AS_STRING), EnvOp::JsonAsString),
+            (sym(WRAPPER_JSON_AS_INT), EnvOp::JsonAsInt),
+            (sym(WRAPPER_JSON_AS_BOOL), EnvOp::JsonAsBool),
+            (sym(WRAPPER_JSON_IS_NULL), EnvOp::JsonIsNull),
         ]),
         enums: HashMap::from([
             (env_error_key(), sym(ENV_ERROR)),
@@ -365,6 +545,13 @@ fn grants() -> EnvGrants {
             (get_result_key(), sym(GET_RESULT)),
             (read_text_result_key(), sym(READ_TEXT_RESULT)),
             (write_text_result_key(), sym(WRITE_TEXT_RESULT)),
+            (json_error_key(), sym(JSON_ERROR)),
+            (parse_result_key(), sym(PARSE_RESULT)),
+            (json_option_key(), sym(JSON_OPTION)),
+            (json_field_result_key(), sym(JSON_FIELD_RESULT)),
+            (as_string_result_key(), sym(AS_STRING_RESULT)),
+            (as_int_result_key(), sym(AS_INT_RESULT)),
+            (as_bool_result_key(), sym(AS_BOOL_RESULT)),
         ]),
     }
 }
@@ -550,6 +737,186 @@ fn write_text_wrapper() -> MirFunction {
     )
 }
 
+fn json_parse_wrapper() -> MirFunction {
+    function(
+        "json_parse",
+        WRAPPER_JSON_PARSE,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(PARSE_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonParse, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(PARSE_RESULT)),
+    )
+}
+
+fn json_serialize_wrapper() -> MirFunction {
+    function(
+        "json_serialize",
+        WRAPPER_JSON_SERIALIZE,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::primitive(Primitive::String)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonSerialize, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::primitive(Primitive::String),
+    )
+}
+
+fn json_field_wrapper() -> MirFunction {
+    function(
+        "json_field",
+        WRAPPER_JSON_FIELD,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(JSON_FIELD_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::JsonField,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(JSON_FIELD_RESULT)),
+    )
+}
+
+fn json_at_wrapper() -> MirFunction {
+    function(
+        "json_at",
+        WRAPPER_JSON_AT,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::Enum(sym(JSON_FIELD_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::JsonAt,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(JSON_FIELD_RESULT)),
+    )
+}
+
+fn json_as_string_wrapper() -> MirFunction {
+    function(
+        "json_as_string",
+        WRAPPER_JSON_AS_STRING,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::Enum(sym(AS_STRING_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonAsString, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(AS_STRING_RESULT)),
+    )
+}
+
+fn json_as_int_wrapper() -> MirFunction {
+    function(
+        "json_as_int",
+        WRAPPER_JSON_AS_INT,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::Enum(sym(AS_INT_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonAsInt, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(AS_INT_RESULT)),
+    )
+}
+
+fn json_as_bool_wrapper() -> MirFunction {
+    function(
+        "json_as_bool",
+        WRAPPER_JSON_AS_BOOL,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::Enum(sym(AS_BOOL_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonAsBool, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(AS_BOOL_RESULT)),
+    )
+}
+
+fn json_is_null_wrapper() -> MirFunction {
+    function(
+        "json_is_null",
+        WRAPPER_JSON_IS_NULL,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::bool()),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonIsNull, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::bool(),
+    )
+}
+
 fn all_wrappers_module() -> MirModule {
     module_with(
         canonical_enums(),
@@ -562,6 +929,14 @@ fn all_wrappers_module() -> MirModule {
             get_wrapper(),
             read_text_wrapper(),
             write_text_wrapper(),
+            json_parse_wrapper(),
+            json_serialize_wrapper(),
+            json_field_wrapper(),
+            json_at_wrapper(),
+            json_as_string_wrapper(),
+            json_as_int_wrapper(),
+            json_as_bool_wrapper(),
+            json_is_null_wrapper(),
         ],
     )
 }
@@ -598,7 +973,7 @@ fn expect_invalid_default(module: &MirModule, needle: &str) {
 }
 
 #[test]
-fn all_eight_wrappers_verify_with_grants() {
+fn all_sixteen_wrappers_verify_with_grants() {
     verify_module_with_env(&all_wrappers_module(), &grants())
         .expect("granted wrappers with canonical shapes should verify");
 }
@@ -1431,4 +1806,475 @@ fn new_op_owner_swap_is_rejected() {
         let module = module_with(canonical_enums(), vec![forged]);
         expect_invalid(&module, "signature does not match");
     }
+}
+
+/// The `(dest, args)` of the first call in a cloned wrapper, for
+/// arity/mode forgeries.
+fn env_call_parts(function: &mut MirFunction) -> (&mut Option<LocalId>, &mut Vec<Operand>) {
+    function.blocks[0]
+        .instructions
+        .iter_mut()
+        .find_map(|instruction| match &mut instruction.kind {
+            InstructionKind::Call { dest, args, .. } => Some((dest, args)),
+            _ => None,
+        })
+        .expect("wrapper has a call")
+}
+
+#[test]
+fn json_call_without_grants_is_rejected() {
+    // Default verification grants no operations at all.
+    let module = module_with(canonical_enums(), vec![json_parse_wrapper()]);
+    expect_invalid_default(&module, "has no grant");
+
+    // A grant context without a parse wrapper authorizes nothing:
+    // the call's operation has no granted wrapper to authorize it.
+    let mut ungranted = grants();
+    ungranted.wrappers.remove(&sym(WRAPPER_JSON_PARSE));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_parse_wrapper()]),
+        &ungranted,
+        "no granted wrapper for it is present",
+    );
+}
+
+#[test]
+fn json_wrong_wrapper_is_rejected() {
+    // The serialize wrapper's symbol authorizes only serialize; an
+    // `is_null` call inside it is a target substitution.
+    let forged = function(
+        "json_serialize",
+        WRAPPER_JSON_SERIALIZE,
+        vec![lid(0)],
+        vec![
+            param_local(Type::JsonValue, ParamMode::Read),
+            local(Type::bool()),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonIsNull, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+
+    // A perfectly shaped parse call inside the `get` wrapper still
+    // has no authority.
+    let forged = function(
+        "env_get",
+        WRAPPER_GET,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(PARSE_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::JsonParse, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+}
+
+#[test]
+fn json_arity_destination_and_mode_forgeries_are_rejected() {
+    // Arity: too few and too many arguments for `parse`.
+    for actual in [0usize, 2] {
+        let mut forged = json_parse_wrapper();
+        let (_dest, args) = env_call_parts(&mut forged);
+        args.resize(actual, Operand::Const(ConstValue::Int(0)));
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "expects 1 argument");
+    }
+
+    // Missing destination on the non-void parse operation.
+    let mut forged = json_parse_wrapper();
+    let (dest, _args) = env_call_parts(&mut forged);
+    *dest = None;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "requires exactly one destination");
+
+    // Wrong destination type on parse.
+    let mut forged = json_parse_wrapper();
+    forged.locals[1].ty = Type::primitive(Primitive::String);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "destination type");
+
+    // Mode: the `serialize` parameter is read-only; declaring the
+    // wrapper parameter `mut` breaks the reviewed signature.
+    let mut forged = json_serialize_wrapper();
+    forged.locals[0] = param_local(Type::JsonValue, ParamMode::Mut);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+
+    // Marker window: both read arguments of `field` need shared
+    // borrow markers; a bare call has neither.
+    let mut forged = json_field_wrapper();
+    forged.blocks[0]
+        .instructions
+        .retain(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }));
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "missing borrow markers");
+
+    // Marker kind: an exclusive window where the read-only
+    // operation requires a shared borrow.
+    let mut forged = json_serialize_wrapper();
+    forged.blocks[0].instructions[0].kind = InstructionKind::BorrowMut {
+        arg_index: 0,
+        local: lid(0),
+    };
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "do not match the callee signature");
+}
+
+#[test]
+fn json_error_layout_forgeries_are_rejected() {
+    // Wrong physical size (expected 16: u32 tag, `int` payload at
+    // offset 8 when present, alignment 8).
+    let mut enums = canonical_enums();
+    enums[7].layout.size = 8;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` layout size 8 does not match expected 16",
+    );
+
+    // Wrong payload offset (the detail payload sits at offset 8,
+    // after the tag and its padding).
+    let mut enums = canonical_enums();
+    enums[7].payload_offset = 4;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` payload offset 4 does not match expected 8",
+    );
+
+    // Misplaced detail field.
+    let mut enums = canonical_enums();
+    enums[7].variants[0].payload[0].offset = 4;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` variant `InvalidSyntax` field 0 offset 4 \
+         does not match expected 8",
+    );
+
+    // Wrong alignment.
+    let mut enums = canonical_enums();
+    enums[7].layout.align = 4;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` layout alignment 4 does not match expected 8",
+    );
+
+    // `JsonError` is Copy (unit variants and `int` payloads only).
+    let mut enums = canonical_enums();
+    enums[7].copyable = false;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` copyable false does not match expected true",
+    );
+}
+
+#[test]
+fn json_error_variant_forgeries_are_rejected() {
+    // Wrong discriminant.
+    let mut enums = canonical_enums();
+    enums[7].variants[1].discriminant = 9;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `TrailingData` has discriminant 9, expected 1",
+    );
+
+    // Duplicate name and discriminant in place of `OutOfRange`.
+    let mut enums = canonical_enums();
+    enums[7].variants[8].name = "WrongKind".to_owned();
+    enums[7].variants[8].discriminant = 6;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant 8 is named `WrongKind`, expected `OutOfRange`",
+    );
+
+    // Missing variant.
+    let mut enums = canonical_enums();
+    enums[7].variants.pop();
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` has 8 variant(s), expected 9",
+    );
+
+    // Extra variant.
+    let mut enums = canonical_enums();
+    enums[7].variants.push(unit_variant("Bogus", 9));
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `JsonError` has 10 variant(s), expected 9",
+    );
+}
+
+#[test]
+fn json_error_payload_forgeries_are_rejected() {
+    // Detail payload of the wrong scalar type.
+    let mut enums = canonical_enums();
+    enums[7].variants[0].payload[0].ty = Type::bool();
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `InvalidSyntax` field 0 has type",
+    );
+
+    // Detail payload replaced by a handle type.
+    let mut enums = canonical_enums();
+    enums[7].variants[5].payload[0].ty = Type::primitive(Primitive::String);
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `InvalidText` field 0 has type",
+    );
+
+    // Missing detail payload.
+    let mut enums = canonical_enums();
+    enums[7].variants[2] = unit_variant("DuplicateKey", 2);
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `DuplicateKey` has 0 payload field(s), expected 1",
+    );
+
+    // A unit variant gains the detail payload.
+    let mut enums = canonical_enums();
+    enums[7].variants[6] = payload_variant("WrongKind", 6, Type::int());
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `WrongKind` has 1 payload field(s), expected 0",
+    );
+
+    // The detail payload swapped with a unit variant's (empty) one.
+    let mut enums = canonical_enums();
+    let (first, rest) = enums[7].variants.split_at_mut(1);
+    std::mem::swap(&mut first[0].payload, &mut rest[5].payload);
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `InvalidSyntax` has 0 payload field(s), expected 1",
+    );
+}
+
+#[test]
+fn json_value_owner_forgeries_are_rejected() {
+    // The parse `Ok` payload swapped with another sealed owner (or
+    // a string handle): only the `JsonValue` handle is canonical.
+    for forged_ty in [
+        Type::ProcessOutput,
+        Type::Arguments,
+        Type::primitive(Primitive::String),
+    ] {
+        let mut enums = canonical_enums();
+        enums[8].variants[0].payload[0].ty = forged_ty;
+        expect_invalid(
+            &module_with(enums, vec![json_parse_wrapper()]),
+            "variant `Ok` field 0",
+        );
+    }
+
+    // The `Option[JsonValue]` payload swapped with `ProcessOutput`.
+    let mut enums = canonical_enums();
+    enums[9].variants[1].payload[0].ty = Type::ProcessOutput;
+    expect_invalid(
+        &module_with(enums, vec![json_field_wrapper()]),
+        "variant `Some` field 0",
+    );
+
+    // A `ProcessOutput` parameter in place of the `JsonValue`
+    // parameter breaks the wrapper signature.
+    let mut forged = json_serialize_wrapper();
+    forged.locals[0].ty = Type::ProcessOutput;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+}
+
+#[test]
+fn json_option_nested_shape_forgeries_are_rejected() {
+    // Flattened success: `Ok` carries the `JsonValue` directly
+    // instead of the nested `Option[JsonValue]` enum.
+    let mut enums = canonical_enums();
+    enums[10].variants[0].payload[0].ty = Type::JsonValue;
+    expect_invalid(
+        &module_with(enums, vec![json_field_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // Wrong nested enum identity: `Ok` carries `Option[string]`.
+    let mut enums = canonical_enums();
+    enums[10].variants[0].payload[0].ty = Type::Enum(sym(STRING_OPTION));
+    expect_invalid(
+        &module_with(enums, vec![json_field_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // Wrong nested enum identity: `Ok` carries the parse result.
+    let mut enums = canonical_enums();
+    enums[10].variants[0].payload[0].ty = Type::Enum(sym(PARSE_RESULT));
+    expect_invalid(
+        &module_with(enums, vec![json_at_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // The option's own payload is not the sealed owner.
+    let mut enums = canonical_enums();
+    enums[9].variants[1].payload[0].ty = Type::primitive(Primitive::String);
+    expect_invalid(
+        &module_with(enums, vec![json_field_wrapper()]),
+        "variant `Some` field 0",
+    );
+}
+
+#[test]
+fn json_result_shape_forgeries_are_rejected() {
+    // Parse `Err` carries the wrong error enum identity.
+    let mut enums = canonical_enums();
+    enums[8].variants[1].payload[0].ty = Type::Enum(sym(ENV_ERROR));
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "variant `Err` field 0",
+    );
+
+    // `as_string` success carries the wrong scalar type.
+    let mut enums = canonical_enums();
+    enums[11].variants[0].payload[0].ty = Type::int();
+    expect_invalid(
+        &module_with(enums, vec![json_as_string_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // `as_string` `Err` carries `FileError` instead of `JsonError`.
+    let mut enums = canonical_enums();
+    enums[11].variants[1].payload[0].ty = Type::Enum(sym(FILE_ERROR));
+    expect_invalid(
+        &module_with(enums, vec![json_as_string_wrapper()]),
+        "variant `Err` field 0",
+    );
+
+    // `as_int` success carries `bool` instead of `int`.
+    let mut enums = canonical_enums();
+    enums[12].variants[0].payload[0].ty = Type::bool();
+    expect_invalid(
+        &module_with(enums, vec![json_as_int_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // `as_bool` success carries `int` instead of `bool`.
+    let mut enums = canonical_enums();
+    enums[13].variants[0].payload[0].ty = Type::int();
+    expect_invalid(
+        &module_with(enums, vec![json_as_bool_wrapper()]),
+        "variant `Ok` field 0",
+    );
+}
+
+#[test]
+fn json_copyability_forgeries_are_rejected() {
+    // `JsonValue` is a non-Copy sealed owner, so the parse result
+    // and the JSON option are not Copy.
+    let mut enums = canonical_enums();
+    enums[8].copyable = true;
+    expect_invalid(
+        &module_with(enums, vec![json_parse_wrapper()]),
+        "env grant `Result[JsonValue, JsonError]` copyable true \
+         does not match expected false",
+    );
+
+    let mut enums = canonical_enums();
+    enums[9].copyable = true;
+    expect_invalid(
+        &module_with(enums, vec![json_field_wrapper()]),
+        "env grant `Option[JsonValue]` copyable true \
+         does not match expected false",
+    );
+
+    // `Result[int, JsonError]` is Copy (`int` and `JsonError`).
+    let mut enums = canonical_enums();
+    enums[12].copyable = false;
+    expect_invalid(
+        &module_with(enums, vec![json_as_int_wrapper()]),
+        "env grant `Result[int, JsonError]` copyable false \
+         does not match expected true",
+    );
+}
+
+#[test]
+fn missing_json_grants_are_rejected() {
+    // The nested `JsonError` grant is absent, so no JSON result
+    // can be named at its exact shape.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_parse_wrapper()]),
+        &grants_without(&json_error_key()),
+        "env grant `JsonError` canonical type is missing",
+    );
+
+    // The nested `Option[JsonValue]` grant is absent for `field`.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_field_wrapper()]),
+        &grants_without(&json_option_key()),
+        "env grant `Option[JsonValue]` canonical type is missing",
+    );
+
+    // A JSON result grant itself is absent.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_parse_wrapper()]),
+        &grants_without(&parse_result_key()),
+        "Result[JsonValue, JsonError]` canonical type is missing",
+    );
+
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_at_wrapper()]),
+        &grants_without(&json_field_result_key()),
+        "Result[Option[JsonValue], JsonError]` canonical type is missing",
+    );
+
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_as_int_wrapper()]),
+        &grants_without(&as_int_result_key()),
+        "Result[int, JsonError]` canonical type is missing",
+    );
+}
+
+#[test]
+fn json_grant_symbol_collision_is_rejected() {
+    // Two distinct canonical types granted one symbol: `JsonError`
+    // and `Option[JsonValue]` may not alias.
+    let mut collided = grants();
+    let _ = collided.enums.insert(json_error_key(), sym(JSON_OPTION));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_field_wrapper()]),
+        &collided,
+        "env grant symbol collision",
+    );
+}
+
+#[test]
+fn strict_unrelated_json_grant_is_rejected() {
+    // A granted canonical whose symbol is absent from the module
+    // is rejected even though the module never uses it.
+    let mut extra = grants();
+    extra.enums.insert(CanonicalType::InputError, sym(77));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_parse_wrapper()]),
+        &extra,
+        "is not present in the module enums",
+    );
+
+    // The sealed `JsonValue` owner is not an enum shape: granting
+    // it an enum symbol is underivable and rejected outright.
+    let mut extra = grants();
+    extra.enums.insert(json_value_key(), sym(78));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![json_parse_wrapper()]),
+        &extra,
+        "is not a grantable enum shape",
+    );
 }
