@@ -2122,6 +2122,28 @@ impl<'a> CodegenContext<'a> {
     /// at the checked payload offsets of the verified
     /// `Termination` shell, any other tag trapping as
     /// unreachable rather than materializing a wrong variant.
+    ///
+    /// The interactive child operations (ADR-031) follow the
+    /// same `i32` discipline with one decisive difference: the
+    /// `mut child` operands of `pump`, `close_stdin`, `finish`
+    /// and `cancel` pass the child handle *value* loaded from
+    /// its slot, never the slot address (every pointer is a
+    /// handle value except explicit outputs; like `Append`, the
+    /// exclusive mode borrows the slot in Yom while the C ABI
+    /// receives the child itself), and the child slot stays
+    /// live for its normal `yom_child_drop`. `spawn` shares the
+    /// run family emission with a `Child` `Ok` shell; `pump`
+    /// pre-zeroes its `i64 *` accepted-count out slot and stores
+    /// it only on the `-1` status; the chunk copies are the only
+    /// operations carrying `(child, L, C)`; the predicates
+    /// reduce their `i32` 0/1 result by comparison with zero;
+    /// `close_stdin` success is the unit `Ok` of
+    /// `Result[void, ProcessError]`; and `finish`/`cancel`
+    /// branch on the `i32 *` kind tag (`0`/`1`) over the
+    /// `i64 *` detail, exactly like `status`, nested in the
+    /// verified `Ok(Termination)` shell. All out slots are
+    /// pre-zeroed and read only on the success branch, so a
+    /// cleared handle/count/tag never becomes a Yom value.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors emit_call's threaded emission context"
@@ -3050,7 +3072,10 @@ impl<'a> CodegenContext<'a> {
                 let is_null = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
                 store_local(builder, dest_local, slots, is_null)
             }
-            EnvOp::ProcessRun | EnvOp::ProcessRunWithLimit | EnvOp::ProcessRunStreamed => {
+            EnvOp::ProcessRun
+            | EnvOp::ProcessRunWithLimit
+            | EnvOp::ProcessRunStreamed
+            | EnvOp::ProcessSpawn => {
                 self.emit_process_run_call(builder, function, op, dest, args, span, slots)
             }
             EnvOp::ProcessStdout => {
@@ -3192,12 +3217,191 @@ impl<'a> CodegenContext<'a> {
                 builder.switch_to_block(continuation);
                 Ok(())
             }
+            EnvOp::ProcessPump => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__process_pump` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell = resolve_process_result_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                    "`__process_pump`",
+                    Type::int(),
+                )?;
+                check_operand(0, Type::Child)?;
+                check_operand(1, Type::primitive(Primitive::Buffer))?;
+                check_operand(2, Type::int())?;
+                check_operand(3, Type::int())?;
+                // ADR-031: `pump`'s `mut child` passes the handle
+                // *value* loaded from its slot, never the slot
+                // address (like `Append`); the child, the input
+                // buffer and both scalars are borrowed for the
+                // call only and stay live in their slots for
+                // their normal drop. No ceiling or offset/timeout
+                // validation is imposed here: the runtime rejects
+                // out-of-range offsets and timeouts below -1 as
+                // `InvalidArgument` before any I/O.
+                let child =
+                    self.emit_operand(builder, env_arg(0)?, Type::Child, function, slots)?;
+                let input = self.emit_operand(
+                    builder,
+                    env_arg(1)?,
+                    Type::primitive(Primitive::Buffer),
+                    function,
+                    slots,
+                )?;
+                let offset =
+                    self.emit_operand(builder, env_arg(2)?, Type::int(), function, slots)?;
+                let timeout_ms =
+                    self.emit_operand(builder, env_arg(3)?, Type::int(), function, slots)?;
+                // The pre-zeroed `i64 *` out slot receives the
+                // accepted byte count on success (cleared on
+                // error by the runtime).
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let pump_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.process_pump, builder.func);
+                let call = builder
+                    .ins()
+                    .call(pump_fn, &[child, input, offset, timeout_ms, out_addr]);
+                let raw_status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_process_pump returned no value".to_owned())
+                })?;
+                // Private status: the C `int32_t` result is `-1`
+                // success (the out slot holds the accepted count),
+                // otherwise the exact nonnegative `ProcessError`
+                // tag. Sign-extend once to the `i64` shape the
+                // branching and the shared error-shell helper
+                // consume; no cleared count ever becomes a Yom
+                // value.
+                let status = builder.ins().sextend(types::I64, raw_status);
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let accepted =
+                    builder
+                        .ins()
+                        .stack_load(types::I64, types::I64, out_slot, 0);
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    shell.ok_offset,
+                    accepted,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr = self.emit_error_shell(
+                    builder,
+                    shell.process_error_layout,
+                    status,
+                    span,
+                )?;
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::ProcessStdoutChunk | EnvOp::ProcessStderrChunk => {
+                self.emit_process_chunk_call(builder, function, op, dest, args, span, slots)
+            }
+            EnvOp::ProcessCloseStdin => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__process_close_stdin` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell = resolve_process_close_stdin_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                )?;
+                check_operand(0, Type::Child)?;
+                // ADR-031: the `mut child` handle *value*, never
+                // its slot address; the child stays live in its
+                // slot for its normal `yom_child_drop`. No out
+                // parameter crosses this ABI.
+                let child =
+                    self.emit_operand(builder, env_arg(0)?, Type::Child, function, slots)?;
+                let close_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.process_close_stdin, builder.func);
+                let call = builder.ins().call(close_fn, &[child]);
+                let raw_status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "yom_process_close_stdin returned no value".to_owned(),
+                    )
+                })?;
+                // Private status: the C `int32_t` result is `-1`
+                // success (the unit `Ok` of
+                // `Result[void, ProcessError]`), otherwise the
+                // exact nonnegative `ProcessError` tag.
+                let status = builder.ins().sextend(types::I64, raw_status);
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr = self.emit_error_shell(
+                    builder,
+                    shell.process_error_layout,
+                    status,
+                    span,
+                )?;
+                let result_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    shell.err_offset,
+                    error_ptr,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::ProcessExited | EnvOp::ProcessDone | EnvOp::ProcessStdinClosed => {
+                self.emit_process_bool_call(builder, function, op, dest, args, span, slots)
+            }
+            EnvOp::ProcessFinish | EnvOp::ProcessCancel => {
+                self.emit_process_finish_call(builder, function, op, dest, args, span, slots)
+            }
         }
     }
 
     /// Emits the shared run family (P5.14): `ProcessRun`,
-    /// `ProcessRunWithLimit` and `ProcessRunStreamed` differ
-    /// only in the runtime symbol and, for the limit twin, one
+    /// `ProcessRunWithLimit`, `ProcessRunStreamed` and
+    /// (ADR-031) `ProcessSpawn` differ only in the runtime
+    /// symbol, the `Ok` shell payload (`ProcessOutput` vs
+    /// `Child`) and, for the limit twin, one
     /// extra borrowed `int` operand. All operands are evaluated
     /// in order and borrowed for the call only; neither slot is
     /// moved or cleared, so all stay live for their normal
@@ -3235,6 +3439,10 @@ impl<'a> CodegenContext<'a> {
                 "`__process_run_streamed`",
                 self.runtime.process_run_streamed,
             ),
+            // ADR-031: `spawn` follows `run` exactly (same ABI,
+            // same operands, same `i32` status), differing only
+            // in the runtime symbol and the `Child` `Ok` shell.
+            EnvOp::ProcessSpawn => ("`__process_spawn`", self.runtime.process_spawn),
             other => {
                 return Err(CodegenError::Unsupported(format!(
                     "env operation `{}` is not a process run operation",
@@ -3245,8 +3453,11 @@ impl<'a> CodegenContext<'a> {
         let dest_local = dest.ok_or_else(|| {
             CodegenError::Unsupported(format!("{private} call has no destination"))
         })?;
-        let shell =
-            resolve_process_run_shell(self.mir, local_type(function, dest_local)?, private)?;
+        let shell = if matches!(op, EnvOp::ProcessSpawn) {
+            resolve_process_spawn_shell(self.mir, local_type(function, dest_local)?)?
+        } else {
+            resolve_process_run_shell(self.mir, local_type(function, dest_local)?, private)?
+        };
         let arg = |index: usize| -> Result<&Operand, CodegenError> {
             args.get(index).ok_or_else(|| {
                 CodegenError::Unsupported(format!(
@@ -3300,7 +3511,8 @@ impl<'a> CodegenContext<'a> {
         })?;
         // Private status: the C `int32_t` result is `-1` success
         // (the out slot holds the fresh sealed `ProcessOutput`
-        // handle), otherwise the exact nonnegative
+        // handle, or the fresh `Child` handle for `spawn`),
+        // otherwise the exact nonnegative
         // `ProcessError` tag with the out slot cleared by the
         // runtime. Sign-extend once to the `i64` shape the
         // branching and the shared error-shell helper already
@@ -3330,6 +3542,301 @@ impl<'a> CodegenContext<'a> {
         builder.ins().jump(continuation, &[]);
         builder.switch_to_block(failure_block);
         let error_ptr = self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.err_discriminant,
+            shell.err_offset,
+            error_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        Ok(())
+    }
+
+    /// Emits one chunk-copy operation (`__process_stdout_chunk`
+    /// / `__process_stderr_chunk`, ADR-031): the child is
+    /// borrowed for the call only (its slot stays live for its
+    /// normal drop) and the runtime returns one fresh
+    /// independent buffer copy of the latest chunk, stored
+    /// directly. These are the only ADR-031 operations carrying
+    /// an `L, C` pair: the call's own line/column, used if the
+    /// copy allocation traps; every other child operation
+    /// passes zeroed coordinates by carrying no pair at all.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_process_chunk_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        op: EnvOp,
+        dest: Option<LocalId>,
+        args: &[Operand],
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let (private, chunk_id) = match op {
+            EnvOp::ProcessStdoutChunk => (
+                "`__process_stdout_chunk`",
+                self.runtime.process_stdout_chunk,
+            ),
+            EnvOp::ProcessStderrChunk => (
+                "`__process_stderr_chunk`",
+                self.runtime.process_stderr_chunk,
+            ),
+            other => {
+                return Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` is not a process chunk operation",
+                    env_runtime_symbol(other)
+                )));
+            }
+        };
+        let dest_local = dest.ok_or_else(|| {
+            CodegenError::Unsupported(format!("{private} call has no destination"))
+        })?;
+        let dest_ty = local_type(function, dest_local)?;
+        if dest_ty != Type::primitive(Primitive::Buffer) {
+            return Err(CodegenError::Unsupported(format!(
+                "{private} destination `{dest_ty}` is not `buffer`"
+            )));
+        }
+        let arg = args.get(0).ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "env operation `{}` is missing argument 0",
+                env_runtime_symbol(op)
+            ))
+        })?;
+        let actual = operand_type(function, arg)?;
+        if actual != Type::Child {
+            return Err(CodegenError::Unsupported(format!(
+                "env operation `{}` argument 0 has type `{actual}`, expected `Child`",
+                env_runtime_symbol(op)
+            )));
+        }
+        let child = self.emit_operand(builder, arg, Type::Child, function, slots)?;
+        let chunk_fn = self.module.declare_func_in_func(chunk_id, builder.func);
+        let (line, column) = env_call_location(builder, self.sources, span);
+        let call = builder.ins().call(chunk_fn, &[child, line, column]);
+        let handle = *builder.inst_results(call).first().ok_or_else(|| {
+            CodegenError::Unsupported(format!("{} returned no value", env_runtime_symbol(op)))
+        })?;
+        store_local(builder, dest_local, slots, handle)
+    }
+
+    /// Emits one child predicate (`__process_exited`,
+    /// `__process_done`, `__process_stdin_closed`, ADR-031):
+    /// the child is borrowed for the call only and the C `i32`
+    /// 0/1 result is reduced to the `bool` destination by
+    /// comparison with zero. The predicates carry no `L, C`
+    /// pair, so the call span is not needed here.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_process_bool_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        op: EnvOp,
+        dest: Option<LocalId>,
+        args: &[Operand],
+        _span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let (private, bool_id) = match op {
+            EnvOp::ProcessExited => ("`__process_exited`", self.runtime.process_exited),
+            EnvOp::ProcessDone => ("`__process_done`", self.runtime.process_done),
+            EnvOp::ProcessStdinClosed => (
+                "`__process_stdin_closed`",
+                self.runtime.process_stdin_closed,
+            ),
+            other => {
+                return Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` is not a process predicate operation",
+                    env_runtime_symbol(other)
+                )));
+            }
+        };
+        let dest_local = dest.ok_or_else(|| {
+            CodegenError::Unsupported(format!("{private} call has no destination"))
+        })?;
+        let dest_ty = local_type(function, dest_local)?;
+        if dest_ty != Type::bool() {
+            return Err(CodegenError::Unsupported(format!(
+                "{private} destination `{dest_ty}` is not `bool`"
+            )));
+        }
+        let arg = args.get(0).ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "env operation `{}` is missing argument 0",
+                env_runtime_symbol(op)
+            ))
+        })?;
+        let actual = operand_type(function, arg)?;
+        if actual != Type::Child {
+            return Err(CodegenError::Unsupported(format!(
+                "env operation `{}` argument 0 has type `{actual}`, expected `Child`",
+                env_runtime_symbol(op)
+            )));
+        }
+        let child = self.emit_operand(builder, arg, Type::Child, function, slots)?;
+        let bool_fn = self.module.declare_func_in_func(bool_id, builder.func);
+        let call = builder.ins().call(bool_fn, &[child]);
+        let raw = *builder.inst_results(call).first().ok_or_else(|| {
+            CodegenError::Unsupported(format!("{} returned no value", env_runtime_symbol(op)))
+        })?;
+        let flag = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
+        store_local(builder, dest_local, slots, flag)
+    }
+
+    /// Emits one finalization operation (`__process_finish` /
+    /// `__process_cancel`, ADR-031): the `mut` child handle
+    /// *value* (never its slot address) is passed with
+    /// pre-zeroed `i32 *` kind and `i64 *` detail out slots,
+    /// both cleared on error by the runtime. The C `i32`
+    /// status is `-1` success — branch on the `i32` kind tag
+    /// (`0` builds `Exited(detail)`, `1` builds
+    /// `Signaled(detail)` at the checked payload offsets of the
+    /// verified `Termination` shell nested in the `Ok` result
+    /// shell, any other tag trapping as unreachable) — and
+    /// otherwise the exact nonnegative `ProcessError` tag in
+    /// the `Err` shell. The child slot stays live for its
+    /// normal `yom_child_drop` even after successful
+    /// finalization (ADR-031: after finalization only free
+    /// local storage).
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_process_finish_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        op: EnvOp,
+        dest: Option<LocalId>,
+        args: &[Operand],
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let (private, finish_id) = match op {
+            EnvOp::ProcessFinish => ("`__process_finish`", self.runtime.process_finish),
+            EnvOp::ProcessCancel => ("`__process_cancel`", self.runtime.process_cancel),
+            other => {
+                return Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` is not a process finish operation",
+                    env_runtime_symbol(other)
+                )));
+            }
+        };
+        let dest_local = dest.ok_or_else(|| {
+            CodegenError::Unsupported(format!("{private} call has no destination"))
+        })?;
+        let shell = resolve_process_finish_shell(
+            self.mir,
+            local_type(function, dest_local)?,
+            private,
+        )?;
+        let arg = args.get(0).ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "env operation `{}` is missing argument 0",
+                env_runtime_symbol(op)
+            ))
+        })?;
+        let actual = operand_type(function, arg)?;
+        if actual != Type::Child {
+            return Err(CodegenError::Unsupported(format!(
+                "env operation `{}` argument 0 has type `{actual}`, expected `Child`",
+                env_runtime_symbol(op)
+            )));
+        }
+        let child = self.emit_operand(builder, arg, Type::Child, function, slots)?;
+        let (kind_slot, kind_addr) = env_out_slot(builder);
+        let (detail_slot, detail_addr) = env_out_slot(builder);
+        let finish_fn = self.module.declare_func_in_func(finish_id, builder.func);
+        let call = builder
+            .ins()
+            .call(finish_fn, &[child, kind_addr, detail_addr]);
+        let raw_status = *builder.inst_results(call).first().ok_or_else(|| {
+            CodegenError::Unsupported(format!("{} returned no value", env_runtime_symbol(op)))
+        })?;
+        let status = builder.ins().sextend(types::I64, raw_status);
+        let success_block = builder.create_block();
+        let failure_block = builder.create_block();
+        let continuation = builder.create_block();
+        let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+        builder
+            .ins()
+            .brif(is_success, success_block, &[], failure_block, &[]);
+        builder.switch_to_block(success_block);
+        let kind = builder
+            .ins()
+            .stack_load(types::I32, types::I32, kind_slot, 0);
+        let exited_block = builder.create_block();
+        let signaled_check_block = builder.create_block();
+        let signaled_block = builder.create_block();
+        let unknown_block = builder.create_block();
+        let is_exited = builder.ins().icmp_imm_s(IntCC::Equal, kind, 0);
+        builder
+            .ins()
+            .brif(is_exited, exited_block, &[], signaled_check_block, &[]);
+        builder.switch_to_block(signaled_check_block);
+        let is_signaled = builder.ins().icmp_imm_s(IntCC::Equal, kind, 1);
+        builder
+            .ins()
+            .brif(is_signaled, signaled_block, &[], unknown_block, &[]);
+        builder.switch_to_block(exited_block);
+        let detail = builder
+            .ins()
+            .stack_load(types::I64, types::I64, detail_slot, 0);
+        let termination_ptr = self.emit_result_with_payload(
+            builder,
+            shell.termination_layout,
+            shell.exited_discriminant,
+            shell.exited_offset,
+            detail,
+            span,
+        )?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.ok_discriminant,
+            shell.ok_offset,
+            termination_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(signaled_block);
+        let detail = builder
+            .ins()
+            .stack_load(types::I64, types::I64, detail_slot, 0);
+        let termination_ptr = self.emit_result_with_payload(
+            builder,
+            shell.termination_layout,
+            shell.signaled_discriminant,
+            shell.signaled_offset,
+            detail,
+            span,
+        )?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.ok_discriminant,
+            shell.ok_offset,
+            termination_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(unknown_block);
+        self.emit_runtime_trap(builder, span, TrapKind::Unreachable)?;
+        builder.switch_to_block(failure_block);
+        let error_ptr =
+            self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
         let result_ptr = self.emit_result_with_payload(
             builder,
             shell.result_layout,
@@ -3548,6 +4055,19 @@ impl<'a> CodegenContext<'a> {
         ty: Type,
         span: SourceSpan,
     ) -> Result<CraneliftValue, CodegenError> {
+        // ADR-031: `Child` is never cloneable, directly or
+        // transitively inside an aggregate (a struct field, an
+        // `Option`/`Result` payload or a nested aggregate), and
+        // there is no clone runtime symbol for it. Reject here,
+        // before any descriptor lookup, so the `Copy` heap path,
+        // the `Clone` instruction and `clone(...)` calls all
+        // fail identically even if forged MIR reached emission;
+        // the verifier rejects the same shapes earlier.
+        if type_contains_child(self.mir, ty) {
+            return Err(CodegenError::Unsupported(format!(
+                "type `{ty}` contains `Child`, which cannot be cloned"
+            )));
+        }
         let Some(&data_id) = self.descriptors.get(&ty) else {
             return Ok(value);
         };
@@ -3574,6 +4094,21 @@ impl<'a> CodegenContext<'a> {
         ty: Type,
         _span: SourceSpan,
     ) -> Result<(), CodegenError> {
+        // ADR-031: a direct `Child` owner drops through its
+        // dedicated destructor `yom_child_drop` (close owned
+        // pipes, terminate a still-live direct child, reap if
+        // unreaped), never through the generic descriptor clone/
+        // drop dispatch. A `Child` nested in an aggregate still
+        // drops through the descriptor leaf (kind 9 below), which
+        // the runtime routes to the same destructor; direct
+        // drops do not depend on that routing.
+        if ty == Type::Child {
+            let drop_fn = self
+                .module
+                .declare_func_in_func(self.runtime.child_drop, builder.func);
+            builder.ins().call(drop_fn, &[value]);
+            return Ok(());
+        }
         let Some(&data_id) = self.descriptors.get(&ty) else {
             return Ok(());
         };
@@ -3593,6 +4128,27 @@ impl<'a> CodegenContext<'a> {
         ty: Type,
         span: SourceSpan,
     ) -> Result<(), CodegenError> {
+        // ADR-031: overwriting a `Child` field/element releases
+        // the old handle through `yom_child_drop` like a direct
+        // drop (see `emit_drop_value`), guarded by nonnull so a
+        // never-initialized slot is left alone.
+        if ty == Type::Child {
+            let drop_block = builder.create_block();
+            let continuation = builder.create_block();
+            let nonnull = builder.ins().icmp_imm_s(IntCC::NotEqual, value, 0);
+            builder
+                .ins()
+                .brif(nonnull, drop_block, &[], continuation, &[]);
+            builder.switch_to_block(drop_block);
+            let drop_fn = self
+                .module
+                .declare_func_in_func(self.runtime.child_drop, builder.func);
+            builder.ins().call(drop_fn, &[value]);
+            builder.ins().jump(continuation, &[]);
+            builder.switch_to_block(continuation);
+            let _ = span;
+            return Ok(());
+        }
         let Some(&data_id) = self.descriptors.get(&ty) else {
             return Ok(());
         };
@@ -3832,6 +4388,11 @@ fn is_heap_type(ty: Type) -> bool {
     // through their descriptors (leaves 6/7 below), including when
     // nested as the active payload of a `Result` enum. ADR-030:
     // `JsonValue` is a third sealed heap handle (leaf 8 below).
+    // ADR-031: `Child` is a fourth sealed heap handle (drop-only
+    // leaf 9 below): it is heap-typed so drops (direct and as an
+    // overwritten aggregate field) reach the destructor and
+    // descriptor collection sees it nested in aggregates, but
+    // every clone path rejects it first (see `emit_clone`).
     matches!(
         ty,
         Type::Struct(_)
@@ -3840,8 +4401,52 @@ fn is_heap_type(ty: Type) -> bool {
             | Type::Arguments
             | Type::ProcessOutput
             | Type::JsonValue
+            | Type::Child
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
+}
+
+/// Returns whether `ty` is `Child` or contains it transitively
+/// through struct fields, enum payloads (including nested
+/// `Option`/`Result` shells) or array elements (ADR-031).
+/// Recursive aggregates are visited once per type; a cycle back
+/// to an already-seen type contributes no new `Child`.
+fn type_contains_child(mir: &MirModule, ty: Type) -> bool {
+    fn visit(mir: &MirModule, ty: Type, seen: &mut HashSet<Type>) -> bool {
+        if ty == Type::Child {
+            return true;
+        }
+        if !seen.insert(ty) {
+            return false;
+        }
+        match ty {
+            Type::Struct(symbol) => mir
+                .structs
+                .iter()
+                .find(|structure| structure.symbol == symbol)
+                .is_some_and(|structure| {
+                    structure
+                        .fields
+                        .iter()
+                        .any(|field| visit(mir, field.ty, seen))
+                }),
+            Type::Enum(symbol) => mir
+                .enums
+                .iter()
+                .find(|enumeration| enumeration.symbol == symbol)
+                .is_some_and(|enumeration| {
+                    enumeration.variants.iter().any(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .any(|field| visit(mir, field.ty, seen))
+                    })
+                }),
+            Type::Array { element, .. } => visit(mir, element.to_type(), seen),
+            _ => false,
+        }
+    }
+    visit(mir, ty, &mut HashSet::new())
 }
 
 fn array_object_info(element_ty: Type, length: usize) -> Result<(usize, Type), CodegenError> {
@@ -3889,7 +4494,11 @@ fn env_call_location(
 /// the same clear-on-error contract, so pre-zeroing makes the
 /// cleared state explicit on every path. The P5.14 process
 /// helpers reuse the same slot for the `YomProcessOutput **`
-/// run result and the `i64 *` termination detail.
+/// run result and the `i64 *` termination detail. ADR-031
+/// reuses it for the `YomChild **` spawn result, the `i64 *`
+/// pump accepted count, and the `i32 *` finish/cancel kind tag
+/// beside its `i64 *` detail (the runtime writes only the
+/// tagged width; the slot is 8-byte aligned either way).
 fn env_out_slot(builder: &mut FunctionBuilder) -> (StackSlot, CraneliftValue) {
     let out_slot = builder
         .func
@@ -4004,8 +4613,10 @@ struct FsWriteTextShell {
     err_offset: usize,
 }
 
-/// Resolved `Result[ProcessOutput, ProcessError]` shell facts for
-/// `__process_run` emission (ADR-029, P5.14).
+/// Resolved `Result[T, ProcessError]` shell facts for the
+/// process run family (ADR-029, P5.14; `T` is `ProcessOutput`)
+/// and, per ADR-031, `__process_spawn` (`T` is `Child`) and
+/// `__process_pump` (`T` is `int`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProcessRunShell {
     /// `Result` enum allocation layout.
@@ -4030,6 +4641,55 @@ struct ProcessRunShell {
 struct ProcessStatusShell {
     /// `Termination` enum allocation layout.
     layout: Layout,
+    /// `Exited` variant discriminant stored at offset 0.
+    exited_discriminant: u32,
+    /// `Exited` payload offset carrying the exit detail `int`.
+    exited_offset: usize,
+    /// `Signaled` variant discriminant stored at offset 0.
+    signaled_discriminant: u32,
+    /// `Signaled` payload offset carrying the signal detail `int`.
+    signaled_offset: usize,
+}
+
+/// Resolved `Result[void, ProcessError]` shell facts for
+/// `__process_close_stdin` emission (ADR-031): the `Ok` variant
+/// is unit, so the shell carries no success payload offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessCloseStdinShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `ProcessError` enum allocation layout.
+    process_error_layout: Layout,
+    /// Unit `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `ProcessError` shell.
+    err_offset: usize,
+}
+
+/// Resolved `Result[Termination, ProcessError]` shell facts for
+/// `__process_finish` / `__process_cancel` emission (ADR-031):
+/// the outer result shell plus the nested `Termination` shell
+/// its `Ok` payload carries (the runtime `i32` kind tag is the
+/// `Termination` variant discriminant, verified equal to its
+/// canonical tag index).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessFinishShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `ProcessError` enum allocation layout.
+    process_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the `Termination` shell.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `ProcessError` shell.
+    err_offset: usize,
+    /// Nested `Termination` enum allocation layout.
+    termination_layout: Layout,
     /// `Exited` variant discriminant stored at offset 0.
     exited_discriminant: u32,
     /// `Exited` payload offset carrying the exit detail `int`.
@@ -4470,13 +5130,42 @@ fn resolve_process_run_shell(
     dest_ty: Type,
     op: &str,
 ) -> Result<ProcessRunShell, CodegenError> {
+    resolve_process_result_shell(mir, dest_ty, op, Type::ProcessOutput)
+}
+
+/// Resolves the `Result[Child, ProcessError]` shell for a
+/// `__process_spawn` destination (ADR-031), exactly like the
+/// run family shell except the `Ok` payload is the sealed
+/// `Child` handle.
+fn resolve_process_spawn_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<ProcessRunShell, CodegenError> {
+    resolve_process_result_shell(mir, dest_ty, "`__process_spawn`", Type::Child)
+}
+
+/// Resolves a `Result[expected_ok, ProcessError]` shell for a
+/// destination from verified MIR metadata (ADR-031 generalization
+/// of the run-family shell, shared by `__process_spawn` with
+/// `Child` and `__process_pump` with `int`): `Ok` must carry
+/// exactly one payload of type `expected_ok`, `Err` exactly one
+/// `ProcessError` enum payload, and that enum's canonical
+/// variants must be unit with discriminants equal to their
+/// runtime `i32` status tags. `op` is the operation's private
+/// spelling (backticked) for diagnostics.
+fn resolve_process_result_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    op: &str,
+    expected_ok: Type,
+) -> Result<ProcessRunShell, CodegenError> {
     let result_owner = format!("{op} result");
     let result = mir_enum_for_type(mir, dest_ty, &result_owner)?;
     let ok_variant = env_variant(result, "Ok", &result_owner)?;
     let ok_field = env_single_payload(ok_variant, &result_owner)?;
-    if ok_field.ty != Type::ProcessOutput {
+    if ok_field.ty != expected_ok {
         return Err(CodegenError::Unsupported(format!(
-            "{op} `Ok` payload type `{}` is not `ProcessOutput`",
+            "{op} `Ok` payload type `{}` is not `{expected_ok}`",
             ok_field.ty
         )));
     }
@@ -4498,8 +5187,91 @@ fn resolve_process_run_shell(
     })
 }
 
+/// Resolves the `Result[void, ProcessError]` shell for a
+/// `__process_close_stdin` destination (ADR-031): `Ok` must be
+/// the unit success variant (a `void` success contributes no
+/// payload field), `Err` exactly one `ProcessError` enum
+/// payload, and that enum's canonical variants must be unit
+/// with discriminants equal to their runtime `i32` status tags.
+fn resolve_process_close_stdin_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<ProcessCloseStdinShell, CodegenError> {
+    let owner = "`__process_close_stdin` result";
+    let result = mir_enum_for_type(mir, dest_ty, owner)?;
+    let ok_variant = env_variant(result, "Ok", owner)?;
+    env_unit_variant(ok_variant, owner)?;
+    let err_variant = env_variant(result, "Err", owner)?;
+    let err_field = env_single_payload(err_variant, owner)?;
+    let process_error =
+        mir_enum_for_type(mir, err_field.ty, "`__process_close_stdin` `Err` payload")?;
+    check_tagged_unit_variants(
+        process_error,
+        &PROCESS_ERROR_VARIANTS_IN_TAG_ORDER,
+        "`__process_close_stdin` error",
+    )?;
+    Ok(ProcessCloseStdinShell {
+        result_layout: result.layout,
+        process_error_layout: process_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+    })
+}
+
+/// Resolves the `Result[Termination, ProcessError]` shell for a
+/// `__process_finish` / `__process_cancel` destination
+/// (ADR-031): `Ok` must carry exactly one payload resolving to
+/// the canonical `Termination` shell (see
+/// `resolve_termination_shell`), `Err` exactly one canonical
+/// `ProcessError` enum payload. `op` is the operation's private
+/// spelling (backticked) for diagnostics.
+fn resolve_process_finish_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    op: &str,
+) -> Result<ProcessFinishShell, CodegenError> {
+    let result_owner = format!("{op} result");
+    let result = mir_enum_for_type(mir, dest_ty, &result_owner)?;
+    let ok_variant = env_variant(result, "Ok", &result_owner)?;
+    let ok_field = env_single_payload(ok_variant, &result_owner)?;
+    let termination =
+        resolve_termination_shell(mir, ok_field.ty, &format!("{op} `Ok` payload"))?;
+    let err_variant = env_variant(result, "Err", &result_owner)?;
+    let err_field = env_single_payload(err_variant, &result_owner)?;
+    let process_error = mir_enum_for_type(mir, err_field.ty, &format!("{op} `Err` payload"))?;
+    check_tagged_unit_variants(
+        process_error,
+        &PROCESS_ERROR_VARIANTS_IN_TAG_ORDER,
+        &format!("{op} error"),
+    )?;
+    Ok(ProcessFinishShell {
+        result_layout: result.layout,
+        process_error_layout: process_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+        termination_layout: termination.layout,
+        exited_discriminant: termination.exited_discriminant,
+        exited_offset: termination.exited_offset,
+        signaled_discriminant: termination.signaled_discriminant,
+        signaled_offset: termination.signaled_offset,
+    })
+}
+
 /// Resolves the `Termination` shell for a `__process_status`
-/// destination from verified MIR metadata: `Exited` and
+/// destination from verified MIR metadata (see
+/// `resolve_termination_shell` for the canonical checks).
+fn resolve_process_status_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<ProcessStatusShell, CodegenError> {
+    resolve_termination_shell(mir, dest_ty, "`__process_status` result")
+}
+
+/// Resolves the canonical `Termination` shell for the enum type
+/// `ty` from verified MIR metadata: `Exited` and
 /// `Signaled` must each be present, carry exactly one `int`
 /// payload, and have discriminants equal to their canonical
 /// runtime tag indices (0 and 1). That equality is what
@@ -4507,13 +5279,17 @@ fn resolve_process_run_shell(
 /// store the detail at the checked payload offset of the
 /// matched variant: a lookalike enum with a renamed, missing,
 /// unit/wrong-typed/multi-field payload or re-tagged variant
-/// is rejected here, before any host call is emitted.
-fn resolve_process_status_shell(
+/// is rejected here, before any host call is emitted. `owner`
+/// names the operation result position (the `__process_status`
+/// destination itself, or the `Ok` payload of a
+/// `__process_finish`/`__process_cancel` result, ADR-031) for
+/// diagnostics.
+fn resolve_termination_shell(
     mir: &MirModule,
-    dest_ty: Type,
+    ty: Type,
+    owner: &str,
 ) -> Result<ProcessStatusShell, CodegenError> {
-    let owner = "`__process_status` result";
-    let enumeration = mir_enum_for_type(mir, dest_ty, owner)?;
+    let enumeration = mir_enum_for_type(mir, ty, owner)?;
     let mut exited: Option<(u32, usize)> = None;
     let mut signaled: Option<(u32, usize)> = None;
     for (tag, name) in TERMINATION_VARIANTS_IN_TAG_ORDER.iter().enumerate() {
@@ -4871,6 +5647,19 @@ fn descriptor_bytes(mir: &MirModule, ty: Type) -> Result<Option<Vec<u8>>, Codege
         Type::Arguments => Ok(Some(descriptor_header(0, 0, 6, 0, 0))),
         Type::ProcessOutput => Ok(Some(descriptor_header(0, 0, 7, 0, 0))),
         Type::JsonValue => Ok(Some(descriptor_header(0, 0, 8, 0, 0))),
+        // ADR-031: `Child` is kind 9, a drop-only leaf mirroring
+        // the other sealed leaves (no inline size/alignment or
+        // child records). The runtime's generic drop dispatch
+        // routes kind 9 to `yom_child_drop`, so a `Child` nested
+        // in a struct/`Option`/`Result` aggregate still runs the
+        // destructor when the aggregate drops; codegen rejects
+        // every clone of a `Child`-containing type in
+        // `emit_clone` before the generic clone helper (and
+        // there is no clone symbol), so kind 9 is never cloned
+        // from generated code. Direct `Child` drops call
+        // `yom_child_drop` without a descriptor (see
+        // `emit_drop_value`).
+        Type::Child => Ok(Some(descriptor_header(0, 0, 9, 0, 0))),
         Type::Struct(symbol) => {
             let structure = mir
                 .structs
@@ -5224,8 +6013,9 @@ mod tests {
         resolve_env_at_shell, resolve_env_get_shell, resolve_fs_read_text_shell,
         resolve_fs_write_text_shell, resolve_json_as_bool_shell, resolve_json_as_int_shell,
         resolve_json_as_string_shell, resolve_json_at_shell, resolve_json_error_shell,
-        resolve_json_field_shell, resolve_json_parse_shell, resolve_process_run_shell,
-        resolve_process_status_shell,
+        resolve_json_field_shell, resolve_json_parse_shell, resolve_process_close_stdin_shell,
+        resolve_process_finish_shell, resolve_process_result_shell, resolve_process_run_shell,
+        resolve_process_spawn_shell, resolve_process_status_shell, type_contains_child,
     };
     use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
@@ -5443,7 +6233,7 @@ mod tests {
     }
 
     #[test]
-    fn sealed_owner_descriptors_are_leaves_6_7_and_8() {
+    fn sealed_owner_descriptors_are_leaves_6_7_8_and_9() {
         let module = MirModule {
             structs: Vec::new(),
             enums: Vec::new(),
@@ -5454,6 +6244,11 @@ mod tests {
             (Type::Arguments, 6u8),
             (Type::ProcessOutput, 7u8),
             (Type::JsonValue, 8u8),
+            // ADR-031: `Child` is the drop-only leaf 9 (the
+            // runtime routes its drop to `yom_child_drop`;
+            // codegen rejects every clone before the generic
+            // clone helper, and there is no clone symbol).
+            (Type::Child, 9u8),
         ] {
             assert!(is_heap_type(ty), "{ty}");
             let bytes = descriptor_bytes(&module, ty)
@@ -5477,6 +6272,11 @@ mod tests {
             (Type::Arguments, 6u8),
             (Type::ProcessOutput, 7u8),
             (Type::JsonValue, 8u8),
+            // ADR-031: a `Child` payload (the `spawn` result)
+            // nests leaf 9 so dropping the aggregate still runs
+            // the child destructor, while cloning the aggregate
+            // is rejected in `emit_clone`.
+            (Type::Child, 9u8),
         ] {
             let result = SymbolId::from_index(3);
             let module = MirModule {
@@ -5515,12 +6315,19 @@ mod tests {
             assert_eq!(bytes[6], 5, "{payload_ty}");
             // Active `Ok` variant at byte 16: discriminant 0, one
             // heap child at offset 8 whose descriptor is the sealed
-            // leaf (16 bytes, kind 6, 7 or 8).
+            // leaf (16 bytes, kind 6, 7, 8 or 9).
             assert_eq!(read_u32(&bytes, 16), 0, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 20), 1, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 24), 8, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 28), 16, "{payload_ty}");
             assert_eq!(bytes[24 + 8 + 6], kind, "{payload_ty}");
+            // ADR-031: the nested `Child` leaf is recognized by
+            // the clone gate no matter how it was reached.
+            assert_eq!(
+                type_contains_child(&module, Type::Enum(result)),
+                payload_ty == Type::Child,
+                "{payload_ty}"
+            );
             // `Err` variant follows with no heap children.
             assert_eq!(read_u32(&bytes, 48), 1, "{payload_ty}");
             assert_eq!(read_u32(&bytes, 52), 0, "{payload_ty}");
@@ -6730,5 +7537,359 @@ mod tests {
         let error = resolve_process_status_shell(&module, dest_ty)
             .expect_err("two-field Signaled payload must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+    }
+
+    #[test]
+    fn process_spawn_shell_reads_child_result_from_metadata() {
+        // Positive (ADR-031): Ok 0 carries the sealed `Child`
+        // @8, Err 1 carries `ProcessError` @8, and every
+        // `ProcessError` discriminant equals its runtime `i32`
+        // tag. The spawn shell is the run-family shell with a
+        // `Child` payload, nothing else differs.
+        let process = SymbolId::from_index(81);
+        let (module, dest_ty) = process_result_module(
+            vec![payload_field(Type::Child)],
+            Type::Enum(process),
+            None,
+        );
+        let shell = resolve_process_spawn_shell(&module, dest_ty).expect("spawn shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+    }
+
+    #[test]
+    fn process_spawn_and_pump_shells_reject_forged_result_shapes() {
+        // Negative: for `spawn`, an `Ok` payload that is not
+        // `Child` (the `ProcessOutput` run-family swap in
+        // particular: a run handle must never materialize as a
+        // child) and, for `pump`, an `Ok` payload that is not
+        // `int` (the `Child` swap included) fail before
+        // emission; a non-enum `Err` payload and a re-tagged
+        // `ProcessError` fail the same way for both.
+        let process = SymbolId::from_index(81);
+        let (module, _) =
+            process_result_module(vec![payload_field(Type::Child)], Type::Enum(process), None);
+        for bad_dest in [Type::Child, Type::int()] {
+            let error = resolve_process_spawn_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_ty in [Type::ProcessOutput, Type::int(), Type::Arguments] {
+            let (module, dest_ty) =
+                process_result_module(vec![payload_field(ok_ty)], Type::Enum(process), None);
+            let error = resolve_process_spawn_shell(&module, dest_ty)
+                .expect_err("wrong spawn Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Ok` payload"), "{error}");
+            assert!(error.to_string().contains("Child"), "{error}");
+        }
+        // Positive pump shape, then the `Child` swap negative.
+        let (module, dest_ty) =
+            process_result_module(vec![payload_field(Type::int())], Type::Enum(process), None);
+        let shell = resolve_process_result_shell(&module, dest_ty, "`__process_pump`", Type::int())
+            .expect("pump shell resolves");
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        let (module, dest_ty) =
+            process_result_module(vec![payload_field(Type::Child)], Type::Enum(process), None);
+        let error = resolve_process_result_shell(&module, dest_ty, "`__process_pump`", Type::int())
+            .expect_err("Child pump Ok payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Ok` payload"), "{error}");
+
+        let (module, dest_ty) =
+            process_result_module(vec![payload_field(Type::Child)], Type::int(), None);
+        let error = resolve_process_spawn_shell(&module, dest_ty)
+            .expect_err("non-enum Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut retagged = process_error_enum(process);
+        retagged.variants[4].discriminant = 9;
+        let (module, dest_ty) = process_result_module(
+            vec![payload_field(Type::Child)],
+            Type::Enum(process),
+            Some(retagged),
+        );
+        let error = resolve_process_spawn_shell(&module, dest_ty)
+            .expect_err("re-tagged Wait must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+    }
+
+    fn finish_result_module(
+        ok_ty: Type,
+        err_ty: Type,
+        termination: Option<MirEnum>,
+        process_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(90);
+        let term = SymbolId::from_index(91);
+        let process = SymbolId::from_index(92);
+        let module = module_with_enums(vec![
+            result_enum_with(result, vec![payload_field(ok_ty)], err_ty),
+            termination.unwrap_or_else(|| termination_enum(term)),
+            process_error.unwrap_or_else(|| process_error_enum(process)),
+        ]);
+        (module, Type::Enum(result))
+    }
+
+    #[test]
+    fn process_finish_and_close_shells_read_result_shapes_from_metadata() {
+        // Positive (ADR-031): `finish`/`cancel` Ok 0 carries the
+        // nested `Termination` shell (Exited 0 / Signaled 1, one
+        // `int` @8 each) and Err 1 carries `ProcessError` @8;
+        // `close_stdin` Ok 0 is unit and Err 1 carries
+        // `ProcessError` @8, with every `ProcessError`
+        // discriminant equal to its runtime `i32` tag.
+        let term = SymbolId::from_index(91);
+        let process = SymbolId::from_index(92);
+        let (module, dest_ty) = finish_result_module(
+            Type::Enum(term),
+            Type::Enum(process),
+            None,
+            None,
+        );
+        for op in ["`__process_finish`", "`__process_cancel`"] {
+            let shell = resolve_process_finish_shell(&module, dest_ty, op)
+                .expect("finish shell");
+            assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+            assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
+            assert_eq!(shell.ok_discriminant, 0);
+            assert_eq!(shell.ok_offset, 8);
+            assert_eq!(shell.err_discriminant, 1);
+            assert_eq!(shell.err_offset, 8);
+            assert_eq!(shell.termination_layout, Layout { size: 16, align: 8 });
+            assert_eq!(shell.exited_discriminant, 0);
+            assert_eq!(shell.exited_offset, 8);
+            assert_eq!(shell.signaled_discriminant, 1);
+            assert_eq!(shell.signaled_offset, 8);
+        }
+
+        // `process_result_module` interns its `ProcessError` at
+        // symbol 81.
+        let (module, dest_ty) = process_result_module(
+            Vec::new(),
+            Type::Enum(SymbolId::from_index(81)),
+            None,
+        );
+        let shell = resolve_process_close_stdin_shell(&module, dest_ty)
+            .expect("close shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+    }
+
+    #[test]
+    fn process_finish_and_close_shells_reject_forged_result_shapes() {
+        // Negative: a `finish` `Ok` payload that is not the
+        // canonical `Termination` enum (a scalar, a `Child`, or
+        // the `ProcessError` enum swapped in), a re-tagged
+        // `Termination` variant, a non-enum `Err` payload, and
+        // a `close_stdin` `Ok` carrying any payload at all
+        // (the `void`-typed field included) fail before
+        // emission.
+        let term = SymbolId::from_index(91);
+        let process = SymbolId::from_index(92);
+        for ok_ty in [Type::int(), Type::Child, Type::Enum(process)] {
+            let (module, dest_ty) = finish_result_module(ok_ty, Type::Enum(process), None, None);
+            let error = resolve_process_finish_shell(&module, dest_ty, "`__process_finish`")
+                .expect_err("wrong finish Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("`Ok` payload"), "{error}");
+        }
+
+        let mut retagged = termination_enum(term);
+        retagged.variants[1].discriminant = 7;
+        let (module, dest_ty) = finish_result_module(
+            Type::Enum(term),
+            Type::Enum(process),
+            Some(retagged),
+            None,
+        );
+        let error = resolve_process_finish_shell(&module, dest_ty, "`__process_finish`")
+            .expect_err("re-tagged Signaled must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let (module, dest_ty) = finish_result_module(Type::Enum(term), Type::int(), None, None);
+        let error = resolve_process_finish_shell(&module, dest_ty, "`__process_cancel`")
+            .expect_err("non-enum finish Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        for ok_payload in [
+            vec![payload_field(Type::void())],
+            vec![payload_field(Type::int())],
+            vec![payload_field(Type::Child)],
+        ] {
+            let (module, dest_ty) = process_result_module(
+                ok_payload,
+                Type::Enum(SymbolId::from_index(81)),
+                None,
+            );
+            let error = resolve_process_close_stdin_shell(&module, dest_ty)
+                .expect_err("payload-carrying close Ok must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("unit"), "{error}");
+        }
+        for bad_dest in [Type::Child, Type::int()] {
+            let error = resolve_process_close_stdin_shell(&module, bad_dest)
+                .expect_err("non-enum close destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn child_containment_is_transitive_through_aggregates() {
+        // Positive/negative (ADR-031): `Child` itself, a struct
+        // field, a struct nested in a struct, an enum payload
+        // and an array element all contain `Child` (so
+        // `emit_clone` rejects every clone of them); plain
+        // scalars, other sealed handles and child-free
+        // aggregates do not. A self-referencing child-free
+        // aggregate terminates the walk.
+        let mut module = descriptor_module();
+        let wrapper = SymbolId::from_index(10);
+        let outer = SymbolId::from_index(11);
+        let plain = SymbolId::from_index(12);
+        let recursive = SymbolId::from_index(13);
+        let option_like = SymbolId::from_index(14);
+        module.structs.push(MirStruct {
+            symbol: wrapper,
+            name: "Wrapper".to_owned(),
+            fields: vec![MirField {
+                name: "child".to_owned(),
+                ty: Type::Child,
+                offset: 0,
+            }],
+            copyable: false,
+            layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
+        });
+        module.structs.push(MirStruct {
+            symbol: outer,
+            name: "Outer".to_owned(),
+            fields: vec![MirField {
+                name: "inner".to_owned(),
+                ty: Type::Struct(wrapper),
+                offset: 0,
+            }],
+            copyable: false,
+            layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
+        });
+        module.structs.push(MirStruct {
+            symbol: plain,
+            name: "Plain".to_owned(),
+            fields: vec![MirField {
+                name: "x".to_owned(),
+                ty: Type::int(),
+                offset: 0,
+            }],
+            copyable: true,
+            layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
+        });
+        module.structs.push(MirStruct {
+            symbol: recursive,
+            name: "Recursive".to_owned(),
+            fields: vec![MirField {
+                name: "next".to_owned(),
+                ty: Type::Struct(recursive),
+                offset: 0,
+            }],
+            copyable: false,
+            layout: Layout { size: 8, align: 8 },
+            destruction_hook: None,
+        });
+        module.enums.push(MirEnum {
+            symbol: option_like,
+            name: "MaybeChild".to_owned(),
+            variants: vec![
+                MirVariant {
+                    name: "None".to_owned(),
+                    discriminant: 0,
+                    payload: Vec::new(),
+                },
+                MirVariant {
+                    name: "Some".to_owned(),
+                    discriminant: 1,
+                    payload: vec![MirEnumField {
+                        ty: Type::Child,
+                        offset: 8,
+                    }],
+                },
+            ],
+            copyable: false,
+            payload_offset: 8,
+            layout: Layout { size: 16, align: 8 },
+        });
+        assert!(type_contains_child(&module, Type::Child));
+        assert!(type_contains_child(&module, Type::Struct(wrapper)));
+        assert!(type_contains_child(&module, Type::Struct(outer)));
+        assert!(type_contains_child(&module, Type::Enum(option_like)));
+        assert!(type_contains_child(
+            &module,
+            Type::Array {
+                element: ArrayElement::Struct(wrapper),
+                length: 2,
+            }
+        ));
+        assert!(!type_contains_child(&module, Type::Struct(plain)));
+        assert!(!type_contains_child(&module, Type::Struct(recursive)));
+        assert!(!type_contains_child(&module, Type::int()));
+        assert!(!type_contains_child(&module, Type::primitive(Primitive::String)));
+        assert!(!type_contains_child(&module, Type::ProcessOutput));
+        assert!(!type_contains_child(&module, Type::JsonValue));
+    }
+
+    #[test]
+    fn struct_descriptors_nest_the_child_drop_only_leaf() {
+        // ADR-031: a struct holding a `Child` field nests leaf 9
+        // at the field offset, so dropping the aggregate runs
+        // the child destructor through the generic dispatch
+        // (direct `Child` drops call `yom_child_drop` instead);
+        // cloning the aggregate is rejected by `emit_clone`.
+        let holder = SymbolId::from_index(20);
+        let module = MirModule {
+            structs: vec![MirStruct {
+                symbol: holder,
+                name: "Holder".to_owned(),
+                fields: vec![
+                    MirField {
+                        name: "tag".to_owned(),
+                        ty: Type::primitive(Primitive::U8),
+                        offset: 0,
+                    },
+                    MirField {
+                        name: "child".to_owned(),
+                        ty: Type::Child,
+                        offset: 8,
+                    },
+                ],
+                copyable: false,
+                layout: Layout { size: 16, align: 8 },
+                destruction_hook: None,
+            }],
+            enums: Vec::new(),
+            functions: Vec::new(),
+            tests: Vec::new(),
+        };
+        let bytes = descriptor_bytes(&module, Type::Struct(holder))
+            .expect("holder descriptor")
+            .expect("heap struct descriptor");
+        assert_eq!(bytes[6], 3, "struct kind");
+        assert_eq!(read_u32(&bytes, 8), 1, "one heap child");
+        assert_eq!(read_u32(&bytes, 16), 8, "child field offset");
+        assert_eq!(read_u32(&bytes, 20), 16, "child descriptor length");
+        assert_eq!(bytes[16 + 8 + 6], 9, "child leaf kind");
+        assert!(type_contains_child(&module, Type::Struct(holder)));
     }
 }

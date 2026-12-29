@@ -32,8 +32,12 @@ pub(crate) fn machine_type_for_target(target: Target, ty: Type) -> Option<Machin
         // pointer-sized handle values as `string`/`buffer`; neither is
         // a primitive or an array element, and no foreign call is
         // declared for them at this checkpoint. ADR-030 `JsonValue`
-        // is the same kind of sealed pointer-sized handle.
-        Type::Arguments | Type::ProcessOutput | Type::JsonValue => pointer,
+        // is the same kind of sealed pointer-sized handle. ADR-031
+        // `Child` is a fourth sealed pointer-sized handle: every
+        // pointer argument is the handle value itself (never a
+        // pointer to the caller's local slot), and there is no
+        // clone operation for it at any nesting depth.
+        Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => pointer,
     }
 }
 
@@ -133,6 +137,34 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) process_stdout: FuncId,
     pub(crate) process_stderr: FuncId,
     pub(crate) process_status: FuncId,
+    // ADR-031 interactive child processes: the ten trusted
+    // `EnvOp` runtime helpers declared through the same table so
+    // generated code can reach them only through a verified
+    // `CallTarget::Env`, plus the child destructor below. Every
+    // child pointer argument is the borrowed handle value (never
+    // a pointer to the caller's local slot); explicit out
+    // parameters are the only other pointers. Result operations
+    // return the C `i32` status (`-1` success, otherwise the
+    // exact nonnegative `ProcessError` tag), the chunk copies
+    // are the only operations carrying an `L, C` pair, and the
+    // three predicates return `i32` 0/1.
+    pub(crate) process_spawn: FuncId,
+    pub(crate) process_pump: FuncId,
+    pub(crate) process_stdout_chunk: FuncId,
+    pub(crate) process_stderr_chunk: FuncId,
+    pub(crate) process_close_stdin: FuncId,
+    pub(crate) process_exited: FuncId,
+    pub(crate) process_done: FuncId,
+    pub(crate) process_finish: FuncId,
+    pub(crate) process_cancel: FuncId,
+    pub(crate) process_stdin_closed: FuncId,
+    // ADR-031: `void yom_child_drop(YomChild *)` drops one owned
+    // child handle (close owned pipes, terminate a still-live
+    // direct child, reap if unreaped). It is not an `EnvOp`: no
+    // Yom source operation calls it, emission reaches it only
+    // from the drop of a direct `Child` owner, and there is no
+    // clone symbol for `Child` at any nesting depth.
+    pub(crate) child_drop: FuncId,
 }
 
 fn declare_import(
@@ -293,6 +325,40 @@ pub(crate) fn declare_startup_release(
 ///   `*detail` receives the termination payload, and the result
 ///   is the termination tag (`0` exited, `1` signaled, in
 ///   `Termination` variant order).
+/// * `ProcessSpawn` → `yom_process_spawn(const char*,
+///   const YomArguments*, YomChild**) -> i32` (ADR-031): exactly
+///   the `ProcessRun` ABI and result, but `*out` receives one
+///   newly owned sealed `Child` handle on success (cleared on
+///   error); `spawn` follows `run` per ADR-031.
+/// * `ProcessPump` → `yom_process_pump(YomChild*,
+///   const YomBuffer*, i64, i64, i64*) -> i32`: the child handle
+///   value is passed for the `mut` operation (never its slot),
+///   the input buffer is borrowed, `*out` receives the accepted
+///   byte count from `offset` on the `-1` success status
+///   (cleared on error), and any other result is the exact
+///   nonnegative `ProcessError` tag.
+/// * `ProcessStdoutChunk`/`ProcessStderrChunk` →
+///   `yom_process_stdout_chunk(const YomChild*, i64, i64) ->
+///   YomBuffer*` (and the `stderr` twin): the child is borrowed
+///   and a fresh independent buffer copy of the latest chunk is
+///   returned directly; these are the only ADR-031 operations
+///   carrying an `L, C` allocation pair (the call's line/column).
+/// * `ProcessCloseStdin` → `yom_process_close_stdin(YomChild*)
+///   -> i32`: the `mut` child handle value, no out parameter;
+///   `-1` success, otherwise the exact nonnegative
+///   `ProcessError` tag.
+/// * `ProcessExited`/`ProcessDone`/`ProcessStdinClosed` →
+///   `yom_process_exited(const YomChild*) -> i32` (and the
+///   `done`/`stdin_closed` twins): the borrowed child handle,
+///   and the result is `i32` 0/1.
+/// * `ProcessFinish`/`ProcessCancel` →
+///   `yom_process_finish(YomChild*, i32*, i64*) -> i32` (and the
+///   `cancel` twin): the `mut` child handle value, `*kind`
+///   receives the termination tag (`0` exited, `1` signaled, in
+///   `Termination` variant order) and `*detail` the termination
+///   payload on the `-1` success status (both cleared on
+///   error); any other result is the exact nonnegative
+///   `ProcessError` tag.
 pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
     match op {
         EnvOp::Args => "yom_arguments_from_startup",
@@ -317,6 +383,16 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::ProcessStdout => "yom_process_stdout",
         EnvOp::ProcessStderr => "yom_process_stderr",
         EnvOp::ProcessStatus => "yom_process_status",
+        EnvOp::ProcessSpawn => "yom_process_spawn",
+        EnvOp::ProcessPump => "yom_process_pump",
+        EnvOp::ProcessStdoutChunk => "yom_process_stdout_chunk",
+        EnvOp::ProcessStderrChunk => "yom_process_stderr_chunk",
+        EnvOp::ProcessCloseStdin => "yom_process_close_stdin",
+        EnvOp::ProcessExited => "yom_process_exited",
+        EnvOp::ProcessDone => "yom_process_done",
+        EnvOp::ProcessFinish => "yom_process_finish",
+        EnvOp::ProcessCancel => "yom_process_cancel",
+        EnvOp::ProcessStdinClosed => "yom_process_stdin_closed",
     }
 }
 
@@ -334,7 +410,17 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
 /// `ProcessRunWithLimit` inserts the plain-`i64` budget before
 /// the out slot, `ProcessStatus` takes `(borrowed output,
 /// detail)`, and only the two stream copies carry an `L, C`
-/// pair after the borrowed output.
+/// pair after the borrowed output. ADR-031 child operations
+/// take the child handle *value* as the target pointer type in
+/// every position (including the `mut` operations `pump`,
+/// `close_stdin`, `finish` and `cancel`: never a pointer to the
+/// caller's local slot); `spawn` takes `(borrowed executable,
+/// borrowed args, out)` like the `run` family, `pump`
+/// takes `(child, borrowed input, plain-i64 offset, plain-i64
+/// timeout_ms, i64* out)`, the chunk copies take `(borrowed
+/// child, L, C)`, the predicates and `close_stdin` take the
+/// single child pointer, and `finish`/`cancel` take `(child,
+/// i32* kind, i64* detail)` with both out slots pointer-typed.
 pub(crate) fn env_runtime_params(
     target: Target,
     op: EnvOp,
@@ -383,6 +469,20 @@ pub(crate) fn env_runtime_params(
         EnvOp::ProcessRunWithLimit => vec![pointer, pointer, types::I64, pointer],
         EnvOp::ProcessStdout | EnvOp::ProcessStderr => vec![pointer, types::I64, types::I64],
         EnvOp::ProcessStatus => vec![pointer, pointer],
+        // ADR-031: child handle values, borrowed buffers and
+        // every out slot (`YomChild **`, `i64 *`, `i32 *`) are
+        // the target pointer type; `pump`'s offset/timeout are
+        // plain `i64`, and only the chunk copies carry `L, C`.
+        EnvOp::ProcessSpawn => vec![pointer, pointer, pointer],
+        EnvOp::ProcessPump => vec![pointer, pointer, types::I64, types::I64, pointer],
+        EnvOp::ProcessStdoutChunk | EnvOp::ProcessStderrChunk => {
+            vec![pointer, types::I64, types::I64]
+        }
+        EnvOp::ProcessCloseStdin
+        | EnvOp::ProcessExited
+        | EnvOp::ProcessDone
+        | EnvOp::ProcessStdinClosed => vec![pointer],
+        EnvOp::ProcessFinish | EnvOp::ProcessCancel => vec![pointer, pointer, pointer],
     })
 }
 
@@ -397,7 +497,13 @@ pub(crate) fn env_runtime_params(
 /// (`-1` success, otherwise the nonnegative `ProcessError` tag)
 /// for `ProcessRun`/`ProcessRunWithLimit`/`ProcessRunStreamed`
 /// and the `i32` termination tag for `ProcessStatus`, and no
-/// result for the in-place `Append`.
+/// result for the in-place `Append`. ADR-031: the fresh chunk
+/// buffers cross as pointer handles (`ProcessStdoutChunk`/
+/// `ProcessStderrChunk`), while `ProcessSpawn`/`ProcessPump`/
+/// `ProcessCloseStdin`/`ProcessFinish`/`ProcessCancel` return
+/// the `i32` private status and the three predicates
+/// (`ProcessExited`/`ProcessDone`/`ProcessStdinClosed`) return
+/// the `i32` 0/1 truth value — never an `i64`.
 pub(crate) fn env_runtime_return(
     target: Target,
     op: EnvOp,
@@ -430,6 +536,18 @@ pub(crate) fn env_runtime_return(
         | EnvOp::ProcessRunWithLimit
         | EnvOp::ProcessRunStreamed
         | EnvOp::ProcessStatus => Some(types::I32),
+        // ADR-031: fresh chunk buffers are pointer handles.
+        EnvOp::ProcessStdoutChunk | EnvOp::ProcessStderrChunk => Some(pointer),
+        // ADR-031: C `int32_t` private status for the fallible
+        // child operations and `i32` 0/1 for the predicates.
+        EnvOp::ProcessSpawn
+        | EnvOp::ProcessPump
+        | EnvOp::ProcessCloseStdin
+        | EnvOp::ProcessExited
+        | EnvOp::ProcessDone
+        | EnvOp::ProcessFinish
+        | EnvOp::ProcessCancel
+        | EnvOp::ProcessStdinClosed => Some(types::I32),
         EnvOp::Append => None,
     })
 }
@@ -502,6 +620,12 @@ pub(crate) fn validate_env_call(
 impl RuntimeSymbols {
     /// Declares the minimal runtime and libc helper imports.
     pub(crate) fn declare(module: &mut ObjectModule, target: Target) -> Result<Self, CodegenError> {
+        let pointer = pointer_machine_type(target).ok_or_else(|| {
+            CodegenError::Unsupported(format!(
+                "yom_child_drop has no pointer machine type on target `{}`",
+                target.triple()
+            ))
+        })?;
         Ok(Self {
             print_bool: declare_import(module, target, "yom_print_bool", &[types::I64], None)?,
             print_int: declare_import(module, target, "yom_print_int", &[types::I64], None)?,
@@ -731,6 +855,27 @@ impl RuntimeSymbols {
             process_stdout: declare_env_import(module, target, EnvOp::ProcessStdout)?,
             process_stderr: declare_env_import(module, target, EnvOp::ProcessStderr)?,
             process_status: declare_env_import(module, target, EnvOp::ProcessStatus)?,
+            // ADR-031: declared through the one `EnvOp` ABI table
+            // above (`i32` status/truth returns, pointer chunk
+            // returns; only the chunk copies carry an `L, C`
+            // pair), under the selected target's C calling
+            // convention like every other runtime import.
+            process_spawn: declare_env_import(module, target, EnvOp::ProcessSpawn)?,
+            process_pump: declare_env_import(module, target, EnvOp::ProcessPump)?,
+            process_stdout_chunk: declare_env_import(module, target, EnvOp::ProcessStdoutChunk)?,
+            process_stderr_chunk: declare_env_import(module, target, EnvOp::ProcessStderrChunk)?,
+            process_close_stdin: declare_env_import(module, target, EnvOp::ProcessCloseStdin)?,
+            process_exited: declare_env_import(module, target, EnvOp::ProcessExited)?,
+            process_done: declare_env_import(module, target, EnvOp::ProcessDone)?,
+            process_finish: declare_env_import(module, target, EnvOp::ProcessFinish)?,
+            process_cancel: declare_env_import(module, target, EnvOp::ProcessCancel)?,
+            process_stdin_closed: declare_env_import(module, target, EnvOp::ProcessStdinClosed)?,
+            // ADR-031: `void yom_child_drop(YomChild *)` through
+            // the selected target's pointer type and C calling
+            // convention; declared directly (not an `EnvOp`) so
+            // direct `Child` drops reach the destructor without
+            // a descriptor round-trip.
+            child_drop: declare_import(module, target, "yom_child_drop", &[pointer], None)?,
         })
     }
 }
@@ -756,10 +901,13 @@ mod tests {
         // argument operations are the sealed-storage helpers, and
         // `Get`/`ReadText`/`WriteText` are the production OS
         // adapters (P5.11/P5.13). ADR-030 adds the eight production
-        // JSON operations (P5.15), and P5.14 adds the four
-        // production process operations. `EnvOp::ALL` holds exactly
-        // these twenty-two operations, no two share a symbol, and no
-        // symbol is a pre-existing unrelated helper.
+        // JSON operations (P5.15), P5.14 adds the six production
+        // process operations, and ADR-031 adds the ten interactive
+        // child operations. `EnvOp::ALL` holds exactly these
+        // thirty-two operations, no two share a symbol, and no
+        // symbol is a pre-existing unrelated helper. The ADR-031
+        // destructor `yom_child_drop` is deliberately absent: it
+        // is not an `EnvOp` and has no clone counterpart.
         let cases = [
             (EnvOp::Args, "yom_arguments_from_startup"),
             (EnvOp::EmptyArgs, "yom_arguments_new"),
@@ -783,6 +931,16 @@ mod tests {
             (EnvOp::ProcessStdout, "yom_process_stdout"),
             (EnvOp::ProcessStderr, "yom_process_stderr"),
             (EnvOp::ProcessStatus, "yom_process_status"),
+            (EnvOp::ProcessSpawn, "yom_process_spawn"),
+            (EnvOp::ProcessPump, "yom_process_pump"),
+            (EnvOp::ProcessStdoutChunk, "yom_process_stdout_chunk"),
+            (EnvOp::ProcessStderrChunk, "yom_process_stderr_chunk"),
+            (EnvOp::ProcessCloseStdin, "yom_process_close_stdin"),
+            (EnvOp::ProcessExited, "yom_process_exited"),
+            (EnvOp::ProcessDone, "yom_process_done"),
+            (EnvOp::ProcessFinish, "yom_process_finish"),
+            (EnvOp::ProcessCancel, "yom_process_cancel"),
+            (EnvOp::ProcessStdinClosed, "yom_process_stdin_closed"),
         ];
         assert_eq!(EnvOp::ALL.len(), cases.len());
         let mut symbols = std::collections::HashSet::new();
@@ -805,10 +963,12 @@ mod tests {
         // machine shape with different pointer meanings. The
         // process operations (below in the table) return `i32`
         // (`run`/`status`) or a fresh buffer pointer (the stream
-        // reads) and carry no `L, C` pair.
+        // reads) and carry no `L, C` pair; ADR-031 splits that
+        // pattern (only the chunk copies carry `L, C`, and the
+        // predicates return plain `i32` 0/1, never `i64`).
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
-            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 22] = [
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 32] = [
                 (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
                 (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
@@ -922,6 +1082,43 @@ mod tests {
                     Some(pointer),
                 ),
                 (EnvOp::ProcessStatus, &[pointer, pointer], Some(types::I32)),
+                // ADR-031: `spawn` follows `run` (`(executable,
+                // args, out)`, `i32` status); `pump` takes
+                // `(child, input, offset, timeout_ms, out)` with
+                // plain-`i64` offset/timeout and the `i32` status;
+                // the chunk copies take `(child, L, C)` and return
+                // the fresh buffer pointer; `close_stdin` and the
+                // three predicates take the single child pointer
+                // and return `i32` (status / 0/1 truth);
+                // `finish`/`cancel` take `(child, kind, detail)`
+                // and return the `i32` status. No other ADR-031
+                // operation carries an `L, C` pair.
+                (
+                    EnvOp::ProcessSpawn,
+                    &[pointer, pointer, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessPump,
+                    &[pointer, pointer, types::I64, types::I64, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessStdoutChunk,
+                    &[pointer, types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (
+                    EnvOp::ProcessStderrChunk,
+                    &[pointer, types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (EnvOp::ProcessCloseStdin, &[pointer], Some(types::I32)),
+                (EnvOp::ProcessExited, &[pointer], Some(types::I32)),
+                (EnvOp::ProcessDone, &[pointer], Some(types::I32)),
+                (EnvOp::ProcessFinish, &[pointer, pointer, pointer], Some(types::I32)),
+                (EnvOp::ProcessCancel, &[pointer, pointer, pointer], Some(types::I32)),
+                (EnvOp::ProcessStdinClosed, &[pointer], Some(types::I32)),
             ];
             for (op, params, returns) in cases {
                 assert_eq!(
@@ -1102,6 +1299,137 @@ mod tests {
             assert_eq!(signature.param_modes.as_slice(), op.modes(), "{op:?}");
             let error = validate_env_call(op, span(), params.len(), false)
                 .expect_err("destination-less process call must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(
+                error.to_string().contains(env_runtime_symbol(op)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn child_process_call_validation_uses_mut_child_descriptors() {
+        // Positive (ADR-031): `spawn` reads the executable and
+        // arguments; `pump` mutates the child and reads the input
+        // buffer, offset and timeout; the chunk copies and the
+        // three predicates read one `Child`; `close_stdin`,
+        // `finish` and `cancel` mutate the child. Every operation
+        // takes a destination (a `Result[Child, ProcessError]`
+        // for `spawn`, `Result[int, ProcessError]` for `pump`,
+        // a fresh `buffer` for the chunks, a `bool` for the
+        // predicates, `Result[void, ProcessError]` for
+        // `close_stdin`, and `Result[Termination, ProcessError]`
+        // for `finish`/`cancel`). Negative: no child operation
+        // is destination-less, so `close_stdin`'s unit `Ok` must
+        // not be mistaken for a destination-less `Append`.
+        let child = yom_types::CanonicalType::Child;
+        let int = yom_types::CanonicalType::Primitive(Primitive::Int);
+        let process_error = yom_types::CanonicalType::Os(yom_types::OsEnum::ProcessError);
+        let result = |ok: yom_types::CanonicalType| {
+            yom_types::CanonicalType::Result(Box::new(ok), Box::new(process_error.clone()))
+        };
+        let cases: [(EnvOp, Vec<_>, yom_types::CanonicalType, bool); 10] = [
+            (
+                EnvOp::ProcessSpawn,
+                vec![
+                    yom_types::CanonicalType::Primitive(Primitive::String),
+                    yom_types::CanonicalType::Arguments,
+                ],
+                result(child.clone()),
+                false,
+            ),
+            (
+                EnvOp::ProcessPump,
+                vec![
+                    child.clone(),
+                    yom_types::CanonicalType::Primitive(Primitive::Buffer),
+                    int.clone(),
+                    int.clone(),
+                ],
+                result(int.clone()),
+                true,
+            ),
+            (
+                EnvOp::ProcessStdoutChunk,
+                vec![child.clone()],
+                yom_types::CanonicalType::Primitive(Primitive::Buffer),
+                false,
+            ),
+            (
+                EnvOp::ProcessStderrChunk,
+                vec![child.clone()],
+                yom_types::CanonicalType::Primitive(Primitive::Buffer),
+                false,
+            ),
+            (
+                EnvOp::ProcessCloseStdin,
+                vec![child.clone()],
+                result(yom_types::CanonicalType::Primitive(Primitive::Void)),
+                true,
+            ),
+            (
+                EnvOp::ProcessExited,
+                vec![child.clone()],
+                yom_types::CanonicalType::Primitive(Primitive::Bool),
+                false,
+            ),
+            (
+                EnvOp::ProcessDone,
+                vec![child.clone()],
+                yom_types::CanonicalType::Primitive(Primitive::Bool),
+                false,
+            ),
+            (
+                EnvOp::ProcessFinish,
+                vec![child.clone()],
+                result(yom_types::CanonicalType::Os(
+                    yom_types::OsEnum::Termination,
+                )),
+                true,
+            ),
+            (
+                EnvOp::ProcessCancel,
+                vec![child.clone()],
+                result(yom_types::CanonicalType::Os(
+                    yom_types::OsEnum::Termination,
+                )),
+                true,
+            ),
+            (
+                EnvOp::ProcessStdinClosed,
+                vec![child],
+                yom_types::CanonicalType::Primitive(Primitive::Bool),
+                false,
+            ),
+        ];
+        for (op, params, returns, child_is_mut) in cases {
+            let signature =
+                validate_env_call(op, span(), params.len(), true).expect("child shape");
+            assert_eq!(signature.params, params, "{op:?}");
+            assert_eq!(signature.return_type, returns, "{op:?}");
+            assert_eq!(signature.param_modes.as_slice(), op.modes(), "{op:?}");
+            assert_eq!(op.modes().len(), params.len(), "{op:?}");
+            if child_is_mut {
+                // `Mut` (and any exclusive spelling) is `mut ` for
+                // the child; every other parameter stays read.
+                assert_eq!(op.modes()[0].modifier(), "mut ", "{op:?}");
+                assert!(op.modes()[0].is_exclusive(), "{op:?}");
+                assert!(
+                    op.modes()[1..]
+                        .iter()
+                        .all(|mode| mode.modifier().is_empty() && !mode.is_exclusive()),
+                    "{op:?} non-child parameters are read"
+                );
+            } else {
+                assert!(
+                    op.modes()
+                        .iter()
+                        .all(|mode| mode.modifier().is_empty() && !mode.is_exclusive()),
+                    "{op:?} is all-read"
+                );
+            }
+            let error = validate_env_call(op, span(), params.len(), false)
+                .expect_err("destination-less child call must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(
                 error.to_string().contains(env_runtime_symbol(op)),

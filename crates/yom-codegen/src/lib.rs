@@ -590,8 +590,15 @@ mod tests {
             // ADR-029: both sealed owned handles use the target's
             // pointer ABI type, never a scalar primitive's.
             // ADR-030: `JsonValue` is a third sealed handle with
-            // the same pointer ABI type.
-            for sealed in [Type::Arguments, Type::ProcessOutput, Type::JsonValue] {
+            // the same pointer ABI type. ADR-031: `Child` is a
+            // fourth, with the same pointer ABI type (the handle
+            // value itself, never a slot address at the C boundary).
+            for sealed in [
+                Type::Arguments,
+                Type::ProcessOutput,
+                Type::JsonValue,
+                Type::Child,
+            ] {
                 assert_eq!(
                     abi::machine_type_for_target(target, sealed),
                     abi::pointer_machine_type(target),
