@@ -1,1 +1,0 @@
-error[E0001]: command `fmt` is not implemented yet in Yom 0.1.0

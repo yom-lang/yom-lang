@@ -4,9 +4,11 @@
 //! arguments, selects output streams and process exit codes, renders
 //! diagnostics/results and delegates compilation/build/run/test orchestration
 //! to `yom-driver`. `new` scaffolds a starter project with `AGENTS.md`;
-//! `fmt` and `inspect` are recognized but remain unimplemented and return
-//! `E0001` with exit code 2. Default output naming comes from the driver's
-//! target selection (`yom_driver::default_output_path`); there is no target
+//! `fmt` formats a single source file in place (see the `fmt` module);
+//! `lsp` and `inspect` are recognized but remain unimplemented in this
+//! build and return `E0001` with exit code 2. Default output naming comes
+//! from the driver's target selection (`yom_driver::default_output_path`);
+//! there is no target
 //! flag — an explicit `-o` path is used unchanged.
 
 use std::fmt::Write as _;
@@ -22,6 +24,8 @@ use yom_driver::{
     default_output_path, test_file,
 };
 use yom_source::SourceMap;
+
+mod fmt;
 
 /// Compiler version reported by `yom --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -61,16 +65,18 @@ enum Command {
     Test,
     New,
     Fmt,
+    Lsp,
     Inspect,
 }
 
-const COMMANDS: [Command; 7] = [
+const COMMANDS: [Command; 8] = [
     Command::Check,
     Command::Build,
     Command::Run,
     Command::Test,
     Command::New,
     Command::Fmt,
+    Command::Lsp,
     Command::Inspect,
 ];
 
@@ -90,6 +96,7 @@ impl Command {
             Self::Test => "test",
             Self::New => "new",
             Self::Fmt => "fmt",
+            Self::Lsp => "lsp",
             Self::Inspect => "inspect",
         }
     }
@@ -101,7 +108,8 @@ impl Command {
             Self::Run => "Build and run a Yom source file",
             Self::Test => "Build and run the tests declared in a source file",
             Self::New => "Create a new project",
-            Self::Fmt => "Format source files",
+            Self::Fmt => "Format a Yom source file",
+            Self::Lsp => "Run the language server over stdio",
             Self::Inspect => "Inspect compiler data",
         }
     }
@@ -109,7 +117,7 @@ impl Command {
     const fn implemented(self) -> bool {
         matches!(
             self,
-            Self::Check | Self::Build | Self::Run | Self::Test | Self::New
+            Self::Check | Self::Build | Self::Run | Self::Test | Self::New | Self::Fmt
         )
     }
 }
@@ -117,6 +125,9 @@ impl Command {
 enum Outcome {
     /// Text written to stdout with a fixed exit code.
     Stdout { text: String, exit: u8 },
+    /// Text written to stderr with a fixed exit code (used by
+    /// `yom fmt --check` to report that a file needs formatting).
+    Stderr { text: String, exit: u8 },
     /// Diagnostics rendered as human text on stderr or JSON on stdout.
     Diagnostics {
         diagnostics: Vec<Diagnostic>,
@@ -176,6 +187,13 @@ fn run_inner(
     match dispatch(args, inherit_child_stdio) {
         Outcome::Stdout { text, exit } => {
             if write_stream(stdout, text.as_bytes()) {
+                exit
+            } else {
+                ExitCode::Internal.code()
+            }
+        }
+        Outcome::Stderr { text, exit } => {
+            if write_stream(stderr, text.as_bytes()) {
                 exit
             } else {
                 ExitCode::Internal.code()
@@ -348,6 +366,7 @@ fn dispatch_help(rest: &[String]) -> Outcome {
 #[derive(Default)]
 struct ParsedOptions {
     json: bool,
+    check: bool,
     output: Option<String>,
     filter: Option<String>,
     positionals: Vec<String>,
@@ -370,6 +389,7 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
             "--" => options_ended = true,
             "-h" | "--help" => return stdout_text(command_help(command), ExitCode::Success),
             "--json" => parsed.json = true,
+            "--check" if command == Command::Fmt => parsed.check = true,
             "-o" if command == Command::Build => {
                 let Some(value) = rest.get(index) else {
                     return usage_error(
@@ -467,8 +487,9 @@ fn dispatch_command(command: Command, rest: &[String], inherit_child_stdio: bool
         }
         Command::Run => run_run(&source, parsed.json, inherit_child_stdio),
         Command::Test => run_test(&source, parsed.filter.as_deref(), parsed.json),
+        Command::Fmt => crate::fmt::run_fmt(&source, parsed.check, parsed.json),
         Command::New => unreachable!("new projects return before source validation"),
-        Command::Fmt | Command::Inspect => {
+        Command::Lsp | Command::Inspect => {
             unreachable!("unimplemented commands return before source validation")
         }
     }
@@ -950,7 +971,12 @@ fn command_help(command: Command) -> String {
                 "      --filter <SUBSTRING>  Run only tests whose name contains SUBSTRING\n",
             );
         }
-        Command::New | Command::Fmt | Command::Inspect => {}
+        Command::Fmt => {
+            options.push_str(
+                "      --check  Report whether the file needs formatting without modifying it\n",
+            );
+        }
+        Command::New | Command::Lsp | Command::Inspect => {}
     }
     options.push_str("      --json  Emit machine-readable diagnostics as JSON on stdout\n");
     options.push_str("  -h, --help  Print help\n");
@@ -989,17 +1015,17 @@ mod tests {
 
     #[test]
     fn documented_commands_are_recognized() {
-        for name in ["check", "build", "run", "test", "new", "fmt", "inspect"] {
+        for name in ["check", "build", "run", "test", "new", "fmt", "lsp", "inspect"] {
             let command = Command::from_name(name).expect("documented command is recognized");
             assert_eq!(command.name(), name);
             assert!(!command.summary().is_empty());
         }
         assert_eq!(Command::from_name("bogus"), None);
         assert_eq!(Command::from_name("--help"), None);
-        for name in ["check", "build", "run", "test", "new"] {
+        for name in ["check", "build", "run", "test", "new", "fmt"] {
             assert!(Command::from_name(name).expect("implemented").implemented());
         }
-        for name in ["fmt", "inspect"] {
+        for name in ["lsp", "inspect"] {
             assert!(!Command::from_name(name).expect("recognized").implemented());
         }
     }

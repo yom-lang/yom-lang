@@ -12,6 +12,7 @@
 //! descriptors in `yom-codegen`.
 
 pub mod editor;
+pub mod formatter;
 mod linker;
 pub(crate) mod modules;
 #[cfg(any(windows, test))]

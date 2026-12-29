@@ -10,10 +10,12 @@ use serde_json::Value;
 use yom_test_support::assert_snapshot;
 
 const SNAPSHOT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots");
-const DOCUMENTED_COMMANDS: [&str; 7] = ["check", "build", "run", "test", "new", "fmt", "inspect"];
-const SOURCE_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
-const IMPLEMENTED_COMMANDS: [&str; 5] = ["check", "build", "run", "test", "new"];
-const UNIMPLEMENTED_COMMANDS: [&str; 2] = ["fmt", "inspect"];
+const DOCUMENTED_COMMANDS: [&str; 8] = [
+    "check", "build", "run", "test", "new", "fmt", "lsp", "inspect",
+];
+const SOURCE_COMMANDS: [&str; 5] = ["check", "build", "run", "test", "fmt"];
+const IMPLEMENTED_COMMANDS: [&str; 6] = ["check", "build", "run", "test", "new", "fmt"];
+const UNIMPLEMENTED_COMMANDS: [&str; 2] = ["lsp", "inspect"];
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -221,9 +223,6 @@ fn unimplemented_commands_fail_explicitly_in_human_mode() {
             "command: {command}"
         );
     }
-
-    let fmt = yom(&["fmt"]);
-    assert_snapshot(SNAPSHOT_DIR, "unimplemented_fmt.txt", &stderr(&fmt));
 }
 
 #[test]

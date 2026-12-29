@@ -9,7 +9,8 @@ Commands:
   run      Build and run a Yom source file
   test     Build and run the tests declared in a source file
   new      Create a new project
-  fmt      Format source files (not implemented yet)
+  fmt      Format a Yom source file
+  lsp      Run the language server over stdio (not implemented yet)
   inspect  Inspect compiler data (not implemented yet)
   help     Print this help or help for a command
 
