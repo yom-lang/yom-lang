@@ -35,7 +35,7 @@ fn partial_name_offers_only_the_known_declaration() {
     assert_eq!(analysis.hover, None);
     assert_eq!(analysis.definition, None);
     // The enclosing `print` call is known even though `ad` is not.
-    let signature = analysis.signature.expect("print signature");
+    let signature = analysis.signature.as_ref().expect("print signature");
     assert_eq!(signature.label, "print(value) -> void");
     assert_eq!(signature.active, 0);
     assert!(
@@ -71,10 +71,14 @@ fn unfinished_call_identifies_the_second_parameter() {
 
 #[test]
 fn hover_and_definition_on_a_call_point_to_the_declaration() {
-    let cursor = cursor_after(&STARTER, "print(add") - 1;
+    let cursor = cursor_after(STARTER, "print(add") - 1;
     let analysis = analyze(STARTER, cursor);
 
-    assert!(analysis.diagnostics.is_empty(), "{:?}", analysis.diagnostics);
+    assert!(
+        analysis.diagnostics.is_empty(),
+        "{:?}",
+        analysis.diagnostics
+    );
     assert_eq!(
         analysis.hover,
         Some("add(a: int, b: int) -> int".to_owned())
@@ -84,7 +88,8 @@ fn hover_and_definition_on_a_call_point_to_the_declaration() {
         analysis.definition,
         Some(declaration..declaration + "add".len())
     );
-    assert_eq!(analysis.signature, None);
+    // The cursor is still in print's first argument, before add's '('.
+    assert_eq!(analysis.signature.unwrap().label, "print(value) -> void");
 }
 
 #[test]
@@ -143,8 +148,7 @@ fn inner_block_bindings_shadow_and_then_go_out_of_scope() {
 
     let outer_cursor = cursor_after(source, "\n    return value");
     let outer = analyze(source, outer_cursor);
-    let parameter_declaration =
-        source.find("(value").expect("parameter declaration") + "(".len();
+    let parameter_declaration = source.find("(value").expect("parameter declaration") + "(".len();
     assert_eq!(
         outer.definition,
         Some(parameter_declaration..parameter_declaration + "value".len())
@@ -193,6 +197,19 @@ fn ownership_errors_are_preserved_without_execution() {
         codes(&analysis).iter().any(|code| code == "E2001"),
         "use after move keeps E2001: {:?}",
         codes(&analysis)
+    );
+}
+
+#[test]
+fn hover_includes_declared_contracts() {
+    let source = STARTER.replace(
+        "    return",
+        "    requires a >= 0\n    ensures result >= b\n    return",
+    );
+    let facts = analyze(&source, cursor_after(&source, "print(ad"));
+    assert_eq!(
+        facts.hover.as_deref(),
+        Some("add(a: int, b: int) -> int\nrequires a >= 0\nensures result >= b")
     );
 }
 

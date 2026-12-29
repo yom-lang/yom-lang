@@ -708,7 +708,8 @@ test('registered commands never spawn after denied trust or an unsuccessful save
       showErrorMessage() {},
     },
     workspace: {
-      getConfiguration: () => ({ inspect: () => ({}) }),
+      textDocuments: [document],
+      getConfiguration: () => ({ inspect: () => ({}), get: () => undefined }),
       onDidSaveTextDocument() {}, onDidCloseTextDocument() {}, onDidGrantWorkspaceTrust() {},
     },
   };
@@ -721,6 +722,7 @@ test('registered commands never spawn after denied trust or an unsuccessful save
     if (id === 'vscode') return vscode;
     if (id === 'child_process') return { spawn() { launches++; assert.fail('unexpected launch'); } };
     if (id === './lib') return lib;
+    if (id === './lsp') return require('../src/lsp');
     return require(id);
   }, instance);
   instance.exports.activate({ subscriptions: [] });

@@ -1,0 +1,62 @@
+name: Alpha 3 editor checks
+
+on:
+  push:
+    branches: [dx/alpha3]
+    paths:
+      - crates/**
+      - editors/vscode/**
+      - .github/workflows/alpha3.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  editor:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - shell: bash
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and test compiler editor interfaces
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($IsWindows) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          }
+          cargo +stable test --locked -p yom-driver -p yom-cli --no-fail-fast
+      - name: Prepare Windows VS Code
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP code.zip
+          curl.exe -fsSL https://update.code.visualstudio.com/1.151.1/win32-x64-archive/stable -o $archive
+          $dest = Join-Path $env:RUNNER_TEMP vscode
+          New-Item -ItemType Directory $dest
+          tar.exe -xf $archive -C $dest
+          "CODE_EXECUTABLE=$dest\Code.exe" >> $env:GITHUB_ENV
+      - name: Prepare Linux VS Code
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth
+          curl -fsSL https://update.code.visualstudio.com/1.151.1/linux-x64/stable | tar -xz -C "$RUNNER_TEMP"
+          echo "CODE_EXECUTABLE=$RUNNER_TEMP/VSCode-linux-x64/code" >> "$GITHUB_ENV"
+      - name: Exercise unsaved edits in VS Code
+        shell: pwsh
+        run: |
+          $cli = if ($IsWindows) { 'yom.exe' } else { 'yom' }
+          python editors/vscode/tests/lsp_smoke.py --cli "$PWD/target/debug/$cli" --code "$env:CODE_EXECUTABLE"

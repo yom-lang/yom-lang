@@ -33,14 +33,12 @@ pub fn visible_symbol_ids(
     for symbol in resolution.symbols().symbols() {
         let module_scope = match symbol.kind {
             SymbolKind::Builtin => true,
-            SymbolKind::Function
-            | SymbolKind::Struct
-            | SymbolKind::Enum
-            | SymbolKind::Module => symbol.span.is_some(),
-            SymbolKind::Method
-            | SymbolKind::Parameter
-            | SymbolKind::Local
-            | SymbolKind::Result => false,
+            SymbolKind::Function | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Module => {
+                symbol.span.is_some()
+            }
+            SymbolKind::Method | SymbolKind::Parameter | SymbolKind::Local | SymbolKind::Result => {
+                false
+            }
         };
         if module_scope {
             add_visible(&mut visible, resolution, symbol.id);
@@ -85,7 +83,7 @@ fn contains(span: SourceSpan, cursor: usize) -> bool {
 
 /// Returns the function or method whose whole span contains `cursor`,
 /// preferring the smallest such span.
-fn enclosing_function<'a>(module: &'a Module, cursor: usize) -> Option<&'a Function> {
+fn enclosing_function(module: &Module, cursor: usize) -> Option<&Function> {
     module
         .functions
         .iter()
@@ -100,7 +98,7 @@ fn enclosing_function<'a>(module: &'a Module, cursor: usize) -> Option<&'a Funct
 }
 
 /// Returns the test whose whole span contains `cursor`, if any.
-fn enclosing_test<'a>(module: &'a Module, cursor: usize) -> Option<&'a Test> {
+fn enclosing_test(module: &Module, cursor: usize) -> Option<&Test> {
     module
         .tests
         .iter()
@@ -219,9 +217,7 @@ fn walk_block(
                     *visible = current;
                     return true;
                 }
-                yom_ast::StmtKind::With {
-                    name, value, body,
-                } => {
+                yom_ast::StmtKind::With { name, value, body } => {
                     if contains(value.span, cursor) {
                         *visible = current;
                         return true;

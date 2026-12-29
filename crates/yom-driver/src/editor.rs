@@ -16,7 +16,7 @@ use std::ops::Range;
 use yom_diagnostics::Diagnostic;
 use yom_lexer::{Keyword, Token, TokenKind, lex};
 use yom_parser::{ParseResult, parse};
-use yom_resolve::{Resolution, Symbol, SymbolId, SymbolKind, resolve_module, visible_symbol_ids};
+use yom_resolve::{Resolution, Symbol, SymbolKind, resolve_module, visible_symbol_ids};
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{Type, TypeInfo, check_module};
 
@@ -61,15 +61,8 @@ pub struct Signature {
 /// still answer, while unknown names produce no hover, definition or
 /// signature.
 pub fn analyze(text: &str, cursor: usize) -> Analysis {
-    let cursor = floor_to_char_boundary(text, cursor);
-
-    // Diagnostics: the ordinary pipeline over an in-memory buffer, so
-    // lexer/parser/resolver/type/ownership errors are preserved
-    // exactly as `yom check` reports them. Nothing is executed.
-    let mut diagnostic_sources = SourceMap::new();
-    let diagnostic_id = diagnostic_sources.add_file("<editor>", text.to_owned());
-    let diagnostics =
-        crate::pipeline::analyze_loaded(diagnostic_sources, diagnostic_id).diagnostics;
+    let cursor = text.floor_char_boundary(cursor);
+    let diagnostics = diagnostics(text);
 
     // Query facts: a second front-end pass over the recovered parse.
     // Resolution is resilient, so declarations survive later syntax
@@ -105,19 +98,17 @@ pub fn analyze(text: &str, cursor: usize) -> Analysis {
     }
 }
 
-/// Floors `cursor` to a UTF-8 character boundary inside `text`.
-fn floor_to_char_boundary(text: &str, cursor: usize) -> usize {
-    let mut floored = cursor.min(text.len());
-    while floored > 0 && !text.is_char_boundary(floored) {
-        floored -= 1;
-    }
-    floored
+/// Check a full replacement without computing unused cursor facts.
+pub fn diagnostics(text: &str) -> Vec<Diagnostic> {
+    let mut sources = SourceMap::new();
+    let id = sources.add_file("<editor>", text.to_owned());
+    crate::pipeline::analyze_loaded(sources, id).diagnostics
 }
 
 /// Returns the source slice for `span`, or an empty string when the
 /// span does not lie inside `text` (defensive; editor spans come from
 /// this very buffer).
-fn slice_span<'a>(text: &'a str, span: SourceSpan) -> &'a str {
+fn slice_span(text: &str, span: SourceSpan) -> &str {
     text.get(span.start()..span.end()).unwrap_or("")
 }
 
@@ -203,8 +194,9 @@ fn hover_for_symbol(
     info: Option<&TypeInfo>,
 ) -> Option<String> {
     match symbol.kind {
-        SymbolKind::Function | SymbolKind::Method => declared_signature(parsed, text, symbol)
-            .map(|signature| signature.label),
+        SymbolKind::Function | SymbolKind::Method => {
+            declared_signature(parsed, text, symbol, true).map(|signature| signature.label)
+        }
         SymbolKind::Builtin => Some(match symbol.name.as_str() {
             "print" => "print(value) -> void".to_owned(),
             other => other.to_owned(),
@@ -244,18 +236,13 @@ fn parameter_declaration(
     text: &str,
     decl_span: SourceSpan,
 ) -> Option<String> {
-    for function in parsed
-        .module
-        .functions
-        .iter()
-        .chain(
-            parsed
-                .module
-                .structs
-                .iter()
-                .flat_map(|structure| structure.methods.iter()),
-        )
-    {
+    for function in parsed.module.functions.iter().chain(
+        parsed
+            .module
+            .structs
+            .iter()
+            .flat_map(|structure| structure.methods.iter()),
+    ) {
         for param in &function.params {
             if param.name.span == decl_span {
                 return Some(format!(
@@ -285,7 +272,10 @@ fn render_type(ty: Type, resolution: &Resolution, info: &TypeInfo) -> String {
             .map(|symbol| symbol.name.clone())
             .unwrap_or_else(|| ty.name()),
         Type::Array { element, length } => {
-            format!("[{}; {length}]", render_type(element.to_type(), resolution, info))
+            format!(
+                "[{}; {length}]",
+                render_type(element.to_type(), resolution, info)
+            )
         }
     }
 }
@@ -297,20 +287,16 @@ fn declared_signature(
     parsed: &ParseResult,
     text: &str,
     symbol: &Symbol,
+    hover: bool,
 ) -> Option<Signature> {
     let decl_span = symbol.span?;
-    for function in parsed
-        .module
-        .functions
-        .iter()
-        .chain(
-            parsed
-                .module
-                .structs
-                .iter()
-                .flat_map(|structure| structure.methods.iter()),
-        )
-    {
+    for function in parsed.module.functions.iter().chain(
+        parsed
+            .module
+            .structs
+            .iter()
+            .flat_map(|structure| structure.methods.iter()),
+    ) {
         if function.name.span != decl_span {
             continue;
         }
@@ -336,13 +322,20 @@ fn declared_signature(
             .as_ref()
             .map(|return_type| slice_span(text, return_type.span).to_owned())
             .unwrap_or_else(|| "void".to_owned());
+        let mut label = format!(
+            "{}({}) -> {}",
+            function.name.name,
+            label_parameters.join(", "),
+            return_type
+        );
+        if hover {
+            for clause in &function.contracts {
+                label.push('\n');
+                label.push_str(slice_span(text, clause.span));
+            }
+        }
         return Some(Signature {
-            label: format!(
-                "{}({}) -> {}",
-                function.name.name,
-                label_parameters.join(", "),
-                return_type
-            ),
+            label,
             parameters,
             active: 0,
         });
@@ -355,7 +348,9 @@ fn declared_signature(
 /// shadowing a function name, an unknown name) has no signature.
 fn signature_for_symbol(symbol: &Symbol, text: &str, parsed: &ParseResult) -> Option<Signature> {
     match symbol.kind {
-        SymbolKind::Function | SymbolKind::Method => declared_signature(parsed, text, symbol),
+        SymbolKind::Function | SymbolKind::Method => {
+            declared_signature(parsed, text, symbol, false)
+        }
         SymbolKind::Builtin if symbol.name == "print" => Some(Signature {
             label: "print(value) -> void".to_owned(),
             parameters: vec!["value".to_owned()],
@@ -460,23 +455,6 @@ fn signature_at_cursor(
     }
 
     let mut symbol_id = resolution.symbol_at(tokens[callee_index].span);
-    if symbol_id.is_none() && is_member {
-        // A method member is not recorded as a name use; accept the
-        // declaration only when exactly one method has this name.
-        let candidates: Vec<SymbolId> = resolution
-            .symbols()
-            .symbols()
-            .iter()
-            .filter(|symbol| {
-                symbol.kind == SymbolKind::Method
-                    && symbol.name.rsplit('.').next() == Some(callee_name.as_str())
-            })
-            .map(|symbol| symbol.id)
-            .collect();
-        if candidates.len() == 1 {
-            symbol_id = Some(candidates[0]);
-        }
-    }
     if symbol_id.is_none() && !is_member {
         // The callee may be unrecorded when recovery dropped the use;
         // accept only an exact in-scope function declaration.

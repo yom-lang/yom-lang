@@ -83,8 +83,7 @@ struct Document {
 }
 
 fn diagnostics(text: &str) -> Vec<Value> {
-    editor::analyze(text, text.len())
-        .diagnostics
+    editor::diagnostics(text)
         .into_iter()
         .map(|d| {
             let (start, end) = d.span.map_or((0, 0), |s| (s.start(), s.end()));
