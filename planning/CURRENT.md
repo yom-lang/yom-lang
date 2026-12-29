@@ -106,6 +106,11 @@ compiler bundles the five argument operations. File and environment
 lookup, JSON values and project snapshots remain test-only; process
 fixtures exercise host behavior. The [Restock example](../examples/restock/)
 passed seven Linux CLI cases (`20261229T114219Z-d59210bcb617`).
+Both [the adapter checkpoint](https://github.com/yom-lang/yom-lang/actions/runs/52512592077)
+(Windows `162461820101`, Linux `162461819760`) and
+[Restock](https://github.com/yom-lang/yom-lang/actions/runs/52513318944)
+at `6617fe1a8481139ec46983f397c9b33e3830c246` (Windows `162464227711`,
+Linux `162464227189`) passed compiler tests and VS Code smoke checks.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).

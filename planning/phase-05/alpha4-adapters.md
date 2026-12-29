@@ -19,3 +19,13 @@ in analysis. Run `rbuild cargo test --locked -p yom-mir -p yom-driver --lib`,
 and dual-host Actions alpha3.yml; add `rbuild --profile editor` for client
 integration. Review native parity before publishing additional operations.
 First application uses decimal settings across two invocations, then JSON.
+
+## First checkpoint validation
+
+`c6f2076c0503a504884df470afdbf5b46adef41e` passed `rbuild --profile check`
+(`20261229T113806Z-00bde23fd887`) and [Actions](https://github.com/yom-lang/yom-lang/actions/runs/52512592077)
+(Windows `162461820101`, Linux `162461819760`). This covers the production
+argument catalog, private adapter tests, process fixtures and editor snapshots.
+The [Restock run](https://github.com/yom-lang/yom-lang/actions/runs/52513318944)
+at `6617fe1a8481139ec46983f397c9b33e3830c246` passed on Windows `162464227711`
+and Linux `162464227189` with the target supplied on the command line.
