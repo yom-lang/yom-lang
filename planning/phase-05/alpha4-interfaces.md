@@ -182,15 +182,26 @@ counts on normal, failure and early returns.
 
 Defer P5.15 parsing and its public API pending separate representation review.
 No JSON parser is required by the first OS fixture. The following are research
-options only, not part of the proposed OS type set.
+options only, not part of the proposed OS type set. Target known-schema
+configuration and round-trip by value. Enumeration and float conversion
+are outside this slice.
 
 Preferred research option: reuse the proposed sealed-owner mechanism, not a
 public `buffer`. A caller could build a fake buffer or mutate one after
 validation. A `JsonValue` instead owns immutable bytes and a private index of
 nodes. No integer conversion, exposed backing store or borrowed subviews.
 Only the catalog-bound parser creates a value from text after complete
-validation. Clone and extraction copy independent subtrees. Drop releases
-the index and bytes once. Existing [scalar serialization](../../docs/stdlib/json.md)
+validation. Store compact serialized UTF-8 with a preorder table of value
+spans, optional member-key spans and exclusive subtree ends. Direct children
+are scanned in order, skipping descendants via subtree ends; `field` also
+compares decoded key bytes. Lookup is linear in siblings visited plus key
+bytes examined. Clone and extraction copy only the selected subtree's bytes
+and rows, rebasing offsets and indices and clearing the root's incoming key.
+Serialization copies just the stored bytes; scalar reads inspect only that
+token. Drop frees table and bytes once without recursion. During parsing
+use a balanced search tree per object keyed by decoded bytes, bounding
+duplicate detection by O((members + decoded key bytes) × log(members + 1)).
+Free scratch storage on every exit. Existing [scalar serialization](../../docs/stdlib/json.md)
 remains usable. This avoids parsing text on each lookup and does not require
 public generic lists/maps.
 
@@ -209,22 +220,50 @@ json.is_null(value: JsonValue) -> bool
 
 Wrong container or scalar kind returns `WrongKind`. Missing key, negative
 index or past-end index on the right container returns absence. Present null
-is a value. `as_int` accepts integer tokens only, with `OutOfRange` for
-overflow. Emit compact JSON preserving order and exact number tokens.
-Propose limits of 8 MiB input, 64 open containers and 262144 value nodes.
-Check before growth or descent. Proposed Copy errors carrying a zero-based
-UTF-8 byte offset: `InvalidSyntax`, `TrailingData`, `DuplicateKey`,
-`InvalidUnicode`, `LimitExceeded`. Reject initial BOM, unpaired surrogates
-and decoded NUL (not representable in Yom strings). Compare decoded keys;
-report duplicates at the opening quote of the second key. Test all limits
-at and beyond the boundary, including clone, traversal and cleanup on error.
+is a value. Proposed canonical Copy `JsonError` (u32 tag at 0, int payload
+at 8 when present, size 16, alignment 8; exhaustive matching):
+
+| Tag | Variant | Operation and trigger |
+|---|---|---|
+| 0 | InvalidSyntax(int) | parse: unexpected byte, bad escape, initial BOM at 0 or EOF |
+| 1 | TrailingData(int) | parse: first non-whitespace after root |
+| 2 | DuplicateKey(int) | parse: opening quote of second decoded occurrence |
+| 3 | InvalidUnicode(int) | parse: unpaired surrogate at its backslash |
+| 4 | LimitExceeded(int) | parse: first excess byte, container or value |
+| 5 | InvalidText(int) | parse: decoded NUL at its backslash, including keys |
+| 6 | WrongKind | field, at or as_* on wrong kind |
+| 7 | NotInteger | as_int on a decimal or exponent token, including 1.0 and 1e0 |
+| 8 | OutOfRange | as_int on integer outside signed 64-bit range |
+
+Offsets are zero-based UTF-8 bytes in the original input, EOF = length.
+First reject length above 8,388,608 at offset 8,388,608. Otherwise parse
+left to right; check legal value starts before limits, then check limits
+before allocation or descent. Reject the 65th simultaneous open container
+at its delimiter and the 262,145th value at its first byte (root and every
+scalar/container count, keys excluded). Accept RFC 8259 escapes including
+`\/`, combining valid surrogate pairs. Compare decoded scalars without
+normalization: `é` equals `\u00e9` but differs from `e\u0301`. Preserve
+order and exact numeric tokens. Emit no whitespace outside strings; use
+`json.quote_string` escapes (short forms, lowercase `\u00xx` for remaining
+controls, raw UTF-8 otherwise). Output cannot exceed input length. A BOM
+preserved by `fs.read_text` is intentionally rejected.
+
+Proposed future ADR: reserve both names against type declarations, using
+ADR-029 shadowing and ownership rules. Allow locals, fields, read/mut/take
+parameters, returns and Option/Result payloads; exclude direct array
+elements. Merge by canonical identity. Across local modules allow direct
+types and exactly the JSON-bearing result shapes above; otherwise E2024.
+Bundled calls require exact catalog signatures and verifier bindings;
+private operations remain unavailable to user code and contracts.
 
 Round-trip `{"name":"雪","items":[null,true,{"n":1.20e+3}]}` by value.
 Reject `{"a":1,"\u0061":2}`, `[1,]` and `{"雪":}` (error at byte 7).
 Require rejected forged owners, wrong-kind verifier cases, private-op isolation,
-move/clone and allocation parity across both hosts and backends. Review type
-names, tags, escape normalization, limits and transport separately before
-selecting an implementation. ADR-029 does not reserve either JSON name.
+move/clone and allocation parity across both hosts and backends. Test each
+limit and limit+1, a maximal common-prefix key set, repeated extraction after
+parent drop, and cleanup after partial failure. ADR-029 does not reserve
+either JSON name. Require separate ADR approval, refined P5.15 scope and
+dependency/gate authorization before implementation.
 
 ## Project editor follow-up (design only)
 
