@@ -78,9 +78,13 @@ All 13 focused tests passed (`20261229T101147Z-2992c18418f5`).
 (`20261229T101238Z-72252a42d8ef`) and [Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52498575963)
 (Windows `162414355413`, Linux `162414354706`).
 The proposed [argument bindings](phase-05/alpha4-interfaces.md#next-binding-review-arguments-only)
-received **CHANGES_REQUESTED**. The revised [ADR-029 checkpoint](../docs/ADR-029.md#argument-bindings-checkpoint-proposed-pending-independent-review)
-passed independent design re-review at `57e2e75`. Fixture-only compiler
-implementation is in progress; production `env.args()` is not yet exposed.
+received **CHANGES_REQUESTED**. The revised [ADR-029 checkpoint](../docs/ADR-029.md#argument-bindings-checkpoint)
+passed independent design re-review at `57e2e75`. Fixture-only implementation
+`3e14378d4d068596264124c16cf817644362af27` passed `rbuild --profile check`
+(`20261229T110000Z-e80f45ad6c44`) and is under independent review.
+The [argument example](../docs/stdlib/env.md) passed on Linux via native
+execution, `yom run` and injected interpreter (`20261229T105544Z-1a9093f2d2f1`).
+Production `env.args()` is not yet exposed.
 
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).

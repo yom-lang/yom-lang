@@ -1,6 +1,6 @@
 # Toolchain
 
-The proposed [argument fixture build](ADR-029.md#catalog-and-fixture-boundary)
+The [argument fixture build](ADR-029.md#catalog-and-fixture-boundary)
 is for compiler tests only. Forwarding arguments does not enable `std.env`
 in the shipped catalog.
 

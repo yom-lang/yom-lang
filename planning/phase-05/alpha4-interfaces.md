@@ -140,12 +140,12 @@ Test embedded NUL at the process API, since OS argv cannot represent it.
 
 ### Next binding review: arguments only
 
-The [ADR-029 amendment](../../docs/ADR-029.md#argument-bindings-checkpoint-proposed-pending-independent-review)
+The [ADR-029 amendment](../../docs/ADR-029.md#argument-bindings-checkpoint)
 defines the exact catalog, test build, shared call modes, verifier context,
-ABI, fixture matrix and validation for this proposal. Startup and sealed
-storage are accepted; the five operations still require review.
+ABI, fixture matrix and validation. Independent design re-review accepted
+the five operations at `57e2e75` for a test-only compiler build.
 
-Proposed first vertical fixture: `yom run show.yom -- "" "a b" 雪 --flag`
+First vertical fixture: `yom run show.yom -- "" "a b" 雪 --flag`
 prints `4`, an empty line, `a b`, `雪`, `--flag`, each LF-terminated.
 The same compiled executable and injected interpreter input must agree.
 Use a test-only trusted catalog fixture until the real adapter is approved.
@@ -168,7 +168,7 @@ Check independent repeated snapshots by appending to only one, dropping it
 and reading the other. `__env_at` returns an independent owned string on
 a hit; test empty string versus absent, including indices -1 and count.
 Require early-return cleanup through `?` and zero live allocations after
-startup release. These bindings are pending review, not catalog permissions.
+startup release. Production catalog permissions remain deferred.
 
 ### Shared prerequisites and parallel fixtures
 

@@ -1,7 +1,7 @@
 # Stdlib
 
-Proposed [std.env arguments](stdlib/env.md) are a test fixture only,
-pending review. The production catalog does not expose `std.env`.
+[std.env arguments](stdlib/env.md) are available in the compiler test
+fixture only. The production catalog does not expose `std.env`.
 
 [ADR-029](ADR-029.md) specifies the early OS foundation. `std.path` remains
 lexical; `std.fs`, `std.env` and `std.process` are targets, not yet imports.
