@@ -168,7 +168,11 @@ async function run() {
   const originalLsp = config.inspect('lsp.enabled');
   const originalLspValue = originalLsp ? originalLsp.globalValue : undefined;
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'yom-lsp-smoke-'));
+  // The launcher owns the marker directory until VS Code exits. Windows
+  // can keep workspace watcher handles open for the host's lifetime.
+  const markerPath = process.env.YOM_LSP_SMOKE_MARKER;
+  const parent = markerPath ? path.dirname(markerPath) : os.tmpdir();
+  const tmpRoot = fs.mkdtempSync(path.join(parent, 'yom-lsp-smoke-'));
   const spacedDir = path.join(tmpRoot, 'dir with spaces');
   fs.mkdirSync(spacedDir, { recursive: true });
 
@@ -591,7 +595,6 @@ async function run() {
     }, 30000);
     console.log('[lsp-smoke] watched-files dependency change reflected in importer and cleared');
 
-    const markerPath = process.env.YOM_LSP_SMOKE_MARKER;
     if (markerPath) {
       fs.mkdirSync(path.dirname(markerPath), { recursive: true });
       fs.writeFileSync(
@@ -621,7 +624,7 @@ async function run() {
     // Editors are left as they are (all fixture documents were
     // saved above, so none of them can raise a save prompt); the
     // test host exits when run() settles.
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    if (!markerPath) fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
