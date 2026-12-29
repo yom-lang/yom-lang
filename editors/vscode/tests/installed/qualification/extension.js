@@ -144,8 +144,9 @@ async function runYomCommand(kind, uri) {
     diagnostics: serializeDiagnostics(uri),
     error: null,
   };
-  const commands = await vscode.commands.getCommands(true);
-  if (!commands.includes(`yom.${kind}`)) {
+  // Registration follows onLanguage activation asynchronously on first open.
+  if (!await waitFor(async () =>
+    (await vscode.commands.getCommands(true)).includes(`yom.${kind}`), 10000)) {
     result.error = `yom.${kind} is not registered`;
     return result;
   }
@@ -258,17 +259,6 @@ async function collectCommonFacts() {
   };
   facts.checkOnSave = explicitValue(config.get('checkOnSave'));
 
-  const commandsReady = async () => {
-    const ids = await vscode.commands.getCommands(true);
-    return facts.yomExtensionPresent ? ids.includes('yom.check') : true;
-  };
-  // The Yom extension activates onLanguage:yom, so its commands may
-  // not exist until a .yom document is opened by a scenario. Only a
-  // brief grace is spent here; runScenario refreshes these facts
-  // after dispatch (which opens documents) before writing them.
-  await waitFor(commandsReady, 3000);
-  const allCommands = await vscode.commands.getCommands(true);
-  facts.yomCommands = allCommands.filter((id) => id.startsWith('yom.')).sort();
   return facts;
 }
 

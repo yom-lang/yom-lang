@@ -42,11 +42,11 @@ def _facts(**overrides):
 
 
 def _clean():
-    return {"attempted": True, "cancelled": False, "parseError": False, "resultDiagnostics": 0, "diagnostics": []}
+    return {"attempted": True, "cancelled": False, "timedOut": False, "parseError": False, "resultDiagnostics": 0, "diagnostics": []}
 
 
 def _cancelled():
-    return {"attempted": True, "cancelled": True, "diagnostics": [], "stdout": ""}
+    return {"attempted": True, "cancelled": True, "timedOut": False, "diagnostics": [], "stdout": ""}
 
 
 def _full_facts():
@@ -366,6 +366,8 @@ class ClassificationTests(unittest.TestCase):
         self.assertTrue(installed.scenario_reasons("installed-missing-cli", succeeded, {"host": "windows"}, "0.1.1"))
 
     def test_incomplete_check_is_not_success(self):
+        for invalid in ({"error": "command threw"}, {"timedOut": True}, {"timedOut": None}, {"diagnostics": None}):
+            self.assertFalse(installed.command_cancelled_clean({**_cancelled(), **invalid}))
         for invalid in ({"error": "command threw"}, {"cancelled": None}, {"resultDiagnostics": None},
                         {"timedOut": True}, {"diagnostics": None}):
             self.assertFalse(installed.command_clean({**_clean(), **invalid}))
@@ -417,6 +419,7 @@ class ClassificationTests(unittest.TestCase):
             kind: {
                 "attempted": True,
                 "cancelled": True,
+                "timedOut": False,
                 "diagnostics": [],
                 "stillDirty": True,
                 "diskUnchanged": True,

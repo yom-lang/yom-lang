@@ -125,8 +125,8 @@ SCENARIO_IDS_WINDOWS = (
     "installed-stale-path",
 ) + SCENARIO_IDS_LINUX[1:]
 
-THEME_LIGHT = "Default Light Modern"
-THEME_DARK = "Default Dark Modern"
+THEME_LIGHT = "Light Modern"
+THEME_DARK = "Dark Modern"
 
 BAD_CRLF_TEXT = 'fn main():\r\n    print("\u00e9\U0001f600") @\r\n'
 
@@ -484,7 +484,7 @@ def command_clean(result: object) -> bool:
         result.get("attempted") is True
         and result.get("cancelled") is False
         and not result.get("error")
-        and not result.get("timedOut")
+        and result.get("timedOut") is False
         and result.get("resultDiagnostics") == 0
         and result.get("parseError") is not True
         and result.get("diagnostics") == []
@@ -497,7 +497,9 @@ def command_cancelled_clean(result: object) -> bool:
     return (
         result.get("attempted") is True
         and result.get("cancelled") is True
-        and _diag_list(result.get("diagnostics")) == []
+        and result.get("timedOut") is False
+        and not result.get("error")
+        and result.get("diagnostics") == []
         and result.get("stdout") in (None, "")
     )
 
@@ -749,9 +751,7 @@ def scenario_reasons(scenario_id: str, facts: dict, harness_facts: dict, expecte
         for kind in ("check", "run", "build", "test"):
             attempt = attempts.get(kind) or {}
             if not (
-                attempt.get("attempted") is True
-                and attempt.get("cancelled") is True
-                and _diag_list(attempt.get("diagnostics")) == []
+                command_cancelled_clean(attempt)
                 and attempt.get("stillDirty") is True
                 and attempt.get("diskUnchanged") is True
             ):
