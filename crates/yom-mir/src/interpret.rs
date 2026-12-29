@@ -562,6 +562,11 @@ enum Value {
     /// Owned sealed `ProcessOutput` handle (ADR-029): independent
     /// stdout/stderr byte streams plus a termination record.
     ProcessOutput(u64),
+    /// Owned sealed `Child` handle (ADR-031): the interactive
+    /// direct-child owner. The live process state sits in the
+    /// runner's side table under the same heap id; the handle is
+    /// movable but never cloneable.
+    Child(u64),
     /// Owned sealed `JsonValue` handle (ADR-030): immutable compact
     /// JSON bytes plus a preorder node table, counting three tracked
     /// allocations (container, compact bytes, node table).
@@ -601,6 +606,13 @@ enum HeapObject {
         signaled: bool,
         code: i64,
     },
+    /// Sealed `Child` heap marker (ADR-031). The live owner
+    /// (`process::InteractiveChild`, holding the real child and
+    /// its nonblocking pipe ends) is keyed by this allocation id
+    /// in the runner's side table, outside the clonable heap
+    /// enum. Dropping this marker removes and drops that owner,
+    /// running its best-effort cleanup exactly once.
+    Child,
     /// Sealed `JsonValue` storage (ADR-030): the private engine
     /// value owning the compact bytes and preorder node table.
     JsonValue {
@@ -639,6 +651,7 @@ impl Value {
             | Self::Array { .. }
             | Self::Arguments(_)
             | Self::ProcessOutput(_)
+            | Self::Child(_)
             | Self::Json(_) => "<handle>".to_owned(),
         }
     }
@@ -857,6 +870,13 @@ struct Runner<'a, 'i> {
     /// host input (like the injected stdin stream), never counted
     /// as Yom storage.
     environment: env::InjectedEnvironment,
+    /// Live interactive children (ADR-031), keyed by the heap id
+    /// of their sealed `Child` marker allocation. Kept outside
+    /// the heap enum because the owners hold non-clonable OS
+    /// process/pipe handles; abandoned runners drop this table
+    /// last-to-first with the runner, and each owner's `Drop`
+    /// performs its best-effort cleanup.
+    children: HashMap<u64, process::InteractiveChild>,
 }
 
 /// The fully validated destination of one JSON `Result` operation
@@ -893,6 +913,15 @@ struct ProcessStreamArgs<'v> {
     modes: &'v [ParamMode],
     name: &'v str,
     stderr_stream: bool,
+}
+
+/// Which boolean query one interactive-child dispatch answers
+/// (ADR-031): `exited`, `done`, or `stdin_closed`.
+#[derive(Clone, Copy)]
+enum ProcessChildBoolQuery {
+    Exited,
+    Done,
+    StdinClosed,
 }
 
 impl<'a, 'i> Runner<'a, 'i> {
@@ -952,6 +981,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             contract_detail: None,
             startup_arguments: arguments.to_vec(),
             environment: env::InjectedEnvironment::new(environment.to_vec()),
+            children: HashMap::new(),
         };
         if !arguments.is_empty() {
             runner.allocations += 1 + arguments.len() as u64;
@@ -1022,6 +1052,20 @@ impl<'a, 'i> Runner<'a, 'i> {
             signaled,
             code,
         }))
+    }
+
+    /// Registers one interactive child owner (ADR-031) under a
+    /// fresh tracked heap id. The owner counts the one tracked
+    /// allocation of its sealed handle, mirroring
+    /// [`Self::allocate_process_output`]'s container; its live
+    /// pipe ends and latest-chunk scratch are host resources, not
+    /// tracked Yom allocations (exactly like the reader buffers
+    /// behind a `run` capture). Chunk copies handed to Yom code
+    /// count as ordinary buffers at the copy site.
+    fn allocate_child(&mut self, child: process::InteractiveChild) -> Value {
+        let id = self.allocate(HeapObject::Child);
+        self.children.insert(id, child);
+        Value::Child(id)
     }
 
     /// Capacity of one native buffer clone holding `length` bytes:
@@ -1190,6 +1234,9 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let value = value.clone();
                 Ok(self.allocate_json_value(value))
             }
+            Value::Child(_) => Err(RunError::Internal(
+                "`Child` is never cloneable".to_owned(),
+            )),
         }
     }
 
@@ -1290,6 +1337,25 @@ impl<'a, 'i> Runner<'a, 'i> {
                 // Container, compact bytes and node table: exactly
                 // the three allocations `allocate_json_value` counted.
                 self.deallocations += 3;
+                Ok(())
+            }
+            Value::Child(id) => {
+                if self.heap.remove(&id).is_none() {
+                    return Err(RunError::Internal(format!(
+                        "double drop or invalid child handle {id}"
+                    )));
+                }
+                self.deallocations += 1;
+                let Some(child) = self.children.remove(&id) else {
+                    return Err(RunError::Internal(format!(
+                        "invalid child handle {id}: owner state missing"
+                    )));
+                };
+                // Dropping the owner runs its infallible
+                // best-effort cleanup (close ends, kill a live
+                // direct child, wait if unreaped, never twice);
+                // after finalization it only frees local storage.
+                drop(child);
                 Ok(())
             }
         }
@@ -3139,6 +3205,66 @@ impl<'a, 'i> Runner<'a, 'i> {
             EnvOp::ProcessStatus => {
                 self.exec_process_status(function, locals, dest, values, modes, name)
             }
+            EnvOp::ProcessSpawn => {
+                self.exec_process_spawn(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessPump => {
+                self.exec_process_pump(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessStdoutChunk => self.exec_process_child_chunk(
+                function,
+                locals,
+                dest,
+                values,
+                modes,
+                name,
+                false,
+            ),
+            EnvOp::ProcessStderrChunk => self.exec_process_child_chunk(
+                function,
+                locals,
+                dest,
+                values,
+                modes,
+                name,
+                true,
+            ),
+            EnvOp::ProcessCloseStdin => {
+                self.exec_process_close_stdin(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessExited => self.exec_process_child_bool(
+                function,
+                locals,
+                dest,
+                values,
+                modes,
+                name,
+                ProcessChildBoolQuery::Exited,
+            ),
+            EnvOp::ProcessDone => self.exec_process_child_bool(
+                function,
+                locals,
+                dest,
+                values,
+                modes,
+                name,
+                ProcessChildBoolQuery::Done,
+            ),
+            EnvOp::ProcessFinish => {
+                self.exec_process_finish(function, locals, dest, values, modes, name, false)
+            }
+            EnvOp::ProcessCancel => {
+                self.exec_process_finish(function, locals, dest, values, modes, name, true)
+            }
+            EnvOp::ProcessStdinClosed => self.exec_process_child_bool(
+                function,
+                locals,
+                dest,
+                values,
+                modes,
+                name,
+                ProcessChildBoolQuery::StdinClosed,
+            ),
         }
     }
 
@@ -3916,6 +4042,528 @@ impl<'a, 'i> Runner<'a, 'i> {
                 ty: termination_symbol,
             },
         )?;
+        Ok(())
+    }
+
+    /// Returns the heap id of a child operand value, or an
+    /// internal error when the operand is not a sealed `Child`
+    /// handle (ADR-031).
+    fn child_id(value: &Value, name: &str) -> Result<u64, RunError> {
+        match value {
+            Value::Child(id) => Ok(*id),
+            _ => Err(RunError::Internal(format!("`{name}` needs a child"))),
+        }
+    }
+
+    /// Returns the live interactive owner for a child heap id, or
+    /// an internal error for a forged or retired handle. The
+    /// borrow is host-side only: a read-mode Yom operand still
+    /// names the same heap id afterwards, and mut-mode operands
+    /// are mutated in place through that id, exactly like sealed
+    /// `Arguments` appends.
+    fn child_state_mut(
+        &mut self,
+        child_id: u64,
+        name: &str,
+    ) -> Result<&mut process::InteractiveChild, RunError> {
+        self.children.get_mut(&child_id).ok_or_else(|| {
+            RunError::Internal(format!("`{name}` invalid child handle {child_id}"))
+        })
+    }
+
+    /// Allocates the `Ok(payload)` shell of a validated process
+    /// result (unit `Ok` when `payload` is `None`).
+    fn process_result_ok(
+        &mut self,
+        result_symbol: SymbolId,
+        ok_index: usize,
+        payload: Option<Value>,
+    ) -> Value {
+        let id = self.allocate(HeapObject::Enum {
+            variant_index: ok_index,
+            fields: payload.into_iter().collect(),
+        });
+        Value::Enum {
+            id,
+            ty: result_symbol,
+        }
+    }
+
+    /// Allocates the `Err(ProcessError)` shells of a validated
+    /// process result: one unit error shell, then the result shell.
+    fn process_result_err(
+        &mut self,
+        result_symbol: SymbolId,
+        err_index: usize,
+        error_symbol: SymbolId,
+        error_info: &MirEnum,
+        error: process::ProcessError,
+    ) -> Result<Value, RunError> {
+        let error_index =
+            Self::checked_os_error_variant(error_info, error.variant_name(), error.tag())?;
+        let error_id = self.allocate(HeapObject::Enum {
+            variant_index: error_index,
+            fields: Vec::new(),
+        });
+        let id = self.allocate(HeapObject::Enum {
+            variant_index: err_index,
+            fields: vec![Value::Enum {
+                id: error_id,
+                ty: error_symbol,
+            }],
+        });
+        Ok(Value::Enum {
+            id,
+            ty: result_symbol,
+        })
+    }
+
+    /// Validates that `ty` is the canonical `Termination` enum
+    /// (Copy, exactly `Exited(int)` tag 0 then `Signaled(int)`
+    /// tag 1) and returns its symbol and variant indices. Used by
+    /// the interactive `finish`/`cancel` results before any
+    /// child is mutated.
+    fn checked_termination_type(
+        &self,
+        ty: Type,
+        name: &str,
+    ) -> Result<(SymbolId, [usize; 2]), RunError> {
+        let Type::Enum(symbol) = ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{ty}` is not a Termination"
+            )));
+        };
+        let info = self.os_error_info(symbol)?;
+        if info.name != "Termination" || !info.copyable || info.variants.len() != 2 {
+            return Err(RunError::Internal(format!(
+                "`{name}` termination enum `{}` is not the canonical Termination",
+                info.name
+            )));
+        }
+        let mut variant_indices = [0usize; 2];
+        for (slot, (variant_name, tag)) in [("Exited", 0u32), ("Signaled", 1u32)]
+            .iter()
+            .enumerate()
+        {
+            let index = Self::checked_os_error_variant(&info, variant_name, *tag)?;
+            let payload = &info.variants[index].payload;
+            if payload.len() != 1 || payload[0].ty != Type::int() {
+                return Err(RunError::Internal(format!(
+                    "`{name}` Termination `{variant_name}` variant does not carry one int payload"
+                )));
+            }
+            variant_indices[slot] = index;
+        }
+        Ok((symbol, variant_indices))
+    }
+
+    /// Allocates the canonical `Termination` enum shell for one
+    /// adapter termination record.
+    fn allocate_termination_value(
+        &mut self,
+        symbol: SymbolId,
+        variant_indices: [usize; 2],
+        termination: process::Termination,
+    ) -> Value {
+        let (slot, code) = match termination {
+            process::Termination::Exited(code) => (0, code),
+            process::Termination::Signaled(code) => (1, code),
+        };
+        let id = self.allocate(HeapObject::Enum {
+            variant_index: variant_indices[slot],
+            fields: vec![Value::Int(code)],
+        });
+        Value::Enum {
+            id,
+            ty: symbol,
+        }
+    }
+
+    #[inline(never)]
+    fn exec_process_spawn(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-031): `process.spawn(
+        // executable, args)` -> `Result[Child, ProcessError]`
+        // through the interactive adapter in `process.rs`. The
+        // launch operands are read-only and stay live; the result
+        // destination and its `Child` Ok payload are resolved
+        // before any spawn, so a forged call has no host effect.
+        // Success allocates the sealed child owner (counted by
+        // `allocate_child`) plus the result shell; failure
+        // allocates only the error and result shells.
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        let (dest_local, result_symbol, result_info, ok_index, err_index, error_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_ty = result_info
+            .variants
+            .get(ok_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        if ok_payload_ty != Some(Type::Child) {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not Child"
+            )));
+        }
+        let error_info = self.os_error_info(error_symbol)?;
+        let Some(Value::String(executable_id)) = values.first() else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs a string executable"
+            )));
+        };
+        let Some(Value::Arguments(arguments_id)) = values.get(1) else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs an arguments list"
+            )));
+        };
+        let arguments_id = *arguments_id;
+        let executable = self.text_of(*executable_id)?;
+        let arg_entries = match self.heap.get(&arguments_id) {
+            Some(HeapObject::Arguments { entries }) => entries.clone(),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid arguments handle {arguments_id}"
+                )));
+            }
+        };
+        let result_value = match process::spawn(&executable, &arg_entries) {
+            Ok(child) => {
+                let payload = self.allocate_child(child);
+                self.process_result_ok(result_symbol, ok_index, Some(payload))
+            }
+            Err(error) => self.process_result_err(
+                result_symbol,
+                err_index,
+                error_symbol,
+                &error_info,
+                error,
+            )?,
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_pump(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-031): `process.pump(mut
+        // child, input, offset, timeout_ms)` -> `Result[int,
+        // ProcessError]`. The child operand names its owner by
+        // heap id and is mutated in place; the input buffer is
+        // read-only and cloned host-side for the step (the
+        // adapter validates offset/timeout before any I/O or
+        // chunk replacement). Success allocates only the result
+        // shell; the child's latest chunks are untracked host
+        // scratch until copied out by a chunk accessor.
+        if !matches!(
+            modes,
+            [
+                ParamMode::Mut,
+                ParamMode::Read,
+                ParamMode::Read,
+                ParamMode::Read
+            ]
+        ) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not mut/read its operands"
+            )));
+        }
+        let (dest_local, result_symbol, result_info, ok_index, err_index, error_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_ty = result_info
+            .variants
+            .get(ok_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        if ok_payload_ty != Some(Type::int()) {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not int"
+            )));
+        }
+        let error_info = self.os_error_info(error_symbol)?;
+        let Some(child_value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a child")));
+        };
+        let child_id = Self::child_id(child_value, name)?;
+        let Some(Value::Buffer(buffer_id)) = values.get(1) else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs a buffer input"
+            )));
+        };
+        let buffer_id = *buffer_id;
+        let offset = match values.get(2) {
+            Some(Value::Int(offset)) => *offset,
+            _ => return Err(RunError::Internal(format!("`{name}` needs an int offset"))),
+        };
+        let timeout_ms = match values.get(3) {
+            Some(Value::Int(timeout_ms)) => *timeout_ms,
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "`{name}` needs an int timeout"
+                )))
+            }
+        };
+        let input_bytes = match self.heap.get(&buffer_id) {
+            Some(HeapObject::Buffer { bytes, .. }) => bytes.clone(),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid buffer handle {buffer_id}"
+                )))
+            }
+        };
+        let outcome = {
+            let child = self.child_state_mut(child_id, name)?;
+            child.pump(&input_bytes, offset, timeout_ms)
+        };
+        let result_value = match outcome {
+            Ok(accepted) => self.process_result_ok(
+                result_symbol,
+                ok_index,
+                Some(Value::Int(accepted)),
+            ),
+            Err(error) => self.process_result_err(
+                result_symbol,
+                err_index,
+                error_symbol,
+                &error_info,
+                error,
+            )?,
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_child_chunk(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+        stderr_stream: bool,
+    ) -> Result<(), RunError> {
+        // Trusted private operations (ADR-031):
+        // `process.stdout_chunk(child)` / `stderr_chunk(child)`
+        // -> `buffer`, an independent copy of the latest chunk.
+        // The destination must be exactly `buffer` before the
+        // child is read; the copy counts its ordinary buffer
+        // handle plus one capacity allocation when non-empty,
+        // exactly like a `ProcessOutput` stream copy.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its child operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        if dest_ty != Type::primitive(Primitive::Buffer) {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not buffer"
+            )));
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a child")));
+        };
+        let child_id = Self::child_id(value, name)?;
+        let bytes = {
+            let child = self.child_state_mut(child_id, name)?;
+            if stderr_stream {
+                child.stderr_chunk().to_vec()
+            } else {
+                child.stdout_chunk().to_vec()
+            }
+        };
+        let capacity = Self::buffer_clone_capacity(bytes.len())?;
+        if capacity > 0 {
+            self.allocations += 1;
+        }
+        let buffer_id = self.allocate(HeapObject::Buffer { bytes, capacity });
+        Self::write_local(locals, dest_local, Value::Buffer(buffer_id))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_close_stdin(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-031):
+        // `process.close_stdin(mut child)` -> `Result[void,
+        // ProcessError]`: the idempotent stdin EOF. Success
+        // allocates only the unit result shell.
+        if !matches!(modes, [ParamMode::Mut]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not mut its child operand"
+            )));
+        }
+        let (dest_local, result_symbol, result_info, ok_index, err_index, error_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_empty = result_info
+            .variants
+            .get(ok_index)
+            .is_some_and(|variant| variant.payload.is_empty());
+        if !ok_payload_empty {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not void"
+            )));
+        }
+        let error_info = self.os_error_info(error_symbol)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a child")));
+        };
+        let child_id = Self::child_id(value, name)?;
+        let outcome = {
+            let child = self.child_state_mut(child_id, name)?;
+            child.close_stdin()
+        };
+        let result_value = match outcome {
+            Ok(()) => self.process_result_ok(result_symbol, ok_index, None),
+            Err(error) => self.process_result_err(
+                result_symbol,
+                err_index,
+                error_symbol,
+                &error_info,
+                error,
+            )?,
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_child_bool(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+        query: ProcessChildBoolQuery,
+    ) -> Result<(), RunError> {
+        // Trusted private operations (ADR-031): `exited(child)`,
+        // `done(child)` and `stdin_closed(child)` -> `bool`. The
+        // destination must be exactly `bool` before the child is
+        // consulted; the exit queries record a newly observed
+        // direct exit in the host-side owner state.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its child operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        if dest_ty != Type::bool() {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not bool"
+            )));
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a child")));
+        };
+        let child_id = Self::child_id(value, name)?;
+        let answer = {
+            let child = self.child_state_mut(child_id, name)?;
+            match query {
+                ProcessChildBoolQuery::Exited => child.exited(),
+                ProcessChildBoolQuery::Done => child.done(),
+                ProcessChildBoolQuery::StdinClosed => child.stdin_closed(),
+            }
+        };
+        Self::write_local(locals, dest_local, Value::Bool(answer))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_finish(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+        cancel: bool,
+    ) -> Result<(), RunError> {
+        // Trusted private operations (ADR-031):
+        // `process.finish(mut child)` / `cancel(mut child)` ->
+        // `Result[Termination, ProcessError]`. The result and
+        // its canonical `Termination` payload are fully validated
+        // before the child is mutated. Success allocates the
+        // termination shell plus the result shell; failure
+        // allocates only the error and result shells.
+        if !matches!(modes, [ParamMode::Mut]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not mut its child operand"
+            )));
+        }
+        let (dest_local, result_symbol, result_info, ok_index, err_index, error_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_ty = result_info
+            .variants
+            .get(ok_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        let Some(ok_payload_ty) = ok_payload_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not Termination"
+            )));
+        };
+        let (termination_symbol, variant_indices) =
+            self.checked_termination_type(ok_payload_ty, name)?;
+        let error_info = self.os_error_info(error_symbol)?;
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a child")));
+        };
+        let child_id = Self::child_id(value, name)?;
+        let outcome = {
+            let child = self.child_state_mut(child_id, name)?;
+            if cancel {
+                child.cancel()
+            } else {
+                child.finish()
+            }
+        };
+        let result_value = match outcome {
+            Ok(termination) => {
+                let payload = self.allocate_termination_value(
+                    termination_symbol,
+                    variant_indices,
+                    termination,
+                );
+                self.process_result_ok(result_symbol, ok_index, Some(payload))
+            }
+            Err(error) => self.process_result_err(
+                result_symbol,
+                err_index,
+                error_symbol,
+                &error_info,
+                error,
+            )?,
+        };
+        Self::write_local(locals, dest_local, result_value)?;
         Ok(())
     }
 
@@ -4790,6 +5438,10 @@ mod tests {
     const PROCESS_ERROR_SYMBOL: usize = 97;
     const TERMINATION_SYMBOL: usize = 98;
     const PROCESS_RUN_RESULT_SYMBOL: usize = 99;
+    const PROCESS_CHILD_SPAWN_RESULT_SYMBOL: usize = 120;
+    const PROCESS_CHILD_PUMP_RESULT_SYMBOL: usize = 121;
+    const PROCESS_CHILD_CLOSE_RESULT_SYMBOL: usize = 122;
+    const PROCESS_CHILD_FINISH_RESULT_SYMBOL: usize = 123;
 
     fn env_variant(name: &str, discriminant: u32, payload: &[Type]) -> MirVariant {
         MirVariant {
@@ -4957,6 +5609,70 @@ mod tests {
                         ),
                     ],
                     copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL),
+                    name: "Result[Child, ProcessError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[Type::Child]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(PROCESS_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL),
+                    name: "Result[int, ProcessError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[Type::int()]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(PROCESS_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_CHILD_CLOSE_RESULT_SYMBOL),
+                    name: "Result[void, ProcessError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(PROCESS_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL),
+                    name: "Result[Termination, ProcessError]".to_owned(),
+                    variants: vec![
+                        env_variant(
+                            "Ok",
+                            0,
+                            &[Type::Enum(SymbolId::from_index(TERMINATION_SYMBOL))],
+                        ),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(PROCESS_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: true,
                     payload_offset: 8,
                     layout: Layout { size: 16, align: 8 },
                 },
@@ -6631,6 +7347,627 @@ mod tests {
         runner.drop_value(take_local(&mut locals, 2)).unwrap();
         assert_eq!(runner.allocations, runner.deallocations);
         assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn process_child_op_descriptors_are_canonical() {
+        use yom_types::{CanonicalType, OsEnum};
+
+        // ADR-031 descriptor order, private names, modes and
+        // canonical signatures for the ten interactive additions.
+        let ops = [
+            EnvOp::ProcessSpawn,
+            EnvOp::ProcessPump,
+            EnvOp::ProcessStdoutChunk,
+            EnvOp::ProcessStderrChunk,
+            EnvOp::ProcessCloseStdin,
+            EnvOp::ProcessExited,
+            EnvOp::ProcessDone,
+            EnvOp::ProcessFinish,
+            EnvOp::ProcessCancel,
+            EnvOp::ProcessStdinClosed,
+        ];
+        let names: Vec<&str> = ops.iter().map(|op| op.trusted().name()).collect();
+        assert_eq!(
+            names,
+            [
+                "__process_spawn",
+                "__process_pump",
+                "__process_stdout_chunk",
+                "__process_stderr_chunk",
+                "__process_close_stdin",
+                "__process_exited",
+                "__process_done",
+                "__process_finish",
+                "__process_cancel",
+                "__process_stdin_closed",
+            ]
+        );
+        let span = env_span();
+        let process_result = |ok: CanonicalType| {
+            CanonicalType::Result(
+                Box::new(ok),
+                Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+            )
+        };
+        let spawn = EnvOp::ProcessSpawn.signature(span);
+        assert_eq!(
+            spawn.params,
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Arguments,
+            ]
+        );
+        assert_eq!(spawn.return_type, process_result(CanonicalType::Child));
+        assert_eq!(spawn.param_modes, [ParamMode::Read, ParamMode::Read]);
+
+        let pump = EnvOp::ProcessPump.signature(span);
+        assert_eq!(
+            pump.params,
+            vec![
+                CanonicalType::Child,
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::Int),
+            ]
+        );
+        assert_eq!(
+            pump.return_type,
+            process_result(CanonicalType::Primitive(Primitive::Int))
+        );
+        assert_eq!(
+            pump.param_modes,
+            [
+                ParamMode::Mut,
+                ParamMode::Read,
+                ParamMode::Read,
+                ParamMode::Read
+            ]
+        );
+
+        for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
+            let sig = op.signature(span);
+            assert_eq!(sig.params, [CanonicalType::Child]);
+            assert_eq!(sig.return_type, CanonicalType::Primitive(Primitive::Buffer));
+            assert_eq!(sig.param_modes, [ParamMode::Read]);
+        }
+        let close = EnvOp::ProcessCloseStdin.signature(span);
+        assert_eq!(close.params, [CanonicalType::Child]);
+        assert_eq!(
+            close.return_type,
+            process_result(CanonicalType::Primitive(Primitive::Void))
+        );
+        assert_eq!(close.param_modes, [ParamMode::Mut]);
+
+        for op in [
+            EnvOp::ProcessExited,
+            EnvOp::ProcessDone,
+            EnvOp::ProcessStdinClosed,
+        ] {
+            let sig = op.signature(span);
+            assert_eq!(sig.params, [CanonicalType::Child]);
+            assert_eq!(sig.return_type, CanonicalType::Primitive(Primitive::Bool));
+            assert_eq!(sig.param_modes, [ParamMode::Read]);
+        }
+        for op in [EnvOp::ProcessFinish, EnvOp::ProcessCancel] {
+            let sig = op.signature(span);
+            assert_eq!(sig.params, [CanonicalType::Child]);
+            assert_eq!(
+                sig.return_type,
+                process_result(CanonicalType::Os(OsEnum::Termination))
+            );
+            assert_eq!(sig.param_modes, [ParamMode::Mut]);
+        }
+        // The sealed owner type itself round-trips by identity.
+        assert_eq!(Type::Child.name(), "Child");
+    }
+
+    #[test]
+    fn child_is_never_cloneable_and_drop_cleans_up() {
+        use super::process::CHILD_MAGIC;
+
+        let module = empty_module();
+        let mut runner = make_runner(&module, &[]);
+        let exe = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        let args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "sleep".to_owned(),
+        ];
+        let child = super::process::spawn(&exe, &args).expect("sleeping child spawns");
+        let value = runner.allocate_child(child);
+        assert_eq!(runner.allocations, 1, "one tracked child owner");
+
+        match runner.clone_value(&value) {
+            Err(RunError::Internal(message)) => {
+                assert!(message.contains("never cloneable"), "{message}");
+            }
+            other => panic!("child clone must be an internal error, got {other:?}"),
+        }
+
+        runner.drop_value(value.clone()).expect("drop cleans up");
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty() && runner.children.is_empty());
+        // A second drop retires nothing and is an internal error.
+        assert!(matches!(
+            runner.drop_value(value),
+            Err(RunError::Internal(_))
+        ));
+    }
+
+    #[test]
+    fn process_child_dispatch_duplex_close_finish_and_invalid_mutations() {
+        use super::process::CHILD_MAGIC;
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
+        let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
+        let close_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_CLOSE_RESULT_SYMBOL));
+        let finish_result_ty =
+            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(spawn_result_ty),                      // 0 spawn result
+            env_local(Type::Child),                          // 1 child alias
+            env_local(pump_result_ty),                       // 2 pump result
+            env_local(Type::primitive(Primitive::Buffer)),   // 3 chunk buffer
+            env_local(Type::bool()),                         // 4 exited
+            env_local(Type::bool()),                         // 5 done
+            env_local(Type::bool()),                         // 6 stdin_closed
+            env_local(close_result_ty),                      // 7 close result
+            env_local(finish_result_ty),                     // 8 finish result
+            env_local(Type::primitive(Primitive::String)),   // 9 executable
+            env_local(Type::Arguments),                      // 10 args
+            env_local(Type::primitive(Primitive::Buffer)),   // 11 input
+            env_local(Type::int()),                          // 12 offset
+            env_local(Type::int()),                          // 13 timeout
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 14];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        set_string_local(&mut runner, &mut locals, 9, &exe_text);
+        let mut child_args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "duplex-echo".to_owned(),
+        ];
+        locals[10] = Some(runner.allocate_arguments(child_args));
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::ProcessSpawn,
+            vec![local(9), local(10)],
+        )
+        .expect("spawn duplex child");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("spawn result"));
+        assert_eq!(variant, 0, "Ok");
+        assert!(matches!(fields.as_slice(), [Value::Child(_)]));
+        locals[1] = fields.first().cloned();
+
+        let input: &[u8] = b"ping\x00live";
+        let capacity = Runner::buffer_clone_capacity(input.len()).expect("capacity");
+        let input_id = runner.allocate(HeapObject::Buffer {
+            bytes: input.to_vec(),
+            capacity,
+        });
+        locals[11] = Some(Value::Buffer(input_id));
+        locals[13] = Some(Value::Int(1_000));
+        let mut offset: i64 = 0;
+        let mut stdout_total: Vec<u8> = Vec::new();
+
+        // Deliver the input, copying the replaced stdout chunk
+        // after every pump (the echo may lag the writes).
+        while offset < input.len() as i64 {
+            locals[12] = Some(Value::Int(offset));
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::ProcessPump,
+                vec![local(1), local(11), local(12), local(13)],
+            )
+            .expect("pump delivers input");
+            let (variant, fields) =
+                heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+            assert_eq!(variant, 0, "Ok pump");
+            let accepted = match fields.as_slice() {
+                [Value::Int(accepted)] => *accepted,
+                other => panic!("pump Ok payload must be int, got {other:?}"),
+            };
+            assert!(accepted > 0, "delivery progresses");
+            offset += accepted;
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                EnvOp::ProcessStdoutChunk,
+                vec![local(1)],
+            )
+            .expect("stdout chunk copy");
+            stdout_total.extend_from_slice(&buffer_bytes(
+                &runner,
+                locals[3].as_ref().expect("chunk"),
+            ));
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+        while !stdout_total
+            .windows(input.len())
+            .any(|window| window == input)
+        {
+            locals[12] = Some(Value::Int(offset));
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::ProcessPump,
+                vec![local(1), local(11), local(12), local(13)],
+            )
+            .expect("pump collects echo");
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                EnvOp::ProcessStdoutChunk,
+                vec![local(1)],
+            )
+            .expect("stdout chunk copy");
+            stdout_total.extend_from_slice(&buffer_bytes(
+                &runner,
+                locals[3].as_ref().expect("chunk"),
+            ));
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+
+        // Queries before close: still waiting for stdin EOF.
+        for (dest, op) in [
+            (4usize, EnvOp::ProcessExited),
+            (5, EnvOp::ProcessDone),
+            (6, EnvOp::ProcessStdinClosed),
+        ] {
+            env_call(&mut runner, &function, &mut locals, Some(dest), op, vec![local(1)])
+                .expect("query before close");
+            assert_eq!(locals[dest], Some(Value::Bool(false)));
+            runner.drop_value(take_local(&mut locals, dest)).unwrap();
+        }
+
+        // Close is idempotent, then drain to done.
+        for _ in 0..2 {
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(7),
+                EnvOp::ProcessCloseStdin,
+                vec![local(1)],
+            )
+            .expect("close stdin");
+            let (variant, fields) =
+                heap_enum(&runner, locals[7].as_ref().expect("close result"));
+            assert_eq!(variant, 0, "Ok close");
+            assert!(fields.is_empty(), "unit Ok");
+            runner.drop_value(take_local(&mut locals, 7)).unwrap();
+        }
+        let mut stderr_total: Vec<u8> = Vec::new();
+        let mut last_stdout_chunk: Vec<u8> = Vec::new();
+        for _ in 0..1_000 {
+            locals[12] = Some(Value::Int(offset));
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::ProcessPump,
+                vec![local(1), local(11), local(12), local(13)],
+            )
+            .expect("drain pump");
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                EnvOp::ProcessStdoutChunk,
+                vec![local(1)],
+            )
+            .expect("stdout chunk");
+            last_stdout_chunk = buffer_bytes(&runner, locals[3].as_ref().expect("chunk"));
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(3),
+                EnvOp::ProcessStderrChunk,
+                vec![local(1)],
+            )
+            .expect("stderr chunk");
+            stderr_total.extend_from_slice(&buffer_bytes(
+                &runner,
+                locals[3].as_ref().expect("chunk"),
+            ));
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(5),
+                EnvOp::ProcessDone,
+                vec![local(1)],
+            )
+            .expect("done query");
+            let done = locals[5] == Some(Value::Bool(true));
+            runner.drop_value(take_local(&mut locals, 5)).unwrap();
+            if done {
+                break;
+            }
+        }
+        assert!(stdout_total
+            .windows(input.len())
+            .any(|window| window == input));
+        assert!(stderr_total
+            .windows(b"stdin-eof".len())
+            .any(|window| window == b"stdin-eof"));
+
+        // Chunk copies survive finalization unchanged.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(3),
+            EnvOp::ProcessStdoutChunk,
+            vec![local(1)],
+        )
+        .expect("chunk before finish");
+        let kept_chunk = buffer_bytes(&runner, locals[3].as_ref().expect("chunk"));
+        assert_eq!(kept_chunk, last_stdout_chunk);
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(8),
+            EnvOp::ProcessFinish,
+            vec![local(1)],
+        )
+        .expect("finish after done");
+        let (variant, fields) = heap_enum(&runner, locals[8].as_ref().expect("finish result"));
+        assert_eq!(variant, 0, "Ok finish");
+        let (term_variant, term_fields) = heap_enum(&runner, &fields[0]);
+        assert_eq!(term_variant, 0, "Exited");
+        assert_eq!(term_fields, [Value::Int(7)]);
+        runner.drop_value(take_local(&mut locals, 8)).unwrap();
+
+        for (dest, op) in [
+            (4usize, EnvOp::ProcessExited),
+            (5, EnvOp::ProcessDone),
+            (6, EnvOp::ProcessStdinClosed),
+        ] {
+            env_call(&mut runner, &function, &mut locals, Some(dest), op, vec![local(1)])
+                .expect("flag after finish");
+            assert_eq!(locals[dest], Some(Value::Bool(true)));
+            runner.drop_value(take_local(&mut locals, dest)).unwrap();
+        }
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(3),
+            EnvOp::ProcessStdoutChunk,
+            vec![local(1)],
+        )
+        .expect("chunk after finish");
+        assert_eq!(
+            buffer_bytes(&runner, locals[3].as_ref().expect("chunk")),
+            kept_chunk
+        );
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+
+        // Mutations after finish are typed InvalidArgument (tag 1).
+        for (dest, op, operands) in [
+            (
+                2usize,
+                EnvOp::ProcessPump,
+                vec![local(1), local(11), local(12), local(13)],
+            ),
+            (7, EnvOp::ProcessCloseStdin, vec![local(1)]),
+            (8, EnvOp::ProcessFinish, vec![local(1)]),
+            (8, EnvOp::ProcessCancel, vec![local(1)]),
+        ] {
+            locals[12] = Some(Value::Int(0));
+            env_call(&mut runner, &function, &mut locals, Some(dest), op, operands)
+                .expect("typed invalid mutation");
+            let (variant, fields) =
+                heap_enum(&runner, locals[dest].as_ref().expect("error result"));
+            assert_eq!(variant, 1, "Err");
+            assert_eq!(heap_enum(&runner, &fields[0]).0, 1, "InvalidArgument tag");
+            runner.drop_value(take_local(&mut locals, dest)).unwrap();
+        }
+
+        // The alias in local 1 borrows the owner in local 0.
+        let _alias = locals[1].take();
+        for index in [0usize, 9, 10, 11] {
+            runner.drop_value(take_local(&mut locals, index)).unwrap();
+        }
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty() && runner.children.is_empty());
+    }
+
+    #[test]
+    fn process_child_ops_reject_forged_calls_without_allocations_or_spawns() {
+        use super::process::CHILD_MAGIC;
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
+        let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
+        let close_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_CLOSE_RESULT_SYMBOL));
+        let finish_result_ty =
+            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(spawn_result_ty),                      // 0
+            env_local(pump_result_ty),                       // 1
+            env_local(Type::primitive(Primitive::Buffer)),   // 2
+            env_local(Type::bool()),                         // 3 (unused dest)
+            env_local(close_result_ty),                      // 4
+            env_local(finish_result_ty),                     // 5
+            env_local(Type::primitive(Primitive::String)),   // 6 executable
+            env_local(Type::Arguments),                      // 7 args
+            env_local(Type::Child),                          // 8 child
+            env_local(Type::int()),                          // 9 offset
+            env_local(Type::int()),                          // 10 timeout
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 11];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        set_string_local(&mut runner, &mut locals, 6, &exe_text);
+        locals[7] = Some(runner.allocate_arguments(Vec::new()));
+        let sleep_args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "sleep".to_owned(),
+        ];
+        let real_child = runner.allocate_child(
+            super::process::spawn(&exe_text, &sleep_args).expect("sleeping child spawns"),
+        );
+        locals[8] = Some(real_child.clone());
+        let input_id = runner.allocate(HeapObject::Buffer {
+            bytes: Vec::new(),
+            capacity: 0,
+        });
+        locals[2] = Some(Value::Buffer(input_id));
+        locals[9] = Some(Value::Int(0));
+        locals[10] = Some(Value::Int(0));
+        let baseline = runner.allocations;
+
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessSpawn,
+                vec![local(6), local(7)],
+            ),
+            "is not Child",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::ProcessPump,
+                vec![local(8), local(2), local(9), local(10)],
+            ),
+            "is not int",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessPump,
+                vec![local(7), local(2), local(9), local(10)],
+            ),
+            "needs a child",
+        );
+        locals[8] = Some(Value::Child(999_999));
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessPump,
+                vec![local(8), local(2), local(9), local(10)],
+            ),
+            "invalid child handle",
+        );
+        locals[8] = Some(real_child.clone());
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::ProcessStdoutChunk,
+                vec![local(8)],
+            ),
+            "is not buffer",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::ProcessExited,
+                vec![local(8)],
+            ),
+            "is not bool",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::ProcessStderrChunk,
+                vec![local(7)],
+            ),
+            "needs a child",
+        );
+        assert_eq!(runner.allocations, baseline, "forged calls allocate nothing");
+        assert_eq!(runner.deallocations, 0);
+
+        // The real child is untouched and cancellable, which also
+        // proves no forged call above spawned or mutated it.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(5),
+            EnvOp::ProcessCancel,
+            vec![local(8)],
+        )
+        .expect("cancel real child");
+        let (variant, _) = heap_enum(&runner, locals[5].as_ref().expect("cancel result"));
+        assert_eq!(variant, 0, "Ok cancel");
+        runner.drop_value(take_local(&mut locals, 5)).unwrap();
+        for index in [2usize, 6, 7, 8] {
+            runner.drop_value(take_local(&mut locals, index)).unwrap();
+        }
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty() && runner.children.is_empty());
     }
 
     const JSON_ERROR_SYMBOL: usize = 100;

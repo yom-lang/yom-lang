@@ -45,6 +45,15 @@
 //! host-side Rust value handed to the adapter by the interpreter
 //! entry point, never a Yom-visible operation. Production uses
 //! [`RealWaitProvider`], one `Child::wait` per attempt.
+//!
+//! The interactive owner ([`InteractiveChild`], ADR-031) reuses
+//! the same validation, status mapping and wait seam for
+//! `process.spawn`/`pump` and friends: no threads, no hidden
+//! queues, one fair nonblocking step per stream per pump through
+//! the single-step ends in `yom-pipe`, and the latest chunk per
+//! stream retained (bounded) for chunk copies. Its `Drop` is the
+//! infallible best-effort cleanup normally run by dropping the
+//! sealed `Child` owner.
 
 use std::io;
 use std::path::Path;
@@ -52,8 +61,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use yom_pipe::{PipeReader, ReadChunk};
+use yom_pipe::{PipeReader, PipeWriter, ReadChunk, TryReadChunk, TryWriteChunk};
 
 /// Typed recoverable failures of one process launch, mirroring
 /// the canonical `ProcessError` enum variant-for-variant. Tags
@@ -174,6 +184,16 @@ pub(super) struct CapturedOutput {
 /// around a real child; Yom code can never supply one.
 pub(super) trait WaitProvider {
     fn wait(&mut self, child: &mut Child) -> io::Result<Termination>;
+
+    /// One nonblocking reap attempt for the interactive adapter:
+    /// `Ok(Some)` when the direct child has exited (its status is
+    /// cached by `std` and by the interactive owner), `Ok(None)`
+    /// while it is still running. The default forwards to
+    /// `Child::try_wait` with the same status mapping as `wait`;
+    /// test providers may script failures around a real child.
+    fn try_wait(&mut self, child: &mut Child) -> io::Result<Option<Termination>> {
+        Ok(child.try_wait()?.map(termination_from_status))
+    }
 }
 
 /// The production provider: one real `Child::wait` per attempt,
@@ -370,6 +390,496 @@ fn run_streamed_inner(
         stdout: Vec::new(),
         stderr: Vec::new(),
         termination,
+    })
+}
+
+/// Bytes one interactive pump step reads from one stream and at
+/// most offers to stdin. The latest-chunk copies inside
+/// [`InteractiveChild`] therefore never exceed this bound per
+/// stream: progress is made by pumping again, never by retaining
+/// a cumulative, unbounded queue inside the adapter.
+const PUMP_CHUNK_BYTES: usize = 8192;
+
+/// The longest sleep between two no-progress pump steps. The
+/// caller-visible timeout is still honoured: a pump returns on
+/// the first progress step, so added latency is at most one
+/// slice.
+const PUMP_POLL_SLICE: Duration = Duration::from_millis(5);
+
+/// One interactive direct child (ADR-031): the sealed `Child`
+/// owner behind `process.spawn`. The owner holds the real
+/// `std::process::Child`, its three nonblocking pipe ends from
+/// `yom-pipe`, and the latest chunk read from each output stream.
+///
+/// Invariants and transitions (ADR-031):
+///
+/// * No thread and no internal queue: [`Self::pump`] makes one
+///   fair step (one read attempt per output, one write attempt,
+///   one exit poll) and returns on any progress, exit/EOF
+///   transition, or timeout. Chunk copies retained here are only
+///   the latest step's bytes per stream; the caller copies them
+///   out before pumping again, so retention is bounded by
+///   [`PUMP_CHUNK_BYTES`] per stream regardless of total output.
+/// * `exit_observed` means a `try_wait` returned a status; the
+///   status is cached in `termination` and the child is never
+///   waited on again through the blocking path. `done` is
+///   `exit_observed` plus both output EOFs observed.
+/// * `finalized` is set only by a successful `finish` or
+///   `cancel`, which also close every pipe end locally and set
+///   all three public flags. The latest chunks survive
+///   finalization. Every mutating call after finalization, a
+///   premature `finish`, and a `pump` with an out-of-range offset
+///   or a timeout below -1 are `InvalidArgument` before any I/O
+///   or chunk replacement.
+/// * A failed `finish`/`cancel`/`pump` (`Wait` beats `Capture`)
+///   leaves the owner unfinalized with cleanup responsibility
+///   retained: the caller can retry `cancel` or drop the owner.
+/// * `Drop` is infallible best effort: close the owned ends, kill
+///   the direct child only if it is still live, wait only if it
+///   is unreaped, ignore every cleanup error, and never reap
+///   twice (a cached termination means `std` already reaped it).
+pub(super) struct InteractiveChild {
+    child: Child,
+    wait_provider: Box<dyn WaitProvider>,
+    stdin: Option<PipeWriter>,
+    stdout_reader: Option<PipeReader>,
+    stderr_reader: Option<PipeReader>,
+    latest_stdout: Vec<u8>,
+    latest_stderr: Vec<u8>,
+    stdin_is_closed: bool,
+    stdout_eof: bool,
+    stderr_eof: bool,
+    exit_observed: bool,
+    termination: Option<Termination>,
+    finalized: bool,
+}
+
+impl InteractiveChild {
+    /// The most recent stdout chunk from the last pump step.
+    pub(super) fn stdout_chunk(&self) -> &[u8] {
+        &self.latest_stdout
+    }
+
+    /// The most recent stderr chunk from the last pump step.
+    pub(super) fn stderr_chunk(&self) -> &[u8] {
+        &self.latest_stderr
+    }
+
+    /// Whether stdin is closed: explicitly closed, broken because
+    /// the read end is gone, or closed by finalization. Once true,
+    /// no input is ever written again.
+    pub(super) fn stdin_closed(&self) -> bool {
+        self.stdin_is_closed
+    }
+
+    /// Whether direct exit has been observed (by a pump step, a
+    /// finish/cancel attempt, or this query's own nonblocking
+    /// poll).
+    pub(super) fn exited(&mut self) -> bool {
+        let _ = self.observe_exit();
+        self.exit_observed
+    }
+
+    /// Whether the direct exit and both output EOFs have been
+    /// observed (after finalization, always true).
+    pub(super) fn done(&mut self) -> bool {
+        let _ = self.observe_exit();
+        self.is_done()
+    }
+
+    fn is_done(&self) -> bool {
+        self.exit_observed && self.stdout_eof && self.stderr_eof
+    }
+
+    /// Records a direct-exit status the first time one is
+    /// observed. Returns whether this call newly observed it.
+    /// `Interrupted` attempts retry; any other failure is `Wait`.
+    fn observe_exit(&mut self) -> Result<bool, ProcessError> {
+        if self.termination.is_some() {
+            return Ok(false);
+        }
+        loop {
+            match self.wait_provider.try_wait(&mut self.child) {
+                Ok(Some(termination)) => {
+                    self.termination = Some(termination);
+                    self.exit_observed = true;
+                    return Ok(true);
+                }
+                Ok(None) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ProcessError::Wait),
+            }
+        }
+    }
+
+    /// Closes every locally owned pipe end and marks the local
+    /// ends closed/EOF. The latest chunk copies are retained.
+    fn close_pipes(&mut self) {
+        self.stdin.take();
+        self.stdin_is_closed = true;
+        self.stdout_reader.take();
+        self.stderr_reader.take();
+        self.stdout_eof = true;
+        self.stderr_eof = true;
+    }
+
+    fn finalize(&mut self, termination: Termination) {
+        self.termination = Some(termination);
+        self.exit_observed = true;
+        self.close_pipes();
+        self.finalized = true;
+    }
+
+    /// `close_stdin`: idempotent stdin EOF before finalization,
+    /// succeeding even when stdin is already closed or broken.
+    pub(super) fn close_stdin(&mut self) -> Result<(), ProcessError> {
+        if self.finalized {
+            return Err(ProcessError::InvalidArgument);
+        }
+        self.stdin.take();
+        self.stdin_is_closed = true;
+        Ok(())
+    }
+
+    /// `finish`: returns the cached termination once a done child
+    /// (direct exit observed and both EOFs observed) is
+    /// finalized. A premature finish is `InvalidArgument` and
+    /// changes nothing but the exit observation, so the child
+    /// stays usable.
+    pub(super) fn finish(&mut self) -> Result<Termination, ProcessError> {
+        if self.finalized {
+            return Err(ProcessError::InvalidArgument);
+        }
+        self.observe_exit()?;
+        if !self.is_done() {
+            return Err(ProcessError::InvalidArgument);
+        }
+        let termination = self.termination.ok_or(ProcessError::InvalidArgument)?;
+        self.finalize(termination);
+        Ok(termination)
+    }
+
+    /// `cancel`: closes the pipe ends and terminates only a
+    /// still-live direct child (descendants holding inherited
+    /// pipes are neither waited for nor signalled), then returns
+    /// its termination once. A `Wait` failure leaves the owner
+    /// unfinalized with cleanup responsibility retained, so a
+    /// later `cancel` (or drop) can finish reaping.
+    pub(super) fn cancel(&mut self) -> Result<Termination, ProcessError> {
+        if self.finalized {
+            return Err(ProcessError::InvalidArgument);
+        }
+        self.close_pipes();
+        if let Some(termination) = self.termination {
+            self.finalize(termination);
+            return Ok(termination);
+        }
+        if self.observe_exit()? {
+            let termination = self.termination.ok_or(ProcessError::Wait)?;
+            self.finalize(termination);
+            return Ok(termination);
+        }
+        let _ = self.child.kill();
+        let termination = wait_with_retry(&mut self.child, &mut *self.wait_provider)?;
+        self.finalize(termination);
+        Ok(termination)
+    }
+
+    /// `pump`: one fair duplex step repeated until progress, a
+    /// transition, or the timeout. See the type docs for the
+    /// state machine; the argument rules are ADR-031's: an
+    /// offset outside `0..=input.len()` or a timeout below -1 is
+    /// `InvalidArgument` before any I/O or chunk replacement, at
+    /// the input length or on closed stdin the step writes zero
+    /// and keeps draining, and a pump on an already-drained child
+    /// returns zero immediately (replacing both chunks with the
+    /// empty result of that drained step). Timeout 0 is a single
+    /// poll, -1 waits indefinitely.
+    pub(super) fn pump(
+        &mut self,
+        input: &[u8],
+        offset: i64,
+        timeout_ms: i64,
+    ) -> Result<i64, ProcessError> {
+        if self.finalized {
+            return Err(ProcessError::InvalidArgument);
+        }
+        let offset = match usize::try_from(offset) {
+            Ok(offset) if offset <= input.len() => offset,
+            _ => return Err(ProcessError::InvalidArgument),
+        };
+        let limit = match timeout_ms {
+            -1 => None,
+            0 => Some(Duration::ZERO),
+            positive if positive > 0 => Some(Duration::from_millis(positive as u64)),
+            _ => return Err(ProcessError::InvalidArgument),
+        };
+        if self.is_done() {
+            self.latest_stdout.clear();
+            self.latest_stderr.clear();
+            return Ok(0);
+        }
+        let started = Instant::now();
+        loop {
+            let mut step_stdout = Vec::new();
+            let mut step_stderr = Vec::new();
+            let mut accepted: i64 = 0;
+            let mut progress = false;
+            let mut capture_failed = false;
+            let mut wait_failed = false;
+            let mut stdin_broke = false;
+
+            if !self.stdout_eof {
+                match self.stdout_reader.as_mut() {
+                    Some(reader) => {
+                        let (made, failed) =
+                            pump_attempt_read(reader, &mut self.stdout_eof, &mut step_stdout);
+                        progress |= made;
+                        capture_failed |= failed;
+                    }
+                    None => capture_failed = true,
+                }
+            }
+            if !self.stderr_eof {
+                match self.stderr_reader.as_mut() {
+                    Some(reader) => {
+                        let (made, failed) =
+                            pump_attempt_read(reader, &mut self.stderr_eof, &mut step_stderr);
+                        progress |= made;
+                        capture_failed |= failed;
+                    }
+                    None => capture_failed = true,
+                }
+            }
+
+            if !self.stdin_is_closed && offset < input.len() {
+                if let Some(writer) = self.stdin.as_mut() {
+                    let remaining = &input[offset..];
+                    let offered = &remaining[..remaining.len().min(PUMP_CHUNK_BYTES)];
+                    match writer.try_write(offered) {
+                        Ok(TryWriteChunk::Written(count)) if count > 0 => {
+                            accepted = count as i64;
+                            progress = true;
+                        }
+                        Ok(TryWriteChunk::Written(0)) | Ok(TryWriteChunk::WouldBlock) => {}
+                        Ok(TryWriteChunk::Closed) => {
+                            stdin_broke = true;
+                            progress = true;
+                        }
+                        Err(_) => capture_failed = true,
+                    }
+                }
+            }
+
+            match self.observe_exit() {
+                Ok(newly_exited) => progress |= newly_exited,
+                Err(_) => wait_failed = true,
+            }
+
+            if stdin_broke {
+                self.stdin_is_closed = true;
+                self.stdin.take();
+            }
+            // Every step replaces both latest chunks, including a
+            // step that then reports Capture/Wait: successfully
+            // read bytes of this step stay available to the
+            // caller, which owns cleanup after such a failure.
+            self.latest_stdout = step_stdout;
+            self.latest_stderr = step_stderr;
+            if wait_failed {
+                return Err(ProcessError::Wait);
+            }
+            if capture_failed {
+                return Err(ProcessError::Capture);
+            }
+            if progress || self.is_done() {
+                return Ok(accepted);
+            }
+            match limit {
+                Some(limit) => {
+                    let elapsed = started.elapsed();
+                    if elapsed >= limit {
+                        return Ok(0);
+                    }
+                    std::thread::sleep(PUMP_POLL_SLICE.min(limit - elapsed));
+                }
+                None => std::thread::sleep(PUMP_POLL_SLICE),
+            }
+        }
+    }
+
+    /// Best-effort `Drop` cleanup without a provider: close the
+    /// owned ends, kill only a still-live direct child, wait only
+    /// if unreaped, ignore every error, and never reap twice.
+    fn cleanup_best_effort(&mut self) {
+        self.stdin.take();
+        self.stdout_reader.take();
+        self.stderr_reader.take();
+        if self.termination.is_some() {
+            return;
+        }
+        // One poll: a child that already exited is reaped by
+        // `std` caching the status, so no second wait is issued.
+        let mut running = true;
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => {
+                    self.termination = Some(termination_from_status(status));
+                    running = false;
+                    break;
+                }
+                Ok(None) => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if !running {
+            return;
+        }
+        let _ = self.child.kill();
+        loop {
+            match self.child.wait() {
+                Ok(status) => {
+                    self.termination = Some(termination_from_status(status));
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+impl Drop for InteractiveChild {
+    fn drop(&mut self) {
+        self.cleanup_best_effort();
+    }
+}
+
+fn pump_attempt_read(
+    reader: &mut PipeReader,
+    eof: &mut bool,
+    sink: &mut Vec<u8>,
+) -> (bool, bool) {
+    let mut buffer = [0u8; PUMP_CHUNK_BYTES];
+    match reader.try_read_chunk(&mut buffer) {
+        Ok(TryReadChunk::Data(count)) => {
+            sink.extend_from_slice(&buffer[..count]);
+            (true, false)
+        }
+        Ok(TryReadChunk::Eof) => {
+            *eof = true;
+            (true, false)
+        }
+        Ok(TryReadChunk::WouldBlock) => (false, false),
+        Err(_) => (false, true),
+    }
+}
+
+/// Spawns one interactive child (`process.spawn`, ADR-031) with
+/// stdin/stdout/stderr all piped and made nonblocking, under the
+/// production wait provider. Launch validation, status mapping,
+/// inherited working directory and environment are exactly those
+/// of `run`; a pipe-setup failure after a successful spawn kills
+/// and reaps the direct child before reporting `Capture` (or
+/// `Wait`, which keeps precedence).
+pub(super) fn spawn(
+    executable: &str,
+    args: &[String],
+) -> Result<InteractiveChild, ProcessError> {
+    spawn_inner(executable, args, Box::new(RealWaitProvider))
+}
+
+/// [`spawn`] with a caller-supplied wait provider (host-side
+/// tests only).
+#[allow(dead_code)]
+pub(super) fn spawn_with_provider(
+    executable: &str,
+    args: &[String],
+    provider: Box<dyn WaitProvider>,
+) -> Result<InteractiveChild, ProcessError> {
+    spawn_inner(executable, args, provider)
+}
+
+fn spawn_inner(
+    executable: &str,
+    args: &[String],
+    mut provider: Box<dyn WaitProvider>,
+) -> Result<InteractiveChild, ProcessError> {
+    validate_executable(executable)?;
+    validate_arguments(args)?;
+
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Working directory and environment inherited, as for `run`.
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return Err(ProcessError::Launch),
+    };
+
+    let (stdin, stdout, stderr) = match (
+        child.stdin.take(),
+        child.stdout.take(),
+        child.stderr.take(),
+    ) {
+        (Some(stdin), Some(stdout), Some(stderr)) => (stdin, stdout, stderr),
+        (stdin, stdout, stderr) => {
+            drop((stdin, stdout, stderr));
+            return match kill_and_reap(&mut child, &mut *provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    let writer = match PipeWriter::from_stdin(stdin) {
+        Ok(writer) => writer,
+        Err(_) => {
+            drop((stdout, stderr));
+            return match kill_and_reap(&mut child, &mut *provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    let stdout_reader = match PipeReader::from_stdout(stdout) {
+        Ok(reader) => reader,
+        Err(_) => {
+            drop((writer, stderr));
+            return match kill_and_reap(&mut child, &mut *provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    let stderr_reader = match PipeReader::from_stderr(stderr) {
+        Ok(reader) => reader,
+        Err(_) => {
+            drop((writer, stdout_reader));
+            return match kill_and_reap(&mut child, &mut *provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+
+    Ok(InteractiveChild {
+        child,
+        wait_provider: provider,
+        stdin: Some(writer),
+        stdout_reader: Some(stdout_reader),
+        stderr_reader: Some(stderr_reader),
+        latest_stdout: Vec::new(),
+        latest_stderr: Vec::new(),
+        stdin_is_closed: false,
+        stdout_eof: false,
+        stderr_eof: false,
+        exit_observed: false,
+        termination: None,
+        finalized: false,
     })
 }
 
@@ -879,6 +1389,58 @@ mod tests {
                 // forgotten, never waited on by this child.
                 std::mem::forget(spawn_grandchild(seconds));
                 std::process::exit(0);
+            }
+            "duplex-echo" => {
+                // Echo stdin to stdout until EOF, report EOF on
+                // stderr, then exit 7 (ADR-031 fixtures).
+                let mut stdin = std::io::stdin().lock();
+                let mut stdout = std::io::stdout().lock();
+                let mut chunk = [0u8; 64];
+                loop {
+                    match stdin.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            if stdout.write_all(&chunk[..count]).is_err() {
+                                break;
+                            }
+                            let _ = stdout.flush();
+                        }
+                    }
+                }
+                let _ = std::io::stderr().lock().write_all(b"stdin-eof");
+                let _ = std::io::stderr().lock().flush();
+                std::process::exit(7);
+            }
+            "duplex-pressure" => {
+                // Flood both outputs before reading any stdin:
+                // the parent must drain both pipes while still
+                // offering input, or this child blocks forever.
+                // It then reads stdin to EOF and reports the count
+                // on stderr after its patterned payload.
+                let total = 256 * 1024usize;
+                let mut offset = 0;
+                while offset < total {
+                    let end = (offset + 8192).min(total);
+                    let stdout_chunk: Vec<u8> = (offset..end)
+                        .map(|i| pattern_byte(STDOUT_SEED, i))
+                        .collect();
+                    let stderr_chunk: Vec<u8> = (offset..end)
+                        .map(|i| pattern_byte(STDERR_SEED, i))
+                        .collect();
+                    write_stdout(&stdout_chunk);
+                    write_stderr(&stderr_chunk);
+                    offset = end;
+                }
+                let mut stdin = std::io::stdin().lock();
+                let mut read_total = 0usize;
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match stdin.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => read_total += count,
+                    }
+                }
+                write_stderr(format!("read:{read_total}").as_bytes());
             }
             "grandchild" => {
                 let seconds: u64 = rest
@@ -1404,5 +1966,382 @@ mod tests {
             elapsed >= Duration::from_millis(1500),
             "EOF waits for the descendant: {elapsed:?}"
         );
+    }
+
+    fn spawn_interactive(mode: &str, payload: &[&str]) -> InteractiveChild {
+        spawn(&child_executable(), &child_args(mode, payload)).expect("interactive child spawns")
+    }
+
+    fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+        !needle.is_empty()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window == needle)
+    }
+
+    /// Pumps until `done` (bounded), appending each replaced
+    /// chunk copy to the totals and advancing `offset` by the
+    /// accepted counts. Returns the totals.
+    fn pump_until_done(
+        child: &mut InteractiveChild,
+        input: &[u8],
+        offset: &mut i64,
+        stdout_total: &mut Vec<u8>,
+        stderr_total: &mut Vec<u8>,
+    ) {
+        for _ in 0..10_000 {
+            if child.done() {
+                return;
+            }
+            let accepted = child.pump(input, *offset, 1_000).expect("pump step");
+            *offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        panic!("interactive child never reached done");
+    }
+
+    #[test]
+    fn interactive_spawn_validation_matches_run() {
+        assert_eq!(
+            spawn("relative/tool", &[]).err(),
+            Some(ProcessError::InvalidPath)
+        );
+        let missing = missing_absolute();
+        assert_eq!(
+            spawn(&missing, &["a\0b".to_owned()]).err(),
+            Some(ProcessError::InvalidArgument),
+            "arguments are validated before spawn"
+        );
+        assert_eq!(spawn(&missing, &[]).err(), Some(ProcessError::Launch));
+        #[cfg(windows)]
+        assert_eq!(
+            spawn(r"C:\tools\run.bat", &[]).err(),
+            Some(ProcessError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn interactive_duplex_echo_close_and_finish() {
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        let input: &[u8] = b"ping\x00live\xff";
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+
+        // Deliver all input through repeated pumps, collecting
+        // the replaced chunk after every step.
+        while offset < input.len() as i64 {
+            let accepted = child.pump(input, offset, 1_000).expect("pump delivers");
+            assert!(accepted > 0, "input delivery must progress");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        assert!(!child.stdin_closed());
+        assert!(!child.exited(), "echo child waits for stdin EOF");
+        assert!(!child.done());
+
+        // Close is idempotent before finalization.
+        child.close_stdin().expect("first close");
+        child.close_stdin().expect("second close");
+        assert!(child.stdin_closed());
+
+        // Pumping at the input length on closed stdin writes zero
+        // and keeps draining until done.
+        pump_until_done(&mut child, input, &mut offset, &mut stdout_total, &mut stderr_total);
+        assert!(contains_subslice(&stdout_total, input), "{stdout_total:?}");
+        assert_eq!(stderr_total, b"stdin-eof");
+        assert!(child.exited() && child.done() && child.stdin_closed());
+
+        // A pump on the drained child returns zero immediately,
+        // replacing both chunks with the empty drained step.
+        assert_eq!(child.pump(input, offset, 1_000).expect("drained pump"), 0);
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
+
+        let termination = child.finish().expect("finish after done");
+        assert_eq!(termination, Termination::Exited(7));
+        // All flags are true after finish; chunks stay as they were.
+        assert!(child.exited() && child.done() && child.stdin_closed());
+        assert!(child.stdout_chunk().is_empty());
+
+        // Every later mutation is InvalidArgument.
+        assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
+        assert_eq!(child.cancel().err(), Some(ProcessError::InvalidArgument));
+        assert_eq!(
+            child.close_stdin().err(),
+            Some(ProcessError::InvalidArgument)
+        );
+        assert_eq!(
+            child.pump(input, 0, 0).err(),
+            Some(ProcessError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn interactive_pump_rejects_bad_offset_and_timeout_without_replacing_chunks() {
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        let input: &[u8] = b"abc";
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        while !contains_subslice(&stdout_total, input) {
+            let accepted = child.pump(input, offset, 1_000).expect("pump delivers/echoes");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        let kept_stdout = child.stdout_chunk().to_vec();
+        let kept_stderr = child.stderr_chunk().to_vec();
+        for (bad_offset, bad_timeout) in [(-1, 0), (input.len() as i64 + 1, 0), (0, -2)] {
+            assert_eq!(
+                child.pump(input, bad_offset, bad_timeout).err(),
+                Some(ProcessError::InvalidArgument),
+                "offset {bad_offset}, timeout {bad_timeout}"
+            );
+            assert_eq!(child.stdout_chunk(), kept_stdout.as_slice(), "no replacement");
+            assert_eq!(child.stderr_chunk(), kept_stderr.as_slice(), "no replacement");
+        }
+        // Boundary offsets 0 and length are accepted.
+        assert!(child.pump(input, input.len() as i64, 0).is_ok());
+        child.close_stdin().expect("close");
+        let _ = child.cancel();
+    }
+
+    #[test]
+    fn interactive_pump_timeouts_poll_and_wait() {
+        let mut child = spawn_interactive("sleep", &[]);
+        // Drain the libtest harness preamble the child writes to
+        // stdout before its body sleeps, so the polls below start
+        // from genuinely silent pipes.
+        for _ in 0..100 {
+            let _ = child.pump(b"", 0, 30).expect("drain preamble");
+            if child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty() {
+                break;
+            }
+        }
+        // Timeout 0 is a single poll: no progress on a silent,
+        // still-running child, and it returns promptly.
+        let started = Instant::now();
+        assert_eq!(child.pump(b"", 0, 0).expect("zero poll"), 0);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
+        // A bounded timeout waits approximately its duration.
+        let started = Instant::now();
+        assert_eq!(child.pump(b"", 0, 30).expect("bounded wait"), 0);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(25), "waited: {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(5), "bounded: {elapsed:?}");
+        assert!(!child.exited() && !child.done());
+        let _ = child.cancel();
+    }
+
+    #[test]
+    fn interactive_premature_finish_is_invalid_and_child_stays_usable() {
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
+        // Still usable: input flows, echo returns, then cancel.
+        let input: &[u8] = b"still-live";
+        let accepted = child.pump(input, 0, 1_000).expect("pump after premature finish");
+        assert!(accepted > 0);
+        let termination = child.cancel().expect("cancel live echo child");
+        #[cfg(unix)]
+        assert_eq!(termination, Termination::Signaled(9));
+        #[cfg(windows)]
+        assert_eq!(termination, Termination::Exited(1));
+        assert!(child.exited() && child.done() && child.stdin_closed());
+    }
+
+    #[test]
+    fn interactive_cancel_kills_sleeping_child_and_preserves_chunks() {
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        let input: &[u8] = b"preserve-me";
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        while !contains_subslice(&stdout_total, input) {
+            let accepted = child.pump(input, offset, 1_000).expect("pump echoes");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        let kept = child.stdout_chunk().to_vec();
+        let started = Instant::now();
+        let termination = child.cancel().expect("cancel terminates");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        #[cfg(unix)]
+        assert_eq!(termination, Termination::Signaled(9));
+        #[cfg(windows)]
+        assert_eq!(termination, Termination::Exited(1));
+        assert!(child.exited() && child.done() && child.stdin_closed());
+        assert_eq!(child.stdout_chunk(), kept.as_slice(), "chunks survive cancel");
+        assert_eq!(child.cancel().err(), Some(ProcessError::InvalidArgument));
+        assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
+    }
+
+    #[test]
+    fn interactive_finish_requires_eof_behind_a_descendant_then_succeeds() {
+        // Direct child exits at once; a grandchild holds both
+        // pipes for 2 s, so exit is observed long before EOF.
+        let mut child = spawn_interactive("hold-pipe", &["2"]);
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        let mut offset: i64 = 0;
+        for _ in 0..10_000 {
+            if child.exited() && !child.done() {
+                break;
+            }
+            let accepted = child.pump(b"", offset, 1_000).expect("pump observes");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        assert!(child.exited(), "direct exit observed");
+        assert!(!child.done(), "descendant still holds the pipes");
+        assert_eq!(
+            child.finish().err(),
+            Some(ProcessError::InvalidArgument),
+            "premature finish while EOF is pending"
+        );
+        pump_until_done(&mut child, b"", &mut offset, &mut stdout_total, &mut stderr_total);
+        assert!(contains_subslice(&stdout_total, b"direct-child-exited"));
+        assert_eq!(child.finish().expect("finish after EOF"), Termination::Exited(0));
+    }
+
+    #[test]
+    fn interactive_cancel_after_exit_behind_descendant_is_prompt() {
+        let mut child = spawn_interactive("hold-pipe", &["10"]);
+        for _ in 0..10_000 {
+            if child.exited() {
+                break;
+            }
+            let _ = child.pump(b"", 0, 1_000).expect("pump observes exit");
+        }
+        assert!(child.exited());
+        assert!(!child.done());
+        let started = Instant::now();
+        let termination = child.cancel().expect("cancel returns cached termination");
+        assert_eq!(termination, Termination::Exited(0));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "cancel must not wait for the descendant holding the pipes"
+        );
+        assert!(child.done() && child.stdin_closed());
+    }
+
+    #[test]
+    fn interactive_broken_stdin_stops_writing_and_output_still_finishes() {
+        // The child exits immediately without reading: once its
+        // stdin read end is gone, pumps report stdin_closed and
+        // keep draining to a normal finish.
+        let mut child = spawn_interactive("exit-with", &["0"]);
+        let input = vec![0x5Au8; 1024 * 1024];
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        for _ in 0..10_000 {
+            if child.done() {
+                break;
+            }
+            match child.pump(&input, offset, 1_000) {
+                Ok(accepted) => {
+                    offset += accepted;
+                    stdout_total.extend_from_slice(child.stdout_chunk());
+                    stderr_total.extend_from_slice(child.stderr_chunk());
+                }
+                Err(error) => panic!("pump must not fail on broken stdin: {error:?}"),
+            }
+            if child.stdin_closed() && child.done() {
+                break;
+            }
+        }
+        assert!(child.done(), "output drains to EOF behind broken stdin");
+        assert_eq!(child.finish().expect("finish"), Termination::Exited(0));
+        assert!(child.stdin_closed());
+    }
+
+    #[test]
+    fn interactive_duplex_pressure_neither_pipe_deadlocks() {
+        // Child floods both streams (256 KiB each) before reading
+        // stdin; the parent must drain both while offering a
+        // large binary input in bounded steps.
+        let mut child = spawn_interactive("duplex-pressure", &[]);
+        let input: Vec<u8> = (0..64 * 1024u32).map(|i| (i % 251) as u8).collect();
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        let started = Instant::now();
+        loop {
+            if child.done() {
+                break;
+            }
+            let accepted = child.pump(&input, offset, 1_000).expect("pressure pump");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+            if offset == input.len() as i64 && !child.stdin_closed() {
+                child.close_stdin().expect("close after full delivery");
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "duplex pressure must not deadlock"
+            );
+        }
+        assert_eq!(offset, input.len() as i64);
+        let expected_stdout = pattern_vec(STDOUT_SEED, 256 * 1024);
+        let expected_stderr = pattern_vec(STDERR_SEED, 256 * 1024);
+        assert!(
+            contains_subslice(&stdout_total, &expected_stdout),
+            "stdout pattern arrives intact"
+        );
+        assert!(
+            stderr_total.starts_with(&expected_stderr),
+            "stderr pattern arrives intact"
+        );
+        assert!(stderr_total.ends_with(b"read:65536"), "child read all input");
+        assert_eq!(
+            child.finish().expect("pressure finish"),
+            Termination::Exited(0)
+        );
+    }
+
+    #[test]
+    fn interactive_drop_kills_and_reaps_without_cancel() {
+        let mut child = spawn_interactive("sleep", &[]);
+        let _ = child.pump(b"abc", 0, 1_000).expect("pump before drop");
+        let started = Instant::now();
+        drop(child);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "drop is bounded best-effort cleanup"
+        );
+    }
+
+    #[test]
+    fn interactive_cancel_wait_failure_retains_cleanup_until_retry() {
+        // Scripted provider: the cancel kill is reaped by the
+        // provider's single wait, which then reports failure.
+        // The owner stays unfinalized (Wait), and a retry cancel
+        // observes the cached-by-std status and finalizes.
+        let provider = Box::new(ReapThenFailProvider { calls: 0, reaps: 0 });
+        let mut child = spawn_with_provider(
+            &child_executable(),
+            &child_args("sleep", &[]),
+            provider,
+        )
+        .expect("interactive child spawns");
+        assert_eq!(child.cancel().err(), Some(ProcessError::Wait));
+        assert!(child.stdin_closed(), "cancel closed the pipes first");
+        assert!(
+            !child.exit_observed,
+            "no termination was observed yet (field, not the polling query)"
+        );
+        let termination = child.cancel().expect("retry cancel finalizes");
+        #[cfg(unix)]
+        assert_eq!(termination, Termination::Signaled(9));
+        #[cfg(windows)]
+        assert_eq!(termination, Termination::Exited(1));
+        assert!(child.exited() && child.done());
+        assert_eq!(child.cancel().err(), Some(ProcessError::InvalidArgument));
     }
 }

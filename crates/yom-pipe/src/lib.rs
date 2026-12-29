@@ -25,27 +25,41 @@
 //!   so it returns promptly. No handle is closed from another
 //!   thread and no overlapped I/O is used.
 //!
+//! Interactive (`std.process` child, ADR-031) ends use the
+//! single-step forms instead: [`PipeReader::try_read_chunk`] and
+//! [`PipeWriter::try_write`] each make exactly one nonblocking
+//! attempt and report `WouldBlock` when the pipe cannot make
+//! progress right now. There is no reader/writer thread and no
+//! hidden queue in this crate: the caller owns pacing, keeps at
+//! most the one chunk it just read, and decides when to write
+//! more input. The write end is made nonblocking at construction:
+//! `O_NONBLOCK` on Unix, and `PIPE_NOWAIT` via
+//! `SetNamedPipeHandleState` on the write end on Windows. A
+//! blocking write is therefore never issued on either platform.
+//!
 //! Closing a duplicated descriptor/handle from another thread is
 //! deliberately not used to cancel: it does not reliably wake a
 //! blocked read and is a descriptor-reuse hazard. The only FFI in
-//! this crate is `fcntl`/`poll` (Unix) and `PeekNamedPipe`
-//! (Windows), each behind a small `#[allow(unsafe_code)]` helper
-//! documenting the ownership invariant for its call. Everything
-//! else is safe `std`.
+//! this crate is `fcntl`/`poll` (Unix) and `PeekNamedPipe`,
+//! `SetNamedPipeHandleState` and `WriteFile` (Windows), each
+//! behind a small `#[allow(unsafe_code)]` helper documenting the
+//! ownership invariant for its call. Everything else is safe
+//! `std`.
 //!
 //! Ownership invariant for every FFI call: the fd/handle passed to
 //! the kernel is borrowed (never owned, duplicated or closed) from
 //! a live `ChildStdout`/`ChildStderr` owned by the [`PipeReader`]
-//! for the whole call, the caller's buffer pointers are valid for
-//! the documented extent, and no other thread touches that pipe
-//! end concurrently (each pipe end has exactly one reader thread).
+//! or a live `ChildStdin` owned by the [`PipeWriter`] for the
+//! whole call, the caller's buffer pointers are valid for the
+//! documented extent, and no other thread touches that pipe end
+//! concurrently (each pipe end has exactly one owner thread).
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsHandle, AsRawHandle};
-use std::process::{ChildStderr, ChildStdout};
+use std::process::{ChildStderr, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -69,6 +83,41 @@ pub enum ReadChunk {
     /// delivered by earlier calls belong to the caller, which
     /// discards them on its cancellation path.
     Cancelled,
+}
+
+/// The outcome of one nonblocking [`PipeReader::try_read_chunk`]
+/// attempt (ADR-031). Exactly one OS read is attempted; nothing
+/// is buffered inside the reader between attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TryReadChunk {
+    /// `n` bytes were read into the caller's buffer (`n >= 1`).
+    Data(usize),
+    /// End of stream: every write end is closed and the buffered
+    /// bytes have been drained.
+    Eof,
+    /// No data was available right now; a later attempt may read.
+    WouldBlock,
+}
+
+/// The outcome of one nonblocking [`PipeWriter::try_write`]
+/// attempt (ADR-031). At most the caller's slice is offered to
+/// the kernel once; bytes the kernel accepts are reported
+/// exactly, including a partial acceptance, and unaccepted bytes
+/// stay the caller's responsibility. Nothing is queued inside
+/// the writer between attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TryWriteChunk {
+    /// `n` bytes were accepted (`n >= 1` for a non-empty slice;
+    /// an empty slice accepts zero).
+    Written(usize),
+    /// The pipe accepted no bytes right now (its buffer is full);
+    /// a later attempt may write.
+    WouldBlock,
+    /// The read end is gone (broken pipe): no further write can
+    /// succeed, and the stream should be treated as closed. This
+    /// is reported as an outcome, not an error, so the caller can
+    /// keep draining the child's output.
+    Closed,
 }
 
 /// One end of a spawned child's output pipe, prepared for
@@ -151,6 +200,93 @@ impl PipeReader {
         }
     }
 
+    /// Makes exactly one nonblocking read attempt (ADR-031):
+    /// returns [`TryReadChunk::Data`] with the byte count,
+    /// [`TryReadChunk::Eof`] at end of stream, or
+    /// [`TryReadChunk::WouldBlock`] when no data is available
+    /// right now. This call never waits for readiness and never
+    /// blocks when the pipe is empty: on Unix the read end was
+    /// made nonblocking at construction; on Windows a
+    /// `PeekNamedPipe` reports the available count first and the
+    /// following read is limited to that count (or, when every
+    /// writer is gone, is issued against a drained pipe whose
+    /// read returns promptly). Interrupted attempts retry
+    /// internally; other I/O failures are returned. `buffer`
+    /// must be non-empty.
+    pub fn try_read_chunk(&mut self, buffer: &mut [u8]) -> io::Result<TryReadChunk> {
+        if buffer.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pipe read buffer must be non-empty",
+            ));
+        }
+        #[cfg(windows)]
+        return self.try_read_windows(buffer);
+        #[cfg(not(windows))]
+        loop {
+            match self.inner_read(buffer) {
+                Ok(0) => return Ok(TryReadChunk::Eof),
+                Ok(count) => return Ok(TryReadChunk::Data(count)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(TryReadChunk::WouldBlock);
+                }
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    return Ok(TryReadChunk::Eof);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_read_windows(&mut self, buffer: &mut [u8]) -> io::Result<TryReadChunk> {
+        'attempt: loop {
+            match peek_available(raw_handle(&self.inner))? {
+                PeekAvailable::Data(0) | PeekAvailable::NoData => {
+                    return Ok(TryReadChunk::WouldBlock);
+                }
+                PeekAvailable::Data(count) => {
+                    let limit =
+                        buffer.len().min(usize::try_from(count).unwrap_or(usize::MAX));
+                    match self.inner_read(&mut buffer[..limit]) {
+                        Ok(0) => return Ok(TryReadChunk::Eof),
+                        Ok(read) => return Ok(TryReadChunk::Data(read)),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            continue 'attempt;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            return Ok(TryReadChunk::WouldBlock);
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                            return Ok(TryReadChunk::Eof);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                PeekAvailable::Broken => {
+                    // Every writer is gone: this read drains any
+                    // buffered bytes and then reports end of stream,
+                    // so it returns promptly even in blocking mode.
+                    match self.inner_read(buffer) {
+                        Ok(0) => return Ok(TryReadChunk::Eof),
+                        Ok(read) => return Ok(TryReadChunk::Data(read)),
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                            continue 'attempt;
+                        }
+                        Err(error)
+                            if error.kind() == io::ErrorKind::BrokenPipe
+                                || error.kind() == io::ErrorKind::WouldBlock =>
+                        {
+                            return Ok(TryReadChunk::Eof);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+        }
+    }
+
     fn inner_read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match &mut self.inner {
             Inner::Stdout(stdout) => stdout.read(buffer),
@@ -164,6 +300,78 @@ impl PipeReader {
 
     fn wait_ready(&self, timeout: Duration) -> io::Result<bool> {
         wait_ready(&self.inner, timeout)
+    }
+}
+
+/// The write end of a spawned child's stdin pipe, prepared for
+/// nonblocking writes (ADR-031). Construct from the `ChildStdin`
+/// taken out of a `std::process::Child` whose stdin was piped;
+/// the writer then owns that pipe end until dropped, and dropping
+/// it closes the end (the child's stdin EOF). There is no writer
+/// thread and no queue: [`PipeWriter::try_write`] offers the
+/// caller's bytes to the kernel exactly once per call.
+pub struct PipeWriter {
+    inner: ChildStdin,
+}
+
+impl PipeWriter {
+    /// Wraps a piped child stdin and makes its write end
+    /// nonblocking. On Unix the underlying fd is set `O_NONBLOCK`
+    /// (the parent's write end is a separate open file description
+    /// from the child's read end, so the child's reads are
+    /// unaffected). On Windows the write end is put in
+    /// `PIPE_NOWAIT` mode with `SetNamedPipeHandleState`. A
+    /// failure to do so is reported as an I/O error and the pipe
+    /// end is dropped.
+    pub fn from_stdin(stdin: ChildStdin) -> io::Result<Self> {
+        let writer = Self { inner: stdin };
+        writer.make_nonblocking()?;
+        Ok(writer)
+    }
+
+    /// Makes exactly one nonblocking write attempt. Returns
+    /// [`TryWriteChunk::Written`] with the accepted count (a
+    /// partial acceptance is reported exactly, never silently
+    /// dropped), [`TryWriteChunk::WouldBlock`] when the pipe
+    /// buffer is full, or [`TryWriteChunk::Closed`] when the read
+    /// end is gone. An empty slice accepts zero bytes. This call
+    /// never blocks waiting for pipe space on either platform.
+    /// Interrupted attempts retry internally; other I/O failures
+    /// are returned.
+    pub fn try_write(&mut self, buffer: &[u8]) -> io::Result<TryWriteChunk> {
+        if buffer.is_empty() {
+            return Ok(TryWriteChunk::Written(0));
+        }
+        #[cfg(windows)]
+        loop {
+            match windows_try_write(&self.inner, buffer) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+        #[cfg(not(windows))]
+        loop {
+            match self.inner.write(buffer) {
+                Ok(count) => return Ok(TryWriteChunk::Written(count)),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(TryWriteChunk::WouldBlock);
+                }
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+                    return Ok(TryWriteChunk::Closed);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    fn make_nonblocking(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        return set_nonblocking(self.inner.as_fd().as_raw_fd());
+        #[cfg(windows)]
+        return set_pipe_nowait(self.inner.as_handle().as_raw_handle());
+        #[cfg(not(any(unix, windows)))]
+        return Ok(());
     }
 }
 
@@ -227,13 +435,14 @@ fn wait_ready(_inner: &Inner, timeout: Duration) -> io::Result<bool> {
 ///
 /// # Ownership invariant
 ///
-/// `fd` is borrowed from the live `ChildStdout`/`ChildStderr` owned
-/// by the calling `PipeReader` for the duration of the call; it is
-/// neither closed nor duplicated here. `F_GETFL`/`F_SETFL` only
-/// query or set file-status flags on that description. Setting
-/// `O_NONBLOCK` changes the shared description of the read end
-/// only, which is exactly the end this reader owns and closes on
-/// drop; the child's write end is a separate description.
+/// `fd` is borrowed from a live pipe end owned by the calling
+/// `PipeReader` (`ChildStdout`/`ChildStderr`) or `PipeWriter`
+/// (`ChildStdin`) for the duration of the call; it is neither
+/// closed nor duplicated here. `F_GETFL`/`F_SETFL` only query or
+/// set file-status flags on that description. Setting
+/// `O_NONBLOCK` changes the shared description of this end only,
+/// which is exactly the end the caller owns and closes on drop;
+/// the child's opposite end is a separate description.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn set_nonblocking(fd: std::os::fd::RawFd) -> io::Result<()> {
@@ -305,6 +514,32 @@ fn poll_readable(fd: std::os::fd::RawFd, timeout: Duration) -> io::Result<bool> 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn peek_readable(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<bool> {
+    match peek_available(handle)? {
+        PeekAvailable::Data(count) => Ok(count > 0),
+        PeekAvailable::Broken => Ok(true),
+        PeekAvailable::NoData => Ok(false),
+    }
+}
+
+/// The outcome of one `PeekNamedPipe` availability query.
+#[cfg(windows)]
+enum PeekAvailable {
+    /// This many bytes can be read without blocking.
+    Data(u32),
+    /// No data right now, but writers remain.
+    NoData,
+    /// Every writer is gone.
+    Broken,
+}
+
+/// The Windows availability query behind both
+/// [`PipeReader::read_chunk_or_cancel`] and
+/// [`PipeReader::try_read_chunk`]: `PeekNamedPipe` with a null
+/// buffer, reporting the available byte count without consuming
+/// any. See [`peek_readable`] for the ownership invariant.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn peek_available(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<PeekAvailable> {
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
     let mut available: u32 = 0;
@@ -320,22 +555,122 @@ fn peek_readable(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<b
         )
     };
     if succeeded != 0 {
-        return Ok(available > 0);
+        return Ok(PeekAvailable::Data(available));
     }
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
         // ERROR_BROKEN_PIPE: no writers remain. A read attempt now
         // drains any buffered bytes and then reports end of stream.
-        Some(109) => Ok(true),
-        // ERROR_NO_DATA: no data right now; treat as a plain timeout.
-        Some(232) => Ok(false),
+        Some(109) => Ok(PeekAvailable::Broken),
+        // ERROR_NO_DATA: no data right now.
+        Some(232) => Ok(PeekAvailable::NoData),
+        _ => Err(error),
+    }
+}
+
+/// Puts a pipe write end into nonblocking mode on Windows:
+/// `SetNamedPipeHandleState` with `PIPE_NOWAIT` (and byte read
+/// mode, the zero flag) on the write end only, so a following
+/// `WriteFile` that cannot accept bytes reports
+/// `ERROR_NO_DATA` instead of blocking (ADR-031).
+///
+/// # Ownership invariant
+///
+/// `handle` is borrowed (via `AsHandle`/`as_raw_handle`, never
+/// duplicated or closed) from the live `ChildStdin` owned by the
+/// calling [`PipeWriter`] for the duration of the call. The two
+/// optional out-config pointers are null, which the API documents
+/// as "leave unchanged" for the collection count and collect
+/// timeout; only the mode word is set.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn set_pipe_nowait(handle: windows_sys::Win32::Foundation::HANDLE) -> io::Result<()> {
+    use windows_sys::Win32::System::Pipes::SetNamedPipeHandleState;
+
+    // PIPE_NOWAIT from winbase.h: the handle is in nonblocking
+    // mode. The read-mode bits are zero (PIPE_READMODE_BYTE).
+    const PIPE_NOWAIT: u32 = 0x0000_0001;
+    // SAFETY: see the ownership invariant above.
+    let succeeded = unsafe {
+        SetNamedPipeHandleState(
+            handle,
+            PIPE_NOWAIT,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The one Windows write attempt: a single synchronous
+/// `WriteFile` (null overlapped, exactly as `std` issues it)
+/// against a write end already put in `PIPE_NOWAIT` mode by
+/// [`set_pipe_nowait`]. Unlike a `std` write, the transferred
+/// count is read back even when the call reports failure, so a
+/// partial nonblocking transfer is reported to the caller
+/// instead of being silently lost and later duplicated.
+///
+/// # Ownership invariant
+///
+/// `stdin` is the live `ChildStdin` owned by the calling
+/// [`PipeWriter`] for the whole call; its handle is borrowed
+/// (never duplicated or closed) and no other thread touches the
+/// write end concurrently. `buffer` is a valid readable slice
+/// for the duration of the call and is not modified; the
+/// `written` slot is exclusively borrowed and inspected only
+/// after the call returns. The null overlapped pointer matches
+/// the synchronous use `std` makes of the same handle.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_try_write(stdin: &ChildStdin, buffer: &[u8]) -> io::Result<TryWriteChunk> {
+    use windows_sys::Win32::System::IO::WriteFile;
+
+    let count = u32::try_from(buffer.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pipe write chunk exceeds the platform limit",
+        )
+    })?;
+    let handle = stdin.as_handle().as_raw_handle();
+    let mut written: u32 = 0;
+    // SAFETY: see the ownership invariant above.
+    let succeeded = unsafe {
+        WriteFile(
+            handle,
+            buffer.as_ptr().cast(),
+            count,
+            &mut written,
+            std::ptr::null_mut(),
+        )
+    };
+    if succeeded != 0 {
+        return Ok(TryWriteChunk::Written(written as usize));
+    }
+    if written > 0 {
+        // Bytes were transferred before the nonblocking failure:
+        // report them exactly so the caller advances past them
+        // and never resends them.
+        return Ok(TryWriteChunk::Written(written as usize));
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // ERROR_NO_DATA: no buffer space right now (PIPE_NOWAIT).
+        Some(232) => Ok(TryWriteChunk::WouldBlock),
+        // ERROR_BROKEN_PIPE / ERROR_PIPE_NOT_CONNECTED: the read
+        // end is gone for good.
+        Some(109 | 233) => Ok(TryWriteChunk::Closed),
+        _ if error.kind() == io::ErrorKind::BrokenPipe => Ok(TryWriteChunk::Closed),
+        _ if error.kind() == io::ErrorKind::WouldBlock => Ok(TryWriteChunk::WouldBlock),
         _ => Err(error),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
     use std::sync::Arc;
 
@@ -370,6 +705,28 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             }
+            Some("duplex-echo") => {
+                // Echo stdin back to stdout chunk by chunk until
+                // EOF, then report EOF on stderr and exit 3.
+                let mut stdin = std::io::stdin().lock();
+                let mut stdout = std::io::stdout().lock();
+                let mut chunk = [0u8; 64];
+                loop {
+                    match stdin.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => {
+                            if stdout.write_all(&chunk[..count]).is_err() {
+                                break;
+                            }
+                            let _ = stdout.flush();
+                        }
+                    }
+                }
+                let _ = std::io::stderr().lock().write_all(b"stdin-eof");
+                let _ = std::io::stderr().lock().flush();
+                std::process::exit(3);
+            }
+            Some("exit-immediately") => std::process::exit(3),
             _ => std::process::exit(2),
         }
     }
@@ -386,6 +743,47 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("child spawns")
+    }
+
+    fn spawn_duplex_child(mode: &str) -> std::process::Child {
+        Command::new(std::env::current_exe().expect("current exe"))
+            .arg("pipe_child_entry")
+            .arg("--nocapture")
+            .arg("--")
+            .arg(CHILD_MAGIC)
+            .arg(mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("child spawns")
+    }
+
+    fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+    }
+
+    /// Drains one reader through single-step attempts until EOF,
+    /// failing if EOF does not arrive promptly.
+    fn read_all_try(reader: &mut PipeReader) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 64];
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match reader.try_read_chunk(&mut chunk).expect("try read") {
+                TryReadChunk::Data(count) => bytes.extend_from_slice(&chunk[..count]),
+                TryReadChunk::Eof => return bytes,
+                TryReadChunk::WouldBlock => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "EOF must arrive promptly"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
     }
 
     fn read_all(reader: &mut PipeReader, cancelled: &AtomicBool) -> Vec<u8> {
@@ -482,6 +880,149 @@ mod tests {
             .read_chunk_or_cancel(&mut [], &cancelled)
             .expect_err("empty buffer rejected");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        drop(stdout);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn try_read_reports_would_block_without_waiting() {
+        // The sleeping child's stderr stays silent and open: one
+        // attempt must report WouldBlock promptly, never block.
+        let mut child = spawn_child("sleep");
+        let mut stderr = PipeReader::from_stderr(child.stderr.take().expect("stderr piped"))
+            .expect("stderr reader");
+        let mut chunk = [0u8; 64];
+        let started = std::time::Instant::now();
+        let outcome = stderr.try_read_chunk(&mut chunk).expect("try read");
+        drop(stderr);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(outcome, TryReadChunk::WouldBlock);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "a single attempt must not wait for readiness"
+        );
+    }
+
+    #[test]
+    fn try_read_drains_both_pipes_to_eof_exactly() {
+        let mut child = spawn_child("write-both");
+        let mut stdout = PipeReader::from_stdout(child.stdout.take().expect("stdout piped"))
+            .expect("stdout reader");
+        let mut stderr = PipeReader::from_stderr(child.stderr.take().expect("stderr piped"))
+            .expect("stderr reader");
+        let stdout_bytes = read_all_try(&mut stdout);
+        let stderr_bytes = read_all_try(&mut stderr);
+        let status = child.wait().expect("child reaps");
+        assert!(status.success());
+        assert!(
+            contains_subslice(&stdout_bytes, STDOUT_PAYLOAD),
+            "{stdout_bytes:?}"
+        );
+        assert_eq!(stderr_bytes, STDERR_PAYLOAD);
+    }
+
+    #[test]
+    fn try_write_echoes_through_duplex_child() {
+        let mut child = spawn_duplex_child("duplex-echo");
+        let mut writer =
+            PipeWriter::from_stdin(child.stdin.take().expect("stdin piped")).expect("writer");
+        let mut stdout = PipeReader::from_stdout(child.stdout.take().expect("stdout piped"))
+            .expect("stdout reader");
+        let mut stderr = PipeReader::from_stderr(child.stderr.take().expect("stderr piped"))
+            .expect("stderr reader");
+        let payload: &[u8] = b"duplex-payload\x00\xff";
+        // One attempt may accept partially; advance exactly by
+        // the reported counts (no hidden queue, no resend).
+        let mut sent = 0usize;
+        while sent < payload.len() {
+            match writer.try_write(&payload[sent..]).expect("try write") {
+                TryWriteChunk::Written(count) => {
+                    assert!(count > 0, "progress or WouldBlock, never a zero write");
+                    sent += count;
+                }
+                TryWriteChunk::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                TryWriteChunk::Closed => panic!("echo child closed stdin early"),
+            }
+        }
+        // Dropping the writer is the stdin EOF.
+        drop(writer);
+        let stdout_bytes = read_all_try(&mut stdout);
+        let stderr_bytes = read_all_try(&mut stderr);
+        let status = child.wait().expect("child reaps");
+        assert_eq!(status.code(), Some(3));
+        assert!(
+            contains_subslice(&stdout_bytes, payload),
+            "{stdout_bytes:?}"
+        );
+        assert_eq!(stderr_bytes, b"stdin-eof");
+    }
+
+    #[test]
+    fn try_write_to_exited_child_reports_closed() {
+        let mut child = spawn_duplex_child("exit-immediately");
+        let mut writer =
+            PipeWriter::from_stdin(child.stdin.take().expect("stdin piped")).expect("writer");
+        let status = child.wait().expect("child reaps");
+        assert_eq!(status.code(), Some(3));
+        // The read end is gone: the write attempt reports Closed
+        // as an outcome (not an error), so output draining can
+        // continue on both hosts.
+        let outcome = writer.try_write(b"into the void").expect("try write");
+        assert_eq!(outcome, TryWriteChunk::Closed);
+    }
+
+    #[test]
+    fn try_write_reports_would_block_when_the_pipe_is_full() {
+        // The sleeping child never reads stdin, so filling the
+        // pipe buffer must eventually produce WouldBlock from a
+        // single attempt: this is the nonblocking evidence on
+        // both hosts (O_NONBLOCK on Unix, PIPE_NOWAIT on
+        // Windows). A blocking writer would hang here instead.
+        let mut child = spawn_duplex_child("sleep");
+        let mut writer =
+            PipeWriter::from_stdin(child.stdin.take().expect("stdin piped")).expect("writer");
+        let chunk = [7u8; 4096];
+        let mut total_written = 0usize;
+        let outcome = loop {
+            match writer.try_write(&chunk).expect("try write") {
+                TryWriteChunk::Written(count) => {
+                    total_written += count;
+                    assert!(
+                        total_written <= 8 * 1024 * 1024,
+                        "a non-reading child must fill the pipe: {total_written}"
+                    );
+                }
+                TryWriteChunk::WouldBlock => break TryWriteChunk::WouldBlock,
+                TryWriteChunk::Closed => panic!("sleeping child must not close stdin"),
+            }
+        };
+        drop(writer);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(outcome, TryWriteChunk::WouldBlock);
+        assert!(total_written > 0, "some bytes fit before the pipe filled");
+    }
+
+    #[test]
+    fn try_read_and_try_write_reject_or_accept_empty_correctly() {
+        let mut child = spawn_duplex_child("sleep");
+        let mut writer =
+            PipeWriter::from_stdin(child.stdin.take().expect("stdin piped")).expect("writer");
+        let mut stdout = PipeReader::from_stdout(child.stdout.take().expect("stdout piped"))
+            .expect("stdout reader");
+        assert_eq!(
+            writer.try_write(&[]).expect("empty write"),
+            TryWriteChunk::Written(0)
+        );
+        let error = stdout
+            .try_read_chunk(&mut [])
+            .expect_err("empty read buffer rejected");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        drop(writer);
         drop(stdout);
         let _ = child.kill();
         let _ = child.wait();
