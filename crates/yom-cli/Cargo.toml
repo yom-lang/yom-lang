@@ -12,6 +12,9 @@ path = "src/main.rs"
 name = "yom_cli"
 path = "src/lib.rs"
 
+[features]
+env-fixture = ["yom-driver/env-fixture"]
+
 [dependencies]
 serde_json.workspace = true
 yom-diagnostics.workspace = true

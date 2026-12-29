@@ -23,10 +23,10 @@ use yom_hir::{
 use yom_lexer::lex;
 use yom_parser::{ParseResult, parse};
 use yom_resolve::{SymbolId, TrustedPrivateOp};
-use yom_source::{SourceId, SourceMap};
+use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{
-    ArrayElement, CanonicalType, HANDLE_LAYOUT, INPUT_ERROR_VARIANTS, Primitive, Type, align_up,
-    slot_layout,
+    ArrayElement, CanonicalType, EnvOp, ExternalFunctionInfo, HANDLE_LAYOUT,
+    INPUT_ERROR_VARIANTS, Primitive, Type, align_up, slot_layout,
 };
 
 /// One bundled module available to `import` declarations.
@@ -60,26 +60,67 @@ macro_rules! bundled {
     };
 }
 
-pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
-    bundled!("math"),
-    bundled!("testing"),
-    bundled!("string", ByteAt, Slice),
-    bundled!("io", ReadLine, WriteStdout),
-    bundled!("convert", ByteAt),
-    bundled!("bytes", DecodeUtf8, EncodeUtf8),
-    bundled!("sort"),
-    bundled!("collections"),
-    bundled!("option"),
-    bundled!("result"),
-    bundled!("fmt"),
-    bundled!("decimal"),
-    bundled!("random"),
-    bundled!("time", MonotonicNs, UnixNs),
-    bundled!("path", ByteAt, Slice),
-    bundled!("csv", ByteAt, Slice),
-    bundled!("json", ByteAt, Slice),
-    bundled!("log", WriteStderr),
+#[cfg(all(feature = "env-fixture", not(debug_assertions)))]
+compile_error!(
+    "the `env-fixture` feature requires a debug build; \
+     fixture catalogs must never be built into release binaries"
+);
+
+/// The exact trusted-operation grant of the gated `std.env` fixture
+/// entry (ADR-029): the five env operations, in `EnvOp::ALL` order.
+/// No other catalog entry may carry any of them; the loader enforces
+/// this by catalog identity, never by path or spelling.
+pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::EnvArgs,
+    TrustedPrivateOp::EnvEmptyArgs,
+    TrustedPrivateOp::EnvAppend,
+    TrustedPrivateOp::EnvCount,
+    TrustedPrivateOp::EnvAt,
 ];
+
+#[cfg(all(feature = "env-fixture", debug_assertions))]
+const ENV_FIXTURE_MODULE: BundledModuleSource = BundledModuleSource {
+    path: &["std", "env"],
+    display_name: "std/env.yom",
+    source: include_str!("../tests/fixtures/os_env/env.yom"),
+    trusted_ops: ENV_TRUSTED_OPS,
+};
+
+macro_rules! define_bundled_modules {
+    ($($extra:expr),* $(,)?) => {
+        pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
+            bundled!("math"),
+            bundled!("testing"),
+            bundled!("string", ByteAt, Slice),
+            bundled!("io", ReadLine, WriteStdout),
+            bundled!("convert", ByteAt),
+            bundled!("bytes", DecodeUtf8, EncodeUtf8),
+            bundled!("sort"),
+            bundled!("collections"),
+            bundled!("option"),
+            bundled!("result"),
+            bundled!("fmt"),
+            bundled!("decimal"),
+            bundled!("random"),
+            bundled!("time", MonotonicNs, UnixNs),
+            bundled!("path", ByteAt, Slice),
+            bundled!("csv", ByteAt, Slice),
+            bundled!("json", ByteAt, Slice),
+            bundled!("log", WriteStderr),
+            $($extra),*
+        ];
+    };
+}
+
+// ADR-029: the fixture entry is appended only to a debug build with
+// the off-by-default `env-fixture` feature. Default builds retain
+// exactly the 18 production entries above, so `import std.env`
+// stays E2024 there; there is no cfg(test)-only grant, runtime
+// flag, search path or environment override.
+#[cfg(all(feature = "env-fixture", debug_assertions))]
+define_bundled_modules!(ENV_FIXTURE_MODULE);
+#[cfg(not(all(feature = "env-fixture", debug_assertions)))]
+define_bundled_modules!();
 
 /// Canonical identity of one project package: the pair of its
 /// canonical manifest path and canonical entry path.
@@ -223,7 +264,12 @@ fn load_bundled_module(
         return Err(parsed.diagnostics);
     }
     let dotted = source_module.path.join(".");
-    let shape_errors = validate_bundled_module(&dotted, &parsed);
+    let mut shape_errors = validate_bundled_module(&dotted, &parsed);
+    shape_errors.extend(validate_env_trusted_grant(
+        &dotted,
+        source_module.trusted_ops,
+        parsed.module.span,
+    ));
     if !shape_errors.is_empty() {
         return Err(shape_errors);
     }
@@ -704,6 +750,14 @@ struct ReviewedSignature {
 /// `Option[Option[int]]`, `Result[string, InputError]` parameters or
 /// unreviewed returns, arrays) — keeps the original `E2024`
 /// rejection, including in private helpers.
+///
+/// ADR-029 adds one more exact branch, keyed by the same catalog
+/// identity: `std.env` must declare exactly the five public wrappers
+/// of the `EnvOp` descriptor table (no private helpers), with the
+/// descriptor's parameter names, modes and canonical types; the
+/// generic primitive-only rules are not relaxed for any other
+/// module. The loader separately validates the env trusted-operation
+/// grant (see `validate_env_trusted_grant`).
 pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec<Diagnostic> {
     let module = &parsed.module;
     let mut diagnostics = Vec::new();
@@ -743,6 +797,163 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             test.name_span,
             "bundled modules must not declare tests",
         );
+    }
+    if dotted == "std.env" {
+        // The gated fixture catalog (ADR-029, keyed by catalog
+        // identity like the reviewed signatures below): exactly the
+        // five public wrappers of the `EnvOp` descriptor table, each
+        // paired with the trusted private operation of the same
+        // signature. The descriptor (`name`, `modes`, `signature`)
+        // is the one source for public names, parameter modes and
+        // canonical types; this branch only checks the parsed
+        // spelling against it. Declaration order is not significant,
+        // but the set is exact: absent, duplicate, renamed,
+        // retyped (including reordered payloads and wrong owners),
+        // mode-changed and extra declarations (including private
+        // helpers and intrinsic shadows) are all E2024. The generic
+        // function loop below is skipped for this module so the env
+        // shapes are not relaxed for any other catalog identity.
+        let spell_type = |ty| {
+            if let Some(array) = &ty.array {
+                format!("[{}; {}]", array.element.name.name, array.length)
+            } else if let Some(args) = &ty.type_args {
+                let rendered: Vec<String> = args
+                    .iter()
+                    .map(|arg| {
+                        if arg.array.is_some() || arg.type_args.is_some() {
+                            format!("{}[...]", arg.name.name)
+                        } else {
+                            arg.name.name.clone()
+                        }
+                    })
+                    .collect();
+                format!("{}[{}]", ty.name.name, rendered.join(", "))
+            } else {
+                ty.name.name.clone()
+            }
+        };
+        let param_names_for = |op: EnvOp, signature: &ExternalFunctionInfo| {
+            if signature.param_names.len() == signature.params.len() {
+                signature.param_names.clone()
+            } else {
+                match op {
+                    EnvOp::Append => vec!["args".to_owned(), "value".to_owned()],
+                    EnvOp::Count => vec!["args".to_owned()],
+                    EnvOp::At => vec!["args".to_owned(), "index".to_owned()],
+                    EnvOp::Args | EnvOp::EmptyArgs => Vec::new(),
+                }
+            }
+        };
+        let rendered_signature = |op: EnvOp, signature: &ExternalFunctionInfo| {
+            let names = param_names_for(op, signature);
+            let params: Vec<String> = op
+                .modes()
+                .iter()
+                .zip(names.iter())
+                .zip(signature.params.iter())
+                .map(|((mode, name), canonical)| {
+                    format!("{}{name}: {}", mode.modifier(), canonical.display_name())
+                })
+                .collect();
+            if matches!(
+                signature.return_type,
+                CanonicalType::Primitive(Primitive::Void)
+            ) {
+                format!("pub fn {}({})", op.name(), params.join(", "))
+            } else {
+                format!(
+                    "pub fn {}({}) -> {}",
+                    op.name(),
+                    params.join(", "),
+                    signature.return_type.display_name()
+                )
+            }
+        };
+        let expected: Vec<String> = EnvOp::ALL
+            .into_iter()
+            .map(|op| rendered_signature(op, &op.signature(module.span)))
+            .collect();
+        for function in &module.functions {
+            if !EnvOp::ALL
+                .into_iter()
+                .any(|op| function.name.name == op.name())
+            {
+                reject(
+                    &mut diagnostics,
+                    function.name.span,
+                    &format!(
+                        "unexpected function `{}`; expected exactly the five reviewed \
+                         public signatures: {}",
+                        function.name.name,
+                        expected.join(", ")
+                    ),
+                );
+            }
+        }
+        for op in EnvOp::ALL {
+            let signature = op.signature(module.span);
+            let expected_signature = rendered_signature(op, &signature);
+            let found: Vec<_> = module
+                .functions
+                .iter()
+                .filter(|function| function.name.name == op.name())
+                .collect();
+            let Some(function) = found.first() else {
+                reject(
+                    &mut diagnostics,
+                    module.span,
+                    &format!(
+                        "missing the reviewed public signature: \
+                         expected `{expected_signature}`"
+                    ),
+                );
+                continue;
+            };
+            for duplicate in found.iter().skip(1) {
+                reject(
+                    &mut diagnostics,
+                    duplicate.name.span,
+                    &format!(
+                        "duplicate function `{}`; expected `{expected_signature}`",
+                        duplicate.name.name
+                    ),
+                );
+            }
+            let expected_names = param_names_for(op, &signature);
+            let params_exact = function.params.len() == signature.params.len()
+                && function.params.len() == expected_names.len()
+                && function
+                    .params
+                    .iter()
+                    .zip(expected_names.iter())
+                    .zip(op.modes().iter())
+                    .zip(signature.params.iter())
+                    .all(|(((param, expected_name), mode), canonical)| {
+                        param.mode == *mode
+                            && &param.name.name == expected_name
+                            && spell_type(&param.ty) == canonical.display_name()
+                    });
+            let return_exact = match (&signature.return_type, &function.return_type) {
+                (CanonicalType::Primitive(Primitive::Void), None) => true,
+                (_, Some(return_type)) => {
+                    spell_type(return_type) == signature.return_type.display_name()
+                }
+                _ => false,
+            };
+            if function.receiver.is_some() || !function.is_pub || !params_exact || !return_exact
+            {
+                reject(
+                    &mut diagnostics,
+                    function.name.span,
+                    &format!(
+                        "function `{}` does not match the reviewed signature: \
+                         expected `{expected_signature}`",
+                        function.name.name
+                    ),
+                );
+            }
+        }
+        return diagnostics;
     }
     // The reviewed interactive signatures (ADR-020), keyed by catalog
     // identity: dotted path -> (function name, expected signature,
@@ -977,6 +1188,65 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         );
     }
     diagnostics
+}
+
+/// Validates the ADR-029 env trusted-operation grant for one catalog
+/// entry, keyed by catalog identity (`E2024`): `std.env` must carry
+/// exactly the five env operations (each once, in any order — the
+/// grant is a capability set, and the catalog entry lists them in
+/// `EnvOp::ALL` order), and no other bundled entry may carry any env
+/// operation. Ordinary grants of other modules are unaffected.
+pub(crate) fn validate_env_trusted_grant(
+    dotted: &str,
+    trusted_ops: &[TrustedPrivateOp],
+    span: SourceSpan,
+) -> Vec<Diagnostic> {
+    let env_ops: Vec<TrustedPrivateOp> = EnvOp::ALL
+        .into_iter()
+        .map(|op| op.trusted())
+        .collect();
+    let spell = |ops: &[TrustedPrivateOp]| {
+        ops.iter()
+            .map(|op| TrustedPrivateOp::name(*op))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if dotted == "std.env" {
+        let exact = trusted_ops.len() == env_ops.len()
+            && env_ops
+                .iter()
+                .all(|expected| trusted_ops.iter().filter(|op| *op == expected).count() == 1);
+        if exact {
+            Vec::new()
+        } else {
+            vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "bundled module `std.env` has an incorrect trusted-operation grant: \
+                         expected exactly [{}], found [{}]",
+                        spell(&env_ops),
+                        spell(trusted_ops)
+                    ),
+                )
+                .with_span(span),
+            ]
+        }
+    } else if trusted_ops.iter().any(|op| env_ops.contains(*op)) {
+        vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "bundled module `{dotted}` has an incorrect trusted-operation grant: \
+                     env operations are granted only to `std.env`, found [{}]",
+                    spell(trusted_ops)
+                ),
+            )
+            .with_span(span),
+        ]
+    } else {
+        Vec::new()
+    }
 }
 
 /// One bundled module's lowered HIR plus the size of its local symbol
@@ -1692,10 +1962,16 @@ mod tests {
 
     #[test]
     fn bundled_catalog_and_function_visibility() {
-        assert_eq!(
-            catalog_dotted_paths(BUNDLED_MODULES),
-            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, std.collections, std.option, std.result, std.fmt, std.decimal, std.random, std.time, std.path, std.csv, std.json, std.log"
-        );
+        let expected_catalog = if cfg!(all(feature = "env-fixture", debug_assertions)) {
+            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
+             std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
+             std.time, std.path, std.csv, std.json, std.log, std.env"
+        } else {
+            "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
+             std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
+             std.time, std.path, std.csv, std.json, std.log"
+        };
+        assert_eq!(catalog_dotted_paths(BUNDLED_MODULES), expected_catalog);
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());
         let public: Vec<&str> = parsed
@@ -2610,3 +2886,6 @@ mod interactive;
 
 #[cfg(test)]
 mod option_result;
+
+#[cfg(test)]
+mod env_catalog;
