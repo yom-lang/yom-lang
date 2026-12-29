@@ -4394,9 +4394,15 @@ int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
  * calls and 1 reap on success. Script 2 performs the real wait and
  * reap, then replaces the successful status with a permanent
  * failure: the run reports Wait after exactly 1 call and 1 reap.
- * Resetting clears the script, its consumed flag and both counters;
- * setting a script re-arms its one-shot flag without clearing the
- * counters. Real waits retry only interrupted attempts (EINTR on
+ * Script 3 fails one interactive exit poll with a permanent status
+ * failure without observing or reaping the child, so a pump that
+ * also records a reader failure must report Wait and retain the
+ * child for retry or drop. `yom_process_test_set_reader_error` arms
+ * one scripted reader failure for the next interactive pump step
+ * on either platform. Resetting clears the script, its consumed
+ * flag, both counters and the reader arm; setting a script re-arms
+ * its one-shot flag without clearing the counters. Real waits
+ * retry only interrupted attempts (EINTR on
  * Linux); any other wait failure is permanent. The launch-failure
  * cleanup reap on Linux is internal and does not go through this
  * wrapper.
@@ -4463,18 +4469,32 @@ static int32_t yom_process_test_wait_script = 0;
 static int yom_process_test_wait_script_consumed = 0;
 static int64_t yom_process_test_wait_calls_value = 0;
 static int64_t yom_process_test_wait_reaps_value = 0;
+static int32_t yom_process_test_reader_error_armed = 0;
 
 void yom_process_test_reset_wait(void) {
     yom_process_test_wait_script = 0;
     yom_process_test_wait_script_consumed = 0;
     yom_process_test_wait_calls_value = 0;
     yom_process_test_wait_reaps_value = 0;
+    yom_process_test_reader_error_armed = 0;
 }
 
 void yom_process_test_set_wait_script(int32_t script) {
     yom_process_test_wait_script =
-        script == 1 || script == 2 ? script : 0;
+        script == 1 || script == 2 || script == 3 ? script : 0;
     yom_process_test_wait_script_consumed = 0;
+}
+
+void yom_process_test_set_reader_error(int32_t script) {
+    yom_process_test_reader_error_armed = script != 0;
+}
+
+static int32_t yom_child_test_reader_error_once(void) {
+    if (!yom_process_test_reader_error_armed) {
+        return 0;
+    }
+    yom_process_test_reader_error_armed = 0;
+    return 1;
 }
 
 int64_t yom_process_test_wait_calls(void) {
@@ -4483,6 +4503,10 @@ int64_t yom_process_test_wait_calls(void) {
 
 int64_t yom_process_test_wait_reaps(void) {
     return yom_process_test_wait_reaps_value;
+}
+#else
+static int32_t yom_child_test_reader_error_once(void) {
+    return 0;
 }
 #endif
 
@@ -5565,7 +5589,10 @@ int32_t yom_process_status(const YomProcessOutput *output,
  * is skipped (0 accepted) and the step only drains. A broken
  * stdin pipe (EPIPE / ERROR_BROKEN_PIPE) marks stdin closed and
  * is not a Capture error, so final output is never lost to it.
- * No step retains bytes beyond the two replacement chunks: there
+ * A reader failure is recorded sticky and the step still polls
+ * exit status before returning: a status failure there is Wait
+ * and beats Capture, and no stdin write is attempted on an error
+ * step. No step retains bytes beyond the two replacement chunks: there
  * is no hidden queue and no cumulative ceiling, and the caller
  * consumes independent chunk copies before pumping again.
  *
@@ -5664,6 +5691,13 @@ static int32_t yom_child_poll_exit(YomChild *child, int *transition) {
     if (child->exited) {
         return 0;
     }
+#if defined(YOM_PROCESS_TEST_WAIT_INJECTION)
+    if (yom_process_test_wait_script == 3 &&
+        !yom_process_test_wait_script_consumed) {
+        yom_process_test_wait_script_consumed = 1;
+        return YOM_PROCESS_TAG_WAIT;
+    }
+#endif
 #if defined(_MSC_VER)
     {
         DWORD waited;
@@ -5850,13 +5884,18 @@ static int32_t yom_child_write_stdin(YomChild *child,
 static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
                                    int64_t offset, int64_t timeout_ms,
                                    int64_t *out) {
-    int64_t deadline_ns = INT64_MAX;
+    /* Positive timeouts are budgeted in elapsed milliseconds, never
+     * as an absolute nanosecond deadline: timeout_ms may be as
+     * large as INT64_MAX, where deadline = start + timeout * 1e6
+     * would overflow and any INT64_MAX sentinel would be ambiguous
+     * with a real deadline. Elapsed time is recomputed from the
+     * monotonic start at every slice, including after EINTR. */
+    int64_t start_ns = 0;
+    uint64_t budget_ms = 0;
     unsigned char chunk[YOM_PROCESS_READ_CHUNK_BYTES];
     if (timeout_ms > 0) {
-        int64_t start_ns = yom_monotonic_ns(0, 0);
-        if (timeout_ms <= (INT64_MAX - start_ns) / 1000000LL) {
-            deadline_ns = start_ns + timeout_ms * 1000000LL;
-        }
+        budget_ms = (uint64_t)timeout_ms;
+        start_ns = yom_monotonic_ns(0, 0);
     }
     for (;;) {
         struct pollfd descriptors[3];
@@ -5891,27 +5930,33 @@ static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
             slice_ms = 0;
         } else if (timeout_ms < 0) {
             slice_ms = YOM_PROCESS_POLL_TIMEOUT_MS;
-        } else if (deadline_ns == INT64_MAX) {
-            slice_ms = YOM_PROCESS_POLL_TIMEOUT_MS;
         } else {
             int64_t now_ns = yom_monotonic_ns(0, 0);
-            uint64_t remaining_ms = 0;
-            if (now_ns < deadline_ns) {
-                remaining_ms =
-                    (uint64_t)(deadline_ns - now_ns + 999999LL) / 1000000ULL;
-            }
+            uint64_t elapsed_ms =
+                now_ns > start_ns
+                    ? (uint64_t)((now_ns - start_ns) / 1000000LL)
+                    : 0;
+            uint64_t remaining_ms =
+                elapsed_ms >= budget_ms ? 0 : budget_ms - elapsed_ms;
             slice_ms =
                 remaining_ms > (uint64_t)YOM_PROCESS_POLL_TIMEOUT_MS
                     ? YOM_PROCESS_POLL_TIMEOUT_MS
                     : (int32_t)remaining_ms;
         }
-        do {
-            ready = poll(descriptors, 3, (int)slice_ms);
-        } while (ready < 0 && errno == EINTR);
-        if (ready < 0) {
+        ready = poll(descriptors, 3, (int)slice_ms);
+        if (ready < 0 && errno == EINTR) {
+            /* Revents are unspecified after EINTR: treat this pass
+             * as no readiness (the exit poll below still runs) and
+             * let the loop top recompute the slice from elapsed
+             * time instead of restarting a full slice. */
+            ready = 0;
+        } else if (ready < 0) {
             child->capture_failed = 1;
             *out = 0;
             return YOM_PROCESS_TAG_CAPTURE;
+        }
+        if (yom_child_test_reader_error_once() != 0) {
+            read_error = 1;
         }
         if (ready > 0) {
             for (stream = 0; stream < 2; stream += 1) {
@@ -5952,15 +5997,22 @@ static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
                 }
             }
         }
+        /* Poll status even after a reader failure: a status
+         * failure is Wait and beats Capture, with the reader
+         * failure recorded sticky for finalization. No stdin
+         * write is attempted on either error path below. */
+        exit_status = yom_child_poll_exit(child, &transition);
+        if (exit_status != 0) {
+            if (read_error) {
+                child->capture_failed = 1;
+            }
+            *out = 0;
+            return exit_status;
+        }
         if (read_error) {
             child->capture_failed = 1;
             *out = 0;
             return YOM_PROCESS_TAG_CAPTURE;
-        }
-        exit_status = yom_child_poll_exit(child, &transition);
-        if (exit_status != 0) {
-            *out = 0;
-            return exit_status;
         }
         if (transition) {
             progressed = 1;
@@ -5994,9 +6046,15 @@ static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
         if (timeout_ms == 0) {
             return -1;
         }
-        if (timeout_ms > 0 && deadline_ns != INT64_MAX &&
-            yom_monotonic_ns(0, 0) >= deadline_ns) {
-            return -1;
+        if (timeout_ms > 0) {
+            int64_t now_ns = yom_monotonic_ns(0, 0);
+            uint64_t elapsed_ms =
+                now_ns > start_ns
+                    ? (uint64_t)((now_ns - start_ns) / 1000000LL)
+                    : 0;
+            if (elapsed_ms >= budget_ms) {
+                return -1;
+            }
         }
     }
 }
@@ -6019,6 +6077,9 @@ static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
         reads[1] = child->core.stderr_read;
         buffers[0] = child->stdout_chunk;
         buffers[1] = child->stderr_chunk;
+        if (yom_child_test_reader_error_once() != 0) {
+            read_error = 1;
+        }
         for (stream = 0; stream < 2; stream += 1) {
             DWORD available = 0;
             DWORD got = 0;
@@ -6078,15 +6139,22 @@ static int32_t yom_child_pump_step(YomChild *child, const YomBuffer *input,
                 progressed = 1;
             }
         }
+        /* Poll status even after a reader failure: a status
+         * failure is Wait and beats Capture, with the reader
+         * failure recorded sticky for finalization. No stdin
+         * write is attempted on either error path below. */
+        exit_status = yom_child_poll_exit(child, &transition);
+        if (exit_status != 0) {
+            if (read_error) {
+                child->capture_failed = 1;
+            }
+            *out = 0;
+            return exit_status;
+        }
         if (read_error) {
             child->capture_failed = 1;
             *out = 0;
             return YOM_PROCESS_TAG_CAPTURE;
-        }
-        exit_status = yom_child_poll_exit(child, &transition);
-        if (exit_status != 0) {
-            *out = 0;
-            return exit_status;
         }
         if (transition) {
             progressed = 1;

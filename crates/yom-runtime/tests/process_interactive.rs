@@ -24,9 +24,15 @@
 //! `done` plus the finish termination; invalid pump arguments
 //! leaving the latest chunks untouched; a premature finish; a
 //! zero-timeout poll on a live child; broken-stdin detection
-//! without a Capture error; cancellation of a sleeping child with
-//! all flags set and later mutations rejected; and drop reaping a
-//! live child promptly. This proves the C adapter only: Yom-level
+//! without a Capture error, with final output retained under
+//! `SIG_DFL` on Linux; positive-timeout expiry and an indefinite
+//! pump; early EOF on one stream while the other stays open; a
+//! descendant holding both pipes past direct exit, cancelled
+//! promptly from the cached termination; scripted simultaneous
+//! reader and status failures reporting Wait with retry and drop
+//! cleanup still releasing the child; cancellation of a sleeping
+//! child with all flags set and later mutations rejected; and
+//! drop reaping a live child promptly. This proves the C adapter only: Yom-level
 //! `std.process` binding and interpreter parity are separate work.
 //!
 //! The sleep fixtures run 5 seconds if cancellation ever fails to
@@ -56,7 +62,8 @@ fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     let binary_name = if cfg!(windows) { "probe.exe" } else { "probe" };
     let binary = dir.join(binary_name);
     // Compile the production shim source directly, matching the
-    // build.rs platform flags.
+    // build.rs platform flags, with the test-only wait/reader
+    // injection seam enabled for the scripted precedence checks.
     let runtime_source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src")
         .join("runtime.c");
@@ -65,7 +72,14 @@ fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
         let mut command = Command::new("cl.exe");
         command
             .current_dir(&dir)
-            .args(["/nologo", "/std:c11", "/O2", "/MT", "/W4"])
+            .args([
+                "/nologo",
+                "/std:c11",
+                "/O2",
+                "/MT",
+                "/W4",
+                "/DYOM_PROCESS_TEST_WAIT_INJECTION=1",
+            ])
             .arg(&c_file)
             .arg(&runtime_source)
             .arg(format!("/Fe{}", binary.display()))
@@ -74,7 +88,14 @@ fn compile_probe(label: &str, source: &str) -> (PathBuf, PathBuf) {
     } else {
         let mut command = Command::new("cc");
         command
-            .args(["-std=c11", "-O2", "-fPIC", "-Wall", "-Wextra"])
+            .args([
+                "-std=c11",
+                "-O2",
+                "-fPIC",
+                "-Wall",
+                "-Wextra",
+                "-DYOM_PROCESS_TEST_WAIT_INJECTION=1",
+            ])
             .arg(&c_file)
             .arg(&runtime_source)
             .arg("-o")
@@ -101,6 +122,7 @@ const PROBE_SOURCE: &str = r#"
 #if defined(_MSC_VER)
 #include <windows.h>
 #else
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -139,6 +161,9 @@ void yom_child_drop(void *child);
 void yom_drop_value(void *payload, const uint8_t *descriptor);
 int64_t yom_live_allocations(void);
 int64_t yom_monotonic_ns(int64_t line, int64_t column);
+void yom_process_test_reset_wait(void);
+void yom_process_test_set_wait_script(int32_t script);
+void yom_process_test_set_reader_error(int32_t script);
 
 #define STDOUT_SEED 0xA5U
 #define STDERR_SEED 0x5AU
@@ -299,6 +324,91 @@ static const char *probe_self_path(void) {
 #endif
 }
 
+#if defined(_MSC_VER)
+static int wide_append_ascii(wchar_t *destination, uint64_t capacity,
+                             uint64_t *position, const char *text) {
+    while (text[0] != '\0') {
+        if (*position + 1 >= capacity) {
+            return -1;
+        }
+        destination[*position] = (wchar_t)(unsigned char)text[0];
+        *position += 1;
+        text += 1;
+    }
+    return 0;
+}
+
+static int wide_append_wide(wchar_t *destination, uint64_t capacity,
+                            uint64_t *position, const wchar_t *text) {
+    while (text[0] != 0) {
+        if (*position + 1 >= capacity) {
+            return -1;
+        }
+        destination[*position] = text[0];
+        *position += 1;
+        text += 1;
+    }
+    return 0;
+}
+#endif
+
+static int spawn_grandchild(const char *self_path, const char *seconds) {
+#if defined(_MSC_VER)
+    wchar_t executable[4096];
+    wchar_t command[8192];
+    uint64_t position = 0;
+    DWORD length = GetModuleFileNameW(NULL, executable,
+                                      (DWORD)(sizeof(executable) /
+                                              sizeof(executable[0])));
+    STARTUPINFOW startup;
+    PROCESS_INFORMATION info;
+    (void)self_path;
+    if (length == 0 || length >= sizeof(executable) / sizeof(executable[0])) {
+        return -1;
+    }
+    if (wide_append_ascii(command, sizeof(command) / sizeof(command[0]),
+                          &position, "\"") != 0 ||
+        wide_append_wide(command, sizeof(command) / sizeof(command[0]),
+                         &position, executable) != 0 ||
+        wide_append_ascii(command, sizeof(command) / sizeof(command[0]),
+                          &position, "\" --yom-runtime-child") != 0 ||
+        wide_append_ascii(command, sizeof(command) / sizeof(command[0]),
+                          &position, " grandchild-sleep ") != 0 ||
+        wide_append_ascii(command, sizeof(command) / sizeof(command[0]),
+                          &position, seconds) != 0) {
+        return -1;
+    }
+    command[position] = 0;
+    memset(&startup, 0, sizeof(startup));
+    memset(&info, 0, sizeof(info));
+    startup.cb = (DWORD)sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    if (!CreateProcessW(executable, command, NULL, NULL, TRUE, 0, NULL,
+                        NULL, &startup, &info)) {
+        return -1;
+    }
+    CloseHandle(info.hThread);
+    CloseHandle(info.hProcess);
+    return 0;
+#else
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        char *grandchild_argv[] = {
+            (char *)self_path, (char *)"--yom-runtime-child",
+            (char *)"grandchild-sleep", (char *)seconds, NULL};
+        execv(self_path, grandchild_argv);
+        _exit(127);
+    }
+    return 0;
+#endif
+}
+
 static int run_child(int argc, char **argv) {
     const char *mode = argv[2];
     (void)argc;
@@ -350,8 +460,43 @@ static int run_child(int argc, char **argv) {
         (void)write_pattern(stdout_total, stderr_total);
         return code;
     }
+    if (strcmp(mode, "write-exit") == 0) {
+        if (write_text(0, "final-output\n") != 0 ||
+            write_text(1, "final-error\n") != 0) {
+            return 2;
+        }
+        return 6;
+    }
+    if (strcmp(mode, "early-eof") == 0) {
+        if (write_text(0, "out-early\n") != 0) {
+            return 2;
+        }
+#if defined(_MSC_VER)
+        (void)CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+#else
+        (void)close(STDOUT_FILENO);
+#endif
+        sleep_seconds(2);
+        if (write_text(1, "err-late\n") != 0) {
+            return 2;
+        }
+        return 4;
+    }
+    if (strcmp(mode, "hold-pipe") == 0) {
+        if (spawn_grandchild(argv[0], argv[3]) != 0) {
+            return 2;
+        }
+        if (write_text(0, "direct-exited") != 0) {
+            return 2;
+        }
+        return 5;
+    }
     if (strcmp(mode, "exit-with") == 0) {
         return (int)strtol(argv[3], NULL, 10);
+    }
+    if (strcmp(mode, "grandchild-sleep") == 0) {
+        sleep_seconds((int)strtol(argv[3], NULL, 10));
+        return 0;
     }
     if (strcmp(mode, "sleep") == 0) {
         sleep_seconds((int)strtol(argv[3], NULL, 10));
@@ -402,6 +547,8 @@ static void *make_repeated_buffer(unsigned char byte, uint64_t count) {
 
 static void begin_session(Session *session, const char *executable,
                           const char *const *items, uint64_t count) {
+    yom_process_test_reset_wait();
+    yom_process_test_set_reader_error(0);
     session->live_before = yom_live_allocations();
     session->arguments = make_arguments(items, count);
     session->child = &child_sentinel;
@@ -558,15 +705,15 @@ static int collect_until_done(void *child, const void *input, int64_t offset,
 
 static int collect_until_length(void *child, const void *input,
                                 int64_t offset, void *acc_stdout,
-                                uint64_t target) {
+                                uint64_t target, int64_t timeout_ms) {
     int iterations = 0;
     int stalls = 0;
     while (yom_buffer_len(acc_stdout) < target &&
            !yom_process_done(child)) {
         uint64_t before = yom_buffer_len(acc_stdout);
         int64_t accepted = -1;
-        int32_t status = pump_once(child, input, offset, 200, acc_stdout,
-                                   NULL, &accepted);
+        int32_t status = pump_once(child, input, offset, timeout_ms,
+                                   acc_stdout, NULL, &accepted);
         if (status != -1) {
             fprintf(stderr, "probe failure collect-to: status %d\n",
                     (int)status);
@@ -619,6 +766,8 @@ static int section_validation(const char *self_path) {
     static const char *valid_items[] = {"--yom-runtime-child", "exit-with",
                                         "0"};
     static const char invalid_arg[] = {'a', (char)0xFF, 0};
+    static const char invalid_abs_path[] = {'/', (char)0xFF, 'x', 0};
+    static const char invalid_rel_path[] = {(char)0xFF, 'x', 0};
     static const char *invalid_items[] = {"--yom-runtime-child",
                                           "exit-with", "0", invalid_arg};
     uint64_t valid_count =
@@ -661,6 +810,14 @@ static int section_validation(const char *self_path) {
     if (expect_spawn_error(missing, invalid_items, invalid_count, 1,
                            "invalid arg beats launch") != 0) {
         return 16;
+    }
+    if (expect_spawn_error(invalid_abs_path, valid_items, valid_count, 0,
+                           "invalid utf8 absolute exe") != 0) {
+        return 20;
+    }
+    if (expect_spawn_error(invalid_rel_path, valid_items, valid_count, 0,
+                           "invalid utf8 relative exe") != 0) {
+        return 21;
     }
     {
         int64_t before = yom_live_allocations();
@@ -712,8 +869,10 @@ static int section_duplex(const char *self_path) {
     if (status != -1 || accepted != 4) {
         goto fail_allocs;
     }
+    /* The first echo is collected with an indefinite (-1) pump,
+     * which must return on that progress rather than hang. */
     if (collect_until_length(session.child, empty, 0, accumulator,
-                             (uint64_t)strlen("echo:one\n")) != 0) {
+                             (uint64_t)strlen("echo:one\n"), -1) != 0) {
         goto fail_allocs;
     }
     if (check_buffer_text(accumulator, "echo:one\n", "duplex first") != 0) {
@@ -725,7 +884,8 @@ static int section_duplex(const char *self_path) {
         goto fail_allocs;
     }
     if (collect_until_length(session.child, empty, 0, accumulator,
-                             (uint64_t)strlen("echo:one\necho:two\n")) != 0) {
+                             (uint64_t)strlen("echo:one\necho:two\n"),
+                             2000) != 0) {
         goto fail_allocs;
     }
     if (check_buffer_text(accumulator, "echo:one\necho:two\n",
@@ -869,9 +1029,11 @@ fail_allocs:
 }
 
 static int section_broken(const char *self_path) {
-    static const char *items[] = {"--yom-runtime-child", "exit-with", "0"};
+    static const char *items[] = {"--yom-runtime-child", "write-exit"};
     Session session;
     void *input;
+    void *acc_stdout;
+    void *acc_stderr;
     int64_t offset = 0;
     int iterations = 0;
     int stalls = 0;
@@ -884,14 +1046,24 @@ static int section_broken(const char *self_path) {
         (void)end_session(&session);
         return 10;
     }
-    /* Far more input than any pipe buffer, into a child that exits
-     * without reading: acceptance must stop at a broken pipe. */
+    /* Far more input than any pipe buffer, into a child that
+     * writes its final output and exits without reading:
+     * acceptance must stop at a broken pipe, the final output
+     * must still drain, and (Linux) the host must survive the
+     * EPIPE with SIGPIPE at its default disposition - the writer
+     * masks the signal and consumes the pending delivery left by
+     * restoring the mask, so this probe process is not killed. */
+#if !defined(_MSC_VER)
+    (void)signal(SIGPIPE, SIG_DFL);
+#endif
     input = make_repeated_buffer('x', 200000);
+    acc_stdout = yom_buffer_new(9, 9);
+    acc_stderr = yom_buffer_new(9, 9);
     while (!yom_process_stdin_closed(session.child) && iterations < 1000) {
         int64_t before = offset;
         int64_t accepted = -1;
-        int32_t status =
-            yom_process_pump(session.child, input, offset, 100, &accepted);
+        int32_t status = pump_once(session.child, input, offset, 100,
+                                   acc_stdout, acc_stderr, &accepted);
         iterations += 1;
         if (status != -1) {
             fprintf(stderr, "probe failure broken: status %d\n",
@@ -919,25 +1091,239 @@ static int section_broken(const char *self_path) {
                 (long long)offset);
         goto fail_input;
     }
-    /* At the end of the input the pump only drains, to done. */
-    if (collect_until_done(session.child, input, 200000, NULL, NULL) != 0) {
+    /* At the end of the input the pump only drains, to done; the
+     * output written before the child exited is retained. */
+    if (collect_until_done(session.child, input, 200000, acc_stdout,
+                           acc_stderr) != 0) {
+        goto fail_input;
+    }
+    if (check_buffer_text(acc_stdout, "final-output\n",
+                          "broken retained stdout") != 0 ||
+        check_buffer_text(acc_stderr, "final-error\n",
+                          "broken retained stderr") != 0) {
         goto fail_input;
     }
     if (yom_process_finish(session.child, &kind, &detail) != -1 ||
-        kind != 0 || detail != 0) {
+        kind != 0 || detail != 6) {
         goto fail_input;
     }
     yom_buffer_drop(input);
+    yom_buffer_drop(acc_stdout);
+    yom_buffer_drop(acc_stderr);
     return end_session(&session) != 0 ? 90 : 0;
 fail_input:
     yom_buffer_drop(input);
+    yom_buffer_drop(acc_stdout);
+    yom_buffer_drop(acc_stderr);
     (void)end_session(&session);
     return 91;
+}
+
+static int phase_timeout(const char *self_path) {
+    static const char *items[] = {"--yom-runtime-child", "sleep", "1"};
+    Session session;
+    void *empty;
+    int64_t accepted = -1;
+    int64_t start;
+    int64_t elapsed;
+    int32_t kind = -9;
+    int64_t detail = -9;
+    begin_session(&session, self_path, items,
+                  (uint64_t)(sizeof(items) / sizeof(items[0])));
+    if (session.spawn_status != -1 || session.child == NULL ||
+        session.child == &child_sentinel) {
+        (void)end_session(&session);
+        return 10;
+    }
+    empty = make_text_buffer("");
+    /* Positive timeout expiry on a live, silent child. */
+    start = yom_monotonic_ns(0, 0);
+    if (yom_process_pump(session.child, empty, 0, 250, &accepted) != -1 ||
+        accepted != 0) {
+        goto fail_allocs;
+    }
+    elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
+    if (elapsed < 150 || elapsed >= 3000 ||
+        yom_process_exited(session.child) != 0) {
+        fprintf(stderr, "probe failure timeout expiry: elapsed %lld\n",
+                (long long)elapsed);
+        goto fail_allocs;
+    }
+    /* An indefinite pump waits for the remaining sleep and
+     * returns on the exit transition. */
+    start = yom_monotonic_ns(0, 0);
+    accepted = -55;
+    if (yom_process_pump(session.child, empty, 0, -1, &accepted) != -1 ||
+        accepted != 0 || yom_process_exited(session.child) != 1) {
+        goto fail_allocs;
+    }
+    elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
+    if (elapsed < 400 || elapsed >= 4000) {
+        fprintf(stderr, "probe failure indefinite pump: elapsed %lld\n",
+                (long long)elapsed);
+        goto fail_allocs;
+    }
+    if (collect_until_done(session.child, empty, 0, NULL, NULL) != 0) {
+        goto fail_allocs;
+    }
+    if (yom_process_finish(session.child, &kind, &detail) != -1 ||
+        kind != 0 || detail != 0) {
+        goto fail_allocs;
+    }
+    yom_buffer_drop(empty);
+    return end_session(&session) != 0 ? 90 : 0;
+fail_allocs:
+    yom_buffer_drop(empty);
+    (void)end_session(&session);
+    return 91;
+}
+
+static int phase_early_eof(const char *self_path) {
+    static const char *items[] = {"--yom-runtime-child", "early-eof"};
+    Session session;
+    void *empty;
+    void *acc_stdout;
+    void *acc_stderr;
+    int64_t accepted = -1;
+    int32_t kind = -9;
+    int64_t detail = -9;
+    begin_session(&session, self_path, items,
+                  (uint64_t)(sizeof(items) / sizeof(items[0])));
+    if (session.spawn_status != -1 || session.child == NULL ||
+        session.child == &child_sentinel) {
+        (void)end_session(&session);
+        return 10;
+    }
+    empty = make_text_buffer("");
+    acc_stdout = yom_buffer_new(9, 9);
+    acc_stderr = yom_buffer_new(9, 9);
+    if (collect_until_length(session.child, empty, 0, acc_stdout,
+                             (uint64_t)strlen("out-early\n"), 200) != 0) {
+        goto fail_allocs;
+    }
+    /* One zero poll lets the stdout EOF transition land while
+     * stderr is still open and the child is still sleeping:
+     * early EOF on one stream is neither exit nor done. */
+    if (pump_once(session.child, empty, 0, 0, acc_stdout, acc_stderr,
+                  &accepted) != -1 ||
+        accepted != 0 || yom_process_done(session.child) != 0 ||
+        yom_process_exited(session.child) != 0 ||
+        yom_buffer_len(acc_stderr) != 0) {
+        goto fail_allocs;
+    }
+    if (collect_until_done(session.child, empty, 0, acc_stdout,
+                           acc_stderr) != 0) {
+        goto fail_allocs;
+    }
+    if (check_buffer_text(acc_stdout, "out-early\n",
+                          "early-eof stdout") != 0 ||
+        check_buffer_text(acc_stderr, "err-late\n",
+                          "early-eof stderr") != 0 ||
+        yom_process_finish(session.child, &kind, &detail) != -1 ||
+        kind != 0 || detail != 4) {
+        goto fail_allocs;
+    }
+    yom_buffer_drop(empty);
+    yom_buffer_drop(acc_stdout);
+    yom_buffer_drop(acc_stderr);
+    return end_session(&session) != 0 ? 90 : 0;
+fail_allocs:
+    yom_buffer_drop(empty);
+    yom_buffer_drop(acc_stdout);
+    yom_buffer_drop(acc_stderr);
+    (void)end_session(&session);
+    return 91;
+}
+
+static int phase_descendant(const char *self_path) {
+    static const char *items[] = {"--yom-runtime-child", "hold-pipe", "5"};
+    Session session;
+    void *empty;
+    void *accumulator;
+    int64_t accepted = -1;
+    int64_t start;
+    int64_t elapsed;
+    int32_t kind = 123;
+    int64_t detail = 456;
+    int iterations = 0;
+    begin_session(&session, self_path, items,
+                  (uint64_t)(sizeof(items) / sizeof(items[0])));
+    if (session.spawn_status != -1 || session.child == NULL ||
+        session.child == &child_sentinel) {
+        (void)end_session(&session);
+        return 10;
+    }
+    empty = make_text_buffer("");
+    accumulator = yom_buffer_new(9, 9);
+    while (!yom_process_exited(session.child)) {
+        int32_t status;
+        iterations += 1;
+        if (iterations > 200) {
+            goto fail_allocs;
+        }
+        status = pump_once(session.child, empty, 0, 50, accumulator, NULL,
+                           &accepted);
+        if (status != -1 || accepted != 0) {
+            goto fail_allocs;
+        }
+    }
+    /* The direct child has exited (its termination is cached)
+     * but a grandchild inherits both pipes, so EOF - and done -
+     * cannot arrive. Cancellation must return that cached
+     * termination promptly instead of waiting for pipe EOF, and
+     * must not wait a second time for a second return. */
+    if (yom_process_done(session.child) != 0 ||
+        check_buffer_text(accumulator, "direct-exited",
+                          "descendant stdout") != 0) {
+        goto fail_allocs;
+    }
+    start = yom_monotonic_ns(0, 0);
+    if (yom_process_cancel(session.child, &kind, &detail) != -1) {
+        goto fail_allocs;
+    }
+    elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
+    if (elapsed >= 2000 || kind != 0 || detail != 5 ||
+        yom_process_exited(session.child) != 1 ||
+        yom_process_done(session.child) != 1 ||
+        yom_process_stdin_closed(session.child) != 1) {
+        fprintf(stderr,
+                "probe failure descendant cancel: elapsed %lld "
+                "kind %d detail %lld\n",
+                (long long)elapsed, (int)kind, (long long)detail);
+        goto fail_allocs;
+    }
+    kind = 123;
+    detail = 456;
+    if (yom_process_cancel(session.child, &kind, &detail) != 1 ||
+        kind != 0 || detail != 0) {
+        goto fail_allocs;
+    }
+    yom_buffer_drop(empty);
+    yom_buffer_drop(accumulator);
+    return end_session(&session) != 0 ? 90 : 0;
+fail_allocs:
+    yom_buffer_drop(empty);
+    yom_buffer_drop(accumulator);
+    (void)end_session(&session);
+    return 91;
+}
+
+static int section_progression(const char *self_path) {
+    int result = phase_timeout(self_path);
+    if (result != 0) {
+        return result;
+    }
+    result = phase_early_eof(self_path);
+    if (result != 0) {
+        return result;
+    }
+    return phase_descendant(self_path);
 }
 
 static int section_cancel(const char *self_path) {
     static const char *items[] = {"--yom-runtime-child", "sleep", "5"};
     Session session;
+    Session scripted;
     void *empty;
     void *short_input;
     int64_t accepted = -1;
@@ -967,6 +1353,22 @@ static int section_cancel(const char *self_path) {
         accepted != 0 || yom_process_exited(session.child) != 0 ||
         yom_process_done(session.child) != 0 ||
         yom_process_stdin_closed(session.child) != 0) {
+        goto fail_allocs;
+    }
+    /* A positive timeout on a live, silent child expires with
+     * no progress instead of returning early or hanging. */
+    start = yom_monotonic_ns(0, 0);
+    accepted = -55;
+    if (yom_process_pump(session.child, empty, 0, 250, &accepted) != -1 ||
+        accepted != 0) {
+        goto fail_allocs;
+    }
+    elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
+    if (elapsed < 150 || elapsed >= 3000 ||
+        yom_process_exited(session.child) != 0 ||
+        yom_process_done(session.child) != 0) {
+        fprintf(stderr, "probe failure positive timeout: elapsed %lld\n",
+                (long long)elapsed);
         goto fail_allocs;
     }
     /* Invalid offset and timeout are rejected before any I/O. */
@@ -1025,9 +1427,87 @@ static int section_cancel(const char *self_path) {
         yom_process_cancel(session.child, &kind, &detail) != 1) {
         goto fail_allocs;
     }
+    /* Scripted simultaneous reader + status failures: the pump
+     * records the reader failure sticky, still polls status, and
+     * reports Wait (never Capture, never a write). Finalize then
+     * reports Wait over the sticky Capture under script 2; a
+     * retry cannot return the termination twice (Linux wait fails
+     * on the already-reaped pid, Windows reports the sticky
+     * Capture), and drop still releases everything. */
+    {
+        static const char *sleep_items[] = {"--yom-runtime-child", "sleep",
+                                            "5"};
+#if defined(_MSC_VER)
+        int32_t retry_expected = 3;
+#else
+        int32_t retry_expected = 4;
+#endif
+        int32_t status;
+        begin_session(&scripted, self_path, sleep_items,
+                      (uint64_t)(sizeof(sleep_items) /
+                                 sizeof(sleep_items[0])));
+        if (scripted.spawn_status != -1 || scripted.child == NULL ||
+            scripted.child == &child_sentinel) {
+            (void)end_session(&scripted);
+            goto fail_allocs;
+        }
+        yom_process_test_reset_wait();
+        yom_process_test_set_wait_script(3);
+        yom_process_test_set_reader_error(1);
+        accepted = -55;
+        status = yom_process_pump(scripted.child, short_input, 0, 0,
+                                  &accepted);
+        if (status != 4 || accepted != 0 ||
+            yom_process_stdin_closed(scripted.child) != 0 ||
+            yom_process_exited(scripted.child) != 0 ||
+            yom_process_done(scripted.child) != 0) {
+            fprintf(stderr,
+                    "probe failure scripted simultaneous: status %d\n",
+                    (int)status);
+            goto fail_scripted;
+        }
+        chunk = yom_process_stdout_chunk(scripted.child, 7, 3);
+        if (chunk == NULL || yom_buffer_len(chunk) != 0) {
+            goto fail_scripted;
+        }
+        yom_buffer_drop(chunk);
+        chunk = NULL;
+        yom_process_test_reset_wait();
+        yom_process_test_set_wait_script(2);
+        kind = 123;
+        detail = 456;
+        start = yom_monotonic_ns(0, 0);
+        status = yom_process_cancel(scripted.child, &kind, &detail);
+        elapsed = (yom_monotonic_ns(0, 0) - start) / 1000000LL;
+        if (status != 4 || kind != 0 || detail != 0 || elapsed >= 4000) {
+            fprintf(stderr,
+                    "probe failure scripted cancel: status %d elapsed %lld\n",
+                    (int)status, (long long)elapsed);
+            goto fail_scripted;
+        }
+        kind = 123;
+        detail = 456;
+        status = yom_process_cancel(scripted.child, &kind, &detail);
+        if (status != retry_expected || kind != 0 || detail != 0) {
+            fprintf(stderr,
+                    "probe failure scripted retry: status %d "
+                    "expected %d\n",
+                    (int)status, (int)retry_expected);
+            goto fail_scripted;
+        }
+        yom_process_test_reset_wait();
+        yom_process_test_set_reader_error(0);
+        yom_child_drop(scripted.child);
+        scripted.child = NULL;
+        if (end_session(&scripted) != 0) {
+            goto fail_allocs;
+        }
+    }
     yom_buffer_drop(empty);
     yom_buffer_drop(short_input);
     return end_session(&session) != 0 ? 90 : 0;
+fail_scripted:
+    (void)end_session(&scripted);
 fail_allocs:
     yom_buffer_drop(empty);
     yom_buffer_drop(short_input);
@@ -1099,6 +1579,9 @@ static int run_main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "broken") == 0) {
         return section_broken(self_path);
+    }
+    if (strcmp(argv[1], "progression") == 0) {
+        return section_progression(self_path);
     }
     if (strcmp(argv[1], "cancel") == 0) {
         return section_cancel(self_path);
@@ -1195,6 +1678,12 @@ fn interactive_drain_pattern_and_finish() {
 fn interactive_broken_stdin_closes_without_capture() {
     let output = run_probe("broken", "broken");
     assert_probe_success("broken", &output);
+}
+
+#[test]
+fn interactive_timeout_progression_and_descendant_cancel() {
+    let output = run_probe("progression", "progression");
+    assert_probe_success("progression", &output);
 }
 
 #[test]
