@@ -2556,6 +2556,35 @@ test('generation-echoed diagnostics apply only at the latest generation; unversi
   await harness.deactivate();
 });
 
+test('edits during overlapping folder changes cannot install superseded grants', async () => {
+  const document = makeLspDocument('file:///tmp/a/main.yom', 'fn main():\n', 1);
+  const folders = ['a', 'b', 'c'].map(name => makeWorkspaceFolderSpec(`file:///tmp/${name}`, name));
+  let release;
+  const harness = loadExtensionHarness({
+    textDocuments: [document],
+    workspaceFolders: [folders[0]],
+    onMessage(msg, server) {
+      if (msg.method === 'shutdown' && !release) {
+        release = () => server.sendMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+        return 'handled';
+      }
+    },
+  });
+  const messages = method => harness.received.filter(m => m.method === method);
+  await waitUntil(() => messages('textDocument/didOpen').length === 1, 'initial open');
+  for (const index of [1, 2]) {
+    harness.setWorkspaceFolders([folders[index]]);
+    harness.fire('workspaceFolders', { added: [folders[index]], removed: [folders[index - 1]] });
+    await waitUntil(() => !!release, 'delayed shutdown');
+    harness.fire('change', { document, contentChanges: [{ text: 'edit' }] });
+  }
+  release();
+  await waitUntil(() => messages('textDocument/didOpen').length === 2, 'replayed open');
+  assert.deepEqual(messages('initialize').map(m => m.params.initializationOptions.yom.trustedRoots),
+    [['file:///tmp/a'], ['file:///tmp/c']]);
+  await harness.deactivate();
+});
+
 test('changing workspace folders restarts the server with fresh trusted roots and replays buffers', async () => {
   const uri = 'file:///tmp/app-a/src/main.yom';
   const document = makeLspDocument(uri, 'fn main():\n', 1);

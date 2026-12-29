@@ -132,18 +132,23 @@ class LspClient {
     if (typeof executable !== 'string' || executable === '') {
       return null;
     }
-    if (this.isReady && this._executable === executable) {
+    if (this._stopPromise) return null;
+    const roots = lib.trustedRootsFromFolders((initOptions && initOptions.trustedRoots) || []);
+    const rootsKey = JSON.stringify(roots);
+    const sameRoots = this._rootsKey === rootsKey;
+    if (sameRoots && this.isReady && this._executable === executable) {
       return this._capabilities;
     }
-    if (this._startPromise && this._startExecutable === executable) {
+    if (sameRoots && this._startPromise && this._startExecutable === executable) {
       return this._startPromise;
     }
     if (this._child !== null || this._startPromise !== null) {
       await this.stop({ graceful: true });
     }
     const generation = ++this._generation;
+    this._rootsKey = rootsKey;
     this._startExecutable = executable;
-    const promise = this._startInner(executable, initOptions || {}, generation);
+    const promise = this._startInner(executable, { ...initOptions, trustedRoots: roots }, generation);
     this._startPromise = promise;
     try {
       return await promise;
@@ -246,7 +251,7 @@ class LspClient {
     });
 
     // Only the extension's explicit grant authorizes reads.
-    const trustedRoots = lib.trustedRootsFromFolders(initOptions.trustedRoots || []);
+    const trustedRoots = initOptions.trustedRoots;
     const initParams = {
       processId: process.pid,
       rootUri: initOptions.rootUri !== undefined ? initOptions.rootUri : null,

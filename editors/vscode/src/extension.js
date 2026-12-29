@@ -42,6 +42,7 @@ let statusItem;
 let gate;
 let lspClient;
 let lspStartInFlight = null;
+let lspStartingRootsKey = null;
 let lspLastFailureAt = 0;
 let lspLastFailureExecutable = null;
 // JSON of the trusted roots the running server was initialized
@@ -906,6 +907,8 @@ function trustedRootsForCurrentWorkspace() {
 async function forgetLspClient(reason) {
   clearLspDiagnostics();
   lspInitTrustedRootsKey = null;
+  lspStartInFlight = null;
+  lspStartingRootsKey = null;
   if (!lspClient) {
     return;
   }
@@ -914,7 +917,6 @@ async function forgetLspClient(reason) {
   } catch (ignored) {
     // Stopping is best-effort; termination already happened.
   }
-  lspStartInFlight = null;
   lspLastFailureAt = 0;
   lspLastFailureExecutable = null;
 }
@@ -931,7 +933,7 @@ function restartLspForWorkspaceChange() {
     if (lspWorkspaceRestartInFlight !== next) return;
     registerWatchedFileWatchers();
     if (vscode.workspace.isTrusted && lspEnabled()) {
-      await ensureLspStarted({ force: true });
+      await ensureLspStarted({ force: true, restart: next });
     }
   };
   const previous = lspWorkspaceRestartInFlight || Promise.resolve();
@@ -953,6 +955,11 @@ function restartLspForWorkspaceChange() {
 // or a cliPath/enabled configuration change).
 async function ensureLspStarted(options) {
   const opts = options || {};
+  // Only the newest restart can start a server during a folder change.
+  // It replays every open buffer, including edits received while stopping.
+  if (lspWorkspaceRestartInFlight && opts.restart !== lspWorkspaceRestartInFlight) {
+    return null;
+  }
   if (!lspClient || !vscode.workspace.isTrusted || !lspEnabled()) {
     return null;
   }
@@ -961,14 +968,12 @@ async function ensureLspStarted(options) {
   if (lspClient.isReady && trustedRootsKey === lspInitTrustedRootsKey) {
     return lspClient;
   }
-  if (lspClient.isReady) {
+  if (lspClient.isReady || (lspStartInFlight && lspStartingRootsKey !== trustedRootsKey)) {
     // The grants changed under a live server (a folder event this
     // host delivered late or not at all): restart with fresh
     // roots before anything else reaches the old connection.
     await forgetLspClient('workspace-folders-changed');
-    if (!lspClient || !vscode.workspace.isTrusted || !lspEnabled()) {
-      return null;
-    }
+    return ensureLspStarted(opts);
   }
   if (lspStartInFlight) {
     return lspStartInFlight;
@@ -1005,6 +1010,12 @@ async function ensureLspStarted(options) {
   const promise = (async () => {
     try {
       const caps = await lspClient.start(executable, initOptions);
+      if (lspStartInFlight !== promise) return null;
+      if (!vscode.workspace.isTrusted || !lspEnabled() ||
+          JSON.stringify(trustedRootsForCurrentWorkspace()) !== trustedRootsKey) {
+        await forgetLspClient('workspace-folders-changed');
+        return null;
+      }
       if (caps !== null && caps !== undefined) {
         lspLastFailureAt = 0;
         lspLastFailureExecutable = null;
@@ -1023,10 +1034,12 @@ async function ensureLspStarted(options) {
     } finally {
       if (lspStartInFlight === promise) {
         lspStartInFlight = null;
+        lspStartingRootsKey = null;
       }
     }
   })();
   lspStartInFlight = promise;
+  lspStartingRootsKey = trustedRootsKey;
   return promise;
 }
 
