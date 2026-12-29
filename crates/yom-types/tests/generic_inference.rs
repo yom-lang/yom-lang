@@ -26,15 +26,118 @@ fn check(source: &str) -> TypeCheckResult {
     check_module(&parsed.module, &resolved.resolution)
 }
 
-fn inferred(source: &str, call: &str, types: &[Type]) {
-    let checked = check(source);
-    assert_eq!(checked.diagnostics.len(), 1, "{:?}", checked.diagnostics);
-    let gate = &checked.diagnostics[0];
-    assert_eq!(gate.code, DiagnosticCode::INVALID_GENERIC);
-    assert!(gate.message.contains("execution"));
+fn span(source: &str, call: &str) -> SourceSpan {
     let start = source.rfind(call).unwrap();
-    let span = SourceSpan::from_bounds(SourceId::from_index(0), start, start + call.len()).unwrap();
-    assert_eq!(checked.info.generic_arguments(span), Some(types));
+    SourceSpan::from_bounds(SourceId::from_index(0), start, start + call.len()).unwrap()
+}
+
+fn gated(source: &str, count: usize) -> TypeCheckResult {
+    let checked = check(source);
+    assert_eq!(
+        checked.diagnostics.len(),
+        count,
+        "{:?}",
+        checked.diagnostics
+    );
+    for gate in &checked.diagnostics {
+        assert_eq!(gate.code, DiagnosticCode::INVALID_GENERIC);
+        assert!(gate.message.contains("execution"), "{gate:?}");
+    }
+    checked
+}
+
+fn inferred(source: &str, call: &str, types: &[Type]) {
+    let checked = gated(source, 1);
+    assert_eq!(
+        checked.info.generic_arguments(span(source, call)),
+        Some(types)
+    );
+}
+
+#[test]
+fn nested_constructor_and_array_evidence_precedes_literal_defaults() {
+    let byte = "fn byte() -> u8:\n    return 3\n";
+    for call in [
+        "same(Option.Some(2), Option.Some(byte()))",
+        "same(Option.Some(byte()), Option.Some(2))",
+    ] {
+        let source = format!("{SAME}{byte}fn main():\n    let n = {call}\n");
+        let checked = gated(&source, 1);
+        let option = checked
+            .info
+            .expr_type(span(&source, "Option.Some(byte())"))
+            .unwrap();
+        assert_eq!(checked.info.expr_type(span(&source, "2")), Some(BYTE));
+        assert_eq!(
+            checked.info.generic_arguments(span(&source, call)),
+            Some([option].as_slice())
+        );
+    }
+    let first = "fn first[T](a: [T; 2]) -> T:\n    return a[0]\n";
+    for call in [
+        "same(first([byte(), byte()]), 2)",
+        "same(2, first([byte(), byte()]))",
+    ] {
+        let source = format!("{SAME}{first}{byte}fn main():\n    let n = {call}\n");
+        let checked = gated(&source, 2);
+        for expr in [call, "first([byte(), byte()])"] {
+            assert_eq!(
+                checked.info.generic_arguments(span(&source, expr)),
+                Some([BYTE].as_slice())
+            );
+        }
+    }
+}
+
+#[test]
+fn partially_known_result_slots_survive_payload_inference() {
+    for (pattern, value, ty) in [
+        ("Result[T, string]", "Result.Ok(1)", Type::int()),
+        (
+            "Result[void, T]",
+            "Result.Err(\"x\")",
+            Type::Primitive(Primitive::String),
+        ),
+        (
+            "Option[Result[T, string]]",
+            "Option.Some(Result.Ok(1))",
+            Type::int(),
+        ),
+    ] {
+        let call = format!("accept({value})");
+        let source = format!("fn accept[T](x: {pattern}):\n    print(1)\nfn main():\n    {call}\n");
+        inferred(&source, &call, &[ty]);
+    }
+    let source = "fn pair[T, E](a: Result[T, E], b: Result[T, E]):\n    print(1)\nfn main():\n    pair(Result.Ok(1), Result.Err(true))\n";
+    inferred(
+        source,
+        "pair(Result.Ok(1), Result.Err(true))",
+        &[Type::int(), Type::bool()],
+    );
+}
+
+#[test]
+fn substituted_payloads_reject_resource_storage() {
+    for output in ["Option[T]", "Result[T, string]", "Result[void, T]"] {
+        let source = format!(
+            "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\nfn wrap[T](x: T) -> {output}:\n    return x\nfn f(t: Ticket):\n    let n = wrap(t)\n"
+        );
+        let checked = check(&source);
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::INVALID_RESOURCE),
+            "{:?}",
+            checked.diagnostics
+        );
+        assert!(
+            checked
+                .info
+                .generic_arguments(span(&source, "wrap(t)"))
+                .is_none()
+        );
+    }
 }
 
 #[test]

@@ -18,6 +18,27 @@ enum Pattern {
     Array(Box<Pattern>, usize),
 }
 
+impl Pattern {
+    fn visit_parameters(&self, visit: &mut impl FnMut(usize)) {
+        match self {
+            Self::Known(_) => {}
+            Self::Parameter(i) => visit(*i),
+            Self::Option(inner) | Self::Array(inner, _) => inner.visit_parameters(visit),
+            Self::Result(ok, err) => {
+                ok.visit_parameters(visit);
+                err.visit_parameters(visit);
+            }
+        }
+    }
+}
+
+struct Constructor<'a> {
+    pattern: &'a Pattern,
+    span: SourceSpan,
+    callee: SourceSpan,
+    object: SourceSpan,
+}
+
 struct Bindings<'a> {
     names: &'a [Ident],
     values: Vec<Option<(Type, SourceSpan)>>,
@@ -76,7 +97,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 ("Result", Some([ok, err])) => {
                     return Pattern::Result(
-                        Box::new(self.pattern(ok, names, false)),
+                        Box::new(self.pattern(ok, names, true)),
                         Box::new(self.pattern(err, names, false)),
                     );
                 }
@@ -236,7 +257,12 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         // Type evidence only: no argument is evaluated or checked twice.
         // Typed operands precede contextual constructions and numeric defaults.
-        let mut operands: Vec<_> = args.iter().zip(&sig.inputs).collect();
+        let mut constructors = Vec::new();
+        let mut operands: Vec<_> = args
+            .iter()
+            .zip(&sig.inputs)
+            .map(|(arg, pattern)| self.payload_constraint(arg, pattern, |c| constructors.push(c)))
+            .collect();
         operands.sort_by_cached_key(|(arg, _)| self.evidence_priority(unwrap_argument(arg)));
         for (arg, pattern) in operands {
             let context = self.substitute(pattern, &bindings, arg.span);
@@ -261,6 +287,19 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             types.push(*ty);
         }
+        // Rebuild inside out only when both slots are known. Interning
+        // applies the same payload/storage checks as annotated constructors.
+        for constructor in constructors.into_iter().rev() {
+            let ty = self
+                .substitute(constructor.pattern, &bindings, constructor.span)
+                .unwrap_or(Type::Error);
+            self.info.record_expr(constructor.callee, Type::Error);
+            self.info.record_expr(constructor.object, ty);
+            self.info.record_expr(constructor.span, ty);
+            if ty.is_error() {
+                return Type::Error;
+            }
+        }
         let output = self
             .substitute(&sig.output, &bindings, span)
             .unwrap_or(Type::Error);
@@ -274,11 +313,62 @@ impl<'m> TypeChecker<'_, 'm> {
         output
     }
 
+    // A constructor contributes evidence for its active payload only.
+    // Preserve the other slot as a pattern until sibling arguments bind it.
+    // Invalid arity, modes and shadowed names use ordinary call diagnostics.
+    fn payload_constraint<'b>(
+        &self,
+        mut arg: &'b Expr,
+        mut pattern: &'b Pattern,
+        mut record: impl FnMut(Constructor<'b>),
+    ) -> (&'b Expr, &'b Pattern) {
+        while let ExprKind::Call { callee, args } = &arg.kind
+            && let ExprKind::Member { object, field } = &callee.kind
+            && let [payload] = args.as_slice()
+            && argument_mode(payload) == ParamMode::Read
+        {
+            let inner = match (pattern, field.name.as_str()) {
+                (Pattern::Option(inner), "Some")
+                    if self.option_fallback_ident(object).is_some() =>
+                {
+                    inner
+                }
+                (Pattern::Result(ok, _), "Ok")
+                    if self.result_fallback_ident(object).is_some()
+                        && !matches!(**ok, Pattern::Known(ty) if ty.is_void()) =>
+                {
+                    ok
+                }
+                (Pattern::Result(_, err), "Err")
+                    if self.result_fallback_ident(object).is_some() =>
+                {
+                    err
+                }
+                _ => break,
+            };
+            record(Constructor {
+                pattern,
+                span: arg.span,
+                callee: callee.span,
+                object: object.span,
+            });
+            pattern = inner;
+            arg = payload;
+        }
+        (arg, pattern)
+    }
+
     fn evidence_priority(&self, expr: &Expr) -> u8 {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Member { object, .. } = &callee.kind
+                    && (self.option_fallback_ident(object).is_some()
+                        || self.result_fallback_ident(object).is_some())
+                {
+                    return args.first().map_or(3, |arg| self.evidence_priority(arg));
+                }
                 let ExprKind::Name(id) = &callee.kind else {
                     return 1;
                 };
@@ -292,19 +382,16 @@ impl<'m> TypeChecker<'_, 'm> {
                 if callee.type_args.is_some() || matches!(sig.output, Pattern::Known(_)) {
                     return 0;
                 }
-                // A nested return parameter has the strongest evidence of
-                // its matching inputs, not necessarily that of the first.
-                if let Pattern::Parameter(result) = sig.output {
-                    return sig
-                        .inputs
-                        .iter()
-                        .zip(args)
-                        .filter(|(p, _)| matches!(p, Pattern::Parameter(i) if *i == result))
-                        .map(|(_, arg)| self.evidence_priority(unwrap_argument(arg)))
-                        .min()
-                        .unwrap_or(3);
+                let mut priorities = vec![3; sig.declaration.type_params.len()];
+                for (input, arg) in sig.inputs.iter().zip(args) {
+                    let (value, active) = self.payload_constraint(arg, input, |_| {});
+                    let priority = self.evidence_priority(unwrap_argument(value));
+                    active.visit_parameters(&mut |i| priorities[i] = priorities[i].min(priority));
                 }
-                1
+                let mut result = 0;
+                sig.output
+                    .visit_parameters(&mut |i| result = result.max(priorities[i]));
+                result
             }
             ExprKind::ArrayLit(elements) => elements
                 .iter()

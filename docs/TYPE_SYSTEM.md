@@ -12,6 +12,10 @@ nominal identity, integer type and fixed array length.
 The checker matches nested `Option`, `Result` and fixed array patterns,
 keeps declaration-ordered substitutions by call span, and uses ordinary
 range and argument-mode checks. It does not search implementations.
+For a parameter `x: Result[T, string]`, `Result.Ok(1)` supplies `T = int`
+while the signature supplies `string`. A nested constructor contributes
+only its active payload; other slots can be fixed by sibling arguments.
+The completed type still goes through ordinary resource storage checks.
 Template bodies have not yet been specialized or verified. Type checking
 therefore still rejects every generic function declaration (`E2032`),
 even if unused. Generic struct and enum declarations stop at resolution.

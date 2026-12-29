@@ -4,6 +4,9 @@
   "title": "Generic type inference",
   "status": "review",
   "evidence": [
+    "Independent review 186efc9 requested corrections for nested concrete evidence through constructors/array patterns and partial Result context. Add both-order, Ok/Err and storage regressions.",
+    "Revised: follow parameter occurrences through compound signatures and active constructor payloads. Reassemble partial constructors after sibling constraints. Existing intern_option/intern_result storage checks covered by regressions for all three slots.",
+    "Nine source inference tests passed 20261229T213235Z-07afc16b3011 and after callback cleanup 20261229T213424Z-48076d6f5948. Full rbuild --profile check 20261229T213446Z-840476ae555f passed; PowerShell pipeline reported 1 after Tailscale SSH timeout, rbuild --jobs independently confirms passed exit=0.",
     "P4.01 accepted at a9dd7e1. rbuild 20261229T210403Z-09043d56f1a4 passed 22 parser/resolver tests including expanded struct and enum negatives.",
     "Workspace all-target check 20261229T210542Z-a636dead3bd0 passed. Source inference tests passed 20261229T210636Z-52232b47a1b1 and 20261229T210842Z-5ac7447f8e43. Full rbuild --profile check passed 20261229T210913Z-0c7a9d018948.",
     "After adding nested generic sibling evidence in both orders, all six inference tests passed 20261229T211624Z-7293e4e33e58. Full rbuild --profile check passed 20261229T211653Z-83e052dcc8dd.",
