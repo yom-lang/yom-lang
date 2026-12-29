@@ -2,7 +2,28 @@ name: Native conformance (Linux and Windows)
 
 on:
   pull_request:
+    paths: &native-inputs
+      - .github/workflows/windows-native.yml
+      - .gitattributes
+      - .cargo/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain*
+      - crates/**
+      - stdlib/**
+      - fixtures/**
+      - examples/**
+      - scripts/conformance/**
+      - docs/CONTRACTS.md
+      - docs/AI_AGENTS.md
+  push:
+    branches: [main]
+    paths: *native-inputs
   workflow_dispatch:
+
+concurrency:
+  group: native-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -11,7 +32,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # PR conformance checks the head SHA. Check the integrated tree only once.
+  integration:
+    if: github.event_name == 'push'
+    name: Integrated main (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo +stable test --workspace --locked
+
   native:
+    if: github.event_name != 'push'
     name: Native conformance (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

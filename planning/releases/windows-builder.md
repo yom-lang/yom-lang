@@ -7,13 +7,13 @@ Use a standard GitHub-hosted `windows-2025` x64 runner. The public
 `yom-lang/yom-lang` repository qualifies for free standard hosted runner
 compute. Keep everyday Linux validation on rbuild (`rbuild-rust:1`).
 
-## Before dispatching P3.21
+## Optional toolchain diagnosis
 
 The [preflight workflow](../../.github/workflows/windows-readiness.yml)
-runs on pull requests changing that workflow. After it reaches `main`, use
+is manual only. For a runner image or toolchain issue, use
 Actions → Windows builder readiness → Run workflow, or
 `gh workflow run windows-readiness.yml --ref main`.
-Record the run URL, job ID, SHA, image and tool versions in P3.21.
+Record the run URL, job ID, SHA, image and tool versions in the active work order.
 The preflight checks the host, MSVC tools, SDK and stable Rust with rustfmt
 and Clippy without checking out or building Yom. P3.17–19 must also be accepted.
 Initialize the x64 developer environment again in the actual build step;
