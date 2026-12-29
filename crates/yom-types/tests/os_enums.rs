@@ -1,6 +1,6 @@
 //! ADR-029 type-system tests: the four compiler-provided OS enums
 //! (`FileError`, `EnvError`, `ProcessError`, `Termination`) with
-//! exact variants/payloads, the six reserved type names,
+//! exact variants/payloads, the seven reserved type names,
 //! true-absence shadowing for constructors and `match`, and
 //! canonical materialization round-trips.
 
@@ -497,7 +497,7 @@ fn os_enum_types_take_no_type_arguments() {
 }
 
 #[test]
-fn all_six_type_names_are_reserved_against_declarations() {
+fn all_seven_type_names_are_reserved_against_declarations() {
     for name in [
         "FileError",
         "EnvError",
@@ -505,6 +505,7 @@ fn all_six_type_names_are_reserved_against_declarations() {
         "Termination",
         "Arguments",
         "ProcessOutput",
+        "Child",
     ] {
         let struct_source = format!("struct {name}:\n    x: int\n\nfn main():\n    print(1)\n");
         expect_message(
@@ -1141,5 +1142,254 @@ fn canonical_materialization_round_trips_into_annotations() {
             Box::new(CanonicalType::Primitive(Primitive::String)),
             Box::new(CanonicalType::Os(OsEnum::FileError)),
         ))
+    );
+}
+
+#[test]
+fn child_identity_layout_and_ownership() {
+    // ADR-031: `Child` is its own sealed owner identity, distinct
+    // from every other sealed handle, never a primitive, never
+    // printable, pointer-sized and owned (never Copy).
+    assert_ne!(Type::Child, Type::Arguments);
+    assert_ne!(Type::Child, Type::ProcessOutput);
+    assert_ne!(Type::Child, Type::JsonValue);
+    assert_eq!(Type::Child.name(), "Child");
+    assert_eq!(Type::Child.as_primitive(), None);
+    assert!(!Type::Child.is_printable());
+    assert_eq!(Type::Child.layout(), Some(HANDLE_LAYOUT));
+    assert_eq!(slot_layout(Type::Child), Ok(HANDLE_LAYOUT));
+    assert_eq!(
+        Type::Child.ownership_category(),
+        OwnershipCategory::Owned
+    );
+    assert_eq!(CanonicalType::Child.display_name(), "Child");
+}
+
+#[test]
+fn child_annotations_transport_read_mut_and_take() {
+    // Moves (including through `take`), plain reads and `mut`
+    // borrows transport a `Child`; only cloning is refused.
+    let checked = expect_clean(concat!(
+        "fn read_child(child: Child) -> int:\n",
+        "    return 0\n",
+        "fn touch(mut child: Child):\n",
+        "    read_child(child)\n",
+        "fn forward_mut(mut child: Child):\n",
+        "    touch(mut child)\n",
+        "fn consume(take child: Child) -> Child:\n",
+        "    return child\n",
+        "fn make_none() -> Option[Child]:\n",
+        "    return Option.None\n",
+        "fn make_err() -> Result[Child, ProcessError]:\n",
+        "    return Result.Err(ProcessError.Launch)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    assert!(!checked.info.is_copy_type(Type::Child));
+    assert_eq!(
+        checked.info.ownership_of(Type::Child),
+        OwnershipCategory::Owned
+    );
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Child),
+        Some(CanonicalType::Child)
+    );
+    let option = checked
+        .info
+        .enum_by_name("Option[Child]")
+        .expect("Option[Child] specialization");
+    assert!(!option.copyable, "Option[Child] is non-Copy");
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(option.symbol)),
+        Some(CanonicalType::Option(Box::new(CanonicalType::Child)))
+    );
+    let result = checked
+        .info
+        .enum_by_name("Result[Child, ProcessError]")
+        .expect("Result[Child, ProcessError] specialization");
+    assert!(!result.copyable);
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Child),
+            Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+        ))
+    );
+}
+
+#[test]
+fn child_clone_is_rejected_directly_and_transitively() {
+    // Direct: a `Child` itself is never cloneable (ADR-031),
+    // unlike `Arguments`/`ProcessOutput`/`JsonValue`.
+    expect_message(
+        concat!(
+            "fn f(child: Child) -> Child:\n",
+            "    return clone(child)\n",
+        ),
+        "E2005",
+        "cannot clone a value of type `Child`",
+    );
+    // Inside a struct field.
+    expect_message(
+        concat!(
+            "struct Holder:\n",
+            "    child: Child\n",
+            "fn f(holder: Holder) -> Holder:\n",
+            "    return clone(holder)\n",
+        ),
+        "E2005",
+        "cannot clone",
+    );
+    // Nested one aggregate deeper.
+    expect_any_code(
+        concat!(
+            "struct Inner:\n",
+            "    child: Child\n",
+            "struct Outer:\n",
+            "    inner: Inner\n",
+            "fn f(outer: Outer) -> Outer:\n",
+            "    return clone(outer)\n",
+        ),
+        "E2005",
+    );
+    // Inside an enum payload.
+    expect_message(
+        concat!(
+            "enum Stored:\n",
+            "    Value(Child)\n",
+            "    Empty\n",
+            "fn f(stored: Stored) -> Stored:\n",
+            "    return clone(stored)\n",
+        ),
+        "E2005",
+        "cannot clone a value of type `Stored`",
+    );
+    // Inside the interned specializations.
+    expect_any_code(
+        concat!(
+            "fn f(child: Option[Child]) -> Option[Child]:\n",
+            "    return clone(child)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(child: Result[Child, ProcessError]) -> Result[Child, ProcessError]:\n",
+            "    return clone(child)\n",
+        ),
+        "E2005",
+    );
+    // Positive control: the other sealed owners still clone.
+    expect_clean(concat!(
+        "fn clone_args(args: Arguments) -> Arguments:\n",
+        "    return clone(args)\n",
+        "fn clone_output(output: ProcessOutput) -> ProcessOutput:\n",
+        "    return clone(output)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+}
+
+#[test]
+fn child_in_aggregates_has_handle_layout_and_is_never_array_element() {
+    let checked = expect_clean(concat!(
+        "struct Holder:\n",
+        "    child: Child\n",
+        "    n: int\n",
+        "fn keep(holder: Holder) -> int:\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    let holder = checked.info.struct_by_name("Holder").expect("Holder");
+    assert!(!holder.copyable, "a struct with a Child field is non-Copy");
+    assert_eq!(holder.layout, Layout { size: 16, align: 8 });
+    let field_types: Vec<Type> = holder.fields.iter().map(|f| f.ty).collect();
+    assert_eq!(field_types, [Type::Child, Type::int()]);
+    let offsets: Vec<usize> = holder.fields.iter().map(|f| f.offset).collect();
+    assert_eq!(offsets, [0, 8], "Child is a handle slot");
+    assert!(!checked.info.is_copy_type(Type::Struct(holder.symbol)));
+
+    let checked = expect_clean(concat!(
+        "enum Stored:\n",
+        "    Value(Child)\n",
+        "    Empty\n",
+        "fn keep(take stored: Stored) -> int:\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    let stored = checked.info.enum_by_name("Stored").expect("Stored");
+    assert!(!stored.copyable, "an enum carrying Child is non-Copy");
+    assert_eq!(stored.layout, Layout { size: 16, align: 8 });
+    assert_eq!(stored.payload_offset, 8);
+    assert_eq!(stored.variants[0].payload[0].ty, Type::Child);
+    assert_eq!(stored.variants[0].payload[0].offset, 8);
+
+    // Direct arrays are rejected by annotation, literal and repeat,
+    // and `Child` takes no type arguments, like the other owners.
+    expect_any_code(
+        "fn f(values: [Child; 2]) -> int:\n    return 0\n",
+        "E2006",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(child: Child) -> int:\n",
+            "    let values = [child, child]\n",
+            "    return 0\n",
+        ),
+        "E2006",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(child: Child) -> int:\n",
+            "    let values = [child; 2]\n",
+            "    return 0\n",
+        ),
+        "E2006",
+    );
+    expect_message(
+        "fn f(child: Child[int]) -> int:\n    return 0\n",
+        "E2006",
+        "`Child` does not take type arguments, found 1; write `Child` as the type",
+    );
+}
+
+#[test]
+fn child_cannot_be_forged_substituted_printed_or_constructed() {
+    expect_message(
+        "fn main():\n    let child: Child = 1\n    print(1)\n",
+        "E2005",
+        "expected `Child`, found `int`",
+    );
+    expect_message(
+        "fn main():\n    let child: Child = buffer_new()\n    print(1)\n",
+        "E2005",
+        "expected `Child`, found `buffer`",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> Child:\n",
+            "    return output\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!("fn f(child: Child):\n", "    print(child)\n",),
+        "E2010",
+    );
+    // Bare-name construction syntax is rejected like the other
+    // sealed owners (resolution leaves the name undefined; the
+    // checker reports the sealed-construction diagnostic).
+    let (_, checked) = check_ignoring_resolution(
+        "fn main():\n    let child = Child(1)\n    print(1)\n",
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "E2010" && d.message.contains("cannot be constructed")),
+        "expected a sealed-construction diagnostic in {:?}",
+        checked.diagnostics
     );
 }

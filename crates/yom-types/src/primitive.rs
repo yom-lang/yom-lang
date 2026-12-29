@@ -280,6 +280,16 @@ pub enum Type {
     /// and can never be forged from an integer, a buffer or any
     /// other value.
     JsonValue,
+    /// The sealed `Child` owned handle (ADR-031): a
+    /// compiler-provided interactive-process owner obtainable
+    /// only from `process.spawn`. It is distinct from
+    /// `Arguments`/`ProcessOutput`/`JsonValue`, is not a
+    /// primitive, has no constructor or user-accessible members,
+    /// and can never be forged from an integer, a buffer or any
+    /// other value. Unlike the other sealed owners it is
+    /// movable but **never cloneable**, including transitively
+    /// inside aggregates.
+    Child,
     /// A fixed-size array type.
     Array {
         /// Element type.
@@ -326,6 +336,7 @@ impl Type {
             Self::Arguments => "Arguments".to_owned(),
             Self::ProcessOutput => "ProcessOutput".to_owned(),
             Self::JsonValue => "JsonValue".to_owned(),
+            Self::Child => "Child".to_owned(),
             Self::Array { element, length } => format!("[{}; {length}]", element.to_type()),
             Self::Error => "<error>".to_owned(),
         }
@@ -340,6 +351,7 @@ impl Type {
             | Self::Arguments
             | Self::ProcessOutput
             | Self::JsonValue
+            | Self::Child
             | Self::Array { .. }
             | Self::Error => None,
         }
@@ -347,13 +359,14 @@ impl Type {
 
     /// Returns the layout for primitives and the sealed handles;
     /// aggregates need struct layouts. The sealed `Arguments`,
-    /// `ProcessOutput` and `JsonValue` owners have pointer-sized
-    /// handle layouts (ADR-029/ADR-030), exactly like the
+    /// `ProcessOutput`, `JsonValue` and `Child` owners have
+    /// pointer-sized handle layouts (ADR-029/ADR-030/ADR-031),
+    /// exactly like the
     /// `string`/`buffer` handles.
     pub const fn layout(self) -> Option<Layout> {
         match self {
             Self::Primitive(primitive) => Some(primitive.layout()),
-            Self::Arguments | Self::ProcessOutput | Self::JsonValue => {
+            Self::Arguments | Self::ProcessOutput | Self::JsonValue | Self::Child => {
                 Some(Layout { size: 8, align: 8 })
             }
             Self::Struct(_) | Self::Enum(_) | Self::Array { .. } | Self::Error => None,
@@ -364,7 +377,7 @@ impl Type {
     pub fn layout_with(self, structs: &dyn Fn(SymbolId) -> Option<Layout>) -> Option<Layout> {
         match self {
             Self::Primitive(primitive) => Some(primitive.layout()),
-            Self::Arguments | Self::ProcessOutput | Self::JsonValue => {
+            Self::Arguments | Self::ProcessOutput | Self::JsonValue | Self::Child => {
                 Some(Layout { size: 8, align: 8 })
             }
             Self::Struct(symbol) | Self::Enum(symbol) => structs(symbol),
@@ -428,6 +441,7 @@ impl Type {
             | Self::Arguments
             | Self::ProcessOutput
             | Self::JsonValue
+            | Self::Child
             | Self::Array { .. }
             | Self::Error => OwnershipCategory::Owned,
         }

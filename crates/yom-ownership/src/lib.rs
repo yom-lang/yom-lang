@@ -228,6 +228,7 @@ fn needs_drop_type(ty: Type) -> bool {
             | Type::Arguments
             | Type::ProcessOutput
             | Type::JsonValue
+            | Type::Child
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
 }
@@ -248,7 +249,7 @@ fn is_copy_type(
         visiting: &mut std::collections::HashSet<(u8, SymbolId)>,
     ) -> bool {
         match ty {
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => false,
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
@@ -293,6 +294,63 @@ fn is_copy_type(
         }
     }
     computed(ty, structs, enums, &mut std::collections::HashSet::new())
+}
+
+/// Computed `Child` containment (ADR-031): derived from the
+/// declaration fields/payloads, never from stored bits, so a
+/// forged `copyable` bit cannot hide a `Child`. Cycle-safe: a
+/// symbol already being computed reads as not containing `Child`
+/// along that edge.
+fn type_contains_child(
+    ty: Type,
+    structs: &HashMap<SymbolId, MirStruct>,
+    enums: &HashMap<SymbolId, MirEnum>,
+) -> bool {
+    fn contains(
+        ty: Type,
+        structs: &HashMap<SymbolId, MirStruct>,
+        enums: &HashMap<SymbolId, MirEnum>,
+        visiting: &mut std::collections::HashSet<(u8, SymbolId)>,
+    ) -> bool {
+        match ty {
+            Type::Child => true,
+            Type::Primitive(_)
+            | Type::Arguments
+            | Type::ProcessOutput
+            | Type::JsonValue
+            | Type::Error => false,
+            Type::Struct(symbol) => {
+                if !visiting.insert((0, symbol)) {
+                    return false;
+                }
+                let result = structs.get(&symbol).is_some_and(|structure| {
+                    structure
+                        .fields
+                        .iter()
+                        .any(|field| contains(field.ty, structs, enums, visiting))
+                });
+                visiting.remove(&(0, symbol));
+                result
+            }
+            Type::Enum(symbol) => {
+                if !visiting.insert((1, symbol)) {
+                    return false;
+                }
+                let result = enums.get(&symbol).is_some_and(|enumeration| {
+                    enumeration.variants.iter().any(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .any(|field| contains(field.ty, structs, enums, visiting))
+                    })
+                });
+                visiting.remove(&(1, symbol));
+                result
+            }
+            Type::Array { element, .. } => contains(element.to_type(), structs, enums, visiting),
+        }
+    }
+    contains(ty, structs, enums, &mut std::collections::HashSet::new())
 }
 
 fn check_function(
@@ -608,7 +666,7 @@ fn display_type(
 ) -> String {
     match ty {
         Type::Primitive(primitive) => primitive.name().to_owned(),
-        Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
+        Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => ty.name(),
         Type::Struct(symbol) => structs
             .get(&symbol)
             .map(|structure| structure.name.clone())
@@ -719,12 +777,24 @@ fn apply_instruction(
             let dest_ty = local_type(function, *dest).unwrap_or(Type::Error);
             if needs_drop_type(dest_ty) && !is_copy_type(dest_ty, structs, enums) {
                 let dest_display = display_type(dest_ty, structs, enums);
+                // ADR-031: `Child` (directly or inside an
+                // aggregate) is movable but never cloneable, so
+                // `clone(...)` must not be suggested for it.
+                let message = if type_contains_child(dest_ty, structs, enums) {
+                    format!(
+                        "implicit copy of non-Copy value of type `{dest_display}`; \
+                         `Child` is movable but never cloneable or copyable — \
+                         move the value to transfer ownership"
+                    )
+                } else {
+                    format!(
+                        "implicit copy of non-Copy value of type `{dest_display}`; use `clone(...)`"
+                    )
+                };
                 diag(
                     diagnostics.as_deref_mut(),
                     DiagnosticCode::IMPLICIT_COPY,
-                    format!(
-                        "implicit copy of non-Copy value of type `{dest_display}`; use `clone(...)`"
-                    ),
+                    message,
                     span,
                 );
             }
@@ -1188,6 +1258,26 @@ fn apply_instruction(
                     diagnostics.as_deref_mut(),
                     span,
                     "clone",
+                );
+            }
+            // ADR-031: `Child` is sealed and never cloneable,
+            // including transitively inside aggregates; a forged
+            // clone of such a value would duplicate the single
+            // child owner. Mirrors the checker diagnostic.
+            if let Operand::Local(source_local) = source
+                && let Some(source_ty) = local_type(function, *source_local)
+                && type_contains_child(source_ty, structs, enums)
+            {
+                let source_display = display_type(source_ty, structs, enums);
+                diag(
+                    diagnostics.as_deref_mut(),
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!(
+                        "cannot clone a value of type `{source_display}`; \
+                         `Child` is never cloneable, even inside \
+                         aggregates — move the value to transfer ownership"
+                    ),
+                    span,
                 );
             }
             let aggregate = match source {
@@ -2684,6 +2774,243 @@ mod tests {
                     && diagnostic.message.contains("use of moved value `value`")
             }),
             "{moved_use:?}"
+        );
+    }
+
+    #[test]
+    fn child_is_move_only_never_cloneable_and_mut_borrowed_by_pump() {
+        let string_ty = Type::primitive(yom_types::Primitive::String);
+        let buffer_ty = Type::primitive(yom_types::Primitive::Buffer);
+        // 0 `executable`, 1 `args`, 2 `child`, 3 `input`,
+        // 4 `accepted`, 5 `chunk`, 6 `flag`, 7 `moved`, 8 `after`.
+        let locals = vec![
+            env_test_local(string_ty, "executable", false, false, ParamMode::Read, false),
+            env_test_local(Type::Arguments, "args", false, false, ParamMode::Read, false),
+            env_test_local(Type::Child, "child", true, false, ParamMode::Read, false),
+            env_test_local(buffer_ty, "input", false, false, ParamMode::Read, false),
+            env_test_local(Type::int(), "accepted", false, false, ParamMode::Read, false),
+            env_test_local(buffer_ty, "chunk", false, false, ParamMode::Read, false),
+            env_test_local(Type::bool(), "flag", false, false, ParamMode::Read, false),
+            env_test_local(Type::Child, "moved", false, false, ParamMode::Read, false),
+            env_test_local(Type::Child, "after", false, false, ParamMode::Read, false),
+        ];
+        let spawn_prefix = || {
+            vec![
+                inst(InstructionKind::MakeString {
+                    dest: LocalId::from_index(0),
+                    value: "tool".to_owned(),
+                }),
+                env_call(EnvOp::EmptyArgs, Some(1), Vec::new()),
+                inst(InstructionKind::Call {
+                    dest: Some(LocalId::from_index(3)),
+                    target: CallTarget::BufferNew,
+                    args: Vec::new(),
+                }),
+                env_call(
+                    EnvOp::ProcessSpawn,
+                    Some(2),
+                    vec![env_local(0), env_local(1)],
+                ),
+            ]
+        };
+
+        // Clean: the mutating pump borrows `child` without
+        // consuming it, the read queries borrow it, a move
+        // transfers the single owner, and one drop releases it.
+        let mut clean_instructions = spawn_prefix();
+        clean_instructions.extend([
+            inst(InstructionKind::BorrowMut {
+                arg_index: 0,
+                local: LocalId::from_index(2),
+            }),
+            env_call(
+                EnvOp::ProcessPump,
+                Some(4),
+                vec![
+                    env_local(2),
+                    env_local(3),
+                    Operand::Const(ConstValue::Int(0)),
+                    Operand::Const(ConstValue::Int(-1)),
+                ],
+            ),
+            inst(InstructionKind::EndBorrow {
+                arg_index: 0,
+                local: LocalId::from_index(2),
+            }),
+            env_call(EnvOp::ProcessStdoutChunk, Some(5), vec![env_local(2)]),
+            env_call(EnvOp::ProcessExited, Some(6), vec![env_local(2)]),
+            inst(InstructionKind::Move {
+                dest: LocalId::from_index(7),
+                source: LocalId::from_index(2),
+            }),
+            inst(InstructionKind::Drop {
+                local: LocalId::from_index(7),
+            }),
+        ]);
+        let clean = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            clean_instructions,
+        ));
+        assert!(clean.is_empty(), "{clean:?}");
+
+        // ADR-031: an explicit clone of a `Child` is rejected —
+        // unlike `JsonValue`/`ProcessOutput`, never cloneable.
+        let mut clone_instructions = spawn_prefix();
+        clone_instructions.push(inst(InstructionKind::Clone {
+            dest: LocalId::from_index(8),
+            source: env_local(2),
+        }));
+        let cloned = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            clone_instructions,
+        ));
+        assert!(
+            cloned.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::TYPE_MISMATCH
+                    && diagnostic.message.contains("cannot clone")
+                    && diagnostic.message.contains("`Child`")
+            }),
+            "{cloned:?}"
+        );
+
+        // An implicit copy is rejected too, without suggesting
+        // `clone(...)` as the remedy.
+        let mut copy_instructions = spawn_prefix();
+        copy_instructions.push(inst(InstructionKind::Copy {
+            dest: LocalId::from_index(8),
+            source: env_local(2),
+        }));
+        let copied = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            copy_instructions,
+        ));
+        assert!(
+            copied.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::IMPLICIT_COPY
+                    && diagnostic.message.contains("`Child`")
+                    && !diagnostic.message.contains("use `clone(...)`")
+            }),
+            "{copied:?}"
+        );
+
+        // Reading the moved-from owner afterwards is use-after-move.
+        let mut moved_instructions = spawn_prefix();
+        moved_instructions.extend([
+            inst(InstructionKind::Move {
+                dest: LocalId::from_index(7),
+                source: LocalId::from_index(2),
+            }),
+            env_call(EnvOp::ProcessExited, Some(6), vec![env_local(2)]),
+        ]);
+        let moved_use = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            moved_instructions,
+        ));
+        assert!(
+            moved_use.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic.message.contains("use of moved value `child`")
+            }),
+            "{moved_use:?}"
+        );
+
+        // A second drop of the same owner is rejected: the single
+        // drop releases the child exactly once.
+        let mut double_instructions = spawn_prefix();
+        double_instructions.extend([
+            inst(InstructionKind::Drop {
+                local: LocalId::from_index(2),
+            }),
+            inst(InstructionKind::Drop {
+                local: LocalId::from_index(2),
+            }),
+        ]);
+        let double_drop = validate_module(&env_main_module(
+            Vec::new(),
+            locals.clone(),
+            double_instructions,
+        ));
+        assert!(
+            double_drop.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::USE_AFTER_MOVE
+                    && diagnostic
+                        .message
+                        .contains("drop of moved or uninitialized value `child`")
+            }),
+            "{double_drop:?}"
+        );
+    }
+
+    #[test]
+    fn child_inside_a_struct_is_never_cloneable_in_ownership() {
+        // Transitive containment is computed from the declaration,
+        // never from the stored `copyable` bit: even a forged
+        // `copyable: true` Holder cannot hide its `Child` field
+        // from the clone check (ADR-031).
+        let span = SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("span");
+        let symbol = SymbolId::from_index(0);
+        let ty = Type::Struct(symbol);
+        let local = |name: &str| MirLocal {
+            ty,
+            name: name.to_owned(),
+            span: Some(span),
+            mutable: false,
+            is_param: false,
+            is_borrowed: false,
+            param_mode: ParamMode::Read,
+        };
+        let module = MirModule {
+            enums: Vec::new(),
+            structs: vec![MirStruct {
+                symbol,
+                name: "Holder".to_owned(),
+                fields: vec![yom_mir::MirField {
+                    name: "child".to_owned(),
+                    ty: Type::Child,
+                    offset: 0,
+                }],
+                copyable: true,
+                layout: Layout { size: 8, align: 8 },
+                destruction_hook: None,
+            }],
+            functions: vec![MirFunction {
+                symbol: Some(symbol),
+                name: "main".to_owned(),
+                params: Vec::new(),
+                locals: vec![local("source"), local("dest")],
+                blocks: vec![BasicBlock {
+                    instructions: vec![Instruction {
+                        kind: InstructionKind::Clone {
+                            dest: LocalId::from_index(1),
+                            source: Operand::Local(LocalId::from_index(0)),
+                        },
+                        span,
+                    }],
+                    terminator: Terminator {
+                        kind: TerminatorKind::Return { value: None },
+                        span,
+                    },
+                    span,
+                }],
+                return_type: Type::void(),
+                span,
+                destruction_hook_for: None,
+            }],
+            tests: Vec::new(),
+        };
+        let diagnostics = validate_module(&module);
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code == DiagnosticCode::TYPE_MISMATCH
+                    && diagnostic.message.contains("cannot clone")
+                    && diagnostic.message.contains("`Holder`")
+                    && diagnostic.message.contains("`Child`")
+            }),
+            "{diagnostics:?}"
         );
     }
 }

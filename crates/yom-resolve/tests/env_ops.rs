@@ -14,7 +14,7 @@ use yom_resolve::{
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -37,6 +37,16 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::ProcessStatus,
     TrustedPrivateOp::ProcessRunWithLimit,
     TrustedPrivateOp::ProcessRunStreamed,
+    TrustedPrivateOp::ProcessSpawn,
+    TrustedPrivateOp::ProcessPump,
+    TrustedPrivateOp::ProcessStdoutChunk,
+    TrustedPrivateOp::ProcessStderrChunk,
+    TrustedPrivateOp::ProcessCloseStdin,
+    TrustedPrivateOp::ProcessExited,
+    TrustedPrivateOp::ProcessDone,
+    TrustedPrivateOp::ProcessFinish,
+    TrustedPrivateOp::ProcessCancel,
+    TrustedPrivateOp::ProcessStdinClosed,
 ];
 
 fn parse_source(source: &str) -> Module {
@@ -122,6 +132,28 @@ fn env_trusted_op_spellings_are_exact() {
     assert_eq!(
         TrustedPrivateOp::ProcessRunStreamed.name(),
         "__process_run_streamed"
+    );
+    assert_eq!(TrustedPrivateOp::ProcessSpawn.name(), "__process_spawn");
+    assert_eq!(TrustedPrivateOp::ProcessPump.name(), "__process_pump");
+    assert_eq!(
+        TrustedPrivateOp::ProcessStdoutChunk.name(),
+        "__process_stdout_chunk"
+    );
+    assert_eq!(
+        TrustedPrivateOp::ProcessStderrChunk.name(),
+        "__process_stderr_chunk"
+    );
+    assert_eq!(
+        TrustedPrivateOp::ProcessCloseStdin.name(),
+        "__process_close_stdin"
+    );
+    assert_eq!(TrustedPrivateOp::ProcessExited.name(), "__process_exited");
+    assert_eq!(TrustedPrivateOp::ProcessDone.name(), "__process_done");
+    assert_eq!(TrustedPrivateOp::ProcessFinish.name(), "__process_finish");
+    assert_eq!(TrustedPrivateOp::ProcessCancel.name(), "__process_cancel");
+    assert_eq!(
+        TrustedPrivateOp::ProcessStdinClosed.name(),
+        "__process_stdin_closed"
     );
 }
 
@@ -696,4 +728,113 @@ fn user_declarations_shadow_process_ops_even_with_capability() {
         Some(SymbolKind::Local)
     );
     assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+}
+
+#[test]
+fn process_child_ops_bind_as_shared_builtins_only_with_capability() {
+    // ADR-031: the ten `__process_*` child operations bind exactly
+    // like the ADR-029 operations — one shared builtin symbol per
+    // operation under capability, ordinary undefined names without.
+    let source = concat!(
+        "fn probe(v: int) -> int:\n",
+        "    let a = __process_spawn(v, v)\n",
+        "    let b = __process_pump(v, v, v, v)\n",
+        "    let c = __process_stdout_chunk(v)\n",
+        "    let d = __process_stderr_chunk(v)\n",
+        "    let e = __process_close_stdin(v)\n",
+        "    let f = __process_exited(v)\n",
+        "    let g = __process_done(v)\n",
+        "    let h = __process_finish(v)\n",
+        "    let i = __process_cancel(v)\n",
+        "    let j = __process_stdin_closed(v)\n",
+        "    let again = __process_spawn(v, v)\n",
+        "    return v\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "granted child ops resolve cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in [
+        "__process_pump",
+        "__process_stdout_chunk",
+        "__process_stderr_chunk",
+        "__process_close_stdin",
+        "__process_exited",
+        "__process_done",
+        "__process_finish",
+        "__process_cancel",
+        "__process_stdin_closed",
+    ] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 1, "{name}");
+        let symbol = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} use must record a symbol"));
+        assert_eq!(
+            output.resolution.symbols().get(symbol).map(|s| s.kind),
+            Some(SymbolKind::Builtin),
+            "{name} binds as a builtin under capability"
+        );
+    }
+    // Repeated uses of one operation share one builtin symbol.
+    let spawn_spans = spans_of(source, "__process_spawn");
+    assert_eq!(spawn_spans.len(), 2);
+    let first_symbol = output
+        .resolution
+        .symbol_at(spawn_spans[0])
+        .expect("first spawn use");
+    assert_eq!(
+        output.resolution.symbol_at(spawn_spans[1]),
+        Some(first_symbol)
+    );
+
+    // Without any capability every child spelling is an ordinary
+    // undefined name (eleven uses, spawn twice).
+    let module = parse_source(source);
+    let ungranted = resolve_module(&module);
+    let undefined = codes(&ungranted)
+        .iter()
+        .filter(|code| code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 11,
+        "eleven ungranted child uses are eleven E2002s: {:?}",
+        codes(&ungranted)
+    );
+    assert_eq!(
+        ungranted
+            .resolution
+            .symbol_at(spans_of(source, "__process_spawn")[0]),
+        None
+    );
+
+    // A user declaration of a child spelling shadows the trusted
+    // binding even under capability.
+    let shadow_source = concat!(
+        "fn __process_spawn(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__process_spawn(41))\n",
+    );
+    let shadowed = resolve_trusted(shadow_source, &ALL_TRUSTED_OPS);
+    assert!(
+        shadowed.diagnostics.is_empty(),
+        "the user declaration shadows cleanly: {:?}",
+        shadowed.diagnostics
+    );
+    let spans = spans_of(shadow_source, "__process_spawn");
+    assert_eq!(spans.len(), 2);
+    let decl = shadowed
+        .resolution
+        .symbol_at(spans[0])
+        .expect("user declaration");
+    assert_eq!(
+        shadowed.resolution.symbols().get(decl).map(|s| s.kind),
+        Some(SymbolKind::Function),
+        "__process_spawn is the user's function, not a builtin"
+    );
+    assert_eq!(shadowed.resolution.symbol_at(spans[1]), Some(decl));
 }

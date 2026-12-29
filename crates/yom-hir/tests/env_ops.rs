@@ -11,7 +11,7 @@ use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops}
 use yom_source::{SourceFile, SourceId};
 use yom_types::{EnvOp, Primitive, Type, check_module};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -34,6 +34,16 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::ProcessStatus,
     TrustedPrivateOp::ProcessRunWithLimit,
     TrustedPrivateOp::ProcessRunStreamed,
+    TrustedPrivateOp::ProcessSpawn,
+    TrustedPrivateOp::ProcessPump,
+    TrustedPrivateOp::ProcessStdoutChunk,
+    TrustedPrivateOp::ProcessStderrChunk,
+    TrustedPrivateOp::ProcessCloseStdin,
+    TrustedPrivateOp::ProcessExited,
+    TrustedPrivateOp::ProcessDone,
+    TrustedPrivateOp::ProcessFinish,
+    TrustedPrivateOp::ProcessCancel,
+    TrustedPrivateOp::ProcessStdinClosed,
 ];
 
 struct Lowered {
@@ -644,4 +654,107 @@ fn user_functions_with_process_spellings_stay_ordinary_calls() {
             && !targets.contains(&CallTarget::Env(EnvOp::ProcessRunWithLimit))
             && !targets.contains(&CallTarget::Env(EnvOp::ProcessRunStreamed))
     );
+}
+
+#[test]
+fn trusted_process_child_calls_lower_to_env_targets_with_written_modes() {
+    // ADR-031: no new CallTarget variant — every `__process_*`
+    // child intrinsic lowers through `CallTarget::Env(EnvOp)`, and
+    // the written `mut child` wrappers survive exactly on the
+    // mutating operations (pump, close_stdin, finish, cancel).
+    let source = concat!(
+        "fn spawn(executable: string, args: Arguments) -> Result[Child, ProcessError]:\n",
+        "    return __process_spawn(executable, args)\n",
+        "fn pump(mut child: Child, input: buffer, offset: int, timeout_ms: int) -> Result[int, ProcessError]:\n",
+        "    return __process_pump(mut child, input, offset, timeout_ms)\n",
+        "fn stdout_chunk(child: Child) -> buffer:\n",
+        "    return __process_stdout_chunk(child)\n",
+        "fn stderr_chunk(child: Child) -> buffer:\n",
+        "    return __process_stderr_chunk(child)\n",
+        "fn close_stdin(mut child: Child) -> Result[void, ProcessError]:\n",
+        "    return __process_close_stdin(mut child)\n",
+        "fn exited(child: Child) -> bool:\n",
+        "    return __process_exited(child)\n",
+        "fn done(child: Child) -> bool:\n",
+        "    return __process_done(child)\n",
+        "fn finish(mut child: Child) -> Result[Termination, ProcessError]:\n",
+        "    return __process_finish(mut child)\n",
+        "fn cancel(mut child: Child) -> Result[Termination, ProcessError]:\n",
+        "    return __process_cancel(mut child)\n",
+        "fn stdin_closed(child: Child) -> bool:\n",
+        "    return __process_stdin_closed(child)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Env(EnvOp::ProcessSpawn),
+            CallTarget::Env(EnvOp::ProcessPump),
+            CallTarget::Env(EnvOp::ProcessStdoutChunk),
+            CallTarget::Env(EnvOp::ProcessStderrChunk),
+            CallTarget::Env(EnvOp::ProcessCloseStdin),
+            CallTarget::Env(EnvOp::ProcessExited),
+            CallTarget::Env(EnvOp::ProcessDone),
+            CallTarget::Env(EnvOp::ProcessFinish),
+            CallTarget::Env(EnvOp::ProcessCancel),
+            CallTarget::Env(EnvOp::ProcessStdinClosed),
+            CallTarget::Print,
+        ],
+        "child intrinsics lower only to Env targets, in descriptor order"
+    );
+
+    let expected_arg_types: Vec<Vec<Type>> = vec![
+        vec![Type::primitive(Primitive::String), Type::Arguments],
+        vec![
+            Type::Child,
+            Type::primitive(Primitive::Buffer),
+            Type::int(),
+            Type::int(),
+        ],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::Child],
+        vec![Type::int()],
+    ];
+    assert_eq!(calls.len(), expected_arg_types.len());
+    for (call, expected) in calls.iter().zip(&expected_arg_types) {
+        let arg_types: Vec<Type> = call.args.iter().map(|arg| arg.ty).collect();
+        assert_eq!(&arg_types, expected, "args for {:?}", call.target);
+    }
+
+    // The mutating operations keep the written `mut` wrapper on the
+    // child argument, still naming its binding; every other
+    // argument stays a plain read.
+    for index in [1_usize, 4, 7, 8] {
+        let call = &calls[index];
+        let HirExprKind::MutArg(child) = &call.args[0].kind else {
+            panic!("{:?} keeps its `mut` wrapper", call.target);
+        };
+        assert_eq!(local_name(&lowered, child), "child");
+        assert_eq!(child.ty, Type::Child);
+    }
+    for (index, arg) in calls[1].args.iter().enumerate().skip(1) {
+        assert!(
+            !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),
+            "pump input argument {index} stays a plain read"
+        );
+    }
+    for call in [&calls[0], &calls[2], &calls[3], &calls[5], &calls[6], &calls[9]] {
+        for arg in &call.args {
+            assert!(
+                !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),
+                "read-only child call {:?} keeps plain reads",
+                call.target
+            );
+        }
+    }
 }

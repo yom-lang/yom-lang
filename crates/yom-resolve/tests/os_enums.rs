@@ -215,7 +215,7 @@ fn visible_bindings_shadow_os_enum_fallbacks() {
 
 #[test]
 fn sealed_owner_names_are_not_resolver_fallbacks() {
-    for name in ["Arguments", "ProcessOutput", "JsonValue"] {
+    for name in ["Arguments", "ProcessOutput", "JsonValue", "Child"] {
         let source = format!("fn main():\n    print({name})\n");
         let output = resolve(&source);
         assert!(

@@ -157,25 +157,28 @@ fn os_enum_from_name(name: &str) -> Option<OsEnum> {
 }
 
 /// Returns whether `name` is one of the sealed-owner type names
-/// `Arguments` / `ProcessOutput` (ADR-029) or `JsonValue`
-/// (ADR-030). The names remain reserved against struct/enum
-/// declarations (`E2023`); in type position they denote the sealed
-/// owner types returned by [`sealed_type_from_name`], and in value
-/// position they have no constructor syntax at all.
+/// `Arguments` / `ProcessOutput` (ADR-029), `JsonValue`
+/// (ADR-030) or `Child` (ADR-031). The names remain reserved
+/// against struct/enum declarations (`E2023`); in type position
+/// they denote the sealed owner types returned by
+/// [`sealed_type_from_name`], and in value position they have no
+/// constructor syntax at all.
 fn is_reserved_sealed_type(name: &str) -> bool {
-    matches!(name, "Arguments" | "ProcessOutput" | "JsonValue")
+    matches!(name, "Arguments" | "ProcessOutput" | "JsonValue" | "Child")
 }
 
-/// Returns the sealed owned type named `name` (ADR-029/ADR-030), if
-/// it is one of the sealed-owner spellings. No sealed type is a
-/// primitive, an array element or a constructor type: values are
-/// obtainable only from the compiler-provided operations, or by an
-/// explicit `clone` of such a value.
+/// Returns the sealed owned type named `name` (ADR-029/ADR-030/
+/// ADR-031), if it is one of the sealed-owner spellings. No sealed
+/// type is a primitive, an array element or a constructor type:
+/// values are obtainable only from the compiler-provided
+/// operations, or — except for `Child`, which is never cloneable
+/// (ADR-031) — by an explicit `clone` of such a value.
 fn sealed_type_from_name(name: &str) -> Option<Type> {
     match name {
         "Arguments" => Some(Type::Arguments),
         "ProcessOutput" => Some(Type::ProcessOutput),
         "JsonValue" => Some(Type::JsonValue),
+        "Child" => Some(Type::Child),
         _ => None,
     }
 }
@@ -241,6 +244,8 @@ pub enum CanonicalType {
     ProcessOutput,
     /// The sealed `JsonValue` owned handle (ADR-030).
     JsonValue,
+    /// The sealed `Child` owned handle (ADR-031).
+    Child,
     /// The compiler-provided `JsonError` Copy enum (ADR-030):
     /// tags 0-5 carry one `int` payload, 6-8 are unit variants.
     JsonError,
@@ -262,6 +267,7 @@ impl CanonicalType {
             Self::Arguments => "Arguments".to_owned(),
             Self::ProcessOutput => "ProcessOutput".to_owned(),
             Self::JsonValue => "JsonValue".to_owned(),
+            Self::Child => "Child".to_owned(),
             Self::JsonError => "JsonError".to_owned(),
             Self::Option(payload) => format!("Option[{}]", payload.display_name()),
             Self::Result(success, error) => {
@@ -298,12 +304,14 @@ pub struct ExternalFunctionInfo {
     pub span: SourceSpan,
 }
 
-/// One trusted private operation (ADR-029/ADR-030): the six
-/// compiler intrinsics behind the bundled `std.env` wrappers (the
-/// five argument-list operations plus environment lookup), the two
-/// behind the bundled `std.fs` text-file wrappers, the eight
-/// behind the bundled `std.json` wrappers, and the four behind
-/// the bundled `std.process` wrappers. This enum is the single
+/// One trusted private operation (ADR-029/ADR-030/ADR-031): the
+/// six compiler intrinsics behind the bundled `std.env` wrappers
+/// (the five argument-list operations plus environment lookup),
+/// the two behind the bundled `std.fs` text-file wrappers, the
+/// eight behind the bundled `std.json` wrappers, and the sixteen
+/// behind the bundled `std.process` wrappers (the six ADR-029
+/// capture operations plus the ten ADR-031 interactive-child
+/// operations, appended in descriptor order). This enum is the single
 /// descriptor source for the operation spellings, parameter modes,
 /// parameter names, canonical parameter types and result shared by
 /// the resolver identities ([`TrustedPrivateOp`]), the catalog
@@ -402,14 +410,63 @@ pub enum EnvOp {
     /// result carries the termination status) (bound only in the
     /// trusted `std.process` source).
     ProcessRunStreamed,
+    /// `__process_spawn(executable: string, args: Arguments) ->
+    /// Result[Child, ProcessError]`: launch one interactive child
+    /// process directly and take its sealed owner (bound only in
+    /// the trusted `std.process` source, ADR-031).
+    ProcessSpawn,
+    /// `__process_pump(mut child: Child, input: buffer, offset:
+    /// int, timeout_ms: int) -> Result[int, ProcessError]`:
+    /// write unconsumed input and drain the latest output chunks
+    /// for one duplex step (bound only in the trusted
+    /// `std.process` source, ADR-031).
+    ProcessPump,
+    /// `__process_stdout_chunk(child: Child) -> buffer`: an
+    /// independent copy of the child's most recent stdout chunk
+    /// (bound only in the trusted `std.process` source).
+    ProcessStdoutChunk,
+    /// `__process_stderr_chunk(child: Child) -> buffer`: an
+    /// independent copy of the child's most recent stderr chunk
+    /// (bound only in the trusted `std.process` source).
+    ProcessStderrChunk,
+    /// `__process_close_stdin(mut child: Child) ->
+    /// Result[void, ProcessError]`: close the child's stdin
+    /// idempotently before finalization (bound only in the
+    /// trusted `std.process` source).
+    ProcessCloseStdin,
+    /// `__process_exited(child: Child) -> bool`: whether the
+    /// child's direct exit has been observed (bound only in the
+    /// trusted `std.process` source).
+    ProcessExited,
+    /// `__process_done(child: Child) -> bool`: whether the child
+    /// has exited and both outputs have reached EOF (bound only
+    /// in the trusted `std.process` source).
+    ProcessDone,
+    /// `__process_finish(mut child: Child) ->
+    /// Result[Termination, ProcessError]`: finalize a done child
+    /// and return its cached termination (bound only in the
+    /// trusted `std.process` source).
+    ProcessFinish,
+    /// `__process_cancel(mut child: Child) ->
+    /// Result[Termination, ProcessError]`: close the pipes,
+    /// terminate a still-live direct child and return its
+    /// termination (bound only in the trusted `std.process`
+    /// source).
+    ProcessCancel,
+    /// `__process_stdin_closed(child: Child) -> bool`: whether
+    /// the child's stdin is closed (bound only in the trusted
+    /// `std.process` source).
+    ProcessStdinClosed,
 }
 
 impl EnvOp {
-    /// All twenty-two trusted operations, in catalog order: the
+    /// All thirty-two trusted operations, in catalog order: the
     /// six `std.env` operations, the two `std.fs` operations, the
-    /// eight `std.json` operations, then the six `std.process`
-    /// operations.
-    pub const ALL: [EnvOp; 22] = [
+    /// eight `std.json` operations, then the sixteen
+    /// `std.process` operations (the six ADR-029 operations, then
+    /// the ten ADR-031 interactive-child operations appended in
+    /// descriptor order).
+    pub const ALL: [EnvOp; 32] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
         EnvOp::Append,
@@ -432,6 +489,16 @@ impl EnvOp {
         EnvOp::ProcessStatus,
         EnvOp::ProcessRunWithLimit,
         EnvOp::ProcessRunStreamed,
+        EnvOp::ProcessSpawn,
+        EnvOp::ProcessPump,
+        EnvOp::ProcessStdoutChunk,
+        EnvOp::ProcessStderrChunk,
+        EnvOp::ProcessCloseStdin,
+        EnvOp::ProcessExited,
+        EnvOp::ProcessDone,
+        EnvOp::ProcessFinish,
+        EnvOp::ProcessCancel,
+        EnvOp::ProcessStdinClosed,
     ];
 
     /// The six trusted `std.env` operations, in catalog order: the
@@ -460,14 +527,26 @@ impl EnvOp {
         EnvOp::JsonIsNull,
     ];
 
-    /// The six trusted `std.process` operations, in catalog order.
-    pub const PROCESS: [EnvOp; 6] = [
+    /// The sixteen trusted `std.process` operations, in catalog
+    /// order: the six ADR-029 operations, then the ten ADR-031
+    /// interactive-child operations in descriptor order.
+    pub const PROCESS: [EnvOp; 16] = [
         EnvOp::ProcessRun,
         EnvOp::ProcessStdout,
         EnvOp::ProcessStderr,
         EnvOp::ProcessStatus,
         EnvOp::ProcessRunWithLimit,
         EnvOp::ProcessRunStreamed,
+        EnvOp::ProcessSpawn,
+        EnvOp::ProcessPump,
+        EnvOp::ProcessStdoutChunk,
+        EnvOp::ProcessStderrChunk,
+        EnvOp::ProcessCloseStdin,
+        EnvOp::ProcessExited,
+        EnvOp::ProcessDone,
+        EnvOp::ProcessFinish,
+        EnvOp::ProcessCancel,
+        EnvOp::ProcessStdinClosed,
     ];
 
     /// Returns the resolver-side trusted identity of this operation.
@@ -495,6 +574,16 @@ impl EnvOp {
             EnvOp::ProcessStatus => TrustedPrivateOp::ProcessStatus,
             EnvOp::ProcessRunWithLimit => TrustedPrivateOp::ProcessRunWithLimit,
             EnvOp::ProcessRunStreamed => TrustedPrivateOp::ProcessRunStreamed,
+            EnvOp::ProcessSpawn => TrustedPrivateOp::ProcessSpawn,
+            EnvOp::ProcessPump => TrustedPrivateOp::ProcessPump,
+            EnvOp::ProcessStdoutChunk => TrustedPrivateOp::ProcessStdoutChunk,
+            EnvOp::ProcessStderrChunk => TrustedPrivateOp::ProcessStderrChunk,
+            EnvOp::ProcessCloseStdin => TrustedPrivateOp::ProcessCloseStdin,
+            EnvOp::ProcessExited => TrustedPrivateOp::ProcessExited,
+            EnvOp::ProcessDone => TrustedPrivateOp::ProcessDone,
+            EnvOp::ProcessFinish => TrustedPrivateOp::ProcessFinish,
+            EnvOp::ProcessCancel => TrustedPrivateOp::ProcessCancel,
+            EnvOp::ProcessStdinClosed => TrustedPrivateOp::ProcessStdinClosed,
         }
     }
 
@@ -525,13 +614,26 @@ impl EnvOp {
             EnvOp::ProcessStatus => "status",
             EnvOp::ProcessRunWithLimit => "run_with_limit",
             EnvOp::ProcessRunStreamed => "run_streamed",
+            EnvOp::ProcessSpawn => "spawn",
+            EnvOp::ProcessPump => "pump",
+            EnvOp::ProcessStdoutChunk => "stdout_chunk",
+            EnvOp::ProcessStderrChunk => "stderr_chunk",
+            EnvOp::ProcessCloseStdin => "close_stdin",
+            EnvOp::ProcessExited => "exited",
+            EnvOp::ProcessDone => "done",
+            EnvOp::ProcessFinish => "finish",
+            EnvOp::ProcessCancel => "cancel",
+            EnvOp::ProcessStdinClosed => "stdin_closed",
         }
     }
 
     /// Returns the parameter ownership modes in declaration order:
-    /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`, and
-    /// all-read parameters for every other operation, including all
-    /// eight JSON operations (ADR-030) and all six process
+    /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`,
+    /// `[Mut, Read, Read, Read]` for `ProcessPump` and `[Mut]` for
+    /// the other mutating child operations (`ProcessCloseStdin`,
+    /// `ProcessFinish`, `ProcessCancel`; ADR-031), and all-read
+    /// parameters for every other operation, including all eight
+    /// JSON operations (ADR-030) and the remaining process
     /// operations.
     pub const fn modes(self) -> &'static [ParamMode] {
         match self {
@@ -548,14 +650,26 @@ impl EnvOp {
             | EnvOp::JsonIsNull
             | EnvOp::ProcessStdout
             | EnvOp::ProcessStderr
-            | EnvOp::ProcessStatus => &[ParamMode::Read],
+            | EnvOp::ProcessStatus
+            | EnvOp::ProcessStdoutChunk
+            | EnvOp::ProcessStderrChunk
+            | EnvOp::ProcessExited
+            | EnvOp::ProcessDone
+            | EnvOp::ProcessStdinClosed => &[ParamMode::Read],
             EnvOp::At
             | EnvOp::WriteText
             | EnvOp::JsonField
             | EnvOp::JsonAt
             | EnvOp::ProcessRun
-            | EnvOp::ProcessRunStreamed => &[ParamMode::Read, ParamMode::Read],
+            | EnvOp::ProcessRunStreamed
+            | EnvOp::ProcessSpawn => &[ParamMode::Read, ParamMode::Read],
             EnvOp::ProcessRunWithLimit => &[ParamMode::Read, ParamMode::Read, ParamMode::Read],
+            EnvOp::ProcessPump => {
+                &[ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
+            }
+            EnvOp::ProcessCloseStdin | EnvOp::ProcessFinish | EnvOp::ProcessCancel => {
+                &[ParamMode::Mut]
+            }
         }
     }
 
@@ -577,9 +691,20 @@ impl EnvOp {
             EnvOp::JsonAsString | EnvOp::JsonAsInt | EnvOp::JsonAsBool | EnvOp::JsonIsNull => {
                 &["value"]
             }
-            EnvOp::ProcessRun | EnvOp::ProcessRunStreamed => &["executable", "args"],
+            EnvOp::ProcessRun | EnvOp::ProcessRunStreamed | EnvOp::ProcessSpawn => {
+                &["executable", "args"]
+            }
             EnvOp::ProcessRunWithLimit => &["executable", "args", "max_bytes"],
             EnvOp::ProcessStdout | EnvOp::ProcessStderr | EnvOp::ProcessStatus => &["output"],
+            EnvOp::ProcessPump => &["child", "input", "offset", "timeout_ms"],
+            EnvOp::ProcessStdoutChunk
+            | EnvOp::ProcessStderrChunk
+            | EnvOp::ProcessCloseStdin
+            | EnvOp::ProcessExited
+            | EnvOp::ProcessDone
+            | EnvOp::ProcessFinish
+            | EnvOp::ProcessCancel
+            | EnvOp::ProcessStdinClosed => &["child"],
         }
     }
 
@@ -741,6 +866,69 @@ impl EnvOp {
                     Box::new(CanonicalType::ProcessOutput),
                     Box::new(CanonicalType::Os(OsEnum::ProcessError)),
                 ),
+            ),
+            EnvOp::ProcessSpawn => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Child),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessPump => (
+                vec![
+                    CanonicalType::Child,
+                    CanonicalType::Primitive(Primitive::Buffer),
+                    CanonicalType::Primitive(Primitive::Int),
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Int)),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessStdoutChunk => (
+                vec![CanonicalType::Child],
+                CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            EnvOp::ProcessStderrChunk => (
+                vec![CanonicalType::Child],
+                CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            EnvOp::ProcessCloseStdin => (
+                vec![CanonicalType::Child],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Void)),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessExited => (
+                vec![CanonicalType::Child],
+                CanonicalType::Primitive(Primitive::Bool),
+            ),
+            EnvOp::ProcessDone => (
+                vec![CanonicalType::Child],
+                CanonicalType::Primitive(Primitive::Bool),
+            ),
+            EnvOp::ProcessFinish => (
+                vec![CanonicalType::Child],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Os(OsEnum::Termination)),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessCancel => (
+                vec![CanonicalType::Child],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Os(OsEnum::Termination)),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessStdinClosed => (
+                vec![CanonicalType::Child],
+                CanonicalType::Primitive(Primitive::Bool),
             ),
         };
         ExternalFunctionInfo {
@@ -924,8 +1112,8 @@ impl TypeInfo {
     /// enums (`InputError`, the ADR-029 OS enums, the ADR-030
     /// `JsonError` enum, `Option[T]`, `Result[T, E]`, keyed
     /// structurally by kind and recursively canonical payloads) and
-    /// the sealed owners (`Arguments`, `ProcessOutput`, and the
-    /// ADR-030 `JsonValue`) have
+    /// the sealed owners (`Arguments`, `ProcessOutput`, the
+    /// ADR-030 `JsonValue`, and the ADR-031 `Child`) have
     /// canonical forms; user structs/enums and arrays of them do not,
     /// because their identity is the declaring module's symbol, never
     /// an exporter-local number another checker could reuse. This is
@@ -971,15 +1159,15 @@ impl TypeInfo {
     }
 
     /// Returns whether values of `ty` are trivially Copy in this module.
-    /// The sealed `Arguments`/`ProcessOutput`/`JsonValue` owners are
-    /// never Copy (ADR-029/ADR-030), so every aggregate or
+    /// The sealed `Arguments`/`ProcessOutput`/`JsonValue`/`Child`
+    /// owners are never Copy (ADR-029/ADR-030/ADR-031), so every aggregate or
     /// specialization containing one is non-Copy as well.
     pub fn is_copy_type(&self, ty: Type) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer) => false,
             Type::Primitive(Primitive::Void) => false,
             Type::Primitive(_) => true,
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => false,
             Type::Struct(symbol) => self
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
@@ -1346,6 +1534,72 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Type::Struct(symbol) => self.resource_symbols.contains(&symbol),
             _ => false,
         }
+    }
+
+    /// Returns whether `ty` is `Child` or contains it transitively
+    /// through struct fields, enum payloads (including interned
+    /// `Option[T]`/`Result[T, E]` specializations) or array
+    /// elements (ADR-031). `Child` is sealed, movable and never
+    /// cloneable, so a `clone(...)` of any such type would
+    /// duplicate the single child owner. Nominal cycles stop at
+    /// the already-visited symbol.
+    fn type_contains_child(&self, ty: Type) -> bool {
+        fn contains(
+            checker: &TypeChecker<'_, '_>,
+            ty: Type,
+            visiting: &mut HashSet<(u8, SymbolId)>,
+        ) -> bool {
+            match ty {
+                Type::Child => true,
+                Type::Primitive(_)
+                | Type::Arguments
+                | Type::ProcessOutput
+                | Type::JsonValue
+                | Type::Error => false,
+                Type::Array { element, .. } => contains(checker, element.to_type(), visiting),
+                Type::Struct(symbol) => {
+                    if !visiting.insert((0, symbol)) {
+                        return false;
+                    }
+                    let found = checker
+                        .info
+                        .struct_by_symbol(symbol)
+                        .is_some_and(|info| {
+                            info.fields
+                                .iter()
+                                .any(|field| contains(checker, field.ty, visiting))
+                        });
+                    visiting.remove(&(0, symbol));
+                    found
+                }
+                Type::Enum(symbol) => {
+                    if !visiting.insert((1, symbol)) {
+                        return false;
+                    }
+                    let found = if let Some(payload) = checker.option_payload(symbol) {
+                        contains(checker, payload, visiting)
+                    } else if let Some((ok_ty, err_ty)) = checker.result_pair(symbol) {
+                        contains(checker, ok_ty, visiting)
+                            || contains(checker, err_ty, visiting)
+                    } else if let Some(variants) = checker.synthetic_enum_payloads.get(&symbol) {
+                        variants
+                            .iter()
+                            .flatten()
+                            .any(|payload| contains(checker, *payload, visiting))
+                    } else {
+                        checker.info.enum_by_symbol(symbol).is_some_and(|info| {
+                            info.variants
+                                .iter()
+                                .flat_map(|variant| variant.payload.iter())
+                                .any(|field| contains(checker, field.ty, visiting))
+                        })
+                    };
+                    visiting.remove(&(1, symbol));
+                    found
+                }
+            }
+        }
+        contains(self, ty, &mut HashSet::new())
     }
 
     /// Reports `E2026` and returns `true` when `ty` is a resource type
@@ -2497,9 +2751,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             return self.intern_json_error(ty.span);
         }
-        // Sealed owned types (ADR-029/ADR-030): `Arguments`,
-        // `ProcessOutput` and `JsonValue` are compiler-provided
-        // sealed handles,
+        // Sealed owned types (ADR-029/ADR-030/ADR-031):
+        // `Arguments`, `ProcessOutput`, `JsonValue` and `Child`
+        // are compiler-provided sealed handles,
         // available in type position everywhere, even without
         // imports, and reserved against struct/enum declarations
         // (`E2023` above) before ordinary lookup, so no user type
@@ -2507,7 +2761,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // arguments. None is a primitive or an array element
         // (the array branch above rejects them), and none has
         // any constructor or implicit conversion: values come only
-        // from the compiler-provided operations, or an explicit
+        // from the compiler-provided operations, or (except for
+        // the never-cloneable `Child`, ADR-031) an explicit
         // `clone` of such a value — never from integers, buffers,
         // member syntax or a call.
         if let Some(sealed_ty) = sealed_type_from_name(&ty.name.name) {
@@ -2652,7 +2907,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .enum_by_symbol(symbol)
                 .map(|info| info.name.clone())
                 .unwrap_or_else(|| ty.name()),
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => ty.name(),
             Type::Array { element, length } => {
                 format!("[{}; {length}]", self.display_type(element.to_type()))
             }
@@ -5328,6 +5583,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     | Type::Arguments
                     | Type::ProcessOutput
                     | Type::JsonValue
+                    | Type::Child
                     | Type::Array { .. }
                     | Type::Primitive(Primitive::String | Primitive::Buffer)
             )
@@ -5559,6 +5815,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         | Type::Arguments
                         | Type::ProcessOutput
                         | Type::JsonValue
+                        | Type::Child
                         | Type::Array { .. }
                         | Type::Primitive(Primitive::String | Primitive::Buffer)
                 );
@@ -5589,6 +5846,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 | Type::Arguments
                 | Type::ProcessOutput
                 | Type::JsonValue
+                | Type::Child
                 | Type::Array { .. }
                 | Type::Primitive(Primitive::String | Primitive::Buffer)
         );
@@ -6524,7 +6782,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .get(&symbol)
                 .cloned()
                 .unwrap_or_else(|| ty.name()),
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => ty.name(),
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => ty.name(),
             Type::Array { element, length } => {
                 format!(
                     "[{}; {length}]",
@@ -6549,7 +6807,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             Type::Primitive(_) => true,
             // Sealed owners are never Copy (ADR-029/ADR-030), so any
             // specialization carrying one is non-Copy too.
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
+            Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child => false,
             Type::Struct(symbol) => self
                 .info
                 .struct_by_symbol(symbol)
@@ -6880,6 +7138,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             CanonicalType::Arguments => Type::Arguments,
             CanonicalType::ProcessOutput => Type::ProcessOutput,
             CanonicalType::JsonValue => Type::JsonValue,
+            CanonicalType::Child => Type::Child,
             CanonicalType::JsonError => self.intern_json_error(span),
             CanonicalType::Option(payload) => {
                 let payload_ty = self.materialize_canonical(payload, span);
@@ -7584,7 +7843,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             // Enum array elements stay deferred in P3.06 (ADR-012),
             // and the sealed owners are never array elements either
             // (ADR-029).
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
+            Type::Enum(_)
+            | Type::Arguments
+            | Type::ProcessOutput
+            | Type::JsonValue
+            | Type::Child => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -7656,7 +7919,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // not `E2016` (B3).
         if matches!(
             value_ty,
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue | Type::Child
         ) {
             self.error(
                 DiagnosticCode::UNKNOWN_TYPE,
@@ -7683,7 +7946,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             // Enum array elements stay deferred in P3.06 (ADR-012),
             // and the sealed owners are never array elements either
             // (ADR-029).
-            Type::Enum(_) | Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
+            Type::Enum(_)
+            | Type::Arguments
+            | Type::ProcessOutput
+            | Type::JsonValue
+            | Type::Child => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -8815,6 +9082,22 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         span,
                     );
                     Type::Error
+                } else if self.type_contains_child(arg_ty) {
+                    // ADR-031: `Child` is movable but never
+                    // cloneable, including transitively inside
+                    // aggregates; cloning would duplicate the
+                    // single child owner.
+                    let arg_display = self.display_type(arg_ty);
+                    self.error(
+                        DiagnosticCode::TYPE_MISMATCH,
+                        format!(
+                            "cannot clone a value of type `{arg_display}`; \
+                             `Child` is never cloneable, even inside \
+                             aggregates — move the value to transfer ownership"
+                        ),
+                        span,
+                    );
+                    Type::Error
                 } else if arg_ty.is_void() {
                     self.error(
                         DiagnosticCode::TYPE_MISMATCH,
@@ -9059,6 +9342,7 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
         Type::Arguments => Some(CanonicalType::Arguments),
         Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
         Type::JsonValue => Some(CanonicalType::JsonValue),
+        Type::Child => Some(CanonicalType::Child),
         Type::Array { element, length } => match element {
             ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
                 Box::new(CanonicalType::Primitive(primitive)),
@@ -9284,7 +9568,8 @@ fn type_layout_and_copy(
         Type::Primitive(Primitive::String | Primitive::Buffer)
         | Type::Arguments
         | Type::ProcessOutput
-        | Type::JsonValue => Ok((Layout { size: 8, align: 8 }, false)),
+        | Type::JsonValue
+        | Type::Child => Ok((Layout { size: 8, align: 8 }, false)),
         Type::Primitive(primitive) => Ok((primitive.layout(), true)),
         Type::Struct(symbol) => {
             if let Some(found) = cache.get(&symbol) {

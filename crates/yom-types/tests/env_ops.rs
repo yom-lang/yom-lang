@@ -19,7 +19,7 @@ use yom_types::{
     check_module_with_external_canonical,
 };
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 32] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -42,6 +42,16 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::ProcessStatus,
     TrustedPrivateOp::ProcessRunWithLimit,
     TrustedPrivateOp::ProcessRunStreamed,
+    TrustedPrivateOp::ProcessSpawn,
+    TrustedPrivateOp::ProcessPump,
+    TrustedPrivateOp::ProcessStdoutChunk,
+    TrustedPrivateOp::ProcessStderrChunk,
+    TrustedPrivateOp::ProcessCloseStdin,
+    TrustedPrivateOp::ProcessExited,
+    TrustedPrivateOp::ProcessDone,
+    TrustedPrivateOp::ProcessFinish,
+    TrustedPrivateOp::ProcessCancel,
+    TrustedPrivateOp::ProcessStdinClosed,
 ];
 
 fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -131,6 +141,16 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::ProcessStatus,
             EnvOp::ProcessRunWithLimit,
             EnvOp::ProcessRunStreamed,
+            EnvOp::ProcessSpawn,
+            EnvOp::ProcessPump,
+            EnvOp::ProcessStdoutChunk,
+            EnvOp::ProcessStderrChunk,
+            EnvOp::ProcessCloseStdin,
+            EnvOp::ProcessExited,
+            EnvOp::ProcessDone,
+            EnvOp::ProcessFinish,
+            EnvOp::ProcessCancel,
+            EnvOp::ProcessStdinClosed,
         ]
     );
     assert_eq!(
@@ -173,8 +193,18 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::ProcessStatus,
             EnvOp::ProcessRunWithLimit,
             EnvOp::ProcessRunStreamed,
+            EnvOp::ProcessSpawn,
+            EnvOp::ProcessPump,
+            EnvOp::ProcessStdoutChunk,
+            EnvOp::ProcessStderrChunk,
+            EnvOp::ProcessCloseStdin,
+            EnvOp::ProcessExited,
+            EnvOp::ProcessDone,
+            EnvOp::ProcessFinish,
+            EnvOp::ProcessCancel,
+            EnvOp::ProcessStdinClosed,
         ],
-        "PROCESS is the six std.process operations"
+        "PROCESS is the sixteen std.process operations"
     );
     let mut seen = HashSet::new();
     for op in EnvOp::ALL {
@@ -204,6 +234,16 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "__process_status",
         "__process_run_with_limit",
         "__process_run_streamed",
+        "__process_spawn",
+        "__process_pump",
+        "__process_stdout_chunk",
+        "__process_stderr_chunk",
+        "__process_close_stdin",
+        "__process_exited",
+        "__process_done",
+        "__process_finish",
+        "__process_cancel",
+        "__process_stdin_closed",
     ];
     let expected_public_names = [
         "args",
@@ -228,6 +268,16 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "status",
         "run_with_limit",
         "run_streamed",
+        "spawn",
+        "pump",
+        "stdout_chunk",
+        "stderr_chunk",
+        "close_stdin",
+        "exited",
+        "done",
+        "finish",
+        "cancel",
+        "stdin_closed",
     ];
     let expected_trusted = [
         TrustedPrivateOp::EnvArgs,
@@ -252,6 +302,16 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         TrustedPrivateOp::ProcessStatus,
         TrustedPrivateOp::ProcessRunWithLimit,
         TrustedPrivateOp::ProcessRunStreamed,
+        TrustedPrivateOp::ProcessSpawn,
+        TrustedPrivateOp::ProcessPump,
+        TrustedPrivateOp::ProcessStdoutChunk,
+        TrustedPrivateOp::ProcessStderrChunk,
+        TrustedPrivateOp::ProcessCloseStdin,
+        TrustedPrivateOp::ProcessExited,
+        TrustedPrivateOp::ProcessDone,
+        TrustedPrivateOp::ProcessFinish,
+        TrustedPrivateOp::ProcessCancel,
+        TrustedPrivateOp::ProcessStdinClosed,
     ];
     for (((op, name), trusted), public) in EnvOp::ALL
         .into_iter()
@@ -296,7 +356,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(EnvOp::JsonAsInt.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::JsonAsBool.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::JsonIsNull.modes(), &[ParamMode::Read]);
-    // Every process operation is all-read.
+    // The ADR-029 process operations are all-read.
     assert_eq!(
         EnvOp::ProcessRun.modes(),
         &[ParamMode::Read, ParamMode::Read]
@@ -312,6 +372,24 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         EnvOp::ProcessRunStreamed.modes(),
         &[ParamMode::Read, ParamMode::Read]
     );
+    // ADR-031 child operations: mutating operations take `mut
+    // child`; spawn and the read-only queries are all-read.
+    assert_eq!(
+        EnvOp::ProcessSpawn.modes(),
+        &[ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(
+        EnvOp::ProcessPump.modes(),
+        &[ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(EnvOp::ProcessStdoutChunk.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessStderrChunk.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessCloseStdin.modes(), &[ParamMode::Mut]);
+    assert_eq!(EnvOp::ProcessExited.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessDone.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessFinish.modes(), &[ParamMode::Mut]);
+    assert_eq!(EnvOp::ProcessCancel.modes(), &[ParamMode::Mut]);
+    assert_eq!(EnvOp::ProcessStdinClosed.modes(), &[ParamMode::Read]);
 
     let span = descriptor_span();
     for op in EnvOp::ALL {
@@ -510,7 +588,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         CanonicalType::Primitive(Primitive::Bool)
     );
 
-    // The four process signatures are exact (ADR-029/process-host).
+    // The six ADR-029 process signatures are exact (process-host).
     let run = EnvOp::ProcessRun.signature(span);
     assert_eq!(
         run.params,
@@ -573,6 +651,105 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(streamed.param_names, run.param_names.clone());
     assert_eq!(streamed.param_modes, run.param_modes.clone());
     assert_eq!(streamed.return_type, run.return_type);
+
+    // The ten ADR-031 child signatures are exact, in descriptor
+    // order after `run_streamed`.
+    let process_error = CanonicalType::Os(OsEnum::ProcessError);
+    let spawn = EnvOp::ProcessSpawn.signature(span);
+    assert_eq!(
+        spawn.params,
+        [
+            CanonicalType::Primitive(Primitive::String),
+            CanonicalType::Arguments,
+        ]
+    );
+    assert_eq!(spawn.param_names, ["executable", "args"]);
+    assert_eq!(spawn.param_modes, [ParamMode::Read, ParamMode::Read]);
+    assert_eq!(
+        spawn.return_type,
+        CanonicalType::Result(Box::new(CanonicalType::Child), Box::new(process_error.clone())),
+        "ProcessSpawn returns exactly Result[Child, ProcessError]"
+    );
+
+    let pump = EnvOp::ProcessPump.signature(span);
+    assert_eq!(
+        pump.params,
+        [
+            CanonicalType::Child,
+            CanonicalType::Primitive(Primitive::Buffer),
+            CanonicalType::Primitive(Primitive::Int),
+            CanonicalType::Primitive(Primitive::Int),
+        ]
+    );
+    assert_eq!(pump.param_names, ["child", "input", "offset", "timeout_ms"]);
+    assert_eq!(
+        pump.param_modes,
+        [ParamMode::Mut, ParamMode::Read, ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(
+        pump.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::Int)),
+            Box::new(process_error.clone()),
+        ),
+        "ProcessPump returns exactly Result[int, ProcessError]"
+    );
+
+    for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
+        let signature = op.signature(span);
+        assert_eq!(signature.params, [CanonicalType::Child], "{op:?}");
+        assert_eq!(signature.param_names, ["child"], "{op:?}");
+        assert_eq!(signature.param_modes, [ParamMode::Read], "{op:?}");
+        assert_eq!(
+            signature.return_type,
+            CanonicalType::Primitive(Primitive::Buffer),
+            "{op:?} returns an independent buffer copy"
+        );
+    }
+
+    let close_stdin = EnvOp::ProcessCloseStdin.signature(span);
+    assert_eq!(close_stdin.params, [CanonicalType::Child]);
+    assert_eq!(close_stdin.param_names, ["child"]);
+    assert_eq!(close_stdin.param_modes, [ParamMode::Mut]);
+    assert_eq!(
+        close_stdin.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::Void)),
+            Box::new(process_error.clone()),
+        ),
+        "ProcessCloseStdin returns exactly Result[void, ProcessError]"
+    );
+
+    for op in [
+        EnvOp::ProcessExited,
+        EnvOp::ProcessDone,
+        EnvOp::ProcessStdinClosed,
+    ] {
+        let signature = op.signature(span);
+        assert_eq!(signature.params, [CanonicalType::Child], "{op:?}");
+        assert_eq!(signature.param_names, ["child"], "{op:?}");
+        assert_eq!(signature.param_modes, [ParamMode::Read], "{op:?}");
+        assert_eq!(
+            signature.return_type,
+            CanonicalType::Primitive(Primitive::Bool),
+            "{op:?} returns bool"
+        );
+    }
+
+    for op in [EnvOp::ProcessFinish, EnvOp::ProcessCancel] {
+        let signature = op.signature(span);
+        assert_eq!(signature.params, [CanonicalType::Child], "{op:?}");
+        assert_eq!(signature.param_names, ["child"], "{op:?}");
+        assert_eq!(signature.param_modes, [ParamMode::Mut], "{op:?}");
+        assert_eq!(
+            signature.return_type,
+            CanonicalType::Result(
+                Box::new(CanonicalType::Os(OsEnum::Termination)),
+                Box::new(process_error.clone()),
+            ),
+            "{op:?} returns exactly Result[Termination, ProcessError]"
+        );
+    }
 }
 
 #[test]
@@ -1829,6 +2006,117 @@ fn without_capability_process_spellings_are_not_granted() {
     assert_eq!(
         undefined, 6,
         "six ungranted process uses are six E2002s: {:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn process_child_calls_are_excluded_from_contract_predicates() {
+    // ADR-031: no child operation is pure, so none may appear in a
+    // contract predicate directly (E2013) or inside `old(...)`
+    // (E2019), exactly like the ADR-029 process operations.
+    for (params, expr) in [
+        (
+            "executable: string, args: Arguments",
+            "__process_spawn(executable, args)",
+        ),
+        (
+            "mut child: Child, input: buffer, offset: int, timeout_ms: int",
+            "__process_pump(mut child, input, offset, timeout_ms)",
+        ),
+        ("child: Child", "__process_stdout_chunk(child)"),
+        ("child: Child", "__process_stderr_chunk(child)"),
+        ("mut child: Child", "__process_close_stdin(mut child)"),
+        ("child: Child", "__process_exited(child)"),
+        ("child: Child", "__process_done(child)"),
+        ("mut child: Child", "__process_finish(mut child)"),
+        ("mut child: Child", "__process_cancel(mut child)"),
+        ("child: Child", "__process_stdin_closed(child)"),
+    ] {
+        expect_any_code(
+            &format!("fn f({params}):\n    requires {expr}\n    print(1)\n"),
+            "E2013",
+        );
+        expect_any_code(
+            &format!("fn f({params}):\n    ensures old({expr})\n    print(1)\n"),
+            "E2019",
+        );
+    }
+    // Through an ordinary wrapper the call is still not a checked
+    // predicate helper.
+    expect_any_code(
+        concat!(
+            "fn done(child: Child) -> bool:\n",
+            "    return __process_done(child)\n",
+            "fn f(child: Child):\n",
+            "    requires done(child)\n",
+            "    print(1)\n",
+        ),
+        "E2013",
+    );
+}
+
+#[test]
+fn trusted_process_child_calls_check_clean_through_exact_wrapper_modes() {
+    // The fixture shape: each wrapper forwards the descriptor
+    // modes verbatim — `mut child` for pump/close_stdin/finish/
+    // cancel, plain reads for spawn and the queries.
+    expect_clean(concat!(
+        "fn spawn(executable: string, args: Arguments) -> Result[Child, ProcessError]:\n",
+        "    return __process_spawn(executable, args)\n",
+        "fn pump(mut child: Child, input: buffer, offset: int, timeout_ms: int) -> Result[int, ProcessError]:\n",
+        "    return __process_pump(mut child, input, offset, timeout_ms)\n",
+        "fn stdout_chunk(child: Child) -> buffer:\n",
+        "    return __process_stdout_chunk(child)\n",
+        "fn stderr_chunk(child: Child) -> buffer:\n",
+        "    return __process_stderr_chunk(child)\n",
+        "fn close_stdin(mut child: Child) -> Result[void, ProcessError]:\n",
+        "    return __process_close_stdin(mut child)\n",
+        "fn exited(child: Child) -> bool:\n",
+        "    return __process_exited(child)\n",
+        "fn done(child: Child) -> bool:\n",
+        "    return __process_done(child)\n",
+        "fn finish(mut child: Child) -> Result[Termination, ProcessError]:\n",
+        "    return __process_finish(mut child)\n",
+        "fn cancel(mut child: Child) -> Result[Termination, ProcessError]:\n",
+        "    return __process_cancel(mut child)\n",
+        "fn stdin_closed(child: Child) -> bool:\n",
+        "    return __process_stdin_closed(child)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+}
+
+#[test]
+fn without_capability_process_child_spellings_are_not_granted() {
+    let source = concat!(
+        "fn f(v: int) -> int:\n",
+        "    let a = __process_spawn(v, v)\n",
+        "    let b = __process_pump(v, v, v, v)\n",
+        "    let c = __process_stdout_chunk(v)\n",
+        "    let d = __process_stderr_chunk(v)\n",
+        "    let e = __process_close_stdin(v)\n",
+        "    let f = __process_exited(v)\n",
+        "    let g = __process_done(v)\n",
+        "    let h = __process_finish(v)\n",
+        "    let i = __process_cancel(v)\n",
+        "    let j = __process_stdin_closed(v)\n",
+        "    return v\n",
+    );
+    let file = SourceFile::new(SourceId::from_index(0), "env_ops.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    let undefined = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 10,
+        "ten ungranted child uses are ten E2002s: {:?}",
         resolved.diagnostics
     );
 }

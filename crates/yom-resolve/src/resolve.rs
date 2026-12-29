@@ -44,7 +44,8 @@ const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 /// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations, the
 /// `Fs*` operations per ADR-029, the `Json*` operations per
 /// ADR-030, and the `Process*` operations per ADR-029 /
-/// `process-host.md`). These are *not* fallback
+/// `process-host.md` plus the ADR-031 interactive-child
+/// operations). These are *not* fallback
 /// builtins: resolution binds one only when the driver passes the
 /// matching capability for that specific trusted bundled module,
 /// after ordinary lexical lookup, so entry code sees an ordinary
@@ -173,6 +174,53 @@ pub enum TrustedPrivateOp {
     /// `ProcessRun` but streaming (empty captured streams; the
     /// result carries the termination status).
     ProcessRunStreamed,
+    /// `__process_spawn(executable: string, args: Arguments) ->
+    /// Result[Child, ProcessError]`, bound only in the trusted
+    /// `std.process` bundled source (ADR-031): launch one
+    /// interactive child process directly (no shell, no `PATH`
+    /// search) and take its sealed owner.
+    ProcessSpawn,
+    /// `__process_pump(mut child: Child, input: buffer, offset:
+    /// int, timeout_ms: int) -> Result[int, ProcessError]`,
+    /// bound only in the trusted `std.process` bundled source
+    /// (ADR-031): one duplex step for a live child.
+    ProcessPump,
+    /// `__process_stdout_chunk(child: Child) -> buffer`, bound
+    /// only in the trusted `std.process` bundled source: an
+    /// independent copy of the child's latest stdout chunk.
+    ProcessStdoutChunk,
+    /// `__process_stderr_chunk(child: Child) -> buffer`, bound
+    /// only in the trusted `std.process` bundled source: an
+    /// independent copy of the child's latest stderr chunk.
+    ProcessStderrChunk,
+    /// `__process_close_stdin(mut child: Child) ->
+    /// Result[void, ProcessError]`, bound only in the trusted
+    /// `std.process` bundled source: close the child's stdin
+    /// idempotently before finalization.
+    ProcessCloseStdin,
+    /// `__process_exited(child: Child) -> bool`, bound only in
+    /// the trusted `std.process` bundled source: whether the
+    /// child's direct exit has been observed.
+    ProcessExited,
+    /// `__process_done(child: Child) -> bool`, bound only in the
+    /// trusted `std.process` bundled source: whether the child
+    /// has exited and both outputs have reached EOF.
+    ProcessDone,
+    /// `__process_finish(mut child: Child) ->
+    /// Result[Termination, ProcessError]`, bound only in the
+    /// trusted `std.process` bundled source: finalize a done
+    /// child and return its cached termination.
+    ProcessFinish,
+    /// `__process_cancel(mut child: Child) ->
+    /// Result[Termination, ProcessError]`, bound only in the
+    /// trusted `std.process` bundled source: close the pipes,
+    /// terminate a still-live direct child and return its
+    /// termination.
+    ProcessCancel,
+    /// `__process_stdin_closed(child: Child) -> bool`, bound only
+    /// in the trusted `std.process` bundled source: whether the
+    /// child's stdin is closed.
+    ProcessStdinClosed,
 }
 
 impl TrustedPrivateOp {
@@ -210,6 +258,16 @@ impl TrustedPrivateOp {
             Self::ProcessStatus => "__process_status",
             Self::ProcessRunWithLimit => "__process_run_with_limit",
             Self::ProcessRunStreamed => "__process_run_streamed",
+            Self::ProcessSpawn => "__process_spawn",
+            Self::ProcessPump => "__process_pump",
+            Self::ProcessStdoutChunk => "__process_stdout_chunk",
+            Self::ProcessStderrChunk => "__process_stderr_chunk",
+            Self::ProcessCloseStdin => "__process_close_stdin",
+            Self::ProcessExited => "__process_exited",
+            Self::ProcessDone => "__process_done",
+            Self::ProcessFinish => "__process_finish",
+            Self::ProcessCancel => "__process_cancel",
+            Self::ProcessStdinClosed => "__process_stdin_closed",
         }
     }
 }
@@ -1024,9 +1082,10 @@ impl Resolver {
             // reaches here and records nothing; the checker
             // synthesizes the one nominal enum per identity on
             // demand. The sealed-owner names `Arguments` /
-            // `ProcessOutput` / `JsonValue` are deliberately not
-            // fallbacks here: they have no constructor syntax, so an
-            // unshadowed use stays an ordinary undefined name.
+            // `ProcessOutput` / `JsonValue` / `Child` are
+            // deliberately not fallbacks here: they have no
+            // constructor syntax, so an unshadowed use stays an
+            // ordinary undefined name.
             None if ident.name == "Option"
                 || ident.name == "Result"
                 || ident.name == "InputError"
