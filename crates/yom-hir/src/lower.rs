@@ -140,11 +140,7 @@ pub fn lower_module(
             lowerer.instance_locals.insert(id, fresh);
         }
         let contracts = lowerer.lower_contracts(function, request.target, None)?;
-        let block = if matches!(request.returned, yom_types::GenericReturn::Block) {
-            Some(lowerer.template_block(&function.body, request)?)
-        } else {
-            None
-        };
+        let block = lowerer.template_block(&function.body, request)?;
         instances.push(crate::HirInstance {
             request: request.clone(),
             contracts,
@@ -216,6 +212,24 @@ struct Lowerer<'a> {
 }
 
 impl Lowerer<'_> {
+    fn template_value(
+        &mut self,
+        expr: &Expr,
+        request: &yom_types::GenericInstance,
+    ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::Name(name) = &expr.kind {
+            let id = self.symbol_at(name, "template parameter")?;
+            let index = request
+                .params
+                .iter()
+                .position(|p| self.instance_locals.get(&id) == Some(&p.symbol))
+                .ok_or_else(|| self.internal(expr.span, "missing template parameter"))?;
+            Ok(crate::TemplateValue::Parameter(index, expr.span))
+        } else {
+            Ok(crate::TemplateValue::Fixed(self.lower_expr(expr)?))
+        }
+    }
+
     fn template_block(
         &mut self,
         block: &Block,
@@ -226,18 +240,16 @@ impl Lowerer<'_> {
         for stmt in &block.statements {
             let kind = match &stmt.kind {
                 StmtKind::Return { value: Some(expr) } => {
-                    if let ExprKind::Name(name) = &expr.kind {
-                        let id = self.symbol_at(name, "template parameter")?;
-                        let index = request
-                            .params
+                    if let ExprKind::Call { args, .. } = &expr.kind
+                        && request.targets.contains_key(&expr.span)
+                    {
+                        let args = args
                             .iter()
-                            .position(|p| self.instance_locals.get(&id) == Some(&p.symbol))
-                            .ok_or_else(|| {
-                                self.internal(expr.span, "missing template parameter")
-                            })?;
-                        TemplateStmt::Parameter(index, expr.span)
+                            .map(|arg| self.template_value(arg, request))
+                            .collect::<Result<_, _>>()?;
+                        TemplateStmt::Call(expr.span, args)
                     } else {
-                        TemplateStmt::Return(self.lower_expr(expr)?)
+                        TemplateStmt::Return(self.template_value(expr, request)?)
                     }
                 }
                 StmtKind::Assert { condition } => TemplateStmt::Assert(self.lower_expr(condition)?),

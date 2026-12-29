@@ -35,7 +35,7 @@ pub struct HirInstance {
     /// Clauses in declaration order, with original source spans.
     pub contracts: Vec<HirContractClause>,
     /// Branches whose parameter returns still need concrete types.
-    pub block: Option<TemplateBlock>,
+    pub block: TemplateBlock,
 }
 
 /// Template control flow. Concrete expressions are ordinary typed HIR;
@@ -48,13 +48,22 @@ pub struct TemplateBlock {
     pub statements: Vec<(SourceSpan, TemplateStmt)>,
 }
 
+/// An operand which may still depend on a formal type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TemplateValue {
+    /// Formal by declaration index, at the indicated use site.
+    Parameter(usize, SourceSpan),
+    /// A checked expression independent of the substitution.
+    Fixed(HirExpr),
+}
+
 /// A statement in a checked template.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateStmt {
-    /// Return a formal by declaration index, at the indicated use site.
-    Parameter(usize, SourceSpan),
-    /// Return a concrete expression.
-    Return(HirExpr),
+    /// Return a parameter or a concrete expression.
+    Return(TemplateValue),
+    /// Return the result of a direct call identified by its expression span.
+    Call(SourceSpan, Vec<TemplateValue>),
     /// Check an assertion.
     Assert(HirExpr),
     /// Conditional control flow.

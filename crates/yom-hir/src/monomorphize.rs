@@ -5,39 +5,50 @@ use crate::{
     HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirParam, HirStmt, HirStmtKind,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
-use yom_types::{GenericReturn, MAX_GENERIC_INSTANCES};
+use yom_types::{GenericInstance, MAX_GENERIC_INSTANCES};
 
 fn specialize_block(
     block: &crate::TemplateBlock,
+    instance: &GenericInstance,
     params: &[HirParam],
     result: yom_types::Type,
 ) -> Option<HirBlock> {
-    use crate::TemplateStmt;
+    use crate::{TemplateStmt, TemplateValue};
+    let operand = |value: &TemplateValue| match value {
+        TemplateValue::Fixed(expr) => Some(expr.clone()),
+        TemplateValue::Parameter(index, span) => {
+            let p = params.get(*index)?;
+            Some(HirExpr {
+                kind: HirExprKind::Local(p.symbol),
+                ty: p.ty,
+                span: *span,
+            })
+        }
+    };
     let mut statements = Vec::with_capacity(block.statements.len());
     for (span, stmt) in &block.statements {
         let kind = match stmt {
-            TemplateStmt::Parameter(index, span) => {
-                let p = params.get(*index).filter(|p| p.ty == result)?;
-                HirStmtKind::Return {
-                    value: Some(HirExpr {
-                        kind: HirExprKind::Local(p.symbol),
-                        ty: p.ty,
-                        span: *span,
-                    }),
-                }
-            }
-            TemplateStmt::Return(expr) if expr.ty == result => HirStmtKind::Return {
-                value: Some(expr.clone()),
+            TemplateStmt::Return(value) => HirStmtKind::Return {
+                value: Some(operand(value).filter(|expr| expr.ty == result)?),
             },
-            TemplateStmt::Return(_) => return None,
+            TemplateStmt::Call(site, args) => HirStmtKind::Return {
+                value: Some(HirExpr {
+                    kind: HirExprKind::Call {
+                        target: CallTarget::Function(*instance.targets.get(site)?),
+                        args: args.iter().map(operand).collect::<Option<_>>()?,
+                    },
+                    ty: result,
+                    span: *site,
+                }),
+            },
             TemplateStmt::Assert(condition) => HirStmtKind::Assert {
                 condition: condition.clone(),
             },
             TemplateStmt::If(condition, yes, no) => HirStmtKind::If {
                 condition: condition.clone(),
-                then_block: specialize_block(yes, params, result)?,
+                then_block: specialize_block(yes, instance, params, result)?,
                 else_block: match no {
-                    Some(no) => Some(specialize_block(no, params, result)?),
+                    Some(no) => Some(specialize_block(no, instance, params, result)?),
                     None => None,
                 },
             },
@@ -89,45 +100,11 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
                 span: p.span,
             });
         }
-        let local = |index: usize, span| {
-            let param = params.get(index).ok_or_else(malformed)?;
-            Ok::<_, Box<Diagnostic>>(HirExpr {
-                kind: HirExprKind::Local(param.symbol),
-                ty: param.ty,
-                span,
-            })
-        };
         let ty = instance
             .result
             .resolve(&instance.arguments)
             .ok_or_else(malformed)?;
-        let body = match (&instance.returned, &pending.block) {
-            (GenericReturn::Block, Some(block)) => {
-                specialize_block(block, &params, ty).ok_or_else(malformed)?
-            }
-            (GenericReturn::Call { target, args }, None) => {
-                let kind = HirExprKind::Call {
-                    target: CallTarget::Function(*target),
-                    args: args
-                        .iter()
-                        .map(|&(i, span)| local(i, span))
-                        .collect::<Result<_, _>>()?,
-                };
-                let value = HirExpr {
-                    kind,
-                    ty,
-                    span: instance.value_span,
-                };
-                HirBlock {
-                    span: instance.block_span,
-                    statements: vec![HirStmt {
-                        kind: HirStmtKind::Return { value: Some(value) },
-                        span: instance.return_span,
-                    }],
-                }
-            }
-            _ => return Err(malformed()),
-        };
+        let body = specialize_block(&pending.block, instance, &params, ty).ok_or_else(malformed)?;
         emitted.push(HirFunction {
             symbol: instance.target,
             name: format!("{}${}", instance.name, instance.target.index()),

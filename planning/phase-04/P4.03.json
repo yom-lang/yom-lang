@@ -18,6 +18,10 @@
     "Forwarding https://github.com/yom-lang/yom-lang/actions/runs/52635156279 at 537d4d0005779aa95640b4926a377da81c120e80 passed Linux 162882999117 (10m22s), Windows 162882999655 (13m58s) and observation comparison 162890148523.",
     "Concrete contract workspace gate passed 20261229T232855Z-57504b501992. Added qualified dependency name and cross-module regression. First queued debug job 20261229T233022Z-75d45da2a15a selected zero tests; confirmed one relocation test passed in debug 20261229T233556Z-6161c3264d88 and release 20261229T233107Z-b821da1600e3.",
     "Conditional bodies: rbuild 20261229T234006Z-57fb808b4c46 passed 50 debug tests (18 driver contract, 8 generic, 15 type contract, 9 inference). Applied remote formatting from 20261229T234110Z-ffa8a7c05808 and shared formal lookup.",
+    "Conditional bodies at 3c24c93 passed full remote workspace check 20261229T234145Z-0bc029f85e3b before the multi-edge recursive call extension.",
+    "Multi-edge recursion: 20261229T234455Z-c46b7ac7b9df passed 51 focused debug tests including terminating direct and mutual recursion in interpreter and native execution, with four targets across two types and two declarations. Applied wrapping requested by 20261229T234702Z-631e311f2dff.",
+    "Concrete contracts https://github.com/yom-lang/yom-lang/actions/runs/52638310704 at 2be152586d288e605b286a92536a1d148effcd2d passed Windows 162893465257 (12m58s), Linux 162893465890 (9m48s) and comparison 162900001340.",
+    "Multi-edge recursion after forwarding cleanup passed full rbuild --profile check 20261229T234816Z-9a0d7b48d350.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
@@ -61,6 +65,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Executable recursion: check every generic return-call edge in conditional blocks. Forward read formals and checked primitive expressions (e.g. n - 1) to static callees. Verify terminating same-key and mutual recursion, sibling branches, repeated target reuse and rejection of bad arguments in unused branches.",
     "Control-flow slice: check nested if/else, early returns and assert over primitive expressions with ordinary bool and all-path return rules. Each branch returns a matching symbolic parameter or a checked primitive expression. Test selection and move-only ownership, invalid unused branches, concrete arithmetic, missing returns and postconditions on early returns.",
     "Relocation control: a dependency's concrete public function forwards to private generic functions with a predicate helper, old and result; the entry owns a same-named specialization. Require the dependency postcondition to fire with its original line after merge.",
     "Contract slice: ordinary predicate checker and MIR checks for unguarded requires/ensures on concrete primitive parameters and concrete results alongside symbolic slots. Test old, result, repeated instances, helper forwarding, failing pre/post names and original clause locations, unused invalid predicates and unsupported symbolic operations. Keep unique internal symbols; hide specialization suffixes in trap reports.",

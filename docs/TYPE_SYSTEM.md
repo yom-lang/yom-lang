@@ -78,6 +78,19 @@ computed return expressions currently use concrete primitive types. The
 checker verifies every branch before specialization, even in an unused
 function. An early return still runs the function's postconditions.
 
+Each branch can also return a generic call. For example:
+
+```yom
+fn walk[T](x: T, n: int) -> T:
+    requires n >= 0
+    if n == 0:
+        return x
+    return walk(x, n - 1)
+```
+
+`walk(7, 5)` reuses one `walk[int]` specialization. The counter changes
+at runtime; it is a value, not a type argument.
+
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check
 for every type of item, keep the check on its concrete quantity:

@@ -1,9 +1,7 @@
 //! Type inference and checking for the Phase 1 foundation.
 
 mod generics;
-pub use generics::{
-    GenericInstance, GenericParameter, GenericReturn, GenericSlot, MAX_GENERIC_INSTANCES,
-};
+pub use generics::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
 
 use std::collections::{HashMap, HashSet};
 

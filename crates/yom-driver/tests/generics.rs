@@ -122,6 +122,21 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn terminating_recursion_reuses_one_target_per_key_across_branches() {
+    let source = concat!(
+        "fn walk[T](x: T, n: int) -> T:\n",
+        "    requires n >= 0\n",
+        "    if n == 0:\n        return x\n",
+        "    if n > 2:\n        return walk(x, n - 1)\n",
+        "    return step(x, n - 1)\n",
+        "fn step[T](x: T, n: int) -> T:\n    return walk(x, n)\n",
+        "fn main():\n    print(walk(7, 5))\n    print(walk(true, 2))\n",
+        "    print(step(8, 3))\n",
+    );
+    parity("recursive", source, 4, "7\ntrue\n8\n");
+}
+
+#[test]
 fn conditional_returns_preserve_ownership_and_concrete_checks() {
     let source = concat!(
         "fn choose[T](take a: T, take b: T, first: bool) -> T:\n",
@@ -155,6 +170,10 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[T](x: T, n: int) -> T:\n    if n > 0:\n        return bad(x, false)\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
         (
             "fn bad[A, B](a: A, b: B, flag: bool) -> A:\n    if flag:\n        return a\n    return b\nfn main():\n    print(0)\n",
             "E2005",
