@@ -2,10 +2,11 @@
 //! section B).
 //!
 //! A resource `invariant` is checked after complete construction
-//! (including zero-field allocation) and at ordinary method entry
+//! (including zero-field allocation), at ordinary method entry
 //! (before `requires`) and normal exit (after `ensures`, including
-//! `Err` returns), never in the verified destruction hook and never
-//! again for a transfer. External field mutation through a protected
+//! `Err` returns), and at function entry when passed as an
+//! invariant-bearing parameter (ADR-028), never in the verified
+//! destruction hook. External field mutation through a protected
 //! path is `E2018`; shape defects keep `E2020`/`E2019`. Every runtime
 //! case compares exact stdout, trap kind and clause span on the
 //! interpreter and the native backend (the native binary runs as a
@@ -643,8 +644,12 @@ fn ordinary_struct_close_method_still_checks_invariants() {
     assert_stdout("ordinary-close-ok", &passing, "1\n1\n2\n");
 }
 
+// The resource is freshly constructed inside `make` and returned once;
+// the return transfer adds no recheck (ADR-028 checks parameters at the
+// callee entry, not return values of free functions), and the single
+// owner still closes exactly once.
 #[test]
-fn transferred_owner_is_not_rechecked_and_closes_once() {
+fn returned_owner_is_not_rechecked_and_closes_once() {
     let source = concat!(
         "resource Ticket:\n",
         "    id: int\n",
@@ -660,5 +665,5 @@ fn transferred_owner_is_not_rechecked_and_closes_once() {
         "    let ticket = make()\n",
         "    print(ticket.id)\n",
     );
-    assert_stdout("transfer-no-recheck", source, "3\n3\n");
+    assert_stdout("return-transfer-no-recheck", source, "3\n3\n");
 }

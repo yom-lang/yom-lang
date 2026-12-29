@@ -156,7 +156,6 @@ fn lower_function(
                 .find(|structure| structure.symbol == symbol)
                 .is_some_and(|structure| !structure.invariants.is_empty())
         });
-    let has_exit_checks = !ensures.is_empty() || has_owner_invariants;
     let mut lowerer = FunctionLowerer::new(
         module,
         function.return_type,
@@ -194,6 +193,34 @@ fn lower_function(
     }
     lowerer.receiver_local = receiver_local;
 
+    // ADR-028: non-receiver `mut` parameters must still satisfy their
+    // invariants when control returns to the caller, because the callee can
+    // replace the whole value (for example `other = self` while the receiver
+    // is temporarily invalid). The shared exit path rechecks them before
+    // copy-out. A method with owner invariants may also have copied its
+    // temporarily invalid receiver into a return value, so its return value
+    // is checked before being handed back.
+    let exit_param_checks: Vec<LocalId> = function
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(index, param)| {
+            !(function.receiver.is_some() && *index == 0)
+                && param.mode == ParamMode::Mut
+                && lowerer.type_may_have_invariants(param.ty)
+        })
+        .map(|(index, _)| params[index])
+        .collect();
+    let check_return_invariant = has_owner_invariants
+        && !return_void
+        && lowerer.type_may_have_invariants(function.return_type);
+    lowerer.exit_param_checks = exit_param_checks;
+    lowerer.check_return_invariant = check_return_invariant;
+    let has_exit_checks = !lowerer.ensures.is_empty()
+        || has_owner_invariants
+        || !lowerer.exit_param_checks.is_empty()
+        || check_return_invariant;
+
     if !return_void && has_exit_checks {
         let result_local = lowerer.add_local(
             function.return_type,
@@ -225,7 +252,17 @@ fn lower_function(
     if !is_destruction_hook
         && let (Some(struct_symbol), Some(receiver)) = (function.owner_struct, receiver_local)
     {
-        lowerer.emit_struct_invariants(struct_symbol, receiver, function.span)?;
+        lowerer.emit_value_invariants(Type::Struct(struct_symbol), receiver, function.span)?;
+    }
+    // ADR-028: every parameter whose type carries invariants (directly or
+    // through by-value struct fields and fixed-array elements) must satisfy
+    // them before the callee's preconditions and body execute. The receiver
+    // (parameter zero of a method) was already checked above.
+    for (index, param) in function.params.iter().enumerate() {
+        if function.receiver.is_some() && index == 0 {
+            continue;
+        }
+        lowerer.emit_value_invariants(param.ty, params[index], param.span)?;
     }
     // Preconditions execute in source order before body instructions.
     for clause in &requires {
@@ -470,6 +507,13 @@ struct FunctionLowerer<'a> {
     /// (P3.17, ADR-024 section B).
     destruction_hook: bool,
     old_locals: HashMap<SourceSpan, LocalId>,
+    /// Non-receiver `mut` parameter locals whose invariants are rechecked
+    /// on the shared exit path (ADR-028).
+    exit_param_checks: Vec<LocalId>,
+    /// Whether the shared exit path checks the return value's invariants
+    /// (ADR-028): a method with owner invariants may have copied its
+    /// temporarily invalid receiver into a returned aggregate.
+    check_return_invariant: bool,
 }
 
 impl<'a> FunctionLowerer<'a> {
@@ -500,6 +544,8 @@ impl<'a> FunctionLowerer<'a> {
             receiver_local: None,
             destruction_hook: false,
             old_locals: HashMap::new(),
+            exit_param_checks: Vec::new(),
+            check_return_invariant: false,
         }
     }
 
@@ -1269,6 +1315,212 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
+    /// Returns whether `ty` is, or by value contains, a struct or resource
+    /// with declared invariants (ADR-028). Fixed-array elements may be
+    /// structs; enum payloads are validated when they are constructed, so
+    /// they carry no unchecked invariant-bearing values at a boundary.
+    fn type_may_have_invariants(&self, ty: Type) -> bool {
+        let mut pending = vec![ty];
+        let mut seen: Vec<SymbolId> = Vec::new();
+        while let Some(current) = pending.pop() {
+            match current {
+                Type::Struct(symbol) => {
+                    if seen.contains(&symbol) {
+                        continue;
+                    }
+                    seen.push(symbol);
+                    let Some(structure) = self
+                        .module
+                        .structs
+                        .iter()
+                        .find(|structure| structure.symbol == symbol)
+                    else {
+                        continue;
+                    };
+                    if !structure.invariants.is_empty() {
+                        return true;
+                    }
+                    for field in &structure.fields {
+                        pending.push(field.ty);
+                    }
+                }
+                Type::Array {
+                    element: ArrayElement::Struct(symbol),
+                    ..
+                } => pending.push(Type::Struct(symbol)),
+                Type::Array {
+                    element: ArrayElement::Primitive(_),
+                    ..
+                }
+                | Type::Enum(_)
+                | Type::Primitive(_)
+                | Type::Error => {}
+            }
+        }
+        false
+    }
+
+    /// Emits the declared invariants for `value` (ADR-028), recursing through
+    /// by-value struct fields and fixed-array elements. Enum payloads are
+    /// checked at their construction sites, so an enum value can never carry
+    /// an unchecked invariant-bearing payload across this boundary.
+    fn emit_value_invariants(
+        &mut self,
+        ty: Type,
+        value: LocalId,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        match ty {
+            Type::Struct(struct_symbol) => {
+                self.emit_struct_invariants(struct_symbol, value, span)?;
+                let fields: Vec<(usize, Type)> = self
+                    .module
+                    .structs
+                    .iter()
+                    .find(|structure| structure.symbol == struct_symbol)
+                    .map(|structure| {
+                        structure
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .map(|(index, field)| (index, field.ty))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (field_index, field_ty) in fields {
+                    if !self.type_may_have_invariants(field_ty) {
+                        continue;
+                    }
+                    let dest = self.borrowed_temp(field_ty, span, "invariant_field");
+                    self.emit(
+                        InstructionKind::FieldLoad {
+                            dest,
+                            object: Operand::Local(value),
+                            struct_symbol,
+                            field_index,
+                        },
+                        span,
+                    );
+                    self.emit_value_invariants(field_ty, dest, span)?;
+                }
+            }
+            Type::Array {
+                element: ArrayElement::Struct(struct_symbol),
+                length,
+            } => {
+                let element_ty = Type::Struct(struct_symbol);
+                if length == 0 || !self.type_may_have_invariants(element_ty) {
+                    return Ok(());
+                }
+                self.emit_array_element_invariants(value, element_ty, length, span)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Emits a bounded index loop checking every element of an invariant-bearing
+    /// fixed array (ADR-028). Arrays may be up to `MAX_ARRAY_LENGTH`, so the
+    /// check is a loop rather than unrolled per element.
+    fn emit_array_element_invariants(
+        &mut self,
+        array: LocalId,
+        element_ty: Type,
+        length: usize,
+        span: SourceSpan,
+    ) -> Result<(), Box<Diagnostic>> {
+        let index = self.add_local(
+            Type::int(),
+            "$invariant_index",
+            Some(span),
+            LocalFlags::local(true),
+        );
+        self.emit(
+            InstructionKind::Const {
+                dest: index,
+                value: ConstValue::Int(0),
+            },
+            span,
+        );
+        let condition_block = self.new_block(span);
+        let body_block = self.new_block(span);
+        let exit_block = self.new_block(span);
+        self.terminate(
+            TerminatorKind::Goto {
+                target: condition_block,
+            },
+            span,
+        );
+        self.set_current(condition_block);
+        let in_bounds = self.add_local(
+            Type::bool(),
+            "$invariant_in_bounds",
+            Some(span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::Binary {
+                dest: in_bounds,
+                op: BinaryOp::Lt,
+                operand_ty: Type::int(),
+                lhs: Operand::Local(index),
+                rhs: Operand::Const(ConstValue::Int(length as i64)),
+            },
+            span,
+        );
+        self.terminate(
+            TerminatorKind::Branch {
+                condition: Operand::Local(in_bounds),
+                then_block: body_block,
+                else_block: exit_block,
+            },
+            span,
+        );
+        self.set_current(body_block);
+        let element = self.borrowed_temp(element_ty, span, "invariant_element");
+        self.emit(
+            InstructionKind::IndexLoad {
+                dest: element,
+                object: Operand::Local(array),
+                index: Operand::Local(index),
+                length,
+            },
+            span,
+        );
+        self.emit_value_invariants(element_ty, element, span)?;
+        let next = self.add_local(
+            Type::int(),
+            "$invariant_next",
+            Some(span),
+            LocalFlags::local(false),
+        );
+        self.emit(
+            InstructionKind::Binary {
+                dest: next,
+                op: BinaryOp::Add,
+                operand_ty: Type::int(),
+                lhs: Operand::Local(index),
+                rhs: Operand::Const(ConstValue::Int(1)),
+            },
+            span,
+        );
+        self.emit(
+            InstructionKind::Copy {
+                dest: index,
+                source: Operand::Local(next),
+            },
+            span,
+        );
+        self.terminate(
+            TerminatorKind::Goto {
+                target: condition_block,
+            },
+            span,
+        );
+        self.set_current(exit_block);
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<(Vec<MirLocal>, Vec<BasicBlock>), Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
         let exit_entry = self.exit_entry;
@@ -1308,7 +1560,26 @@ impl<'a> FunctionLowerer<'a> {
                 && let (Some(struct_symbol), Some(receiver)) =
                     (self.owner_struct, self.receiver_local)
             {
-                self.emit_struct_invariants(struct_symbol, receiver, self.blocks[0].span)?;
+                self.emit_value_invariants(
+                    Type::Struct(struct_symbol),
+                    receiver,
+                    self.blocks[0].span,
+                )?;
+            }
+            // ADR-028: recheck `mut` parameters on normal exit before
+            // copy-out returns them to the caller.
+            let exit_param_checks = std::mem::take(&mut self.exit_param_checks);
+            for local in exit_param_checks {
+                let ty = self.locals[local.index()].ty;
+                self.emit_value_invariants(ty, local, self.blocks[0].span)?;
+            }
+            // ADR-028: a method with owner invariants may have copied its
+            // temporarily invalid receiver into a return value; check the
+            // return value before handing it back.
+            if self.check_return_invariant
+                && let Some(result_local) = self.result_local
+            {
+                self.emit_value_invariants(self.return_type, result_local, self.blocks[0].span)?;
             }
             // `take` parameters are owned by the callee: drop any that
             // were not moved out, after postconditions/invariants have
@@ -1962,6 +2233,7 @@ impl<'a> FunctionLowerer<'a> {
             span,
         );
         self.set_flag(return_dest, true, span);
+        self.emit_value_invariants(err_ty, err_dest, span)?;
         self.emit(
             InstructionKind::EnumFieldStore {
                 object: return_dest,
@@ -2500,8 +2772,9 @@ impl<'a> FunctionLowerer<'a> {
         // the straight-line construction verifier; the check branches
         // only after construction is complete. A partial shell can
         // never reach this point (allocation happens only after every
-        // initializer evaluated), and a moved/transferred owner is
-        // never rechecked.
+        // initializer evaluated). A move or transfer itself emits no
+        // check; a callee receiving the owner as an invariant-bearing
+        // parameter performs its own entry check (ADR-028).
         self.emit_struct_invariants(struct_symbol, dest, expr.span)?;
         Ok(Some(Operand::Local(dest)))
     }
@@ -2763,6 +3036,9 @@ impl<'a> FunctionLowerer<'a> {
                         expr.span,
                     )?;
                     let operand = self.lower_store_value(value, field_ty, expr.span)?;
+                    if let Operand::Local(local) = &operand {
+                        self.emit_value_invariants(field_ty, *local, expr.span)?;
+                    }
                     let consumed = match &operand {
                         Operand::Local(local) if needs_drop_type(field_ty) => Some(*local),
                         _ => None,
