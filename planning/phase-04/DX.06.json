@@ -5,7 +5,7 @@
   "status": "ready",
   "dependencies": ["P3.24", "P3.40"],
   "acceptance_dependencies": ["DX.05"],
-  "parallel_scope": "Draft and supply package copy and tutorials immediately using the documented CLI. Confirm every instruction against DX.05 results before review; keep unverified instructions out of published guidance.",
+  "parallel_scope": "Deliver a pre-package copy freeze to DX.04 before DX.05 final tests, independently of task completion. Then verify the frozen tutorial against DX.05. Any correction to package inputs triggers the candidate rebuild and retest protocol in planning/phase-04/parallel.md.",
   "required_phase_gate": "P3",
   "specifications": ["docs/CORE.md", "planning/releases/v0.1.0-alpha.2.md"],
   "allowed_files": ["README.md", "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "editors/vscode/README.md", "docs/releases/v0.1.0-alpha.2.md"],
@@ -14,7 +14,7 @@
   "inputs": ["DX.05 installed-host observations, starter project and hello.yom"],
   "outputs": ["Bundled tutorial, agent instructions and troubleshooting examples"],
   "fixtures": ["Plain PowerShell and Linux shell, yom new demo, src/main.yom, invalid @ and correction, hello.yom addition test, missing Build Tools or cc, missing CLI and restricted mode"],
-  "deliverables": ["Discoverable README link and tested instructions included in release packages"],
+  "deliverables": ["Pre-package checkpoint: freeze extension README, bundled human and agent guides and release notes by revision for the Lead", "Own Windows manual archive extraction and placement into %LOCALAPPDATA%\\Programs\\Yom, user PATH bin entry, desktop editor restart, removal and reinstall instructions. No installer required.", "Discoverable README link and tested instructions included in release packages"],
   "acceptance_criteria": ["An independent reader completes the tutorial without compiler source or a development host. Explain check versus link requirements and safe recovery.", "Rerun clean installs against updated packages and record before/after friction and independent review."],
   "validation_commands": ["GitHub Actions release.yml clean package checks and editor.yml installed tutorial on both hosts", "Independent walkthrough using only bundled instructions"],
   "review_required": true

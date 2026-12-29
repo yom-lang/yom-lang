@@ -38,6 +38,29 @@ for packaging or either host. The Lead integrates shared test runners
 once, registering both sets of fixtures. Resolve requested shared edits with
 the designated owner. No two branches edit the same runner or manifest.
 
+## Early Windows evidence
+
+DX.05 owns two standalone `editor.yml` jobs on `windows-2025`. Neither
+requires a candidate package, completed DX.05, or the other host. Use the
+checksummed Alpha 1 Windows archive and ordinary PowerShell. DX.06 owns the
+manual installation procedure: extract the archive contents so the executable
+is `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`, add its `bin` to user PATH,
+restart the editor with the updated environment, then exercise removal and
+reinstall in the isolated profile. No new installer is assumed.
+
+- `windows-audit`: run at kickoff. Observe language selection with only the
+  CLI installed, then compare P3.24 in a development host. Record behavior
+  before and after PATH refresh. Missing features are audit findings; missing
+  observations block DX.01.
+- `windows-discovery`: run on the integrated DX.03 revision with real VS Code
+  and native paths. Require discovery with stale and refreshed PATH, valid
+  override precedence, invalid override and missing CLI guidance, and no
+  invocation when untrusted. Unit fixtures alone cannot qualify DX.03.
+
+Each consumer records the Actions URL, job ID, source SHA, archive checksum,
+host and editor versions and expected versus observed results. These jobs
+do not qualify the final installed product.
+
 ## Interfaces and integration
 
 - Keep language ID `yom`, `.yom`, `yom.cliPath`, existing command IDs,
@@ -63,9 +86,19 @@ DX.01 ─┬─ DX.02 ─┐
                            └─ Windows ─┴─ DX.05 → DX.06 → DX.07
 ```
 
-Assemble walkthroughs and tooling before the integrated run so downstream
-reviews can reuse evidence for identical bytes. A changed artifact invalidates
-affected checks. Review both editor branches against the combined tree,
+**Copy freeze before packaging:** DX.06 supplies the extension README,
+bundled guides and release notes before DX.04 final assembly. The Lead records
+the frozen input revision and pins the integrated candidate. This checkpoint
+does not require DX.06 completion. DX.06 later verifies those exact bytes.
+
+**Candidate changes:** if copy or other package inputs change, the Lead marks
+prior candidate evidence superseded, pins a fresh SHA and reruns `release.yml`
+for both CLI archives. DX.04 rebuilds the VSIX, DX.05 repeats both installed
+jobs and comparison, DX.06 repeats the walkthrough and DX.07 repeats the
+baseline and all release gates. Re-review affected results before acceptance.
+The Lead records the same final SHA and checksums throughout DX.04–07 and the
+release checklist; later ledger-only commits do not move the candidate tag.
+Review both editor branches against the combined tree,
 keep individual verdicts, then verify the actual installed candidate. A failed
 branch blocks only its dependents. Track readiness for publication separately.
 

@@ -15,6 +15,6 @@
   "fixtures": ["Windows: find %LOCALAPPDATA%\\Programs\\Yom\\bin\\yom.exe when desktop VS Code inherited a stale PATH; prefer explicit user selection and report invalid overrides", "Missing or invalid override, spaces in paths, trust denial before save, save failure, split tabs, reordered responses, LF and CRLF with é😀 followed by @, malformed JSON and missing linker"],
   "deliverables": ["Discovery policy, command guards, diagnostic mapping and negative host tests"],
   "acceptance_criteria": ["Honor explicit user override and find normal installs. Never launch a CLI in restricted mode or execute stale disk contents after failed saves.", "Save checks only. Verify all explicit commands, correct UTF-16 spans, clearing after correction, failure recovery and independent acceptance."],
-  "validation_commands": ["rbuild --profile editor node --test editors/vscode/tests/unit.test.js", "rbuild --profile editor"],
+  "validation_commands": ["GitHub Actions editor.yml / windows-discovery (windows-2025, DX.05 harness): real VS Code development host at integrated DX.03 SHA, Alpha 1 CLI, stale and refreshed PATH, override, missing CLI and trust denial; record run URL, job ID, SHA, artifact hash and observations", "rbuild --profile editor node --test editors/vscode/tests/unit.test.js", "rbuild --profile editor"],
   "review_required": true
 }
