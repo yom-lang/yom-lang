@@ -303,7 +303,39 @@ async function exerciseFull(facts) {
     runYomCommand('check', bad.uri),
   );
 
-  // Correction + save clears the diagnostic through check-on-save.
+  // First prove the default server sees unsaved edits. Saving while
+  // it owns the buffer deliberately does not launch a CLI check.
+  await waitFor(() => outputInvocations().some((argv) =>
+    argv[1] === 'check' && argv.some((arg) => String(arg).endsWith('bad-crlf.yom'))), 5000);
+  const beforeLive = outputInvocations().length;
+  const skipMarker = '[yom] Skipped save check: live LSP diagnostics';
+  const priorSkips = outputText().split(skipMarker).length;
+  await bad.editor.edit((builder) => builder.delete(new vscode.Range(1, 17, 1, 18)));
+  const liveClear = await waitFor(
+    () => bad.doc.isDirty && vscode.languages.getDiagnostics(bad.uri).length === 0,
+    20000,
+  );
+  await bad.editor.edit((builder) => builder.insert(new vscode.Position(1, 17), '@ '));
+  const liveReturn = await waitFor(
+    () => bad.doc.isDirty && vscode.languages.getDiagnostics(bad.uri).some((d) => String(d.code) === 'E1001'),
+    20000,
+  );
+  const liveDiagnostics = serializeDiagnostics(bad.uri);
+  const saved = await bad.doc.save();
+  facts.liveSave = {
+    cleared: liveClear,
+    returned: liveReturn,
+    diagnostics: liveDiagnostics,
+    skipped: saved && await waitFor(() => outputText().split(skipMarker).length > priorSkips, 5000),
+    invocationsSince: outputInvocations().slice(beforeLive),
+  };
+
+  // Exercise the CLI fallback independently in this disposable profile.
+  await vscode.workspace.getConfiguration('yom').update(
+    'lsp.enabled', false, vscode.ConfigurationTarget.Global,
+  );
+  await runYomCommand('check', bad.uri);
+  await waitFor(() => outputInvocations().length > beforeLive, 5000);
   const beforeCorrection = outputInvocations().length;
   await bad.editor.edit((builder) => {
     builder.delete(new vscode.Range(1, 17, 1, 18));

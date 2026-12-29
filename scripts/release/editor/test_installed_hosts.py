@@ -66,6 +66,10 @@ def _full_facts():
             }
         ],
     }
+    facts["liveSave"] = {
+        "cleared": True, "returned": True, "skipped": True,
+        "diagnostics": facts["badCheck"]["diagnostics"], "invocationsSince": [],
+    }
     facts["correctionSave"] = {
         "cleared": True,
         "diagnosticsAfter": [],
@@ -313,6 +317,11 @@ class ClassificationTests(unittest.TestCase):
 
     def test_full_exercise_positive_and_negatives(self):
         self.assertEqual(installed.full_exercise_reasons(_full_facts(), _full_harness(), "0.1.1"), [])
+        for key, value in (("skipped", False), ("diagnostics", []),
+                           ("invocationsSince", [["yom", "run", "bad.yom"]])):
+            live = _full_facts()
+            live["liveSave"][key] = value
+            self.assertTrue(installed.full_exercise_reasons(live, _full_harness(), "0.1.1"))
 
         spilled = copy.deepcopy(_full_facts())
         spilled["saveCheck"]["invocationsSince"] = [["yom", "run", "bad.yom"]]

@@ -157,6 +157,11 @@ never a shell):
   screenshots. Run/job URLs, hashes and tool/editor versions are
   recorded in both observation files and the compare step summary.
 
+The full exercise first checks unsaved diagnostic changes with the default
+language server and requires evidence that saving skips a duplicate CLI
+invocation. It then sets `yom.lsp.enabled` to `false` in the disposable
+profile for the check-only fallback assertions below.
+
 | Scenario (both hosts unless noted) | Strict expectation |
 |---|---|
 | `installed-full-exercise` (refreshed PATH) | `yom new` under a path with spaces; `src/main.yom` opens as `yom`; installed `examples/hello.yom` clean; CRLF+Unicode `@` gives exactly `E1001` at [1,17)-[1,18); correction+save clears; explicit Run prints `Yom` ×3; explicit Test passes `addition`; explicit Build succeeds with no developer shell (`INCLUDE`/`LIB`/`cl` absent on Windows, `cc` present on Linux; build returns an output path and the harness launches that executable directly, argv-only, printing `Yom` ×3); all seven installed `examples/core/*.yom` open as `yom` and check clean; snippet insertion from the Yom provider, four-space indentation despite tab-preferring user settings, and save-triggered check proven check-only from the Yom output channel (no run/build/test invocations on save) |

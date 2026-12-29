@@ -595,6 +595,11 @@ def full_exercise_reasons(facts: dict, harness_facts: dict, expected_vsix_versio
         reasons.append("examples/hello.yom clean check failed")
     if not exact_e1001((facts.get("badCheck") or {}).get("diagnostics")):
         reasons.append("CRLF+Unicode bad fixture did not produce exactly E1001 at [1,17)-[1,18)")
+    live = facts.get("liveSave") or {}
+    if not (live.get("cleared") is True and live.get("returned") is True
+            and exact_e1001(live.get("diagnostics")) and live.get("skipped") is True
+            and live.get("invocationsSince") == []):
+        reasons.append("live diagnostics did not track edits and suppress duplicate save commands")
     correction = facts.get("correctionSave") or {}
     if correction.get("cleared") is not True or _diag_list(correction.get("diagnosticsAfter")) != []:
         reasons.append("correcting the @ error and saving did not clear diagnostics")
