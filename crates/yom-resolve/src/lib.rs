@@ -9,10 +9,12 @@
 //! with its user meaning and reports the non-fatal warning `W2001` once
 //! per declaration (ADR-014).
 
+mod query;
 mod resolve;
 mod scope;
 mod symbol;
 
+pub use query::visible_symbol_ids;
 pub use resolve::{
     ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_imports,
     resolve_module_with_trusted_ops,

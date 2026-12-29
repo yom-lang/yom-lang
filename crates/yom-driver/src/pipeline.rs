@@ -142,7 +142,12 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
     }
 }
 
-fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
+/// Analyzes an already-loaded source file through the full pipeline.
+///
+/// The editor (`crate::editor`) reuses this entry point on an
+/// in-memory buffer so query diagnostics are exactly the compiler's,
+/// with no file access and no execution.
+pub(crate) fn analyze_loaded(mut sources: SourceMap, id: SourceId) -> Analysis {
     let Some(file) = sources.file(id) else {
         return Analysis {
             sources,

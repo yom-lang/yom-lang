@@ -11,6 +11,7 @@
 //! emission, runtime-compatibility and naming decisions from the shared
 //! descriptors in `yom-codegen`.
 
+pub mod editor;
 mod linker;
 pub(crate) mod modules;
 #[cfg(any(windows, test))]
