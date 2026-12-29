@@ -310,6 +310,87 @@ fn env_no_argument_and_scalar_slots_carry_no_extra_markers() {
 }
 
 #[test]
+fn child_process_pump_and_predicate_take_the_ordinary_call_window() {
+    // ADR-031: `pump(mut child, input, offset, timeout_ms)` gets
+    // an exclusive `BorrowMut` window on slot 0 (the `Child`
+    // handle) and a shared `Borrow` on the buffer slot 1, with no
+    // markers for the scalar slots; the read-only `stdin_closed`
+    // predicate takes a shared `Borrow` on the same child slot.
+    let child = Type::Child;
+    let buffer = Type::primitive(Primitive::Buffer);
+    let function = hir_function(
+        30,
+        "pump_then_closed",
+        vec![
+            param(300, "child", ParamMode::Mut, child),
+            param(301, "input", ParamMode::Read, buffer),
+            param(302, "offset", ParamMode::Read, Type::int()),
+            param(303, "timeout", ParamMode::Read, Type::int()),
+        ],
+        Type::void(),
+        vec![
+            expr_stmt(call_expr(
+                CallTarget::Env(EnvOp::ProcessPump),
+                vec![
+                    wrapped(HirExprKind::MutArg, 300, child),
+                    local_expr(301, buffer),
+                    local_expr(302, Type::int()),
+                    local_expr(303, Type::int()),
+                ],
+                Type::Enum(sym(999)),
+            )),
+            expr_stmt(call_expr(
+                CallTarget::Env(EnvOp::ProcessStdinClosed),
+                vec![local_expr(300, child)],
+                Type::bool(),
+            )),
+        ],
+    );
+    let lowered = lower_module(&hir_module(vec![function])).expect("MIR lowers");
+    let function = &lowered.functions[0];
+    let child_local = local_named(function, "child");
+    let input_local = local_named(function, "input");
+
+    let (block, pump_at, _dest, pump_args) = find_env_call(function, EnvOp::ProcessPump);
+    assert_eq!(pump_args.len(), 4);
+    assert_eq!(pump_args[0], Operand::Local(child_local));
+    assert_eq!(pump_args[1], Operand::Local(input_local));
+    let instructions = &function.blocks[block].instructions;
+    assert!(matches!(
+        instructions[pump_at - 2].kind,
+        InstructionKind::BorrowMut { arg_index: 0, local } if local == child_local
+    ));
+    assert!(matches!(
+        instructions[pump_at - 1].kind,
+        InstructionKind::Borrow { arg_index: 1, local } if local == input_local
+    ));
+    assert!(matches!(
+        instructions[pump_at + 1].kind,
+        InstructionKind::EndBorrow { arg_index: 1, local } if local == input_local
+    ));
+    assert!(matches!(
+        instructions[pump_at + 2].kind,
+        InstructionKind::EndBorrow { arg_index: 0, local } if local == child_local
+    ));
+
+    let (block, closed_at, dest, closed_args) = find_env_call(function, EnvOp::ProcessStdinClosed);
+    assert_eq!(closed_args, vec![Operand::Local(child_local)]);
+    assert_eq!(
+        function.locals[dest.expect("stdin_closed dest").index()].ty,
+        Type::bool()
+    );
+    let instructions = &function.blocks[block].instructions;
+    assert!(matches!(
+        instructions[closed_at - 1].kind,
+        InstructionKind::Borrow { arg_index: 0, local } if local == child_local
+    ));
+    assert!(matches!(
+        instructions[closed_at + 1].kind,
+        InstructionKind::EndBorrow { arg_index: 0, local } if local == child_local
+    ));
+}
+
+#[test]
 fn env_descriptor_modes_and_signature_agree() {
     let cases: [(EnvOp, &[ParamMode], &[&str], &str); 5] = [
         (EnvOp::Args, &[], &[], "Result[Arguments, EnvError]"),

@@ -4,9 +4,12 @@
 //! production integration — `get`, `read_text` and `write_text`
 //! join the five argument operations — the P5.15 production JSON
 //! integration of ADR-030/D-A4-3, whose eight read-only JSON
-//! operations join them, and the production process integration
+//! operations join them, the production process integration
 //! of ADR-029 / `process-host.md`, whose six read-only process
-//! operations join them, twenty-two in all).
+//! operations join them, and the interactive child operations
+//! of ADR-031 — `spawn`, `pump`, the two chunk accessors,
+//! `close_stdin`, `exited`, `done`, `finish`, `cancel` and
+//! `stdin_closed`, appended after the six — thirty-two in all).
 //!
 //! The parameter modes and canonical signature come from the one
 //! descriptor table in `yom-types` ([`EnvOp::modes`] and
@@ -59,12 +62,16 @@ pub struct EnvGrants {
     /// `Option[JsonValue]`,
     /// `Result[Option[JsonValue], JsonError]`,
     /// `Result[string, JsonError]`, `Result[int, JsonError]`,
-    /// `Result[bool, JsonError]`, `ProcessError`, `Termination`
-    /// and `Result[ProcessOutput, ProcessError]`. The sealed
+    /// `Result[bool, JsonError]`, `ProcessError`, `Termination`,
+    /// `Result[ProcessOutput, ProcessError]`,
+    /// `Result[Child, ProcessError]`, `Result[int, ProcessError]`,
+    /// the unit-success `Result[void, ProcessError]` and
+    /// `Result[Termination, ProcessError]` (ADR-031). The sealed
     /// `JsonValue` owner is not an enum and has no entry here: it
     /// materializes directly as [`Type::JsonValue`], like
-    /// `Arguments` (and the sealed `ProcessOutput` owner likewise
-    /// materializes as [`Type::ProcessOutput`]). The verifier
+    /// `Arguments` (and the sealed `ProcessOutput` and `Child`
+    /// owners likewise materialize as [`Type::ProcessOutput`] and
+    /// [`Type::Child`]). The verifier
     /// validates each granted enum's exact shape against its
     /// canonical key and requires every entry the operations in
     /// use need to be present here.
@@ -117,6 +124,15 @@ pub(super) const fn op_spelling(op: EnvOp) -> &'static str {
 /// every fallible JSON operation (ADR-030/D-A4-3).
 fn result_with_json_error(success: CanonicalType) -> CanonicalType {
     CanonicalType::Result(Box::new(success), Box::new(CanonicalType::JsonError))
+}
+
+/// The `Result[success, ProcessError]` canonical shape shared by
+/// every fallible interactive-child operation (ADR-031).
+fn result_with_process_error(success: CanonicalType) -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(success),
+        Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+    )
 }
 
 /// The reviewed ADR-029/ADR-030 canonical signature of `op`:
@@ -267,13 +283,71 @@ pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalTyp
             vec![CanonicalType::ProcessOutput],
             CanonicalType::Os(OsEnum::Termination),
         ),
+        // The ten interactive child operations (ADR-031), in
+        // descriptor order after the six capture operations:
+        // `spawn` launches a duplex child, `pump` takes the child
+        // exclusively (`mut`) with a read input buffer and the
+        // offset/timeout scalars, the chunk accessors and the
+        // `exited`/`done`/`stdin_closed` predicates read the
+        // child, and `close_stdin`/`finish`/`cancel` take it
+        // exclusively. The sealed `Child` owner is never Copy, so
+        // `Result[Child, ProcessError]` is not Copy either.
+        EnvOp::ProcessSpawn => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Arguments,
+            ],
+            result_with_process_error(CanonicalType::Child),
+        ),
+        EnvOp::ProcessPump => (
+            vec![
+                CanonicalType::Child,
+                CanonicalType::Primitive(Primitive::Buffer),
+                CanonicalType::Primitive(Primitive::Int),
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            result_with_process_error(CanonicalType::Primitive(Primitive::Int)),
+        ),
+        EnvOp::ProcessStdoutChunk => (
+            vec![CanonicalType::Child],
+            CanonicalType::Primitive(Primitive::Buffer),
+        ),
+        EnvOp::ProcessStderrChunk => (
+            vec![CanonicalType::Child],
+            CanonicalType::Primitive(Primitive::Buffer),
+        ),
+        EnvOp::ProcessCloseStdin => (
+            vec![CanonicalType::Child],
+            result_with_process_error(CanonicalType::Primitive(Primitive::Void)),
+        ),
+        EnvOp::ProcessExited => (
+            vec![CanonicalType::Child],
+            CanonicalType::Primitive(Primitive::Bool),
+        ),
+        EnvOp::ProcessDone => (
+            vec![CanonicalType::Child],
+            CanonicalType::Primitive(Primitive::Bool),
+        ),
+        EnvOp::ProcessFinish => (
+            vec![CanonicalType::Child],
+            result_with_process_error(CanonicalType::Os(OsEnum::Termination)),
+        ),
+        EnvOp::ProcessCancel => (
+            vec![CanonicalType::Child],
+            result_with_process_error(CanonicalType::Os(OsEnum::Termination)),
+        ),
+        EnvOp::ProcessStdinClosed => (
+            vec![CanonicalType::Child],
+            CanonicalType::Primitive(Primitive::Bool),
+        ),
     }
 }
 
 /// Projects one canonical type into its MIR type through the
 /// granted enum symbols. Primitives and the sealed owners
-/// (`Arguments`, `ProcessOutput` and the `JsonValue` handle of
-/// ADR-030) materialize directly; every enum-bearing canonical
+/// (`Arguments`, `ProcessOutput`, the `JsonValue` handle of
+/// ADR-030 and the `Child` handle of ADR-031) materialize
+/// directly; every enum-bearing canonical
 /// type (an OS enum, `JsonError`, `Option[T]`, or `Result[T, E]`,
 /// including nested shapes such as
 /// `Result[Option[string], EnvError]`,
@@ -286,6 +360,7 @@ fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<
         CanonicalType::Primitive(primitive) => Some(Type::Primitive(*primitive)),
         CanonicalType::Arguments => Some(Type::Arguments),
         CanonicalType::ProcessOutput => Some(Type::ProcessOutput),
+        CanonicalType::Child => Some(Type::Child),
         CanonicalType::JsonValue => Some(Type::JsonValue),
         CanonicalType::InputError
         | CanonicalType::Os(_)
@@ -473,7 +548,7 @@ fn expected_variants(
 
 /// Whether values of the canonical type are Copy, derived from the
 /// canonical identity alone: string/buffer handles and the sealed
-/// owners (including `JsonValue`) are not Copy, the canonical
+/// owners (including `JsonValue` and `Child`) are not Copy, the canonical
 /// `JsonError` enum is Copy (unit variants and `int` payloads
 /// only), a `void` `Result` success is the unit
 /// payload and contributes no non-Copy field, and every other
@@ -485,7 +560,10 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
         CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
-        CanonicalType::Arguments | CanonicalType::ProcessOutput | CanonicalType::JsonValue => false,
+        CanonicalType::Arguments
+        | CanonicalType::ProcessOutput
+        | CanonicalType::Child
+        | CanonicalType::JsonValue => false,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(success.as_ref(), CanonicalType::Primitive(Primitive::Void))

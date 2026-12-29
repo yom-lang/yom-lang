@@ -772,16 +772,17 @@ impl Verifier {
     /// computed from declaration kind and nested fields/payloads,
     /// never trusting the stored bits): scalars are Copy, heap handles
     /// are not (including the sealed `Arguments`/`ProcessOutput`
-    /// owners of ADR-029 and the sealed `JsonValue` owner of
-    /// ADR-030, so aggregates containing them are never
-    /// Copy), a resource struct is never Copy, and other nominal
+    /// owners of ADR-029, the sealed `JsonValue` owner of
+    /// ADR-030 and the sealed `Child` owner of ADR-031, so
+    /// aggregates containing them are never Copy), a resource
+    /// struct is never Copy, and other nominal
     /// types are Copy exactly when every nested field/payload type is.
     /// Cycles and unknown symbols read as non-Copy here (the cycle and
     /// unknown-type checks reject those modules separately).
     fn mir_copyable(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => false,
+            Type::Arguments | Type::ProcessOutput | Type::Child | Type::JsonValue => false,
             Type::Primitive(_) => true,
             Type::Struct(symbol) => {
                 if !visiting.insert((0, symbol)) {
@@ -864,6 +865,51 @@ impl Verifier {
                 result
             }
             Type::Array { element, .. } => self.type_contains_resource(element.to_type(), visiting),
+            _ => false,
+        }
+    }
+
+    /// Returns whether `ty` is the sealed `Child` owner (ADR-031) or
+    /// stores one anywhere inside it (directly, as an array element,
+    /// or through struct fields / enum payloads), cycle-safe. A
+    /// `Child` is movable but never cloneable or copyable — including
+    /// inside aggregates such as a struct field, an `Option[Child]`
+    /// payload or the `Result[Child, ProcessError]` success payload —
+    /// so forged `Clone`/`Copy`/`clone(...)` instructions naming any
+    /// Child-containing destination type are rejected whatever the
+    /// stored copyable bits claim.
+    fn type_contains_child(&self, ty: Type, visiting: &mut HashSet<(u8, SymbolId)>) -> bool {
+        match ty {
+            Type::Child => true,
+            Type::Struct(symbol) => {
+                if !visiting.insert((0, symbol)) {
+                    return false;
+                }
+                let result = self.structs.get(&symbol).is_some_and(|structure| {
+                    structure
+                        .fields
+                        .iter()
+                        .any(|field| self.type_contains_child(field.ty, visiting))
+                });
+                visiting.remove(&(0, symbol));
+                result
+            }
+            Type::Enum(symbol) => {
+                if !visiting.insert((1, symbol)) {
+                    return false;
+                }
+                let result = self.enums.get(&symbol).is_some_and(|enumeration| {
+                    enumeration.variants.iter().any(|variant| {
+                        variant
+                            .payload
+                            .iter()
+                            .any(|field| self.type_contains_child(field.ty, visiting))
+                    })
+                });
+                visiting.remove(&(1, symbol));
+                result
+            }
+            Type::Array { element, .. } => self.type_contains_child(element.to_type(), visiting),
             _ => false,
         }
     }
@@ -1119,10 +1165,10 @@ impl Verifier {
                 Err(format!("type `{ty}` has no physical storage layout"))
             }
             Type::Primitive(_) => slot_layout(ty).map_err(|error| error.to_string()),
-            // Sealed owners (ADR-029/ADR-030): one native pointer
-            // slot, like every other owned handle; `slot_layout`
-            // owns the size.
-            Type::Arguments | Type::ProcessOutput | Type::JsonValue => {
+            // Sealed owners (ADR-029/ADR-030/ADR-031): one native
+            // pointer slot, like every other owned handle;
+            // `slot_layout` owns the size.
+            Type::Arguments | Type::ProcessOutput | Type::Child | Type::JsonValue => {
                 slot_layout(ty).map_err(|error| error.to_string())
             }
             Type::Struct(symbol) => {
@@ -1794,6 +1840,19 @@ impl Verifier {
                         ),
                     );
                 }
+                // ADR-031: a `Child` owner identity may never be
+                // duplicated by a forged `Copy` either, directly or
+                // transitively inside an aggregate.
+                let mut visiting = HashSet::new();
+                if self.type_contains_child(dest_ty, &mut visiting) {
+                    self.error(
+                        span,
+                        format!(
+                            "copy of type `{dest_ty}` containing `Child` into {dest} is \
+                             invalid; Child values are move-only"
+                        ),
+                    );
+                }
                 self.check_operand(function, source, dest_ty, initialized, span, "copy");
             }
             InstructionKind::Move { dest, source } => {
@@ -2356,6 +2415,20 @@ impl Verifier {
                         ),
                     );
                 }
+                // ADR-031: `Child` is sealed and never cloneable,
+                // including transitively inside aggregates (struct
+                // fields and enum payloads such as `Option[Child]`
+                // or `Result[Child, ProcessError]`).
+                let mut visiting = HashSet::new();
+                if self.type_contains_child(dest_ty, &mut visiting) {
+                    self.error(
+                        span,
+                        format!(
+                            "clone of type `{dest_ty}` containing `Child` into {dest} is \
+                             invalid; Child values are move-only"
+                        ),
+                    );
+                }
                 self.check_operand(function, source, dest_ty, initialized, span, "clone");
                 self.check_value_complete(function, source, initialized, span, "clone source");
             }
@@ -2847,6 +2920,21 @@ impl Verifier {
                                     format!(
                                         "`clone` of resource type `{dest_ty}` is invalid; \
                                          resources are move-only"
+                                    ),
+                                );
+                            }
+                            // ADR-031: the builtin `clone(...)` call
+                            // is rejected for `Child` destination
+                            // types exactly like the `Clone`
+                            // instruction, transitively through
+                            // aggregates.
+                            let mut visiting = HashSet::new();
+                            if self.type_contains_child(dest_ty, &mut visiting) {
+                                self.error(
+                                    span,
+                                    format!(
+                                        "`clone` of type `{dest_ty}` containing `Child` is \
+                                         invalid; Child values are move-only"
                                     ),
                                 );
                             }
@@ -4474,6 +4562,7 @@ fn needs_drop_type(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::Child
             | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
@@ -4482,8 +4571,9 @@ fn needs_drop_type(ty: Type) -> bool {
 /// Whether storing a value of `ty` transfers ownership of its slot.
 /// A MIR store writes the operand's handle slot into the aggregate, so
 /// every handle type that needs dropping (string, buffer, struct,
-/// array, sealed `Arguments`/`ProcessOutput`/`JsonValue`) is consumed by the
-/// store — including copyable aggregates, whose lowering first
+/// array, sealed `Arguments`/`ProcessOutput`/`Child`/`JsonValue`) is
+/// consumed by the store — including copyable aggregates, whose
+/// lowering first
 /// materializes a distinct `Copy` temp for the store to consume while
 /// the original source stays live. Scalar (Copy) stores duplicate
 /// the value and consume nothing.

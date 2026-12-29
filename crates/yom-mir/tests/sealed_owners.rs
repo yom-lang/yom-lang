@@ -4,10 +4,14 @@
 //! and clone discipline, drop/return borrow rules, and non-Copy
 //! containing aggregates — and rejects forged constructions from
 //! constants or string literals, cross-kind transfers, and forged
-//! copyable metadata. No Yom operation materializes sealed values
-//! yet, so interpreter storage itself is covered by the in-crate
-//! unit tests in `interpret.rs`; the injection entry point is
-//! exercised end-to-end here.
+//! copyable metadata. The sealed `Child` owner of ADR-031 gets the
+//! same handle treatment except that it is never cloneable or
+//! copyable, directly or transitively inside aggregates: forged
+//! `Clone`/`Copy`/`clone(...)` instructions naming a Child type or
+//! a wrapper storing one are rejected. No Yom operation materializes
+//! sealed values yet in this fixture set, so interpreter storage
+//! itself is covered by the in-crate unit tests in `interpret.rs`;
+//! the injection entry point is exercised end-to-end here.
 
 mod common;
 
@@ -504,6 +508,366 @@ fn sealed_call_arguments_require_exact_kind() {
     // An Arguments handle never satisfies a ProcessOutput parameter,
     // however the borrow markers are dressed.
     expect_invalid(&call_module(Type::Arguments), "type mismatch for local");
+}
+
+#[test]
+fn child_read_parameter_carries_borrow_marker() {
+    // `Child` is a single handle slot like `ProcessOutput`: a read
+    // call must bracket the argument with Borrow/EndBorrow markers
+    // (ADR-031 predicates and chunk accessors read it).
+    let show_child = || {
+        function(
+            "show_child",
+            1,
+            vec![lid(0)],
+            vec![param_local(Type::Child, ParamMode::Read)],
+            vec![block(vec![], ret_none())],
+            Type::void(),
+        )
+    };
+    let call_module = |marked: bool| {
+        let mut instructions = Vec::new();
+        if marked {
+            instructions.push(borrow(0, 0));
+        }
+        instructions.push(call_function(1, vec![Operand::Local(lid(0))]));
+        if marked {
+            instructions.push(end_borrow(0, 0));
+        }
+        module_with(
+            Vec::new(),
+            Vec::new(),
+            vec![
+                function(
+                    "main",
+                    0,
+                    vec![lid(0)],
+                    vec![param_local(Type::Child, ParamMode::Read)],
+                    vec![block(instructions, ret_none())],
+                    Type::void(),
+                ),
+                show_child(),
+            ],
+        )
+    };
+    assert!(verify_module(&call_module(true)).is_ok());
+    expect_invalid(&call_module(false), "borrow marker");
+}
+
+#[test]
+fn child_moves_require_take_and_exact_kind() {
+    let move_module = |source_ty: Type, source_mode: ParamMode, dest_ty: Type| {
+        void_module(
+            vec![lid(0)],
+            vec![param_local(source_ty, source_mode), local(dest_ty, false)],
+            vec![block(
+                vec![instruction(InstructionKind::Move {
+                    dest: lid(1),
+                    source: lid(0),
+                })],
+                ret_none(),
+            )],
+        )
+    };
+    // An owned (take) Child moves like any owned handle.
+    assert!(
+        verify_module(&move_module(Type::Child, ParamMode::Take, Type::Child)).is_ok()
+    );
+    // Borrowed parameters never move out.
+    expect_invalid(
+        &move_module(Type::Child, ParamMode::Read, Type::Child),
+        "cannot move out of borrowed parameter",
+    );
+    expect_invalid(
+        &move_module(Type::Child, ParamMode::Mut, Type::Child),
+        "cannot move out of borrowed parameter",
+    );
+    // A Child never satisfies another sealed kind, nor vice versa.
+    expect_invalid(
+        &move_module(Type::Child, ParamMode::Take, Type::ProcessOutput),
+        "move type mismatch",
+    );
+    expect_invalid(
+        &move_module(Type::ProcessOutput, ParamMode::Take, Type::Child),
+        "move type mismatch",
+    );
+}
+
+#[test]
+fn child_clone_is_rejected_directly_and_transitively() {
+    // Direct `Clone` instruction, forged `Copy`, and the builtin
+    // `clone(...)` call all duplicate the Child owner identity.
+    let direct_module = |kind: InstructionKind| {
+        void_module(
+            vec![lid(0)],
+            vec![
+                param_local(Type::Child, ParamMode::Read),
+                local(Type::Child, false),
+            ],
+            vec![block(vec![instruction(kind)], ret_none())],
+        )
+    };
+    expect_invalid(
+        &direct_module(InstructionKind::Clone {
+            dest: lid(1),
+            source: Operand::Local(lid(0)),
+        }),
+        "containing `Child`",
+    );
+    expect_invalid(
+        &direct_module(InstructionKind::Copy {
+            dest: lid(1),
+            source: Operand::Local(lid(0)),
+        }),
+        "containing `Child`",
+    );
+    expect_invalid(
+        &direct_module(InstructionKind::Call {
+            dest: Some(lid(1)),
+            target: CallTarget::Clone,
+            args: vec![Operand::Local(lid(0))],
+        }),
+        "containing `Child`",
+    );
+
+    // Wrapper aggregates store the Child handle: a struct field, a
+    // struct nested inside another struct, and an enum payload
+    // (the `Result[Child, ProcessError]` spawn shape) all clone
+    // transitively, so every forged clone of them is rejected.
+    let bag = || MirStruct {
+        symbol: SymbolId::from_index(10),
+        name: "ChildBag".to_owned(),
+        fields: vec![
+            MirField {
+                name: "child".to_owned(),
+                ty: Type::Child,
+                offset: 0,
+            },
+            MirField {
+                name: "count".to_owned(),
+                ty: Type::int(),
+                offset: 8,
+            },
+        ],
+        destruction_hook: None,
+        copyable: false,
+        layout: Layout { size: 16, align: 8 },
+    };
+    let outer = || MirStruct {
+        symbol: SymbolId::from_index(11),
+        name: "OuterBag".to_owned(),
+        fields: vec![MirField {
+            name: "inner".to_owned(),
+            ty: Type::Struct(SymbolId::from_index(10)),
+            offset: 0,
+        }],
+        destruction_hook: None,
+        copyable: false,
+        layout: Layout { size: 8, align: 8 },
+    };
+    let spawn_result = || MirEnum {
+        symbol: SymbolId::from_index(20),
+        name: "SpawnResult".to_owned(),
+        variants: vec![
+            MirVariant {
+                name: "Ok".to_owned(),
+                discriminant: 0,
+                payload: vec![MirEnumField {
+                    ty: Type::Child,
+                    offset: 8,
+                }],
+            },
+            MirVariant {
+                name: "Err".to_owned(),
+                discriminant: 1,
+                payload: vec![MirEnumField {
+                    ty: Type::int(),
+                    offset: 8,
+                }],
+            },
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    };
+    let clone_module = |ty: Type, structs: Vec<MirStruct>, enums: Vec<MirEnum>| {
+        module_with(
+            structs,
+            enums,
+            vec![function(
+                "main",
+                0,
+                vec![lid(0)],
+                vec![param_local(ty, ParamMode::Read), local(ty, false)],
+                vec![block(
+                    vec![instruction(InstructionKind::Clone {
+                        dest: lid(1),
+                        source: Operand::Local(lid(0)),
+                    })],
+                    ret_none(),
+                )],
+                Type::void(),
+            )],
+        )
+    };
+    expect_invalid(
+        &clone_module(
+            Type::Struct(SymbolId::from_index(10)),
+            vec![bag()],
+            Vec::new(),
+        ),
+        "containing `Child`",
+    );
+    expect_invalid(
+        &clone_module(
+            Type::Struct(SymbolId::from_index(11)),
+            vec![bag(), outer()],
+            Vec::new(),
+        ),
+        "containing `Child`",
+    );
+    expect_invalid(
+        &clone_module(
+            Type::Enum(SymbolId::from_index(20)),
+            Vec::new(),
+            vec![spawn_result()],
+        ),
+        "containing `Child`",
+    );
+
+    // Positive control: the other sealed owners stay cloneable,
+    // including inside an aggregate, so the rejection above is
+    // specific to `Child` rather than to sealed handles in general.
+    let args_bag = MirStruct {
+        symbol: SymbolId::from_index(12),
+        name: "ArgsBag".to_owned(),
+        fields: vec![
+            MirField {
+                name: "args".to_owned(),
+                ty: Type::Arguments,
+                offset: 0,
+            },
+            MirField {
+                name: "count".to_owned(),
+                ty: Type::int(),
+                offset: 8,
+            },
+        ],
+        destruction_hook: None,
+        copyable: false,
+        layout: Layout { size: 16, align: 8 },
+    };
+    assert!(
+        verify_module(&clone_module(
+            Type::Struct(SymbolId::from_index(12)),
+            vec![args_bag],
+            Vec::new(),
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn child_aggregates_are_never_copy() {
+    let empty_main = || {
+        function(
+            "main",
+            0,
+            vec![],
+            vec![],
+            vec![block(vec![], ret_none())],
+            Type::void(),
+        )
+    };
+    let struct_module = |copyable: bool| {
+        module_with(
+            vec![MirStruct {
+                symbol: SymbolId::from_index(10),
+                name: "ChildBag".to_owned(),
+                fields: vec![
+                    MirField {
+                        name: "child".to_owned(),
+                        ty: Type::Child,
+                        offset: 0,
+                    },
+                    MirField {
+                        name: "count".to_owned(),
+                        ty: Type::int(),
+                        offset: 8,
+                    },
+                ],
+                destruction_hook: None,
+                copyable,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            Vec::new(),
+            vec![empty_main()],
+        )
+    };
+    // A forged Copy claim on an aggregate storing a Child is
+    // recomputed and rejected; the honest non-Copy layout verifies.
+    expect_invalid(&struct_module(true), "does not match computed copyability");
+    assert!(verify_module(&struct_module(false)).is_ok());
+
+    let enum_module = |copyable: bool| {
+        module_with(
+            Vec::new(),
+            vec![MirEnum {
+                symbol: SymbolId::from_index(20),
+                name: "ChildOption".to_owned(),
+                variants: vec![
+                    MirVariant {
+                        name: "None".to_owned(),
+                        discriminant: 0,
+                        payload: Vec::new(),
+                    },
+                    MirVariant {
+                        name: "Some".to_owned(),
+                        discriminant: 1,
+                        payload: vec![MirEnumField {
+                            ty: Type::Child,
+                            offset: 8,
+                        }],
+                    },
+                ],
+                copyable,
+                payload_offset: 8,
+                layout: Layout { size: 16, align: 8 },
+            }],
+            vec![empty_main()],
+        )
+    };
+    expect_invalid(&enum_module(true), "does not match physical copyability");
+    assert!(verify_module(&enum_module(false)).is_ok());
+}
+
+#[test]
+fn child_cannot_be_forged_from_constants_or_literals() {
+    let const_module = void_module(
+        vec![],
+        vec![local(Type::Child, false)],
+        vec![block(
+            vec![instruction(InstructionKind::Const {
+                dest: lid(0),
+                value: ConstValue::Int(3),
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&const_module, "constant does not match destination type");
+
+    let literal_module = void_module(
+        vec![],
+        vec![local(Type::Child, false)],
+        vec![block(
+            vec![instruction(InstructionKind::MakeString {
+                dest: lid(0),
+                value: "forged".to_owned(),
+            })],
+            ret_none(),
+        )],
+    );
+    expect_invalid(&literal_module, "string literal destination has type");
 }
 
 #[test]

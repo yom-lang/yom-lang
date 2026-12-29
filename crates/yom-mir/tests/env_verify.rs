@@ -1,10 +1,11 @@
 //! MIR forgery tests for the private `std.env`/`std.fs`/
 //! `std.json`/`std.process` operations (ADR-029, argument-bindings
 //! checkpoint, the P5.11/P5.13 production integration, the P5.15
-//! production JSON integration of ADR-030/D-A4-3 and the
-//! production process integration of ADR-029/process-host.md):
+//! production JSON integration of ADR-030/D-A4-3, the
+//! production process integration of ADR-029/process-host.md and
+//! the interactive child operations of ADR-031):
 //! hand-built modules exercising `verify_module_with_env`
-//! positively for all twenty-two operations inside their granted
+//! positively for all thirty-two operations inside their granted
 //! wrappers, and negatively for
 //! ungranted or wrong-wrapper targets, descriptor arity, nonlocal
 //! and wrongly typed operands, mode and alias violations, reused
@@ -16,10 +17,14 @@
 //! `write_text`, the JSON shapes (`JsonError` with its
 //! `int`-payload and unit variants, `Option[JsonValue]` nested
 //! inside `Result[Option[JsonValue], JsonError]`, and the sealed
-//! non-Copy `JsonValue` payloads), and the process shapes
+//! non-Copy `JsonValue` payloads), the process shapes
 //! (`ProcessError` unit tags, `Termination` with its `int`
 //! payloads, and the sealed non-Copy `ProcessOutput` payload of
-//! `Result[ProcessOutput, ProcessError]`).
+//! `Result[ProcessOutput, ProcessError]`), and the ADR-031 child
+//! shapes (the sealed non-Copy `Child` payload of
+//! `Result[Child, ProcessError]`, `Result[int, ProcessError]`,
+//! the unit-`Ok` `Result[void, ProcessError]`, and
+//! `Result[Termination, ProcessError]`).
 
 use std::collections::HashMap;
 
@@ -74,6 +79,20 @@ const WRAPPER_PROCESS_STDERR: usize = 62;
 const WRAPPER_PROCESS_STATUS: usize = 63;
 const WRAPPER_PROCESS_RUN_WITH_LIMIT: usize = 64;
 const WRAPPER_PROCESS_RUN_STREAMED: usize = 65;
+const SPAWN_RESULT: usize = 53;
+const PUMP_RESULT: usize = 54;
+const CLOSE_STDIN_RESULT: usize = 55;
+const FINISH_RESULT: usize = 56;
+const WRAPPER_PROCESS_SPAWN: usize = 66;
+const WRAPPER_PROCESS_PUMP: usize = 67;
+const WRAPPER_PROCESS_STDOUT_CHUNK: usize = 68;
+const WRAPPER_PROCESS_STDERR_CHUNK: usize = 69;
+const WRAPPER_PROCESS_CLOSE_STDIN: usize = 70;
+const WRAPPER_PROCESS_EXITED: usize = 71;
+const WRAPPER_PROCESS_DONE: usize = 72;
+const WRAPPER_PROCESS_FINISH: usize = 73;
+const WRAPPER_PROCESS_CANCEL: usize = 74;
+const WRAPPER_PROCESS_STDIN_CLOSED: usize = 75;
 
 fn sym(index: usize) -> SymbolId {
     SymbolId::from_index(index)
@@ -482,13 +501,77 @@ fn run_result_enum() -> MirEnum {
     }
 }
 
+fn spawn_result_enum() -> MirEnum {
+    // ADR-031: the sealed `Child` handle is a non-Copy `Ok`
+    // payload; u32 tag, payloads at offset 8, size 16, align 8.
+    MirEnum {
+        symbol: sym(SPAWN_RESULT),
+        name: "Result[Child, ProcessError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::Child),
+            payload_variant("Err", 1, Type::Enum(sym(PROCESS_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn pump_result_enum() -> MirEnum {
+    // ADR-031: `int` success and `ProcessError` are both Copy, so
+    // the pump result is Copy at the same 16/8 layout.
+    MirEnum {
+        symbol: sym(PUMP_RESULT),
+        name: "Result[int, ProcessError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::int()),
+            payload_variant("Err", 1, Type::Enum(sym(PROCESS_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn close_stdin_result_enum() -> MirEnum {
+    // ADR-031: the unit-`Ok` form (no success payload), Copy.
+    MirEnum {
+        symbol: sym(CLOSE_STDIN_RESULT),
+        name: "Result[void, ProcessError]".to_owned(),
+        variants: vec![
+            unit_variant("Ok", 0),
+            payload_variant("Err", 1, Type::Enum(sym(PROCESS_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn finish_result_enum() -> MirEnum {
+    // ADR-031: `Termination` and `ProcessError` are both Copy
+    // enums occupying handle slots, so the result is Copy.
+    MirEnum {
+        symbol: sym(FINISH_RESULT),
+        name: "Result[Termination, ProcessError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::Enum(sym(TERMINATION))),
+            payload_variant("Err", 1, Type::Enum(sym(PROCESS_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
 /// The canonical enums in fixed order: `EnvError`, the arguments
 /// result, the string option, then `FileError` and the
 /// `get`/`read_text`/`write_text` results, followed by the JSON
 /// enums (`JsonError`, the parse result, the JSON option, the
-/// field/at result and the `as_*` results) at indices 7-13, then
-/// the process enums (`ProcessError`, `Termination` and the run
-/// result) at indices 14-16.
+/// field/at result and the `as_*` results) at indices 7-13, the
+/// process enums (`ProcessError`, `Termination` and the run
+/// result) at indices 14-16, then the ADR-031 child results
+/// (spawn, pump, close-stdin and finish/cancel) at 17-20.
 fn canonical_enums() -> Vec<MirEnum> {
     vec![
         env_error_enum(),
@@ -508,6 +591,10 @@ fn canonical_enums() -> Vec<MirEnum> {
         process_error_enum(),
         termination_enum(),
         run_result_enum(),
+        spawn_result_enum(),
+        pump_result_enum(),
+        close_stdin_result_enum(),
+        finish_result_enum(),
     ]
 }
 
@@ -600,6 +687,34 @@ fn run_result_key() -> CanonicalType {
     )
 }
 
+fn spawn_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::Child),
+        Box::new(process_error_key()),
+    )
+}
+
+fn pump_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::Int)),
+        Box::new(process_error_key()),
+    )
+}
+
+fn close_stdin_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::Void)),
+        Box::new(process_error_key()),
+    )
+}
+
+fn finish_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(termination_key()),
+        Box::new(process_error_key()),
+    )
+}
+
 fn grants() -> EnvGrants {
     EnvGrants {
         wrappers: HashMap::from([
@@ -628,6 +743,19 @@ fn grants() -> EnvGrants {
                 EnvOp::ProcessRunWithLimit,
             ),
             (sym(WRAPPER_PROCESS_RUN_STREAMED), EnvOp::ProcessRunStreamed),
+            (sym(WRAPPER_PROCESS_SPAWN), EnvOp::ProcessSpawn),
+            (sym(WRAPPER_PROCESS_PUMP), EnvOp::ProcessPump),
+            (sym(WRAPPER_PROCESS_STDOUT_CHUNK), EnvOp::ProcessStdoutChunk),
+            (sym(WRAPPER_PROCESS_STDERR_CHUNK), EnvOp::ProcessStderrChunk),
+            (sym(WRAPPER_PROCESS_CLOSE_STDIN), EnvOp::ProcessCloseStdin),
+            (sym(WRAPPER_PROCESS_EXITED), EnvOp::ProcessExited),
+            (sym(WRAPPER_PROCESS_DONE), EnvOp::ProcessDone),
+            (sym(WRAPPER_PROCESS_FINISH), EnvOp::ProcessFinish),
+            (sym(WRAPPER_PROCESS_CANCEL), EnvOp::ProcessCancel),
+            (
+                sym(WRAPPER_PROCESS_STDIN_CLOSED),
+                EnvOp::ProcessStdinClosed,
+            ),
         ]),
         enums: HashMap::from([
             (env_error_key(), sym(ENV_ERROR)),
@@ -647,6 +775,10 @@ fn grants() -> EnvGrants {
             (process_error_key(), sym(PROCESS_ERROR)),
             (termination_key(), sym(TERMINATION)),
             (run_result_key(), sym(RUN_RESULT)),
+            (spawn_result_key(), sym(SPAWN_RESULT)),
+            (pump_result_key(), sym(PUMP_RESULT)),
+            (close_stdin_result_key(), sym(CLOSE_STDIN_RESULT)),
+            (finish_result_key(), sym(FINISH_RESULT)),
         ]),
     }
 }
@@ -1164,6 +1296,259 @@ fn process_run_streamed_wrapper() -> MirFunction {
     )
 }
 
+fn process_spawn_wrapper() -> MirFunction {
+    function(
+        "process_spawn",
+        WRAPPER_PROCESS_SPAWN,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::Arguments, ParamMode::Read),
+            local(Type::Enum(sym(SPAWN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::ProcessSpawn,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(SPAWN_RESULT)),
+    )
+}
+
+fn process_pump_wrapper() -> MirFunction {
+    // `pump(mut child, input, offset, timeout_ms)`: an exclusive
+    // window on the child, a shared window on the buffer, and no
+    // markers for the scalar offset/timeout arguments.
+    function(
+        "process_pump",
+        WRAPPER_PROCESS_PUMP,
+        vec![lid(0), lid(1), lid(2), lid(3)],
+        vec![
+            param_local(Type::Child, ParamMode::Mut),
+            param_local(Type::primitive(Primitive::Buffer), ParamMode::Read),
+            param_local(Type::int(), ParamMode::Read),
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::Enum(sym(PUMP_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow_mut(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::ProcessPump,
+                    Some(4),
+                    vec![
+                        Operand::Local(lid(0)),
+                        Operand::Local(lid(1)),
+                        Operand::Local(lid(2)),
+                        Operand::Local(lid(3)),
+                    ],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(4),
+        )],
+        Type::Enum(sym(PUMP_RESULT)),
+    )
+}
+
+fn process_stdout_chunk_wrapper() -> MirFunction {
+    function(
+        "process_stdout_chunk",
+        WRAPPER_PROCESS_STDOUT_CHUNK,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::primitive(Primitive::Buffer)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::ProcessStdoutChunk,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::primitive(Primitive::Buffer),
+    )
+}
+
+fn process_stderr_chunk_wrapper() -> MirFunction {
+    function(
+        "process_stderr_chunk",
+        WRAPPER_PROCESS_STDERR_CHUNK,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::primitive(Primitive::Buffer)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::ProcessStderrChunk,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::primitive(Primitive::Buffer),
+    )
+}
+
+fn process_close_stdin_wrapper() -> MirFunction {
+    function(
+        "process_close_stdin",
+        WRAPPER_PROCESS_CLOSE_STDIN,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Mut),
+            local(Type::Enum(sym(CLOSE_STDIN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow_mut(0, 0),
+                env_call(
+                    EnvOp::ProcessCloseStdin,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(CLOSE_STDIN_RESULT)),
+    )
+}
+
+fn process_exited_wrapper() -> MirFunction {
+    function(
+        "process_exited",
+        WRAPPER_PROCESS_EXITED,
+        vec![lid(0)],
+        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::ProcessExited,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::bool(),
+    )
+}
+
+fn process_done_wrapper() -> MirFunction {
+    function(
+        "process_done",
+        WRAPPER_PROCESS_DONE,
+        vec![lid(0)],
+        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessDone, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::bool(),
+    )
+}
+
+fn process_finish_wrapper() -> MirFunction {
+    function(
+        "process_finish",
+        WRAPPER_PROCESS_FINISH,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Mut),
+            local(Type::Enum(sym(FINISH_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow_mut(0, 0),
+                env_call(
+                    EnvOp::ProcessFinish,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(FINISH_RESULT)),
+    )
+}
+
+fn process_cancel_wrapper() -> MirFunction {
+    function(
+        "process_cancel",
+        WRAPPER_PROCESS_CANCEL,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Mut),
+            local(Type::Enum(sym(FINISH_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow_mut(0, 0),
+                env_call(
+                    EnvOp::ProcessCancel,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(FINISH_RESULT)),
+    )
+}
+
+fn process_stdin_closed_wrapper() -> MirFunction {
+    function(
+        "process_stdin_closed",
+        WRAPPER_PROCESS_STDIN_CLOSED,
+        vec![lid(0)],
+        vec![param_local(Type::Child, ParamMode::Read), local(Type::bool())],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::ProcessStdinClosed,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::bool(),
+    )
+}
+
 fn all_wrappers_module() -> MirModule {
     module_with(
         canonical_enums(),
@@ -1190,6 +1575,16 @@ fn all_wrappers_module() -> MirModule {
             process_status_wrapper(),
             process_run_with_limit_wrapper(),
             process_run_streamed_wrapper(),
+            process_spawn_wrapper(),
+            process_pump_wrapper(),
+            process_stdout_chunk_wrapper(),
+            process_stderr_chunk_wrapper(),
+            process_close_stdin_wrapper(),
+            process_exited_wrapper(),
+            process_done_wrapper(),
+            process_finish_wrapper(),
+            process_cancel_wrapper(),
+            process_stdin_closed_wrapper(),
         ],
     )
 }
@@ -1226,7 +1621,7 @@ fn expect_invalid_default(module: &MirModule, needle: &str) {
 }
 
 #[test]
-fn all_twenty_two_wrappers_verify_with_grants() {
+fn all_thirty_two_wrappers_verify_with_grants() {
     verify_module_with_env(&all_wrappers_module(), &grants())
         .expect("granted wrappers with canonical shapes should verify");
 }
@@ -2794,4 +3189,199 @@ fn run_with_limit_third_arg_forgeries_are_rejected() {
     args.push(Operand::Const(ConstValue::Int(8)));
     let module = module_with(canonical_enums(), vec![forged]);
     expect_invalid(&module, "expects 2 argument");
+}
+
+#[test]
+fn envop_tables_append_child_operations_in_exact_order() {
+    // ADR-031 appends ten operations after the existing
+    // twenty-two: `ALL` grows 22 -> 32 and `PROCESS` 6 -> 16 with
+    // the prefix (hence every existing descriptor index) unchanged.
+    assert_eq!(EnvOp::ALL.len(), 32);
+    assert_eq!(EnvOp::PROCESS.len(), 16);
+    let appended = [
+        EnvOp::ProcessSpawn,
+        EnvOp::ProcessPump,
+        EnvOp::ProcessStdoutChunk,
+        EnvOp::ProcessStderrChunk,
+        EnvOp::ProcessCloseStdin,
+        EnvOp::ProcessExited,
+        EnvOp::ProcessDone,
+        EnvOp::ProcessFinish,
+        EnvOp::ProcessCancel,
+        EnvOp::ProcessStdinClosed,
+    ];
+    assert_eq!(&EnvOp::ALL[22..], &appended[..]);
+    assert_eq!(&EnvOp::PROCESS[6..], &appended[..]);
+    assert_eq!(
+        &EnvOp::PROCESS[..6],
+        &[
+            EnvOp::ProcessRun,
+            EnvOp::ProcessStdout,
+            EnvOp::ProcessStderr,
+            EnvOp::ProcessStatus,
+            EnvOp::ProcessRunWithLimit,
+            EnvOp::ProcessRunStreamed,
+        ][..]
+    );
+}
+
+#[test]
+fn child_process_call_without_grants_is_rejected() {
+    // Default verification grants no operations at all.
+    let module = module_with(canonical_enums(), vec![process_spawn_wrapper()]);
+    expect_invalid_default(&module, "has no grant");
+
+    // A grant context without a spawn wrapper authorizes nothing.
+    let mut ungranted = grants();
+    ungranted.wrappers.remove(&sym(WRAPPER_PROCESS_SPAWN));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_spawn_wrapper()]),
+        &ungranted,
+        "no granted wrapper for it is present",
+    );
+}
+
+#[test]
+fn child_process_wrong_wrapper_is_rejected() {
+    // The exited wrapper's symbol authorizes only exited; a
+    // perfectly shaped `stdin_closed` call inside it (same
+    // signature) is still a target substitution.
+    let forged = function(
+        "process_exited",
+        WRAPPER_PROCESS_EXITED,
+        vec![lid(0)],
+        vec![
+            param_local(Type::Child, ParamMode::Read),
+            local(Type::bool()),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(
+                    EnvOp::ProcessStdinClosed,
+                    Some(1),
+                    vec![Operand::Local(lid(0))],
+                ),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+}
+
+#[test]
+fn child_process_arity_destination_and_mode_forgeries_are_rejected() {
+    // Arity: `pump` takes exactly four arguments (child, input,
+    // offset, timeout); dropping or adding one is rejected.
+    for actual in [3usize, 5] {
+        let mut forged = process_pump_wrapper();
+        let (_dest, args) = env_call_parts(&mut forged);
+        args.resize(actual, Operand::Const(ConstValue::Int(0)));
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "expects 4 argument");
+    }
+
+    // Mode: `pump` drives the child exclusively; declaring the
+    // wrapper parameter read-only breaks the reviewed signature.
+    let mut forged = process_pump_wrapper();
+    forged.locals[0] = param_local(Type::Child, ParamMode::Read);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+
+    // Missing destination on `close_stdin`, whose unit success
+    // still travels inside a `Result[void, ProcessError]`.
+    let mut forged = process_close_stdin_wrapper();
+    let (dest, _args) = env_call_parts(&mut forged);
+    *dest = None;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "requires exactly one destination");
+
+    // Wrong destination type on the `stdin_closed` predicate.
+    let mut forged = process_stdin_closed_wrapper();
+    forged.locals[1].ty = Type::primitive(Primitive::String);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "destination type");
+
+    // Marker window: `pump` needs the exclusive child window and
+    // the shared buffer window; a bare call has neither.
+    let mut forged = process_pump_wrapper();
+    forged.blocks[0]
+        .instructions
+        .retain(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }));
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "missing borrow markers");
+
+    // Marker kind: an exclusive window where the read-only
+    // `exited` predicate requires a shared borrow.
+    let mut forged = process_exited_wrapper();
+    forged.blocks[0].instructions[0].kind = InstructionKind::BorrowMut {
+        arg_index: 0,
+        local: lid(0),
+    };
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "do not match the callee signature");
+}
+
+#[test]
+fn child_process_shape_and_owner_forgeries_are_rejected() {
+    // The spawn `Ok` payload swapped with another sealed owner:
+    // only the `Child` handle is canonical.
+    let mut enums = canonical_enums();
+    enums[17].variants[0].payload[0].ty = Type::ProcessOutput;
+    expect_invalid(
+        &module_with(enums, vec![process_spawn_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // `Child` is never Copy, so the spawn result is not Copy.
+    let mut enums = canonical_enums();
+    enums[17].copyable = true;
+    expect_invalid(
+        &module_with(enums, vec![process_spawn_wrapper()]),
+        "env grant `Result[Child, ProcessError]` copyable true \
+         does not match expected false",
+    );
+
+    // The finish `Err` payload carries the wrong error identity.
+    let mut enums = canonical_enums();
+    enums[20].variants[1].payload[0].ty = Type::Enum(sym(ENV_ERROR));
+    expect_invalid(
+        &module_with(enums, vec![process_finish_wrapper()]),
+        "variant `Err` field 0",
+    );
+
+    // A `ProcessOutput` parameter in place of the `Child`
+    // parameter breaks the pump wrapper signature.
+    let mut forged = process_pump_wrapper();
+    forged.locals[0].ty = Type::ProcessOutput;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+}
+
+#[test]
+fn missing_child_process_grants_are_rejected() {
+    // The spawn result grant itself is absent.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_spawn_wrapper()]),
+        &grants_without(&spawn_result_key()),
+        "Result[Child, ProcessError]` canonical type is missing",
+    );
+
+    // The pump result grant itself is absent.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_pump_wrapper()]),
+        &grants_without(&pump_result_key()),
+        "Result[int, ProcessError]` canonical type is missing",
+    );
+
+    // The nested `Termination` grant is absent for `finish`, even
+    // though the finish result grant is present.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_finish_wrapper()]),
+        &grants_without(&termination_key()),
+        "env grant `Termination` canonical type is missing",
+    );
 }

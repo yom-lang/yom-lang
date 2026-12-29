@@ -36,9 +36,9 @@ pub(crate) struct BorrowMarker {
 /// whose call-duration borrow is marked: string, buffer, array and
 /// struct operands (including physically handle-backed Copy
 /// aggregates, whose values still occupy an 8-byte handle slot), plus
-/// the sealed `Arguments` and `ProcessOutput` owners (ADR-029), which
-/// are also single handle slots. Ordinary scalar reads are passed by
-/// value and carry no marker.
+/// the sealed `Arguments`, `ProcessOutput` and `Child` owners
+/// (ADR-029/ADR-031), which are also single handle slots. Ordinary
+/// scalar reads are passed by value and carry no marker.
 pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
     matches!(
         ty,
@@ -47,6 +47,7 @@ pub(crate) fn read_parameter_borrows(ty: Type) -> bool {
             | Type::Array { .. }
             | Type::Arguments
             | Type::ProcessOutput
+            | Type::Child
             | Type::JsonValue
             | Type::Primitive(Primitive::String | Primitive::Buffer)
     )
