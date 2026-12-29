@@ -452,6 +452,7 @@ pub(super) struct InteractiveChild {
     exit_observed: bool,
     termination: Option<Termination>,
     finalized: bool,
+    capture_failed: bool,
 }
 
 impl InteractiveChild {
@@ -472,22 +473,14 @@ impl InteractiveChild {
         self.stdin_is_closed
     }
 
-    /// Whether direct exit has been observed (by a pump step, a
-    /// finish/cancel attempt, or this query's own nonblocking
-    /// poll).
-    pub(super) fn exited(&mut self) -> bool {
-        let _ = self.observe_exit();
+    /// Read-only queries report the last observed state, as in the native ABI.
+    pub(super) fn exited(&self) -> bool {
         self.exit_observed
     }
 
     /// Whether the direct exit and both output EOFs have been
     /// observed (after finalization, always true).
-    pub(super) fn done(&mut self) -> bool {
-        let _ = self.observe_exit();
-        self.is_done()
-    }
-
-    fn is_done(&self) -> bool {
+    pub(super) fn done(&self) -> bool {
         self.exit_observed && self.stdout_eof && self.stderr_eof
     }
 
@@ -523,11 +516,15 @@ impl InteractiveChild {
         self.stderr_eof = true;
     }
 
-    fn finalize(&mut self, termination: Termination) {
+    fn finalize(&mut self, termination: Termination) -> Result<Termination, ProcessError> {
         self.termination = Some(termination);
         self.exit_observed = true;
         self.close_pipes();
+        if self.capture_failed {
+            return Err(ProcessError::Capture);
+        }
         self.finalized = true;
+        Ok(termination)
     }
 
     /// `close_stdin`: idempotent stdin EOF before finalization,
@@ -544,19 +541,16 @@ impl InteractiveChild {
     /// `finish`: returns the cached termination once a done child
     /// (direct exit observed and both EOFs observed) is
     /// finalized. A premature finish is `InvalidArgument` and
-    /// changes nothing but the exit observation, so the child
-    /// stays usable.
+    /// leaves the child unchanged.
     pub(super) fn finish(&mut self) -> Result<Termination, ProcessError> {
         if self.finalized {
             return Err(ProcessError::InvalidArgument);
         }
-        self.observe_exit()?;
-        if !self.is_done() {
+        if !self.done() {
             return Err(ProcessError::InvalidArgument);
         }
         let termination = self.termination.ok_or(ProcessError::InvalidArgument)?;
-        self.finalize(termination);
-        Ok(termination)
+        self.finalize(termination)
     }
 
     /// `cancel`: closes the pipe ends and terminates only a
@@ -570,19 +564,13 @@ impl InteractiveChild {
             return Err(ProcessError::InvalidArgument);
         }
         self.close_pipes();
+        self.observe_exit()?;
         if let Some(termination) = self.termination {
-            self.finalize(termination);
-            return Ok(termination);
-        }
-        if self.observe_exit()? {
-            let termination = self.termination.ok_or(ProcessError::Wait)?;
-            self.finalize(termination);
-            return Ok(termination);
+            return self.finalize(termination);
         }
         let _ = self.child.kill();
         let termination = wait_with_retry(&mut self.child, &mut *self.wait_provider)?;
-        self.finalize(termination);
-        Ok(termination)
+        self.finalize(termination)
     }
 
     /// `pump`: one fair duplex step repeated until progress, a
@@ -614,7 +602,7 @@ impl InteractiveChild {
             positive if positive > 0 => Some(Duration::from_millis(positive as u64)),
             _ => return Err(ProcessError::InvalidArgument),
         };
-        if self.is_done() {
+        if self.done() {
             self.latest_stdout.clear();
             self.latest_stderr.clear();
             return Ok(0);
@@ -626,7 +614,6 @@ impl InteractiveChild {
             let mut accepted: i64 = 0;
             let mut progress = false;
             let mut capture_failed = false;
-            let mut wait_failed = false;
             let mut stdin_broke = false;
 
             if !self.stdout_eof {
@@ -652,47 +639,41 @@ impl InteractiveChild {
                 }
             }
 
+            // Never accept input on a step whose error would hide its count.
+            self.latest_stdout = step_stdout;
+            self.latest_stderr = step_stderr;
+            self.capture_failed |= capture_failed;
+            progress |= self.observe_exit()?;
+            if capture_failed {
+                return Err(ProcessError::Capture);
+            }
             if !self.stdin_is_closed && offset < input.len() {
                 if let Some(writer) = self.stdin.as_mut() {
                     let remaining = &input[offset..];
                     let offered = &remaining[..remaining.len().min(PUMP_CHUNK_BYTES)];
                     match writer.try_write(offered) {
-                        Ok(TryWriteChunk::Written(count)) if count > 0 => {
+                        Ok(TryWriteChunk::Written(count)) => {
                             accepted = count as i64;
-                            progress = true;
+                            progress |= count > 0;
                         }
-                        Ok(TryWriteChunk::Written(0)) | Ok(TryWriteChunk::WouldBlock) => {}
+                        Ok(TryWriteChunk::WouldBlock) => {}
                         Ok(TryWriteChunk::Closed) => {
                             stdin_broke = true;
                             progress = true;
                         }
-                        Err(_) => capture_failed = true,
+                        Err(_) => {
+                            self.capture_failed = true;
+                            return Err(ProcessError::Capture);
+                        }
                     }
                 }
-            }
-
-            match self.observe_exit() {
-                Ok(newly_exited) => progress |= newly_exited,
-                Err(_) => wait_failed = true,
             }
 
             if stdin_broke {
                 self.stdin_is_closed = true;
                 self.stdin.take();
             }
-            // Every step replaces both latest chunks, including a
-            // step that then reports Capture/Wait: successfully
-            // read bytes of this step stay available to the
-            // caller, which owns cleanup after such a failure.
-            self.latest_stdout = step_stdout;
-            self.latest_stderr = step_stderr;
-            if wait_failed {
-                return Err(ProcessError::Wait);
-            }
-            if capture_failed {
-                return Err(ProcessError::Capture);
-            }
-            if progress || self.is_done() {
+            if progress || self.done() {
                 return Ok(accepted);
             }
             match limit {
@@ -880,6 +861,7 @@ fn spawn_inner(
         exit_observed: false,
         termination: None,
         finalized: false,
+        capture_failed: false,
     })
 }
 

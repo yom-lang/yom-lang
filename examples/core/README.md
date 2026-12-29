@@ -35,8 +35,8 @@ rbuild cargo test --locked -p yom-driver --test core_applications
   (`+`) works only between strings. Boolean results are still
   printed on the line after their label, because `to_string` accepts
   only `int`.
-- There is no recoverable error type yet (no `Result`), so handled
-  application errors use `if` guards, boolean return values and printed
+- These examples use simple guards rather than `Result` for handled
+  application errors, with boolean return values and printed
   error messages. These paths exit 0. In contrast, violating a
   `requires` clause, an invariant or an `assert`, dividing by zero, or
   overflowing an integer aborts execution; the examples guard before

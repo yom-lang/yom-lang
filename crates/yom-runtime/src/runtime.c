@@ -3352,7 +3352,7 @@ int64_t yom_json_is_null(const YomJsonValue *value) {
  * a=b=0, size/align unused: the payload is one opaque handle and
  * the runtime-private layout above owns the children, so leaves
  * carry no child records even inside a kind-5 active Result/enum
- * payload).
+ * payload). Kind 9 is the drop-only Child leaf (ADR-031).
  */
 static uint32_t read_u32(const uint8_t *data) {
     uint32_t value = 0;
@@ -3369,6 +3369,9 @@ static uint16_t read_u16(const uint8_t *data) {
 void *yom_clone_value(const void *payload, const uint8_t *descriptor,
                       int64_t line, int64_t column);
 void yom_drop_value(void *payload, const uint8_t *descriptor);
+
+typedef struct YomChild YomChild;
+void yom_child_drop(YomChild *child);
 
 void yom_drop_value(void *payload, const uint8_t *descriptor) {
     if (payload == NULL || descriptor == NULL) {
@@ -3393,6 +3396,10 @@ void yom_drop_value(void *payload, const uint8_t *descriptor) {
     }
     if (kind == 8) {
         yom_json_drop((YomJsonValue *)payload);
+        return;
+    }
+    if (kind == 9) {
+        yom_child_drop((YomChild *)payload);
         return;
     }
     if (kind == 3) {
@@ -3488,6 +3495,10 @@ void *yom_clone_value(const void *payload, const uint8_t *descriptor,
     }
     if (kind == 8) {
         return yom_json_clone((const YomJsonValue *)payload, line, column);
+    }
+    if (kind == 9) {
+        /* Unreachable in verified programs: ownership cannot be duplicated. */
+        abort();
     }
     if (kind == 3 || kind == 4 || kind == 5) {
         uint8_t *copy = (uint8_t *)yom_alloc(size, align, line, column);
@@ -5594,7 +5605,7 @@ int32_t yom_process_status(const YomProcessOutput *output,
  * one container plus its data array once nonempty, so a live
  * child holds 3 to 5 allocations and every drop balances them.
  */
-typedef struct {
+struct YomChild {
     YomProcessChild core;
     YomBuffer *stdout_chunk;
     YomBuffer *stderr_chunk;
@@ -5607,7 +5618,7 @@ typedef struct {
     int32_t capture_failed;
     int32_t termination_kind;
     int64_t termination_value;
-} YomChild;
+};
 
 static int yom_child_is_done(const YomChild *child) {
     return child->exited && child->stdout_eof && child->stderr_eof;

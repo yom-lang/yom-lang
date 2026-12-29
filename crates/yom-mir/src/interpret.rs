@@ -7536,7 +7536,7 @@ mod tests {
             .expect("current exe path is text")
             .to_owned();
         set_string_local(&mut runner, &mut locals, 9, &exe_text);
-        let mut child_args = vec![
+        let child_args = vec![
             "process_child_entry".to_owned(),
             "--nocapture".to_owned(),
             "--".to_owned(),
