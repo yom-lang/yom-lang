@@ -2,7 +2,11 @@
   "id": "P5.09",
   "phase": 5,
   "title": "Module system",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved proceeding with the Alpha 4 local-module slice on 2026-12-29. Pure-Yom `yom.toml` local path dependencies may proceed before P5.08 foreign wrappers and before the P4 gate; this does not approve the task or phase gate.",
+  "evidence": [
+    "Local-module slice implemented in 34e505c on dx/alpha3: nearest-ancestor yom.toml schema v1, [dependencies] path entries, transitive deterministic loading, pub fn exports, and E2024 for undeclared/private/ambiguous/cyclic modules or unsupported cross-boundary signatures, with no current-directory fallback. Independent review ACCEPT at 34e505c; 8 project-module tests, 9 module tests and 34 driver tests passed in 20261229T083451Z-ffb82c2e6a3c; clean workspace gate passed in 20261229T083852Z-b5c47a75a107; editor profile passed in 20261229T084223Z-1a9d1aca3196; Actions run 52484277400 passed on Windows (162366255939) and Linux (162366255654). Full P5.09 including its P5.08 dependency remains open."
+  ],
   "dependencies": [
     "P5.08"
   ],

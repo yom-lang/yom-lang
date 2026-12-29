@@ -36,6 +36,8 @@ were independently accepted at `d7f756a`. `rbuild --profile check`
 passed. All four published assets were downloaded and verified against
 SHA-256. See the [release record](releases/v0.1.0-alpha.3.md).
 
+**Alpha 4 in progress:** the owner authorized proceeding with the Alpha 4 local-module slice on 2026-12-29. Early [P5.09](phase-05/P5.09.json), [P5.10](phase-05/P5.10.json), [P5.17](phase-05/P5.17.json) and [P5.18](phase-05/P5.18.json) scope is implemented at `34e505c`: `yom.toml` manifests, `[dependencies]` path entries, transitive local imports, `pub fn` exports, deterministic `E2024` rejection of missing/private/ambiguous/cyclic/undeclared modules, and build-output protection for every loaded source and manifest. Independent review returned **ACCEPT** at `34e505c`. `rbuild --profile check` (`20261229T083852Z-b5c47a75a107`), the final clean `rbuild --profile editor` (`20261229T084223Z-1a9d1aca3196`) and [Actions run 52484277400](https://github.com/yom-lang/yom-lang/actions/runs/52484277400) (Windows `162366255939`, Linux `162366255654`) passed. OS services (`std.env`, `std.fs`, `std.process`), JSON values and the full task/P4 gates remain open.
+
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.

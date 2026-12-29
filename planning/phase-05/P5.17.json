@@ -2,7 +2,11 @@
   "id": "P5.17",
   "phase": 5,
   "title": "Package manifest",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved proceeding with the Alpha 4 local-module slice on 2026-12-29. The local yom.toml manifest schema is validated ahead of P5.16; full package-manifest dependencies and the P4 gate remain open.",
+  "evidence": [
+    "Local-module slice in 34e505c validates yom.toml schema_version 1, [package] name/version/entry, duplicate/reserved keys, relative entry confinement, and [dependencies] path tables with deterministic errors. Unit tests in crates/yom-driver/src/project.rs plus project integration tests passed; independent review ACCEPT at 34e505c; Actions run 52484277400 passed on Windows (162366255939) and Linux (162366255654)."
+  ],
   "dependencies": [
     "P5.16"
   ],

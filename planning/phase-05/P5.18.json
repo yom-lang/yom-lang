@@ -2,7 +2,11 @@
   "id": "P5.18",
   "phase": 5,
   "title": "Local dependencies",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved proceeding with the Alpha 4 local-module slice on 2026-12-29. Local absolute/relative path dependencies and a shared library graph are implemented ahead of the P4 gate; full task completion remains pending.",
+  "evidence": [
+    "Local-module slice in 34e505c resolves local path dependencies relative to the declaring manifest (absolute paths and paths with spaces supported), builds transitive graphs, reflects library edits on the next build, protects every loaded source and manifest from build-output aliasing, and rejects missing, private, undeclared, ambiguous and cyclic dependencies with E2024 and no artifact. Independent review ACCEPT at 34e505c; tests in 20261229T083451Z-ffb82c2e6a3c, workspace gate 20261229T083852Z-b5c47a75a107 and Actions run 52484277400 (Windows 162366255939, Linux 162366255654) passed."
+  ],
   "dependencies": [
     "P5.17"
   ],

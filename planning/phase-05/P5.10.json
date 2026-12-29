@@ -2,7 +2,11 @@
   "id": "P5.10",
   "phase": 5,
   "title": "Standard library loading",
-  "status": "pending",
+  "status": "in_progress",
+  "parallel_scope": "Owner approved proceeding with the Alpha 4 local-module slice on 2026-12-29. Deterministic bundled std loading across the new local module graph is included in the early slice; full P5.10 completion remains pending the P4 gate and final review.",
+  "evidence": [
+    "Local-module slice in 34e505c loads bundled std modules alongside project modules, including a transitive local module importing std.math; external bases are keyed by canonical module identity. Independent review ACCEPT at 34e505c; clean workspace gate 20261229T083852Z-b5c47a75a107 and Actions run 52484277400 (Windows 162366255939, Linux 162366255654) passed."
+  ],
   "dependencies": [
     "P5.09"
   ],
