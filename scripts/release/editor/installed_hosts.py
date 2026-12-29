@@ -1128,6 +1128,18 @@ def resolve_code_binary(launcher: Path) -> tuple[Path, str]:
     return launcher, "launcher used directly"
 
 
+def resolve_code_cli(binary: Path) -> Path:
+    root = binary.resolve().parent
+    relative = "resources/app/out/cli.js"
+    if (root / relative).is_file():
+        return root / relative
+    # Windows archive builds can place resources under a revision directory.
+    matches = list(root.glob(f"*/{relative}"))
+    if len(matches) != 1 or not matches[0].is_file():
+        raise ValueError(f"expected one VS Code CLI under {root}, found {matches}")
+    return matches[0]
+
+
 def run_argv(
     command: list[str],
     *,
@@ -1316,7 +1328,7 @@ class InstalledRunner:
         # Same entry point as bin/code and code.cmd. Running Electron directly
         # without Node mode opens the desktop and waits for the window to close.
         assert self.code_binary is not None
-        cli = self.code_binary.resolve().parent / "resources" / "app" / "out" / "cli.js"
+        cli = resolve_code_cli(self.code_binary)
         return run_argv(
             [str(self.code_binary), str(cli), action, target,
              f"--user-data-dir={profile / 'user-data'}", f"--extensions-dir={profile / 'extensions'}"],
@@ -2434,15 +2446,17 @@ def compare_observations(
             candidate_png = obs_path.parent / "screenshots" / file_name
             if shot.get("captured") is not True:
                 reasons.append(f"{label} {scenario_id} did not capture a screenshot")
+            elif not shot.get("sha256"):
+                reasons.append(f"{label} {scenario_id} has no screenshot SHA-256")
             elif candidate_png.is_file():
                 try:
                     observed = early.sha256_file(candidate_png)
                 except OSError as error:
                     reasons.append(f"{label} {scenario_id} screenshot unreadable: {error}")
                 else:
-                    if shot.get("sha256") and observed != shot["sha256"]:
+                    if observed != shot["sha256"]:
                         reasons.append(f"{label} {scenario_id} screenshot SHA-256 mismatch")
-            elif shot.get("sha256"):
+            else:
                 reasons.append(f"{label} {scenario_id} screenshot file missing beside observations: {candidate_png}")
 
     linux_identity = identities.get("linux") or {}

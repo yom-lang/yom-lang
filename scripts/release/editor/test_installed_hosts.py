@@ -507,11 +507,6 @@ class CompareTests(unittest.TestCase):
                 obs = root / host / "observations.json"
                 obs.parent.mkdir(parents=True)
                 (obs.parent / "screenshots").mkdir()
-                for theme in ("installed-theme-light", "installed-theme-dark"):
-                    # Screenshot file presence is optional when only the
-                    # recorded hash is checked elsewhere; create a real
-                    # file with a matching hash via the state below.
-                    pass
                 paths[host] = obs
             # Rewrite theme hashes to match tiny PNG files we create.
             for host in ("linux", "windows"):
@@ -525,6 +520,17 @@ class CompareTests(unittest.TestCase):
             report, ok = installed.compare_observations(paths["linux"], paths["windows"])
             self.assertTrue(ok, report["reasons"])
             self.assertEqual(report["identity"]["vsixSha256"]["linux"], "c" * 64)
+
+            original = paths["windows"].read_text(encoding="utf-8")
+            incomplete = json.loads(original)
+            for entry in incomplete["scenarios"]:
+                if entry["id"] == "installed-theme-dark":
+                    del entry["launch"]["screenshot"]["sha256"]
+            paths["windows"].write_text(json.dumps(incomplete), encoding="utf-8")
+            report, ok = installed.compare_observations(paths["linux"], paths["windows"])
+            self.assertFalse(ok)
+            self.assertTrue(any("no screenshot SHA-256" in r for r in report["reasons"]))
+            paths["windows"].write_text(original, encoding="utf-8")
 
             other = json.loads(paths["windows"].read_text(encoding="utf-8"))
             other["candidate"]["identity"]["vsixSha256"] = "d" * 64
@@ -541,6 +547,23 @@ class CompareTests(unittest.TestCase):
 
 
 class ArgParseTests(unittest.TestCase):
+    def test_code_cli_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            binary = root / "Code.exe"
+            for revision in ("5333c1dd67", "other"):
+                cli = root / revision / "resources/app/out/cli.js"
+                cli.parent.mkdir(parents=True)
+                cli.touch()
+                if revision == "5333c1dd67":
+                    self.assertEqual(installed.resolve_code_cli(binary), cli)
+            with self.assertRaises(ValueError):
+                installed.resolve_code_cli(binary)
+            direct = root / "resources/app/out/cli.js"
+            direct.parent.mkdir(parents=True)
+            direct.touch()
+            self.assertEqual(installed.resolve_code_cli(binary), direct)
+
     def test_run_args_validation(self):
         parser = installed.build_parser()
         base = [

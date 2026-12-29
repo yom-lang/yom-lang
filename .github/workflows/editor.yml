@@ -565,8 +565,8 @@ jobs:
         run: |
           set -euo pipefail
           python -B scripts/release/editor/installed_hosts.py compare \
-            --linux-observations "installed-artifacts/editor-installed-linux-${{ github.run_attempt }}/observations.json" \
-            --windows-observations "installed-artifacts/editor-installed-windows-${{ github.run_attempt }}/observations.json" \
+            --linux-observations "installed-artifacts/editor-installed-linux-${{ github.run_attempt }}/yom-installed-linux/observations.json" \
+            --windows-observations "installed-artifacts/editor-installed-windows-${{ github.run_attempt }}/yom-installed-windows/observations.json" \
             --jobs-json installed-artifacts/host-jobs.json \
             --output installed-artifacts/compare.json
 
