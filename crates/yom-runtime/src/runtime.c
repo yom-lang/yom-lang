@@ -814,6 +814,17 @@ int64_t yom_startup_length(int64_t index) {
 /* Phase 2 owned string helpers. Strings are NUL-terminated char payloads. */
 char *yom_string_new(const char *data, uint64_t len, int64_t line,
                      int64_t column) {
+    /* Only this boundary still knows the supplied length. A native caller
+     * must never manufacture a truncated path or argument. NULL data
+     * reserves space for the runtime's checked decoders. */
+    if (len >= SIZE_MAX) {
+        yom_trap(6, line, column);
+    }
+    if (data != NULL && memchr(data, 0, (size_t)len) != NULL) {
+        fprintf(stderr, "fatal error: embedded NUL in native string\n");
+        fflush(stderr);
+        yom_fatal_terminate();
+    }
     char *result = (char *)yom_alloc(len + 1, 1, line, column);
     if (len > 0 && data != NULL) {
         memcpy(result, data, (size_t)len);
@@ -4454,8 +4465,17 @@ static int yom_process_executable_absolute(const char *executable) {
         executable[1] == ':' && yom_process_is_separator(executable[2])) {
         return 1;
     }
-    return length >= 2 && yom_process_is_separator(executable[0]) &&
-           yom_process_is_separator(executable[1]);
+    /* UNC paths need both a server and a share. */
+    if (length < 5 || !yom_process_is_separator(executable[0]) ||
+        !yom_process_is_separator(executable[1]) ||
+        yom_process_is_separator(executable[2])) {
+        return 0;
+    }
+    size_t end = 3;
+    while (end < length && !yom_process_is_separator(executable[end])) {
+        end += 1;
+    }
+    return end + 1 < length && !yom_process_is_separator(executable[end + 1]);
 #else
     return executable[0] == '/';
 #endif
@@ -5210,11 +5230,12 @@ static int32_t yom_process_capture(YomProcessChild *child,
             if (!PeekNamedPipe(reads[stream], NULL, 0, NULL, &available,
                                NULL)) {
                 error = GetLastError();
-                if (error == ERROR_BROKEN_PIPE) {
-                    done[stream] = 1;
-                    continue;
+                if (error != ERROR_BROKEN_PIPE) {
+                    return YOM_PROCESS_TAG_CAPTURE;
                 }
-                return YOM_PROCESS_TAG_CAPTURE;
+                /* No writers remain. Let ReadFile drain any final bytes
+                 * and confirm EOF rather than treating peek as a read. */
+                available = (DWORD)YOM_PROCESS_READ_CHUNK_BYTES;
             }
             if (available == 0) {
                 continue;

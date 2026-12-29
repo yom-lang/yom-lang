@@ -97,6 +97,10 @@ fn os_process_native_and_interpreter_agree() {
         check(&[dir.join(name).into()], "argument\n");
     }
     let child = std::env::current_exe().unwrap();
+    #[cfg(windows)]
+    for path in [r"\\", "//", r"\\server", r"\\server\"] {
+        check(&[path.into()], "path\n");
+    }
     let arguments = |out: usize, err: usize, code: &str| -> Vec<OsString> {
         vec![
             child.clone().into(),

@@ -396,6 +396,18 @@ struct ReaderOutcome {
     result: Result<Vec<u8>, ProcessError>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum ReaderFault {
+    Spawn,
+    Panic,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SECOND_READER_FAULT: std::cell::Cell<Option<ReaderFault>> = const { std::cell::Cell::new(None) };
+}
+
 /// Drains one pipe into a bounded buffer and sends its outcome.
 /// The buffer grows by chunk and never exceeds `cap` retained
 /// bytes: a chunk that would cross the cap is discarded whole.
@@ -405,13 +417,20 @@ fn read_stream(
     cap: usize,
     cancelled: Arc<AtomicBool>,
     tx: mpsc::Sender<ReaderOutcome>,
+    #[cfg(test)] fault: Option<ReaderFault>,
 ) {
     let outcome = ReaderOutcome {
         stream,
         // Always notify the owner, even if a reader unwinds while the
         // other pipe is held open by a descendant.
-        result: std::panic::catch_unwind(move || read_stream_inner(&mut pipe, cap, &cancelled))
-            .unwrap_or(Err(ProcessError::Capture)),
+        result: std::panic::catch_unwind(move || {
+            #[cfg(test)]
+            if matches!(fault, Some(ReaderFault::Panic)) {
+                panic!("injected pipe reader failure");
+            }
+            read_stream_inner(&mut pipe, cap, &cancelled)
+        })
+        .unwrap_or(Err(ProcessError::Capture)),
     };
     let _ = tx.send(outcome);
 }
@@ -522,7 +541,29 @@ fn run_inner(
     ] {
         let sender = tx.clone();
         let flag = Arc::clone(&cancelled);
-        match thread::Builder::new().spawn(move || read_stream(pipe, stream, cap, flag, sender)) {
+        #[cfg(test)]
+        let fault = match stream {
+            StreamKind::Stdout => None,
+            StreamKind::Stderr => SECOND_READER_FAULT.take(),
+        };
+        let spawn = move || {
+            #[cfg(test)]
+            if matches!(fault, Some(ReaderFault::Spawn)) {
+                return Err(io::Error::other("injected thread creation failure"));
+            }
+            thread::Builder::new().spawn(move || {
+                read_stream(
+                    pipe,
+                    stream,
+                    cap,
+                    flag,
+                    sender,
+                    #[cfg(test)]
+                    fault,
+                )
+            })
+        };
+        match spawn() {
             Ok(handle) => readers.push(handle),
             Err(_) => {
                 cancelled.store(true, Ordering::Release);
@@ -1139,6 +1180,23 @@ mod tests {
         let output = run(&child_executable(), &child_args("abort-self", &[]))
             .expect("abort is a captured termination, not an error");
         assert_eq!(output.termination, Termination::Signaled(6));
+    }
+
+    #[test]
+    fn second_reader_failure_cancels_the_first_and_reaps_once() {
+        for fault in [ReaderFault::Spawn, ReaderFault::Panic] {
+            let mut provider = CountingProvider::real();
+            SECOND_READER_FAULT.set(Some(fault));
+            let start = std::time::Instant::now();
+            let result = run_with_wait_provider(
+                &child_executable(),
+                &child_args("sleep", &[]),
+                &mut provider,
+            );
+            assert!(matches!(result, Err(ProcessError::Capture)));
+            assert_eq!(provider.calls, 1);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        }
     }
 
     #[test]

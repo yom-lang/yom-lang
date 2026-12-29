@@ -584,6 +584,12 @@ static int run_child(int argc, char **argv) {
         free(removed);
         return 0;
     }
+#if defined(_MSC_VER)
+    if (strcmp(mode, "signal-event") == 0 && argc == 4) {
+        (void)SetEvent((HANDLE)(uintptr_t)strtoull(argv[3], NULL, 10));
+        return 0;
+    }
+#endif
     if (strcmp(mode, "exit-with") == 0) {
         return (int)strtol(argv[3], NULL, 10);
     }
@@ -987,6 +993,20 @@ static int section_validation(const char *self_path) {
     const char *missing_bat = "C:\\nonexistent-yom-7f3a\\child.BAT";
     const char *missing_cmd = "C:\\nonexistent-yom-7f3a\\child.Cmd";
     const char *directory = "C:\\";
+    {
+        SECURITY_ATTRIBUTES attrs = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
+        HANDLE event = CreateEventW(&attrs, TRUE, FALSE, NULL);
+        char token[32];
+        const char *items[] = {"--yom-runtime-child", "signal-event", token};
+        ProbeRun run;
+        if (!event) return 80;
+        snprintf(token, sizeof(token), "%llu", (unsigned long long)(uintptr_t)event);
+        begin_run(&run, self_path, items, 3, 0);
+        DWORD state = WaitForSingleObject(event, 0);
+        CloseHandle(event);
+        if (expect_success(&run, 0, 0, "handle isolation") != 0 ||
+            end_run(&run) != 0 || state != WAIT_TIMEOUT) return 81;
+    }
 #else
     const char *dot_relative = "./child";
     const char *drive_relative = "child";
@@ -1596,6 +1616,10 @@ static int run_main(int argc, char **argv) {
         fprintf(stderr, "probe failure: self path unavailable\n");
         return 3;
     }
+    if (strcmp(argv[1], "nul") == 0) {
+        (void)yom_string_new("a\0b", 3, 1, 1);
+        return 0;
+    }
     if (strcmp(argv[1], "echo") == 0) {
         return section_echo(self_path);
     }
@@ -1716,6 +1740,13 @@ fn process_run_inherits_cwd_and_environment() {
     let output = run_probe("context", "context", Some(&work), true);
     let _ = fs::remove_dir_all(&dir);
     assert_probe_success("context", &output);
+}
+
+#[test]
+fn native_string_boundary_rejects_embedded_nul_before_spawn() {
+    let output = run_probe("nul", "nul", None, false);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("embedded NUL"));
 }
 
 #[test]
