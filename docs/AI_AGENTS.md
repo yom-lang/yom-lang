@@ -209,10 +209,13 @@ boundaries.
 
 ## Preview limits
 
-This is the `v0.1.0-alpha.2` developer preview. `yom new` creates a starter
-project; `fmt` and `inspect` are recognized but still return `E0001` (exit
-2). The VS Code extension is a separate manual VSIX (`yom-0.1.1.vsix`) and
-has no Marketplace listing or language server. There is no manifest/package
+This is the `v0.1.0-alpha.3` developer preview. `yom new` creates a starter
+project; `yom fmt` formats a single file (`--check` reports differences
+without writing), and `yom lsp` serves completion, hover, definitions,
+signature help, formatting and live diagnostics over stdio. `inspect` is
+still recognized but returns `E0001` (exit 2). The VS Code extension is a
+separate manual VSIX (`yom-0.2.0.vsix`) that speaks LSP to the installed
+CLI and has no Marketplace listing. There is no manifest/package
 loader, user-module graph, traits, generics, async/concurrency, networking
 or foreign-function interface in this preview. Native Linux x86-64 GNU and
 Windows x86-64 MSVC are the supported build hosts; generated programs

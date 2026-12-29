@@ -71,12 +71,12 @@ checksum checks, and recovery guidance are in `GETTING_STARTED.md`),
 then install the extension. On Windows, the reference layout is a
 manual, per-user install — no installer and no administrator rights:
 
-1. Download `yom-v0.1.0-alpha.2-windows-x86_64.zip` and
+1. Download `yom-v0.1.0-alpha.3-windows-x86_64.zip` and
    `SHA256SUMS.txt` from the release, and verify the zip hash in
    PowerShell:
 
    ```powershell
-   Get-FileHash .\yom-v0.1.0-alpha.2-windows-x86_64.zip -Algorithm SHA256
+   Get-FileHash .\yom-v0.1.0-alpha.3-windows-x86_64.zip -Algorithm SHA256
    Select-String -Path .\SHA256SUMS.txt -Pattern 'windows-x86_64.zip$'
    ```
 
@@ -100,7 +100,7 @@ manual, per-user install — no installer and no administrator rights:
    path. `yom --version` reports `yom 0.1.0` for this preview.
 
 On Linux x86-64 GNU the equivalent manual install is to verify
-`yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` with
+`yom-v0.1.0-alpha.3-linux-x86_64.tar.gz` with
 `sha256sum -c --ignore-missing SHA256SUMS.txt`, extract it into
 `~/.local/opt/yom` (`mkdir -p ~/.local/opt/yom` then
 `tar -xzf <archive> -C ~/.local/opt/yom --strip-components=1`),
@@ -665,7 +665,7 @@ stale check results.
   **user** settings to the full path, or put `yom` on `PATH`.
 - **`.yom` files are plain text / Yom is not offered**: the
   extension is not installed or not enabled. Alpha 1 shipped no
-  VSIX; for a supplied Alpha 2 VSIX use Extensions view →
+  VSIX; for a supplied VSIX use Extensions view →
   **… → Install from VSIX…**, then fully restart VS Code. Once
   installed, no workspace setting is needed for recognition.
 - **Commands refuse to run**: the workspace is untrusted
@@ -691,11 +691,13 @@ stale check results.
   C++” on Windows; `cc` on Linux), or set `YOM_CC` to one
   compatible driver path. Restart the editor after changing
   environment variables.
-- **Stale-looking squiggles / nothing updates on save**: the file
-  must be saved (auto-check reads disk and skips dirty buffers).
-  Save again or run **Yom: Check File**; the `Yom` output channel
-  logs discarded stale check results. Fixing the error and saving
-  clears its diagnostic.
+- **Stale-looking squiggles / nothing updates on edit**: with the
+  language server available, diagnostics follow the unsaved buffer
+  and stale replies are discarded; edit again or close and reopen
+  the document and check **Output → Yom**. Without the language
+  server, auto-check reads the saved file and skips dirty buffers:
+  save again or run **Yom: Check File**, and check the `Yom` output
+  channel for discarded stale check results.
 - **“Did not return readable JSON” (`yom-vscode-cli`
   diagnostic)**: the configured executable is probably not a
   `yom` binary or is an outdated copy. Check the executable

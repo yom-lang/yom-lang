@@ -9,24 +9,26 @@ Contract.
 
 ## Developer preview
 
-The **Yom v0.1.0-alpha.2** developer preview supports native Linux x86-64 GNU
-and Windows x86-64 MSVC and adds a manually installable VS Code extension
-(`yom-0.1.1.vsix`), supplied separately from the compiler archive. See
-[Getting started](docs/GETTING_STARTED.md) for installation, linker
+The **Yom v0.1.0-alpha.3** developer preview supports native Linux x86-64 GNU
+and Windows x86-64 MSVC and adds single-file formatting (`yom fmt`) plus a
+live language server (`yom lsp`) for the manually installable VS Code
+extension (`yom-0.2.0.vsix`), supplied separately from the compiler archive.
+See [Getting started](docs/GETTING_STARTED.md) for installation, linker
 prerequisites, the VSIX install and clean-install checks; [release
-notes](docs/releases/v0.1.0-alpha.2.md) for what is included and known
+notes](docs/releases/v0.1.0-alpha.3.md) for what is included and known
 limitations; the [VS Code extension README](editors/vscode/README.md) for
-editor commands, settings and troubleshooting; and the [AI agent
-guide](docs/AI_AGENTS.md) (bundled as `AGENTS.md` in the release archive) for
-rules and documentation references used by coding agents. `yom new
-<DIRECTORY>` creates a starter project with its own `AGENTS.md` referencing
-the installed documentation. The extension is not distributed through the
-Marketplace; install it from the release VSIX after verifying its checksum.
+editor commands, live features, settings and troubleshooting; and the [AI
+agent guide](docs/AI_AGENTS.md) (bundled as `AGENTS.md` in the release
+archive) for rules and documentation references used by coding agents.
+`yom new <DIRECTORY>` creates a starter project with its own `AGENTS.md`
+referencing the installed documentation. The extension is not distributed
+through the Marketplace; install it from the release VSIX after verifying
+its checksum.
 
 ## Start here
 
 - [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
-- [Working plan](docs/WORKING_PLAN.md) — Alpha 2 editor support, parallel work and later milestones.
+- [Working plan](docs/WORKING_PLAN.md) — Alpha 3 code intelligence, parallel work and later milestones.
 - [Current work](planning/CURRENT.md) — active tasks, blockers and gates.
 
 For historical context, P1.01-P1.30 are
@@ -149,8 +151,12 @@ rbuild cargo run --locked -p yom-cli -- run fixtures/phase-1/valid/hello.yom
   stdout with `--json`. Successful JSON `check`/`build` emit an empty
   diagnostics envelope. `yom test --json` emits its test report schema.
 - `new <DIRECTORY>` creates a new starter project (`src/main.yom`, `README.md`
-  and `AGENTS.md`); an existing path is `E0105`, exit `1`. `fmt` and `inspect`
-  remain recognized but unimplemented: diagnostic `E0001`, exit `2`.
+  and `AGENTS.md`); an existing path is `E0105`, exit `1`.
+- `fmt <FILE> [--check] [--json]` formats one file in place (or reports
+  differences without writing with `--check`); invalid syntax leaves the file
+  untouched. `lsp` serves the single-file editor protocol over stdio.
+  `inspect` remains recognized but unimplemented: diagnostic `E0001`, exit
+  `2`.
 - Invalid invocations emit `E0002`, exit `2`. Exit codes follow
   `docs/TOOLCHAIN.md`: `0` success, `1` user compilation/test error, `2` CLI
   usage, `3` internal failure (plus `yom run` program exit statuses).

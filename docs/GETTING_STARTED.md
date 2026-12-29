@@ -5,10 +5,10 @@ VS Code, and a per-user installation — no source checkout, no administrator
 rights, and no installer. Linux x86-64 GNU steps are in
 [section 8](#8-linux-x86-64-gnu).
 
-> **Yom v0.1.0-alpha.2 preview**
+> **Yom v0.1.0-alpha.3 preview**
 >
 > Download the compiler archive for your host, the VS Code extension package
-> `yom-0.1.1.vsix`, and `SHA256SUMS.txt` from the same release. The compiler
+> `yom-0.2.0.vsix`, and `SHA256SUMS.txt` from the same release. The compiler
 > and extension are separate downloads: the VSIX contains no compiler or
 > linker and is not listed in the Marketplace. Verify every checksum before
 > installing. Alpha 1 archives remain published separately and include no
@@ -37,13 +37,13 @@ rights, and no installer. Linux x86-64 GNU steps are in
 ## 1. Windows: download, verify, and install the CLI
 
 <a id="gs-win-download-verify"></a>
-### 1.1 Download the Alpha 2 archive and verify it
+### 1.1 Download the Alpha 3 archive and verify it
 
 | File | Purpose |
 |---|---|
-| `yom-v0.1.0-alpha.2-windows-x86_64.zip` | Windows x86-64 compiler CLI |
-| `yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` | Linux x86-64 GNU compiler CLI |
-| `yom-0.1.1.vsix` | VS Code extension (installed separately, section 3) |
+| `yom-v0.1.0-alpha.3-windows-x86_64.zip` | Windows x86-64 compiler CLI |
+| `yom-v0.1.0-alpha.3-linux-x86_64.tar.gz` | Linux x86-64 GNU compiler CLI |
+| `yom-0.2.0.vsix` | VS Code extension (installed separately, section 3) |
 | `SHA256SUMS.txt` | Checksums for the three downloads |
 
 Download the Windows zip, the VSIX and `SHA256SUMS.txt` from the release page.
@@ -51,8 +51,8 @@ Verify each file before using it. In the folder containing the downloads,
 run:
 
 ```powershell
-Get-FileHash .\yom-v0.1.0-alpha.2-windows-x86_64.zip -Algorithm SHA256
-Get-FileHash .\yom-0.1.1.vsix -Algorithm SHA256
+Get-FileHash .\yom-v0.1.0-alpha.3-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\yom-0.2.0.vsix -Algorithm SHA256
 Select-String -Path .\SHA256SUMS.txt -Pattern 'windows-x86_64.zip$'
 Select-String -Path .\SHA256SUMS.txt -Pattern '\.vsix$'
 ```
@@ -83,7 +83,7 @@ contents into the install folder in PowerShell:
 
 ```powershell
 # Change this line to the exact zip you downloaded and verified.
-$archive = '.\yom-v0.1.0-alpha.2-windows-x86_64.zip'
+$archive = '.\yom-v0.1.0-alpha.3-windows-x86_64.zip'
 $installRoot = Join-Path $env:LOCALAPPDATA 'Programs\Yom'
 $staging = Join-Path $env:TEMP 'yom-install'
 if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
@@ -173,27 +173,28 @@ and link a native program, so they need a host C linker driver:
 <a id="gs-win-vscode-vsix-install"></a>
 ### 3.1 Install the VS Code extension from the VSIX
 
-The release supplies the extension separately as `yom-0.1.1.vsix`
-(extension version `0.1.1`; the compiler archive version is
-`0.1.0-alpha.2`). No Marketplace listing is required or assumed. It
+The release supplies the extension separately as `yom-0.2.0.vsix`
+(extension version `0.2.0`; the compiler archive version is
+`0.1.0-alpha.3`). No Marketplace listing is required or assumed. It
 supports VS Code 1.85 or newer; this preview is qualified with VS Code
 1.151.1. Install it manually:
 
-1. Verify `yom-0.1.1.vsix` against `SHA256SUMS.txt` (section 1.1 before
+1. Verify `yom-0.2.0.vsix` against `SHA256SUMS.txt` (section 1.1 before
    extracting the CLI).
 2. In desktop VS Code, open the Extensions view (`Ctrl+Shift+X`), choose
    **Views and More Actions…** (the `...` menu at the top of the Extensions
    view), select **Install from VSIX…**, and pick the downloaded file.
    Alternatively, from PowerShell:
-   `code --install-extension .\yom-0.1.1.vsix`.
+   `code --install-extension .\yom-0.2.0.vsix`.
 3. Fully restart VS Code (section 3.3) so the new extension and any PATH
    change are loaded cleanly.
 4. Open a folder containing a `.yom` file. The language indicator should
    show **Yom**; highlighting, snippets and four-space indentation work
-   without any workspace setting or CLI. Diagnostics and commands need the
-   installed CLI (sections 1 and 2) and a trusted workspace (section 3.2).
-   If a file still shows as plain text, check that **Yom** is enabled in the
-   Extensions view and restart VS Code fully.
+   without any workspace setting or CLI. Diagnostics, live code intelligence
+   (completion, hover, go to definition, signature help, formatting) and the
+   explicit commands need the installed CLI (sections 1 and 2) and a trusted
+   workspace (section 3.2). If a file still shows as plain text, check that
+   **Yom** is enabled in the Extensions view and restart VS Code fully.
 
 Contributors working from a source checkout can instead load the extension
 folder as a development extension; that route is documented in
@@ -230,7 +231,7 @@ a terminal after VS Code started is invisible to that running editor.
 ### 3.4 Explicit override: `yom.cliPath` (optional)
 
 By default the extension looks for `yom` on the editor's `PATH`. If that
-lookup fails on Windows and no override is set, the 0.1.1 extension also
+lookup fails on Windows and no override is set, the 0.2.0 extension also
 checks `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` (helpful when VS Code
 was already open during installation). An explicit `yom.cliPath` takes
 priority, so clear an invalid override to restore automatic discovery.
@@ -282,6 +283,8 @@ cd demo
 yom check src\main.yom
 yom test src\main.yom
 yom run src\main.yom
+yom fmt src\main.yom
+yom fmt --check src\main.yom
 ```
 
 Expected results: `yom new` creates `demo/` containing `src/main.yom`, a
@@ -290,6 +293,9 @@ refuses to overwrite an existing path (`E0105`). `yom check` succeeds
 silently for the starter. `yom test` runs the starter's declared
 "addition" test and passes. `yom run` prints
 `Hello from Yom! 5` (the starter adds 2 + 3 and prints the result).
+`yom fmt` formats the file in place (for example, `add(2,3)` becomes
+`add(2, 3)`), and `yom fmt --check` reports whether formatting is needed
+without writing.
 
 You can also run the packaged examples from your install folder:
 
@@ -308,23 +314,30 @@ passes under `yom test`.
    the `code` command is available, otherwise **File → Open Folder…**)
    and open `src\main.yom`.
 2. Save the file once. With the extension installed and the workspace
-   trusted, check-on-save (on by default) runs `yom check` only — saving
-   never runs, builds, or tests your program — and the Problems panel
-   stays empty for the valid starter.
+   trusted, the language server updates the Problems panel from the buffer
+   as you type, and check-on-save (on by default) remains a fallback. Saving
+   never runs, builds, or tests your program, and the Problems panel stays
+   empty for the valid starter.
 3. In `fn main():`, append a space and `@` to the end of the
-   `print("Hello from Yom! " + ...)` line, then save. The Problems panel
-   should underline the `@` with a compiler diagnostic. That squiggle is
-   the checker pointing at the exact mistake.
-4. Delete the `@`, save again, and the diagnostic clears. Now run the
-   program explicitly — Command Palette → **Yom: Run File**, or
-   `yom run src\main.yom` in a terminal — and confirm it prints
+   `print("Hello from Yom! " + ...)` line. You do not need to save: the
+   Problems panel should underline the `@` with a compiler diagnostic. That
+   squiggle is the checker pointing at the exact mistake.
+4. Delete the `@`, and the diagnostic clears without saving. Try typing
+   `ad` where `add` is used to see completion, hover over `add` for its
+   signature, place the cursor inside `add(2, ` for parameter help, and run
+   **Format Document** (or `yom fmt src\main.yom` in a terminal) to format
+   the file. Now run the program explicitly — Command Palette → **Yom: Run
+   File**, or `yom run src\main.yom` in a terminal — and confirm it prints
    `Hello from Yom! 5`.
 
 Notes for this exercise: explicit editor commands save the file first and
-need a real file on disk (untitled buffers are refused — save the file as
-a `.yom` file first). Automatic check-on-save skips a dirty (unsaved)
-buffer rather than mapping disk diagnostics onto unsaved text, so save
-before expecting the Problems panel to update.
+need a real file on disk (untitled buffers are refused for commands, though
+live diagnostics and language queries work on them). With `yom lsp`
+available, diagnostics follow unsaved buffer text and stale replies are
+discarded; if the language server is unavailable, automatic check-on-save
+still skips dirty buffers rather than mapping disk diagnostics onto unsaved
+text. The server never saves the file or executes your program to answer a
+query.
 
 <a id="5-commands-at-a-glance"></a>
 <a id="gs-commands"></a>
@@ -357,8 +370,10 @@ CLI details worth knowing:
 - `yom test` runs each declared test in an isolated subprocess and exits
   1 if any test fails.
 - `yom new <directory>` creates the starter project described above.
-- `yom fmt` and `yom inspect` are recognized but not implemented in this
-  preview (`E0001`, exit 2).
+- `yom fmt <file>` formats one file in place and `yom fmt --check <file>`
+  reports differences without writing. `yom lsp` runs the language server
+  over stdio for the VS Code extension. `yom inspect` is recognized but not
+  implemented in this preview (`E0001`, exit 2).
 - Exit codes: `0` success, `1` user compilation/test or toolchain-setup
   error, `2` CLI usage error, `3` internal failure (plus the program's own
   exit status for `yom run`). `yom <command> --help` prints options.
@@ -380,13 +395,13 @@ check is always the executable itself, by its full path:
 |---|---|---|
 | PowerShell says `yom` is not recognized | Does the full-path check above print a version? Does `Get-Command yom` show anything, and from where? | Re-run section 1.3, then open a **new** PowerShell window. The PATH entry must be the `bin` folder: `%LOCALAPPDATA%\Programs\Yom\bin`. |
 | `Get-Command yom` finds a different `yom.exe` first | Look at its `Source` path | An earlier PATH entry wins. Remove the stale entry, or keep PATH discovery and expect that copy to be used; for the editor, set `yom.cliPath` explicitly (section 3.4) |
-| Editor says "Could not find the Yom CLI" | Open **Output → Yom**; the log names the executable attempted. Run that path's `--version` in PowerShell | If PATH was fixed after VS Code launched, quit VS Code completely and relaunch (section 3.3). Without an override, the 0.1.1 extension on Windows also tries `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`. Or set `yom.cliPath` in **user** settings to the full `yom.exe` path |
-| `.yom` files show as plain text, no highlighting | Is the Yom extension installed and enabled (Extensions view)? | Install the supplied `yom-0.1.1.vsix` manually (section 3.1) and fully restart VS Code. No workspace setting is needed once the extension is present |
+| Editor says "Could not find the Yom CLI" | Open **Output → Yom**; the log names the executable attempted. Run that path's `--version` in PowerShell | If PATH was fixed after VS Code launched, quit VS Code completely and relaunch (section 3.3). Without an override, the 0.2.0 extension on Windows also tries `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`. Or set `yom.cliPath` in **user** settings to the full `yom.exe` path |
+| `.yom` files show as plain text, no highlighting | Is the Yom extension installed and enabled (Extensions view)? | Install the supplied `yom-0.2.0.vsix` manually (section 3.1) and fully restart VS Code. No workspace setting is needed once the extension is present |
 | Yom commands refuse to run / say the workspace is untrusted | Is VS Code in Restricted Mode for this folder? | Trust the workspace. Language features work untrusted; CLI commands and check-on-save deliberately do not |
 | A `yom.cliPath` override is rejected, or the editor does not fall back | Look at the exact value in **user** settings JSON | Use an absolute path with doubled backslashes, or a bare `yom`; `~` is not expanded. Workspace/folder values are ignored by design. An invalid explicit override is reported and never silently replaced by the standard Windows install — fix it or remove it to restore automatic discovery |
 | Saving fails, is cancelled or the file is read-only | Is there a save dialog/error or a lock on disk? | Explicit commands save first and stop without running the CLI if saving fails. Make the file writable, resolve the save prompt and save again. Untitled buffers must be saved as `.yom` files first |
 | `yom check` works but `yom run` / `test` / `build` fail with `E0106` | This split is expected: check does not link, the others do | Install Visual Studio Build Tools with **Desktop development with C++** (x64 MSVC + Windows SDK), or set `YOM_CC` to a compatible `cc`/`cl.exe` path (never raw `link.exe`). Restart the terminal/editor after changing environment variables |
-| A diagnostic squiggle looks stale or will not clear | Is the file saved? | Diagnostics come from the file on disk. Save, or run **Yom: Check File** explicitly, and read the Problems panel and **Output → Yom**. Fixing the error and saving again clears it |
+| A diagnostic squiggle looks stale or will not clear | Is the buffer trusted and is `yom lsp` available? | With live diagnostics, edit the buffer or close and reopen the document; stale replies are discarded. Check **Output → Yom**. If the language server is unavailable, save and run **Yom: Check File** explicitly to refresh disk diagnostics |
 | Editor shows a `yom-vscode-cli` "did not return readable JSON" diagnostic | Which executable is logged in **Output → Yom**? Run its `--version` | The setting probably points at the wrong file (not a `yom` executable, or an outdated copy). Point `yom.cliPath` at the installed `yom.exe` |
 | Commands refuse untitled/virtual files | Is the buffer a real `.yom` file on disk? | Save the file to disk first; the CLI reads a real path. Four-space indentation and no tabs, like the compiler |
 | A command times out | **Output → Yom** logs the cancellation; a timed-out check keeps the previous diagnostics | Raise `yom.timeoutSeconds` in user settings if you legitimately need longer (default 120, allowed 1–3600). On Windows only the direct CLI process is terminated on timeout, so a program it spawned may survive; on Linux the process group is terminated |
@@ -443,8 +458,8 @@ in the editor.
 
 ## 8. Linux x86-64 GNU
 
-The Linux archive is `yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` (along with
-`yom-0.1.1.vsix` and `SHA256SUMS.txt`). The preview binary is built on
+The Linux archive is `yom-v0.1.0-alpha.3-linux-x86_64.tar.gz` (along with
+`yom-0.2.0.vsix` and `SHA256SUMS.txt`). The preview binary is built on
 Ubuntu 24.04; use a glibc-compatible x86-64 GNU Linux host.
 
 Verify, then extract into a per-user install folder. `--strip-components=1`
@@ -454,7 +469,7 @@ removes the archive's top-level version folder so the executable lands at
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS.txt
 mkdir -p "$HOME/.local/opt/yom"
-tar -xzf yom-v0.1.0-alpha.2-linux-x86_64.tar.gz -C "$HOME/.local/opt/yom" --strip-components=1
+tar -xzf yom-v0.1.0-alpha.3-linux-x86_64.tar.gz -C "$HOME/.local/opt/yom" --strip-components=1
 "$HOME/.local/opt/yom/bin/yom" --version
 ```
 
@@ -482,9 +497,9 @@ Notes:
   not need it; `yom run`, `yom test`, and `yom build` fail with `E0106`
   (exit 1, no artifact) when it is missing. `YOM_CC` may point to one
   compatible link driver path to override the default `cc` lookup.
-- The supplied `yom-0.1.1.vsix` installs the same way as on Windows:
+- The supplied `yom-0.2.0.vsix` installs the same way as on Windows:
   Extensions view → **… → Install from VSIX…**, or
-  `code --install-extension yom-0.1.1.vsix`, after verifying its checksum.
+  `code --install-extension yom-0.2.0.vsix`, after verifying its checksum.
   Fully restart VS Code after installing it or changing PATH. The explicit
   override example for this install location is
   `"yom.cliPath": "/home/<you>/.local/opt/yom/bin/yom"` in user settings
@@ -528,15 +543,17 @@ Notes:
   `std.collections`, `std.path`, `std.time`, `std.log`, `std.csv` and
   `std.json`. See `STDLIB.md` and `stdlib/*.md` in the installed `docs/`
   for exact functions and limits.
-- `yom new` project scaffolding with an agent guide. `fmt` and `inspect`
-  are recognized but not implemented in this preview (`E0001`, exit 2).
-- A VS Code extension supplied separately as `yom-0.1.1.vsix` (not
+- `yom new` project scaffolding with an agent guide, `yom fmt` single-file
+  formatting (with `--check`), and `yom lsp` over stdio. `inspect` is
+  recognized but not implemented in this preview (`E0001`, exit 2).
+- A VS Code extension supplied separately as `yom-0.2.0.vsix` (not
   included in the compiler archive): syntax highlighting for the supported
   language, four-space indentation, bracket and comment editing, snippets,
-  Problems diagnostics from `yom check --json`, and explicit **Check**,
-  **Run**, **Build** and **Test** commands. There is no bundled language
-  server, autocomplete beyond snippets, formatter, debugger, or Marketplace
-  listing in this preview.
+  live diagnostics on unsaved buffers, completion, hover, go to definition,
+  signature help, document formatting, and explicit **Check**, **Run**,
+  **Build** and **Test** commands. The extension speaks LSP to the separate
+  installed `yom` CLI; there is no bundled compiler or server, debugger, or
+  Marketplace listing in this preview.
 
 The archive also carries the installed documentation directory (`docs/`
 with `AI_AGENTS.md`, `STDLIB.md`, `LANGUAGE.md`, `CONTRACTS.md`,
@@ -553,13 +570,18 @@ Important preview limitations:
   catalog. There is no project manifest loader, package manager, user
   module graph, general generics/traits, dynamic lists/maps,
   async/concurrency, networking or FFI yet.
+- Code intelligence is single-file and recomputed per request.
+  Qualified bundled-import member completion, field hover, incremental
+  analysis, automated fixes, references/rename and `yom inspect` are not
+  included.
 - `std.env`, `std.fs` and `std.process` are not available.
 - Contract failures and runtime safety traps abort the process with a
   diagnostic; recoverable I/O/parsing failures use `Result[...]` and must
   be handled (`?`, `match`, `discard_result`).
 - Editor-run programs see end-of-file on stdin; use `yom run` in a
-  terminal for interactive input. Editor diagnostics and commands run only
-  on saved `.yom` files inside a trusted workspace.
+  terminal for interactive input. Editor commands run only on saved `.yom`
+  files inside a trusted workspace; live diagnostics and language queries
+  work on unsaved buffers in a trusted workspace and never save or run code.
 - On Windows, a timed-out command terminates only the direct CLI process;
   a program it spawned may survive. On Linux the CLI process group is
   terminated.
@@ -576,7 +598,7 @@ direct execution of built executables on native Linux and Windows. The
 Windows job started without `cl.exe`, `INCLUDE` or `LIB` to exercise
 automatic MSVC discovery. That evidence did not cover an editor package.
 
-Before publication, the Alpha 2 candidate must pass installed-product
+Before publication, the Alpha 3 candidate must pass installed-product
 qualification on native Windows x86-64 and Linux x86-64. That matrix
 installs the checked CLI archives and the same VSIX into fresh profiles
 outside the source checkout and exercises recognition, highlighting in

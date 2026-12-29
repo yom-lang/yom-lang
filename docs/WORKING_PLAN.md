@@ -1,13 +1,14 @@
 # Yom working plan
 
-**Next release goal: open a `.yom` file, edit it, correct a mistake and run
-it from VS Code without cloning Yom.** The owner approved this delivery order
-on 2026-12-29. Start with [current work](../planning/CURRENT.md).
+**Alpha 3 code intelligence is delivered, and Alpha 4 practical applications
+are next.** The owner approved Alpha 3 publication on 2026-12-29. Start with
+[current work](../planning/CURRENT.md).
 
 [Alpha 1](../planning/releases/v0.1.0-alpha.1.md) shipped the native compiler
-for Windows and Linux x86-64. [P3.24](../planning/phase-03/P3.24.json)
-validated a development extension on Linux. The release contained no editor
-package. Closing that gap comes before new language machinery.
+for Windows and Linux x86-64. [Alpha 2](../planning/releases/v0.1.0-alpha.2.md)
+added the VS Code editor experience, and
+[Alpha 3](../planning/releases/v0.1.0-alpha.3.md) adds formatting and live
+compiler-backed intelligence.
 
 ## Windows-first delivery
 

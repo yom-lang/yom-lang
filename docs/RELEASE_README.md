@@ -1,10 +1,11 @@
-# Yom v0.1.0-alpha.2 developer preview
+# Yom v0.1.0-alpha.3 developer preview
 
 Yom is a statically typed, native-compiled programming language with
 Python-like readability, explicit ownership, native contracts and a bundled
 standard library. This preview provides the compiler for native **Linux
-x86-64 GNU** and **Windows x86-64 MSVC**, plus a separate, manually installed
-**VS Code extension** package (`yom-0.1.1.vsix`). The extension is not part
+x86-64 GNU** and **Windows x86-64 MSVC**, single-file formatting (`yom fmt`),
+a live language server (`yom lsp`), plus a separate, manually installed
+**VS Code extension** package (`yom-0.2.0.vsix`). The extension is not part
 of this archive and is not listed in the Marketplace.
 
 ## Start here
@@ -27,11 +28,12 @@ of this archive and is not listed in the Marketplace.
 - `stdlib/std/*.yom` — bundled standard-library sources for reference; imports
   resolve from the compiler's embedded catalog.
 
-The VS Code extension is downloaded separately as `yom-0.1.1.vsix` and
+The VS Code extension is downloaded separately as `yom-0.2.0.vsix` and
 installed with **Install from VSIX…** or `code --install-extension`; see
 `GETTING_STARTED.md` section 3. It needs VS Code 1.85 or newer and uses the
 installed `yom` CLI. Highlighting, snippets and indentation work without the
-CLI; diagnostics and commands need it.
+CLI; live diagnostics, completion, hover, go-to-definition, signature help,
+formatting and commands need it.
 
 ## First commands
 
@@ -61,5 +63,7 @@ prerequisites, and verify every download against the supplied
 `SHA256SUMS.txt` before extracting or installing it.
 
 This is an alpha preview: `std.env`, `std.fs` and `std.process` are not yet
-available, and the extension does not provide a formatter, language server or
-debugger. Licensing and further limitations are listed in `RELEASE_NOTES.md`.
+available, and the extension does not provide a debugger. Code intelligence is
+single-file and full-buffer; see `RELEASE_NOTES.md` for the exact limits,
+including unavailable `yom inspect`/incremental analysis and automated fixes.
+Licensing and further limitations are listed in `RELEASE_NOTES.md`.
