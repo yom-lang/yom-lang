@@ -4,6 +4,8 @@ Design only. This is the proposal stage for P4.04–P4.06 and P4.19–P4.20 (and
 the trait foundation used by P4.14–P4.16). Owner decisions were recorded on
 2026-12-29 (see [Decisions](#decisions-owner-2026-12-29)); the next step is
 the F-A5-GEN ADR. Nothing here is implemented or accepted as final syntax yet.
+Follow-up: [ADR-032 draft](../../docs/ADR-032.md) and the
+[directive review](alpha5-traits-review.md).
 
 The question: how do we combine Rust's traits, Go's interfaces and Python's
 protocols so that traits stay **simple, safe, easy to read and easy to use**
