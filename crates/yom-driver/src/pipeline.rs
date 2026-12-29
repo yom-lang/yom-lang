@@ -151,6 +151,9 @@ pub(crate) fn analyze_path(path: &Path) -> Analysis {
 mod argument_inputs;
 
 #[cfg(test)]
+mod os_host;
+
+#[cfg(test)]
 #[test]
 fn argument_interpreter_preserves_native_units_and_canonical_types() {
     use yom_mir::{ExecutionOutcome, Interpreter};
@@ -202,41 +205,71 @@ struct PreparedModule {
 }
 
 /// Root capabilities in the validated catalog, never in calls found in MIR.
-/// Use the same global offsets as external calls and the entry's interned
+/// Use the same global offsets as external calls and the merged graph's
 /// enum identities. Missing metadata fails closed through ordinary verification.
-fn argument_grants(
+fn host_grants(
     prepared: &[PreparedModule],
     bases: &HashMap<crate::modules::ModuleIdentity, usize>,
-    keys: &HashMap<SymbolId, CanonicalType>,
+    enums: HashMap<CanonicalType, SymbolId>,
 ) -> Option<yom_mir::EnvGrants> {
     use crate::modules::ModuleIdentity;
-    use yom_types::{EnvOp, OsEnum};
+    use yom_types::EnvOp;
 
-    let identity = ModuleIdentity::Bundled("std:std.env".into());
-    let module = prepared.iter().find(|m| m.loaded.identity == identity)?;
-    let base = *bases.get(&identity)?;
-    let exports = public_exports(module);
-    let mut wrappers = HashMap::new();
-    for op in EnvOp::ALL {
-        if !module.loaded.trusted_ops.contains(&op.trusted()) {
-            return None;
+    fn collect_enums(canonical: &CanonicalType, into: &mut HashSet<CanonicalType>) {
+        match canonical {
+            CanonicalType::InputError
+            | CanonicalType::Os(_)
+            | CanonicalType::Option(_)
+            | CanonicalType::Result(_, _) => {
+                if !into.insert(canonical.clone()) {
+                    return;
+                }
+                match canonical {
+                    CanonicalType::Option(inner) => collect_enums(inner, into),
+                    CanonicalType::Result(ok, error) => {
+                        collect_enums(ok, into);
+                        collect_enums(error, into);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
-        let export = exports.iter().find(|e| e.name == op.name())?;
-        wrappers.insert(SymbolId::from_index(base + export.symbol.index()), op);
     }
-    let symbol = |key: CanonicalType| keys.iter().find_map(|(id, ty)| (*ty == key).then_some(*id));
-    let env_error = CanonicalType::Os(OsEnum::EnvError);
-    Some(yom_mir::EnvGrants {
-        wrappers,
-        env_error: symbol(env_error.clone())?,
-        args_result: symbol(CanonicalType::Result(
-            Box::new(CanonicalType::Arguments),
-            Box::new(env_error),
-        ))?,
-        string_option: symbol(CanonicalType::Option(Box::new(CanonicalType::Primitive(
-            Primitive::String,
-        ))))?,
-    })
+
+    let mut wrappers = HashMap::new();
+    let mut required = HashSet::new();
+    for (name, operations) in [
+        ("std:std.env", EnvOp::ENV.as_slice()),
+        ("std:std.fs", EnvOp::FS.as_slice()),
+    ] {
+        let identity = ModuleIdentity::Bundled(name.into());
+        let Some(module) = prepared.iter().find(|m| m.loaded.identity == identity) else {
+            continue;
+        };
+        let base = *bases.get(&identity)?;
+        let exports = public_exports(module);
+        for &op in operations {
+            if !module.loaded.trusted_ops.contains(&op.trusted()) {
+                return None;
+            }
+            let export = exports.iter().find(|e| e.name == op.name())?;
+            wrappers.insert(SymbolId::from_index(base + export.symbol.index()), op);
+            let signature = op.signature(module.loaded.parsed.module.span);
+            for canonical in signature
+                .params
+                .iter()
+                .chain(std::iter::once(&signature.return_type))
+            {
+                collect_enums(canonical, &mut required);
+            }
+        }
+    }
+    let enums = enums
+        .into_iter()
+        .filter(|(canonical, _)| required.contains(canonical))
+        .collect();
+    (!wrappers.is_empty()).then_some(yom_mir::EnvGrants { wrappers, enums })
 }
 
 fn public_exports(prepared: &PreparedModule) -> Vec<ModuleExport> {
@@ -671,7 +704,7 @@ fn analyze_loaded_with_path(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let merged_hir = crate::modules::merge_hir_modules(
+    let (merged_hir, merged_keys) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
@@ -723,7 +756,7 @@ fn analyze_loaded_with_path(
             internal: false,
         };
     }
-    let verification = match argument_grants(&prepared, &bases, &entry_enum_keys) {
+    let verification = match host_grants(&prepared, &bases, merged_keys) {
         Some(grants) => yom_mir::verify_module_with_env(&mir, &grants),
         None => verify_module(&mir),
     };

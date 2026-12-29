@@ -59,10 +59,11 @@ impl VerifiedMir {
 /// derived handle is rejected at the `Drop`, and — structurally,
 /// in every block including unreachable ones — a borrowed handle
 /// parameter (`Read`/`Mut`/`MutReceiver`, never `Take` or a scalar)
-/// may not be returned directly. Private `std.env` operations
-/// (ADR-029) project the ordinary call window only under a grant
-/// context (see [`verify_module_with_env`]): outside their granted
-/// wrapper they are rejected, and inside one their descriptor
+/// may not be returned directly. Private `std.env`/`std.fs`
+/// operations (ADR-029) project the ordinary call window only
+/// under a grant context (see [`verify_module_with_env`]): outside
+/// their granted wrapper they are rejected, and inside one their
+/// descriptor
 /// modes, borrow-marker window, destination and canonical enum
 /// shapes are checked exactly. Malformed
 /// MIR is reported as `E9000` diagnostics. Unreachable blocks are allowed
@@ -72,8 +73,9 @@ pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>>
     verify_module_with_grants(module, None)
 }
 
-/// Verifies `module` with a trusted `std.env` grant context
-/// (ADR-029, argument-bindings checkpoint) and returns the same
+/// Verifies `module` with a trusted `std.env`/`std.fs` grant
+/// context (ADR-029, argument-bindings checkpoint and the
+/// P5.11/P5.13 production integration) and returns the same
 /// opaque [`VerifiedMir`] token as [`verify_module`] on success.
 ///
 /// In addition to every check [`verify_module`] performs, a
@@ -3247,13 +3249,15 @@ impl Verifier {
         }
     }
 
-    /// Validates the granted `std.env` context against this module
-    /// (ADR-029): every granted wrapper present in the module must
-    /// carry exactly the reviewed operation signature, and the
-    /// canonical enums the present wrappers (or any env call) need
-    /// must match their reviewed shapes and layouts. With no grants
-    /// this is a no-op; each env call is then rejected at its own
-    /// site by [`Self::verify_env_call`].
+    /// Validates the granted `std.env`/`std.fs` context against
+    /// this module (ADR-029): every granted wrapper present in
+    /// the module must carry exactly the reviewed operation
+    /// signature, and the canonical enums the present wrappers
+    /// (or any env call) need — including nested shapes and the
+    /// unit success of `Result[void, FileError]` — must be
+    /// granted and match their reviewed shapes and layouts. With
+    /// no grants this is a no-op; each env call is then rejected
+    /// at its own site by [`Self::verify_env_call`].
     fn validate_env_grants(&mut self, module: &MirModule) {
         let Some(grants) = self.env_grants.clone() else {
             return;
@@ -3309,19 +3313,9 @@ impl Verifier {
                 }
             }
         }
-        let needs_args = needed.contains(&EnvOp::Args);
-        let needs_at = needed.contains(&EnvOp::At);
-        if needs_args || needs_at {
-            let errors = env_calls::validate_canonical_shapes(
-                &self.enums,
-                &grants,
-                needs_args,
-                needs_args,
-                needs_at,
-            );
-            for error in errors {
-                self.error_spanless(error);
-            }
+        let errors = env_calls::validate_canonical_shapes(&self.enums, &grants, &needed);
+        for error in errors {
+            self.error_spanless(error);
         }
     }
 

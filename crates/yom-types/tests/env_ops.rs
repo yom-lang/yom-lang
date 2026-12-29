@@ -1,11 +1,11 @@
-//! ADR-029 argument-bindings type tests: the single `EnvOp`
-//! descriptor in `yom-types` (spellings via the resolver trusted
-//! identities, modes, canonical signatures), trusted `__env_*`
-//! calls projected onto the ordinary function-call mode path,
+//! ADR-029 type tests: the single `EnvOp` descriptor in
+//! `yom-types` (spellings via the resolver trusted identities,
+//! modes, canonical signatures), trusted `__env_*`/`__fs_*` calls
+//! projected onto the ordinary function-call mode path,
 //! contract-predicate exclusion direct and through wrappers, and
 //! user-declaration shadowing of the trusted spellings.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use yom_ast::ParamMode;
 use yom_lexer::lex;
@@ -14,14 +14,20 @@ use yom_resolve::{
     ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_trusted_ops,
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
-use yom_types::{CanonicalType, EnvOp, OsEnum, Primitive, TypeCheckResult, check_module};
+use yom_types::{
+    CanonicalType, EnvOp, OsEnum, Primitive, TypeCheckResult, check_module,
+    check_module_with_external_canonical,
+};
 
-const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
     TrustedPrivateOp::EnvCount,
     TrustedPrivateOp::EnvAt,
+    TrustedPrivateOp::EnvGet,
+    TrustedPrivateOp::FsReadText,
+    TrustedPrivateOp::FsWriteText,
 ];
 
 fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -30,7 +36,7 @@ fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    let resolved = resolve_module_with_trusted_ops(&parsed.module, &ALL_ENV_OPS);
+    let resolved = resolve_module_with_trusted_ops(&parsed.module, &ALL_TRUSTED_OPS);
     (parsed.module, resolved)
 }
 
@@ -94,7 +100,27 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::Append,
             EnvOp::Count,
             EnvOp::At,
+            EnvOp::Get,
+            EnvOp::ReadText,
+            EnvOp::WriteText,
         ]
+    );
+    assert_eq!(
+        EnvOp::ENV,
+        [
+            EnvOp::Args,
+            EnvOp::EmptyArgs,
+            EnvOp::Append,
+            EnvOp::Count,
+            EnvOp::At,
+            EnvOp::Get,
+        ],
+        "ENV is the six std.env operations including Get"
+    );
+    assert_eq!(
+        EnvOp::FS,
+        [EnvOp::ReadText, EnvOp::WriteText],
+        "FS is the two std.fs operations"
     );
     let mut seen = HashSet::new();
     for op in EnvOp::ALL {
@@ -107,6 +133,19 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "__env_append",
         "__env_count",
         "__env_at",
+        "__env_get",
+        "__fs_read_text",
+        "__fs_write_text",
+    ];
+    let expected_public_names = [
+        "args",
+        "empty_args",
+        "append",
+        "count",
+        "at",
+        "get",
+        "read_text",
+        "write_text",
     ];
     let expected_trusted = [
         TrustedPrivateOp::EnvArgs,
@@ -114,17 +153,24 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         TrustedPrivateOp::EnvAppend,
         TrustedPrivateOp::EnvCount,
         TrustedPrivateOp::EnvAt,
+        TrustedPrivateOp::EnvGet,
+        TrustedPrivateOp::FsReadText,
+        TrustedPrivateOp::FsWriteText,
     ];
-    for ((op, name), trusted) in EnvOp::ALL
+    for (((op, name), trusted), public) in EnvOp::ALL
         .into_iter()
         .zip(expected_names)
         .zip(expected_trusted)
+        .zip(expected_public_names)
     {
         assert_eq!(op.trusted().name(), name, "spelling for {op:?}");
         assert_eq!(op.trusted(), trusted, "trusted identity for {op:?}");
+        assert_eq!(op.name(), public, "public wrapper name for {op:?}");
         assert_eq!(
-            trusted.name().strip_prefix("__env_").unwrap(),
-            op.name(),
+            name.strip_prefix("__env_")
+                .or_else(|| name.strip_prefix("__fs_"))
+                .unwrap(),
+            public,
             "one spelling source for {op:?}"
         );
     }
@@ -134,6 +180,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(EnvOp::Append.modes(), &[ParamMode::Mut, ParamMode::Take]);
     assert_eq!(EnvOp::Count.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::At.modes(), &[ParamMode::Read, ParamMode::Read]);
+    assert_eq!(EnvOp::Get.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ReadText.modes(), &[ParamMode::Read]);
+    assert_eq!(
+        EnvOp::WriteText.modes(),
+        &[ParamMode::Read, ParamMode::Read]
+    );
 
     let span = descriptor_span();
     for op in EnvOp::ALL {
@@ -203,6 +255,53 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         at.return_type,
         CanonicalType::Option(Box::new(CanonicalType::Primitive(Primitive::String)))
     );
+
+    let get = EnvOp::Get.signature(span);
+    assert_eq!(get.params, [CanonicalType::Primitive(Primitive::String)]);
+    assert_eq!(get.param_names, ["name"]);
+    assert_eq!(get.param_modes, [ParamMode::Read]);
+    assert_eq!(
+        get.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                Primitive::String
+            )))),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ),
+        "Get returns exactly Result[Option[string], EnvError]"
+    );
+
+    let read = EnvOp::ReadText.signature(span);
+    assert_eq!(read.params, [CanonicalType::Primitive(Primitive::String)]);
+    assert_eq!(read.param_names, ["path"]);
+    assert_eq!(read.param_modes, [ParamMode::Read]);
+    assert_eq!(
+        read.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::String)),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ),
+        "ReadText returns exactly Result[string, FileError]"
+    );
+
+    let write = EnvOp::WriteText.signature(span);
+    assert_eq!(
+        write.params,
+        [
+            CanonicalType::Primitive(Primitive::String),
+            CanonicalType::Primitive(Primitive::String),
+        ]
+    );
+    assert_eq!(write.param_names, ["path", "text"]);
+    assert_eq!(write.param_modes, [ParamMode::Read, ParamMode::Read]);
+    assert_eq!(
+        write.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::Void)),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ),
+        "WriteText returns exactly Result[void, FileError]"
+    );
 }
 
 #[test]
@@ -221,11 +320,20 @@ fn trusted_env_calls_check_clean_through_exact_wrapper_modes() {
         "    return __env_count(args)\n",
         "fn at(args: Arguments, index: int) -> Option[string]:\n",
         "    return __env_at(args, index)\n",
+        "fn get(name: string) -> Result[Option[string], EnvError]:\n",
+        "    return __env_get(name)\n",
+        "fn read_text(path: string) -> Result[string, FileError]:\n",
+        "    return __fs_read_text(path)\n",
+        "fn write_text(path: string, text: string) -> Result[void, FileError]:\n",
+        "    return __fs_write_text(path, text)\n",
         "fn main() -> int:\n",
         "    var args = __env_empty_args()\n",
         "    let value = \"x\"\n",
         "    __env_append(mut args, move value)\n",
         "    let first = __env_at(args, 0)\n",
+        "    let setting = __env_get(\"NAME\")\n",
+        "    let contents = __fs_read_text(\"settings.txt\")\n",
+        "    let saved = __fs_write_text(\"settings.txt\", \"x\")\n",
         "    return __env_count(args)\n",
     ));
 
@@ -259,6 +367,58 @@ fn trusted_env_calls_check_clean_through_exact_wrapper_modes() {
         ))))
     );
     assert!(!option.copyable, "Option[string] is non-Copy");
+
+    // The three new nested canonical shapes are exactly the
+    // reviewed transport shapes, and share one specialization with
+    // the same annotation spelled in a wrapper.
+    let get_result = checked
+        .info
+        .enum_by_name("Result[Option[string], EnvError]")
+        .expect("Result[Option[string], EnvError] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(get_result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                Primitive::String
+            )))),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ))
+    );
+    assert!(
+        !get_result.copyable,
+        "an Option[string] payload is non-Copy"
+    );
+
+    let read_result = checked
+        .info
+        .enum_by_name("Result[string, FileError]")
+        .expect("Result[string, FileError] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(read_result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::String)),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ))
+    );
+    assert!(!read_result.copyable, "a string payload is non-Copy");
+
+    let write_result = checked
+        .info
+        .enum_by_name("Result[void, FileError]")
+        .expect("Result[void, FileError] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(write_result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::Void)),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ))
+    );
 }
 
 #[test]
@@ -432,6 +592,312 @@ fn env_argument_type_errors_are_e2005_including_wrong_owner() {
     );
 }
 
+#[test]
+fn get_and_fs_mode_arity_and_type_errors_are_e2010_and_e2005() {
+    // Every new parameter is a plain read: explicit modifiers are
+    // rejected exactly as for `count`/`at`.
+    expect_message(
+        concat!(
+            "fn f(name: string) -> int:\n",
+            "    let value = __env_get(mut name)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+        "ordinary read parameter",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(path: string) -> int:\n",
+            "    let value = __fs_read_text(move path)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(path: string, text: string) -> int:\n",
+            "    let saved = __fs_write_text(path, mut text)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+    );
+    // Arity is each descriptor's.
+    expect_any_code(
+        "fn main():\n    let value = __env_get()\n    print(1)\n",
+        "E2010",
+    );
+    expect_any_code(
+        "fn main():\n    let value = __env_get(\"a\", \"b\")\n    print(1)\n",
+        "E2010",
+    );
+    expect_any_code(
+        "fn main():\n    let text = __fs_read_text()\n    print(1)\n",
+        "E2010",
+    );
+    expect_any_code(
+        "fn main():\n    let saved = __fs_write_text(\"only\")\n    print(1)\n",
+        "E2010",
+    );
+    // Argument types are the descriptor's string parameters.
+    expect_any_code(
+        "fn main():\n    let value = __env_get(1)\n    print(1)\n",
+        "E2005",
+    );
+    expect_any_code(
+        "fn main():\n    let text = __fs_read_text(1)\n    print(1)\n",
+        "E2005",
+    );
+    expect_any_code(
+        "fn main():\n    let saved = __fs_write_text(\"p\", 1)\n    print(1)\n",
+        "E2005",
+    );
+    expect_any_code(
+        "fn main():\n    let saved = __fs_write_text(1, \"t\")\n    print(1)\n",
+        "E2005",
+    );
+}
+
+#[test]
+fn get_and_fs_return_shapes_are_exact() {
+    // Only the descriptor's exact result shape checks against the
+    // intrinsic call; every near miss is an ordinary E2005.
+    expect_any_code(
+        concat!(
+            "fn get(name: string) -> Option[string]:\n",
+            "    return __env_get(name)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn get(name: string) -> Result[string, EnvError]:\n",
+            "    return __env_get(name)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn get(name: string) -> Result[Option[string], FileError]:\n",
+            "    return __env_get(name)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn read_text(path: string) -> Result[Option[string], FileError]:\n",
+            "    return __fs_read_text(path)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn read_text(path: string) -> Result[string, EnvError]:\n",
+            "    return __fs_read_text(path)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn write_text(path: string, text: string) -> Result[string, FileError]:\n",
+            "    return __fs_write_text(path, text)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn write_text(path: string, text: string) -> Result[void, EnvError]:\n",
+            "    return __fs_write_text(path, text)\n",
+            "fn main():\n    print(1)\n",
+        ),
+        "E2005",
+    );
+}
+
+#[test]
+fn new_canonical_transport_shapes_materialize_exactly_and_hash() {
+    let source = concat!(
+        "fn get(name: string) -> Result[Option[string], EnvError]:\n",
+        "    return Result.Err(EnvError.Io)\n",
+        "fn read_text(path: string) -> Result[string, FileError]:\n",
+        "    return Result.Err(FileError.NotFound)\n",
+        "fn write_text(path: string, text: string) -> Result[void, FileError]:\n",
+        "    return Result.Err(FileError.Io)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    );
+    let (module, resolved) = parse_and_resolve_trusted(source);
+    let span = descriptor_span();
+    let get_shape = CanonicalType::Result(
+        Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+            Primitive::String,
+        )))),
+        Box::new(CanonicalType::Os(OsEnum::EnvError)),
+    );
+    let read_shape = CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::String)),
+        Box::new(CanonicalType::Os(OsEnum::FileError)),
+    );
+    let write_shape = CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::Void)),
+        Box::new(CanonicalType::Os(OsEnum::FileError)),
+    );
+    // CanonicalType is Hash: the exact transport shapes form a set
+    // keyed by identity, and near misses are not members of it.
+    let mut shapes = HashSet::new();
+    for shape in [&get_shape, &read_shape, &write_shape] {
+        assert!(shapes.insert(shape.clone()), "each shape is distinct");
+    }
+    assert_eq!(shapes.len(), 3);
+    for near_miss in [
+        CanonicalType::Result(
+            Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                Primitive::String,
+            )))),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ),
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::Int)),
+            Box::new(CanonicalType::Os(OsEnum::FileError)),
+        ),
+        CanonicalType::Option(Box::new(CanonicalType::Primitive(Primitive::String))),
+        CanonicalType::Result(
+            Box::new(CanonicalType::Primitive(Primitive::String)),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ),
+    ] {
+        assert!(!shapes.contains(&near_miss), "{near_miss:?} is no shape");
+    }
+
+    let materialize: Vec<(CanonicalType, SourceSpan)> = [get_shape, read_shape, write_shape]
+        .into_iter()
+        .map(|canonical| (canonical, span))
+        .collect();
+    let checked = check_module_with_external_canonical(
+        &module,
+        &resolved.resolution,
+        &HashMap::new(),
+        &materialize,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    for (name, expected) in [
+        (
+            "Result[Option[string], EnvError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                    Primitive::String,
+                )))),
+                Box::new(CanonicalType::Os(OsEnum::EnvError)),
+            ),
+        ),
+        (
+            "Result[string, FileError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::String)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
+        (
+            "Result[void, FileError]",
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Void)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
+    ] {
+        let infos: Vec<_> = checked
+            .info
+            .enums()
+            .iter()
+            .filter(|info| info.name == name)
+            .collect();
+        assert_eq!(infos.len(), 1, "one specialization for {name}");
+        assert_eq!(
+            checked
+                .info
+                .canonical_type_of(yom_types::Type::Enum(infos[0].symbol)),
+            Some(expected),
+            "canonical round-trip for {name}"
+        );
+    }
+}
+
+#[test]
+fn get_and_fs_calls_are_excluded_from_contract_predicates() {
+    // Direct intrinsics in requires/ensures are impure (E2013),
+    // inside `old(...)` they are capture violations (E2019), and in
+    // a resource invariant they are E2020.
+    for (params, expr) in [
+        ("name: string", "__env_get(name)"),
+        ("path: string", "__fs_read_text(path)"),
+        ("path: string, text: string", "__fs_write_text(path, text)"),
+    ] {
+        expect_any_code(
+            &format!("fn f({params}):\n    requires {expr}\n    print(1)\n"),
+            "E2013",
+        );
+        expect_any_code(
+            &format!("fn f({params}):\n    ensures {expr}\n    print(1)\n"),
+            "E2013",
+        );
+        expect_any_code(
+            &format!("fn f({params}):\n    ensures old({expr})\n    print(1)\n"),
+            "E2019",
+        );
+    }
+    expect_any_code(
+        concat!(
+            "resource Batch:\n",
+            "    path: string\n",
+            "    text: string\n",
+            "    invariant __fs_write_text(self.path, self.text)\n",
+            "\n",
+            "    fn close(mut self):\n",
+            "        print(1)\n",
+        ),
+        "E2020",
+    );
+    expect_any_code(
+        concat!(
+            "resource Batch:\n",
+            "    name: string\n",
+            "    invariant __env_get(self.name)\n",
+            "\n",
+            "    fn close(mut self):\n",
+            "        print(1)\n",
+        ),
+        "E2020",
+    );
+    // Through an ordinary wrapper the call is still not a checked
+    // predicate helper, so the wrapper call itself is impure there.
+    expect_any_code(
+        concat!(
+            "fn read_text(path: string) -> Result[string, FileError]:\n",
+            "    return __fs_read_text(path)\n",
+            "fn f(path: string):\n",
+            "    requires read_text(path)\n",
+            "    print(1)\n",
+        ),
+        "E2013",
+    );
+    expect_any_code(
+        concat!(
+            "fn has_setting(name: string) -> bool:\n",
+            "    let value = __env_get(name)\n",
+            "    return true\n",
+            "fn f(name: string):\n",
+            "    requires has_setting(name)\n",
+            "    print(1)\n",
+        ),
+        "E2013",
+    );
+}
+
 #[path = "../../yom-driver/tests/fixtures/os_env/contracts.rs"]
 mod contracts;
 
@@ -487,6 +953,23 @@ fn user_declarations_shadow_env_spellings() {
         "fn main():\n",
         "    __env_append(1, 2)\n",
     ));
+    // The get/fs spellings shadow identically: as intrinsics the
+    // `int` arguments below would be E2005 type errors.
+    expect_clean(concat!(
+        "fn __fs_read_text(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __env_get(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__fs_read_text(41))\n",
+        "    print(__env_get(41))\n",
+    ));
+    expect_clean(concat!(
+        "fn __fs_write_text(value: int):\n",
+        "    print(value)\n",
+        "fn main():\n",
+        "    __fs_write_text(1)\n",
+    ));
     // A local binding shadows identically.
     expect_clean(concat!(
         "fn main():\n",
@@ -513,6 +996,33 @@ fn without_capability_env_spellings_are_not_granted() {
             .iter()
             .any(|d| d.code.as_str() == "E2002"),
         "ungranted __env_count is an ordinary undefined name: {:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn without_capability_get_and_fs_spellings_are_not_granted() {
+    let source = concat!(
+        "fn f(name: string, path: string, text: string) -> int:\n",
+        "    let value = __env_get(name)\n",
+        "    let contents = __fs_read_text(path)\n",
+        "    let saved = __fs_write_text(path, text)\n",
+        "    return 0\n",
+    );
+    let file = SourceFile::new(SourceId::from_index(0), "env_ops.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    let undefined = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 3,
+        "ungranted get/fs spellings are ordinary undefined names: {:?}",
         resolved.diagnostics
     );
 }

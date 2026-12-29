@@ -2,6 +2,8 @@
 
 Use `yom run app.yom -- "a b" --flag` to pass two arguments to
 [std.env](stdlib/env.md). `yom test` supplies an empty argument list.
+Alpha 4 development builds also provide environment lookup through
+`env.get` and bounded text-file reads/writes through [std.fs](stdlib/fs.md).
 
 Commands: `yom new`, `run`, `build`, `check`, `test`, `fmt`, `lsp`; later add/update/doc/bench/lint. `yom new <DIRECTORY>` creates a non-existing starter project folder containing `src/main.yom`, `README.md` and `AGENTS.md`; the generated `AGENTS.md` and `README.md` reference the documentation bundled with the installed compiler. Existing paths are rejected with `E0105` (exit 1) without overwriting anything. `inspect` remains recognized but unimplemented (`E0001`, exit 2).
 
@@ -117,7 +119,7 @@ Program arguments (ADR-029): `yom run app.yom -- "a b" --json` forwards two
 arguments to the executable. Everything after the post-source `--` is
 program data, including a later `--`. A pre-source `--` still ends CLI
 options (`yom run -- -name.yom -- value`). This is the transport layer;
-the Yom `env.args()` accessor is pending.
+the Yom `env.args()` accessor is available in Alpha 4 development builds.
 
 Interactive stdin routing (P3.23, ADR-020): the real `yom run` passes inherited stdin/stdout/stderr to the built program and waits for its status, so a prompt printed before `read_line` is visible before input is needed (the native read flushes stdout first); warning/JSON diagnostic routing, exit mapping (0–255 from the program, 1 on signal death) and temporary-executable cleanup are unchanged, and library callers of `yom_cli::run` keep the previous capture behavior. `yom test` stays noninteractive: test children are launched with null stdin, so `read_line` in a test sees clean EOF (`EndOfInput`) regardless of the caller's terminal.
 

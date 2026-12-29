@@ -1,0 +1,6 @@
+# UTF-8 text files. Paths are relative to the running program's directory.
+pub fn read_text(path: string) -> Result[string, FileError]:
+    return __fs_read_text(path)
+
+pub fn write_text(path: string, text: string) -> Result[void, FileError]:
+    return __fs_write_text(path, text)

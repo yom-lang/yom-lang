@@ -14,12 +14,13 @@ use yom_resolve::TrustedPrivateOp;
 use yom_source::{SourceId, SourceMap, SourceSpan};
 use yom_types::{CanonicalType, EnvOp, OsEnum, Primitive};
 
-const VALID_ENV_FUNCTIONS: [&str; 5] = [
+const VALID_ENV_FUNCTIONS: [&str; 6] = [
     "pub fn args() -> Result[Arguments, EnvError]:\n    return __env_args()",
     "pub fn empty_args() -> Arguments:\n    return __env_empty_args()",
     "pub fn append(mut args: Arguments, take value: string):\n    __env_append(mut args, move value)",
     "pub fn count(args: Arguments) -> int:\n    return __env_count(args)",
     "pub fn at(args: Arguments, index: int) -> Option[string]:\n    return __env_at(args, index)",
+    "pub fn get(name: string) -> Result[Option[string], EnvError]:\n    return __env_get(name)",
 ];
 
 const NO_TRUSTED_OPS: &[TrustedPrivateOp] = &[];
@@ -30,6 +31,7 @@ const ENV_PLUS_WRITE_OP: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::EnvAppend,
     TrustedPrivateOp::EnvCount,
     TrustedPrivateOp::EnvAt,
+    TrustedPrivateOp::EnvGet,
     TrustedPrivateOp::WriteStdout,
 ];
 
@@ -87,10 +89,10 @@ fn canonical_option(payload: CanonicalType) -> CanonicalType {
 fn env_op_descriptor_table_matches_adr_029() {
     let span = test_span();
     let names: HashSet<&str> = EnvOp::ALL.into_iter().map(|op| op.name()).collect();
-    assert_eq!(names.len(), 5);
+    assert_eq!(names.len(), 8);
     let trusted: HashSet<TrustedPrivateOp> =
         EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-    assert_eq!(trusted.len(), 5);
+    assert_eq!(trusted.len(), 8);
 
     for op in EnvOp::ALL {
         let (
@@ -164,6 +166,42 @@ fn env_op_descriptor_table_matches_adr_029() {
                 canonical_option(canonical_primitive(Primitive::String)),
                 vec!["args", "index"],
             ),
+            EnvOp::Get => (
+                TrustedPrivateOp::EnvGet,
+                "get",
+                "__env_get",
+                vec![canonical_primitive(Primitive::String)],
+                vec![ParamMode::Read],
+                canonical_result(
+                    canonical_option(canonical_primitive(Primitive::String)),
+                    CanonicalType::Os(OsEnum::EnvError),
+                ),
+                vec!["name"],
+            ),
+            EnvOp::ReadText => (
+                TrustedPrivateOp::FsReadText,
+                "read_text",
+                "__fs_read_text",
+                vec![canonical_primitive(Primitive::String)],
+                vec![ParamMode::Read],
+                canonical_result(
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::Os(OsEnum::FileError),
+                ),
+                vec!["path"],
+            ),
+            EnvOp::WriteText => (
+                TrustedPrivateOp::FsWriteText,
+                "write_text",
+                "__fs_write_text",
+                vec![canonical_primitive(Primitive::String); 2],
+                vec![ParamMode::Read; 2],
+                canonical_result(
+                    canonical_primitive(Primitive::Void),
+                    CanonicalType::Os(OsEnum::FileError),
+                ),
+                vec!["path", "text"],
+            ),
         };
         assert!(
             op.trusted() == expected_trusted,
@@ -203,13 +241,13 @@ fn env_op_descriptor_table_matches_adr_029() {
     }
 
     let targets: Vec<CallTarget> = EnvOp::ALL.into_iter().map(CallTarget::Env).collect();
-    assert_eq!(targets.len(), 5);
+    assert_eq!(targets.len(), 8);
     assert!(targets.contains(&CallTarget::Env(EnvOp::Count)));
     assert!(targets.contains(&CallTarget::Env(EnvOp::Args)));
 }
 
 #[test]
-fn env_catalog_grants_only_argument_operations() {
+fn host_catalog_grants_are_disjoint_and_signatures_are_exact() {
     let env = BUNDLED_MODULES
         .iter()
         .find(|module| module.path == ["std", "env"])
@@ -217,7 +255,30 @@ fn env_catalog_grants_only_argument_operations() {
     assert_eq!(env.display_name, "std/env.yom");
     assert_eq!(env.source, include_str!("../../../../stdlib/std/env.yom"));
     assert_eq!(env.trusted_ops, ENV_TRUSTED_OPS);
-    assert_eq!(env.trusted_ops, EnvOp::ALL.map(EnvOp::trusted));
+    assert_eq!(env.trusted_ops, EnvOp::ENV.map(EnvOp::trusted));
+    let fs = BUNDLED_MODULES
+        .iter()
+        .find(|m| m.path == ["std", "fs"])
+        .unwrap();
+    assert_eq!(fs.trusted_ops, EnvOp::FS.map(EnvOp::trusted));
+    for (name, wrong) in [
+        ("std.env", fs.trusted_ops),
+        ("std.fs", env.trusted_ops),
+        ("std.io", fs.trusted_ops),
+    ] {
+        assert!(!validate_env_trusted_grant(name, wrong, test_span()).is_empty());
+    }
+    for (module, source) in [
+        (
+            "std.env",
+            env.source
+                .replace("Result[Option[string]", "Result[Option[int]"),
+        ),
+        ("std.fs", fs.source.replace("void", "string")),
+        ("std.fs", fs.source.replace("FileError", "EnvError")),
+    ] {
+        assert!(!validate_bundled_module(module, &parse_source(&source)).is_empty());
+    }
 }
 
 #[test]
@@ -509,7 +570,7 @@ fn env_shapes_are_not_relaxed_for_other_catalog_modules() {
 #[test]
 fn env_grant_validation_is_exact() {
     let span = test_span();
-    let env_ops: Vec<TrustedPrivateOp> = EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
+    let env_ops: Vec<TrustedPrivateOp> = EnvOp::ENV.into_iter().map(|op| op.trusted()).collect();
     assert!(
         validate_env_trusted_grant("std.env", &env_ops, span).is_empty(),
         "exact env grant: {:?}",

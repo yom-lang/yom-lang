@@ -61,7 +61,7 @@ macro_rules! bundled {
 }
 
 /// The exact trusted-operation grant of the bundled `std.env`
-/// entry (ADR-029): the five env operations, in `EnvOp::ALL` order.
+/// entry (ADR-029), in `EnvOp::ENV` order.
 /// No other catalog entry may carry any of them; the loader enforces
 /// this by catalog identity, never by path or spelling.
 pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
@@ -70,7 +70,11 @@ pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::EnvAppend,
     TrustedPrivateOp::EnvCount,
     TrustedPrivateOp::EnvAt,
+    TrustedPrivateOp::EnvGet,
 ];
+
+const FS_TRUSTED_OPS: &[TrustedPrivateOp] =
+    &[TrustedPrivateOp::FsReadText, TrustedPrivateOp::FsWriteText];
 
 pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     bundled!("math"),
@@ -94,6 +98,10 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     BundledModuleSource {
         trusted_ops: ENV_TRUSTED_OPS,
         ..bundled!("env")
+    },
+    BundledModuleSource {
+        trusted_ops: FS_TRUSTED_OPS,
+        ..bundled!("fs")
     },
 ];
 
@@ -727,7 +735,7 @@ struct ReviewedSignature {
 /// rejection, including in private helpers.
 ///
 /// ADR-029 adds one more exact branch, keyed by the same catalog
-/// identity: `std.env` must declare exactly the five public wrappers
+/// identity: `std.env` and `std.fs` must declare exactly their public wrappers
 /// of the `EnvOp` descriptor table (no private helpers), with the
 /// descriptor's parameter names, modes and canonical types; the
 /// generic primitive-only rules are not relaxed for any other
@@ -773,10 +781,13 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             "bundled modules must not declare tests",
         );
     }
-    if dotted == "std.env" {
-        // The gated fixture catalog (ADR-029, keyed by catalog
-        // identity like the reviewed signatures below): exactly the
-        // five public wrappers of the `EnvOp` descriptor table, each
+    let operations: &[EnvOp] = match dotted {
+        "std.env" => &EnvOp::ENV,
+        "std.fs" => &EnvOp::FS,
+        _ => &[],
+    };
+    if !operations.is_empty() {
+        // Exact public wrappers of the `EnvOp` descriptor table, each
         // paired with the trusted private operation of the same
         // signature. The descriptor (`name`, `modes`, `signature`)
         // is the one source for public names, parameter modes and
@@ -813,20 +824,17 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 )
             }
         };
-        let expected: Vec<String> = EnvOp::ALL
-            .into_iter()
-            .map(|op| rendered_signature(op, &op.signature(module.span)))
+        let expected: Vec<String> = operations
+            .iter()
+            .map(|&op| rendered_signature(op, &op.signature(module.span)))
             .collect();
         for function in &module.functions {
-            if !EnvOp::ALL
-                .into_iter()
-                .any(|op| function.name.name == op.name())
-            {
+            if !operations.iter().any(|op| function.name.name == op.name()) {
                 reject(
                     &mut diagnostics,
                     function.name.span,
                     &format!(
-                        "unexpected function `{}`; expected exactly the five reviewed \
+                        "unexpected function `{}`; expected exactly the reviewed \
                          public signatures: {}",
                         function.name.name,
                         expected.join(", ")
@@ -834,7 +842,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                 );
             }
         }
-        for op in EnvOp::ALL {
+        for &op in operations {
             let signature = op.signature(module.span);
             let expected_signature = rendered_signature(op, &signature);
             let found: Vec<_> = module
@@ -894,9 +902,22 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
                                 !payloads.is_empty()
                                     && args.len() == payloads.len()
                                     && args.iter().zip(payloads).all(|(arg, expected)| {
-                                        arg.array.is_none()
-                                            && arg.type_args.is_none()
-                                            && arg.name.name == expected.display_name()
+                                        if arg.array.is_some() {
+                                            return false;
+                                        }
+                                        match expected.as_ref() {
+                                            CanonicalType::Option(inner) => arg.name.name
+                                                == "Option"
+                                                && arg.type_args.as_deref().is_some_and(|args| {
+                                                    matches!(args, [ty] if ty.array.is_none()
+                                                            && ty.type_args.is_none()
+                                                            && ty.name.name == inner.display_name())
+                                                }),
+                                            leaf => {
+                                                arg.type_args.is_none()
+                                                    && arg.name.name == leaf.display_name()
+                                            }
+                                        }
                                     })
                             }
                         }
@@ -1152,25 +1173,24 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
     diagnostics
 }
 
-/// Validates the ADR-029 env trusted-operation grant for one catalog
-/// entry, keyed by catalog identity (`E2024`): `std.env` must carry
-/// exactly the five env operations (each once, in any order — the
-/// grant is a capability set, and the catalog entry lists them in
-/// `EnvOp::ALL` order), and no other bundled entry may carry any env
-/// operation. Ordinary grants of other modules are unaffected.
+/// Grant each host operation once, only to its own catalog identity.
 pub(crate) fn validate_env_trusted_grant(
     dotted: &str,
     trusted_ops: &[TrustedPrivateOp],
     span: SourceSpan,
 ) -> Vec<Diagnostic> {
-    let env_ops = ENV_TRUSTED_OPS;
     let spell = |ops: &[TrustedPrivateOp]| {
         ops.iter()
             .map(|op| TrustedPrivateOp::name(*op))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    if dotted == "std.env" {
+    let env_ops = match dotted {
+        "std.env" => ENV_TRUSTED_OPS,
+        "std.fs" => FS_TRUSTED_OPS,
+        _ => &[],
+    };
+    if !env_ops.is_empty() {
         let exact = trusted_ops.len() == env_ops.len()
             && env_ops
                 .iter()
@@ -1182,7 +1202,7 @@ pub(crate) fn validate_env_trusted_grant(
                 Diagnostic::error(
                     DiagnosticCode::UNKNOWN_MODULE,
                     format!(
-                        "bundled module `std.env` has an incorrect trusted-operation grant: \
+                        "bundled module `{dotted}` has an incorrect trusted-operation grant: \
                          expected exactly [{}], found [{}]",
                         spell(env_ops),
                         spell(trusted_ops)
@@ -1191,13 +1211,16 @@ pub(crate) fn validate_env_trusted_grant(
                 .with_span(span),
             ]
         }
-    } else if trusted_ops.iter().any(|op| env_ops.contains(op)) {
+    } else if trusted_ops
+        .iter()
+        .any(|op| ENV_TRUSTED_OPS.contains(op) || FS_TRUSTED_OPS.contains(op))
+    {
         vec![
             Diagnostic::error(
                 DiagnosticCode::UNKNOWN_MODULE,
                 format!(
                     "bundled module `{dotted}` has an incorrect trusted-operation grant: \
-                     env operations are granted only to `std.env`, found [{}]",
+                     host operations are restricted to their own modules, found [{}]",
                     spell(trusted_ops)
                 ),
             )
@@ -1258,7 +1281,7 @@ pub(crate) fn merge_hir_modules(
     external_targets: &HashMap<SymbolId, SymbolId>,
     bundled: Vec<BundledHir>,
     entry_enum_keys: &HashMap<SymbolId, CanonicalType>,
-) -> HirModule {
+) -> (HirModule, HashMap<CanonicalType, SymbolId>) {
     if !external_targets.is_empty() {
         remap_hir_module(&mut entry, &|symbol| {
             external_targets.get(&symbol).copied().unwrap_or(symbol)
@@ -1356,14 +1379,15 @@ pub(crate) fn merge_hir_modules(
         // the entry's test list untouched.
         base += imported.symbol_count;
     }
-    HirModule {
+    let merged = HirModule {
         imports: entry.imports,
         structs,
         enums,
         functions,
         tests,
         span,
-    }
+    };
+    (merged, merged_keys)
 }
 
 /// Returns the canonical form of an exporter-local type under that
@@ -1923,7 +1947,7 @@ mod tests {
     fn bundled_catalog_and_function_visibility() {
         let expected_catalog = "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
              std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
-             std.time, std.path, std.csv, std.json, std.log, std.env";
+             std.time, std.path, std.csv, std.json, std.log, std.env, std.fs";
         assert_eq!(catalog_dotted_paths(BUNDLED_MODULES), expected_catalog);
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());
@@ -2490,7 +2514,7 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
-        let merged = merge_hir_modules(
+        let (merged, _) = merge_hir_modules(
             entry,
             10,
             &HashMap::new(),
@@ -2627,7 +2651,7 @@ mod tests {
             tests: Vec::new(),
             span: span(),
         };
-        let merged = merge_hir_modules(
+        let (merged, _) = merge_hir_modules(
             entry,
             10,
             &HashMap::new(),
@@ -2799,7 +2823,7 @@ mod tests {
                 Box::new(CanonicalType::Primitive(Primitive::String)),
             ),
         );
-        let merged = merge_hir_modules(
+        let (merged, _) = merge_hir_modules(
             entry,
             10,
             &HashMap::new(),

@@ -1,5 +1,6 @@
 import std.convert
 import std.env
+import std.fs
 import stock
 
 fn argument(args: Arguments, index: int) -> string:
@@ -16,13 +17,7 @@ fn quantity(text: string) -> int:
         case Result.Err(error):
             return -1
 
-fn report(args: Arguments):
-    if env.count(args) != 3:
-        print("Usage: restock TARGET ITEM CURRENT")
-        return
-    let target = quantity(argument(args, 0))
-    let item = argument(args, 1)
-    let current = quantity(argument(args, 2))
+fn order(target: int, item: string, current: int):
     if target < 0 or current < 0:
         print("Quantities must be nonnegative integers.")
         return
@@ -31,6 +26,58 @@ fn report(args: Arguments):
         return
     let amount = stock.needed(target, current)
     print(item + ": order " + to_string(amount))
+
+fn settings(path: string, item: string, number: int):
+    if item == "--set-target":
+        if number < 0:
+            print("Target must be a nonnegative integer.")
+            return
+        match fs.write_text(path, to_string(number)):
+            case Result.Ok():
+                print("Saved target: " + to_string(number))
+            case Result.Err(error):
+                print("Could not save target.")
+        return
+    match fs.read_text(path):
+        case Result.Ok(text):
+            let target = quantity(text)
+            if target < 0:
+                print("Invalid saved target.")
+                return
+            order(target, item, number)
+        case Result.Err(error):
+            match error:
+                case FileError.NotFound:
+                    print("Set a target with --set-target TARGET.")
+                case FileError.InvalidPath:
+                    print("Invalid settings path.")
+                case FileError.PermissionDenied:
+                    print("Cannot access settings.")
+                case FileError.InvalidText:
+                    print("Invalid saved target.")
+                case FileError.TooLarge:
+                    print("Settings file is too large.")
+                case FileError.Io:
+                    print("Could not read settings.")
+
+fn report(args: Arguments):
+    if env.count(args) == 3:
+        order(quantity(argument(args, 0)), argument(args, 1), quantity(argument(args, 2)))
+        return
+    if env.count(args) != 2:
+        print("Usage: restock [TARGET] ITEM CURRENT | --set-target TARGET")
+        return
+    let item = argument(args, 0)
+    let number = quantity(argument(args, 1))
+    match env.get("RESTOCK_SETTINGS"):
+        case Result.Ok(setting):
+            match setting:
+                case Option.Some(path):
+                    settings(path, item, number)
+                case Option.None:
+                    settings("restock.target", item, number)
+        case Result.Err(error):
+            print("Could not read RESTOCK_SETTINGS.")
 
 fn main():
     match env.args():

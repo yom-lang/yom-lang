@@ -2059,8 +2059,8 @@ impl<'a> CodegenContext<'a> {
         }
     }
 
-    /// Emits one trusted env operation (ADR-029 argument checkpoint)
-    /// to its runtime helper (see `abi::env_runtime_symbol`).
+    /// Emits one trusted OS operation (ADR-029) to its runtime
+    /// helper (see `abi::env_runtime_symbol`).
     ///
     /// Arity, modes and destination presence are validated against
     /// the single `yom-types` descriptor (`op.modes()` /
@@ -2076,6 +2076,20 @@ impl<'a> CodegenContext<'a> {
     /// the runtime takes ownership of without clone or free, so the
     /// emptied source slot is cleared defensively and the list
     /// slot is left live for its normal drop.
+    ///
+    /// The production adapters (P5.11/P5.13) pass only borrowed
+    /// read-only strings, which stay live in their slots for their
+    /// normal drop, and build their verified shells from the
+    /// private `i64` status: `-1` success, `-2` absent (lookup
+    /// only), otherwise the exact nonnegative error tag, which the
+    /// shell resolver has verified is the discriminant of the
+    /// same-named canonical error variant. `Get` success therefore
+    /// nests a fresh `Option` shell (`Some` of the newly owned
+    /// string from the out slot, or unit `None` on absence) inside
+    /// the `Ok` result shell, an empty present value is `Some("")`
+    /// rather than absence because the branch keys on the status
+    /// and never on the handle, and `WriteText` success stores
+    /// only the unit `Ok` tag of `Result[void, FileError]`.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors emit_call's threaded emission context"
@@ -2304,7 +2318,301 @@ impl<'a> CodegenContext<'a> {
                 builder.switch_to_block(continuation);
                 Ok(())
             }
+            EnvOp::Get => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__env_get` call has no destination".to_owned())
+                })?;
+                let shell = resolve_env_get_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::primitive(Primitive::String))?;
+                let name = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                // The name is borrowed for the call only; its slot
+                // stays live for its normal drop.
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let get_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.env_get, builder.func);
+                let call = builder
+                    .ins()
+                    .call(get_fn, &[name, out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_env_get returned no value".to_owned())
+                })?;
+                // Private status: -1 present (the out slot holds the
+                // newly owned string, possibly empty), -2 absent
+                // (the runtime cleared the out slot), otherwise the
+                // exact nonnegative `EnvError` tag. Branching on the
+                // status, never on the handle, keeps a present empty
+                // value distinct from absence, and no cleared NULL
+                // out slot ever becomes a Yom string.
+                let present_block = builder.create_block();
+                let absent_check_block = builder.create_block();
+                let absent_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_present = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_present, present_block, &[], absent_check_block, &[]);
+                builder.switch_to_block(absent_check_block);
+                let is_absent = builder.ins().icmp_imm_s(IntCC::Equal, status, -2);
+                builder
+                    .ins()
+                    .brif(is_absent, absent_block, &[], failure_block, &[]);
+                builder.switch_to_block(present_block);
+                let string_ptr = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let option_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.option_layout,
+                    shell.some_discriminant,
+                    span,
+                )?;
+                let some_offset = field_offset(shell.some_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), string_ptr, option_ptr, some_offset);
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    span,
+                )?;
+                let ok_offset = field_offset(shell.ok_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), option_ptr, result_ptr, ok_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(absent_block);
+                let option_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.option_layout,
+                    shell.none_discriminant,
+                    span,
+                )?;
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    span,
+                )?;
+                let ok_offset = field_offset(shell.ok_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), option_ptr, result_ptr, ok_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.env_error_layout, status, span)?;
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    span,
+                )?;
+                let err_offset = field_offset(shell.err_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), error_ptr, result_ptr, err_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::ReadText => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported("`__fs_read_text` call has no destination".to_owned())
+                })?;
+                let shell =
+                    resolve_fs_read_text_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::primitive(Primitive::String))?;
+                let path = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                // The path is borrowed for the call only; its slot
+                // stays live for its normal drop.
+                let (out_slot, out_addr) = env_out_slot(builder);
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let read_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.fs_read_text, builder.func);
+                let call = builder
+                    .ins()
+                    .call(read_fn, &[path, out_addr, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_fs_read_text returned no value".to_owned())
+                })?;
+                // Private status: -1 success (the out slot holds the
+                // newly owned file text), otherwise the exact
+                // nonnegative `FileError` tag with the out slot
+                // cleared by the runtime.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let string_ptr = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, out_slot, 0);
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    span,
+                )?;
+                let ok_offset = field_offset(shell.ok_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), string_ptr, result_ptr, ok_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.file_error_layout, status, span)?;
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    span,
+                )?;
+                let err_offset = field_offset(shell.err_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), error_ptr, result_ptr, err_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
+            EnvOp::WriteText => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__fs_write_text` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell =
+                    resolve_fs_write_text_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::primitive(Primitive::String))?;
+                check_operand(1, Type::primitive(Primitive::String))?;
+                // Both operands are evaluated in order and borrowed
+                // for the call only; neither slot is moved or
+                // cleared, so both stay live for their normal drop.
+                let path = self.emit_operand(
+                    builder,
+                    env_arg(0)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let text = self.emit_operand(
+                    builder,
+                    env_arg(1)?,
+                    Type::primitive(Primitive::String),
+                    function,
+                    slots,
+                )?;
+                let (line_value, column_value) = env_call_location(builder, self.sources, span);
+                let write_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.fs_write_text, builder.func);
+                let call = builder
+                    .ins()
+                    .call(write_fn, &[path, text, line_value, column_value]);
+                let status = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_fs_write_text returned no value".to_owned())
+                })?;
+                // Private status: -1 success, otherwise the exact
+                // nonnegative `FileError` tag. Success is the unit
+                // `Ok` of `Result[void, FileError]`: the verified
+                // shell carries no payload field to store.
+                let success_block = builder.create_block();
+                let failure_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+                builder
+                    .ins()
+                    .brif(is_success, success_block, &[], failure_block, &[]);
+                builder.switch_to_block(success_block);
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.ok_discriminant,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(failure_block);
+                let error_ptr =
+                    self.emit_error_shell(builder, shell.file_error_layout, status, span)?;
+                let result_ptr = self.emit_tagged_shell(
+                    builder,
+                    shell.result_layout,
+                    shell.err_discriminant,
+                    span,
+                )?;
+                let err_offset = field_offset(shell.err_offset)?;
+                builder
+                    .ins()
+                    .store(MemFlagsData::new(), error_ptr, result_ptr, err_offset);
+                store_local(builder, dest_local, slots, result_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
         }
+    }
+
+    /// Allocates one enum shell of `layout` and stores the static
+    /// `discriminant` tag at offset 0, for the verified OS result
+    /// shells whose active variant is known at emission time.
+    fn emit_tagged_shell(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: Layout,
+        discriminant: u32,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let ptr = self.emit_alloc(builder, layout, span)?;
+        let tag = builder.ins().iconst(types::I32, i64::from(discriminant));
+        builder.ins().store(MemFlagsData::new(), tag, ptr, 0);
+        Ok(ptr)
+    }
+
+    /// Allocates one closed OS error enum shell of `layout` whose
+    /// tag is the runtime's exact nonnegative status tag, reduced
+    /// to the `u32` discriminant width (`status` is the call's
+    /// `i64` result in the failure block, where `-1`/`-2` have
+    /// already been excluded by the branch). The shell resolvers
+    /// have verified that this tag is the discriminant of the
+    /// same-named canonical variant, so no mis-tagged error value
+    /// can be materialized.
+    fn emit_error_shell(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: Layout,
+        status: CraneliftValue,
+        span: SourceSpan,
+    ) -> Result<CraneliftValue, CodegenError> {
+        let ptr = self.emit_alloc(builder, layout, span)?;
+        let tag = builder.ins().ireduce(types::I32, status);
+        builder.ins().store(MemFlagsData::new(), tag, ptr, 0);
+        Ok(ptr)
     }
 
     fn emit_alloc(
@@ -2669,6 +2977,25 @@ fn env_call_location(
     )
 }
 
+/// Creates the zero-initialized `char **` out slot passed to
+/// `yom_env_get`/`yom_fs_read_text` and returns it with its
+/// address: the runtime writes one newly owned string there on
+/// success and clears it on absence or error, so pre-zeroing makes
+/// the cleared state explicit on every path.
+fn env_out_slot(builder: &mut FunctionBuilder) -> (StackSlot, CraneliftValue) {
+    let out_slot = builder
+        .func
+        .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+            cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+    let zero = builder.ins().iconst(types::I64, 0);
+    builder.ins().stack_store(types::I64, zero, out_slot, 0);
+    let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+    (out_slot, out_addr)
+}
+
 /// Resolved `Result[Arguments, EnvError]` shell facts for
 /// `__env_args` emission (ADR-029): layouts, variant discriminants
 /// and payload offsets, all read from the verified MIR enum metadata
@@ -2705,6 +3032,83 @@ struct EnvAtShell {
     /// `Some` payload offset carrying the owned string handle.
     some_offset: usize,
 }
+
+/// Resolved `Result[Option[string], EnvError]` shell facts for
+/// `__env_get` emission (ADR-029, P5.13): the outer result shell,
+/// the nested `Option` shell its `Ok` payload carries, and the
+/// `EnvError` shell its `Err` payload carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EnvGetShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// Nested `Option` enum allocation layout.
+    option_layout: Layout,
+    /// `EnvError` enum allocation layout.
+    env_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the `Option` shell.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `EnvError` shell.
+    err_offset: usize,
+    /// `None` variant discriminant stored at offset 0.
+    none_discriminant: u32,
+    /// `Some` variant discriminant stored at offset 0.
+    some_discriminant: u32,
+    /// `Some` payload offset carrying the owned string handle.
+    some_offset: usize,
+}
+
+/// Resolved `Result[string, FileError]` shell facts for
+/// `__fs_read_text` emission (ADR-029, P5.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FsReadTextShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `FileError` enum allocation layout.
+    file_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the owned string handle.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `FileError` shell.
+    err_offset: usize,
+}
+
+/// Resolved `Result[void, FileError]` shell facts for
+/// `__fs_write_text` emission (ADR-029, P5.11): the `Ok` variant
+/// is unit, so the shell carries no success payload offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FsWriteTextShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `FileError` enum allocation layout.
+    file_error_layout: Layout,
+    /// Unit `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `FileError` shell.
+    err_offset: usize,
+}
+
+/// Canonical `EnvError` variant names in tag order (ADR-029): the
+/// runtime status tag of an error is the index in this list.
+const ENV_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 3] = ["InvalidName", "InvalidText", "Io"];
+
+/// Canonical `FileError` variant names in tag order (ADR-029).
+const FILE_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 6] = [
+    "InvalidPath",
+    "NotFound",
+    "PermissionDenied",
+    "InvalidText",
+    "TooLarge",
+    "Io",
+];
 
 /// Finds the variant named `name` in a verified enum shell, or an
 /// internal unsupported error naming the missing variant.
@@ -2838,6 +3242,167 @@ fn resolve_env_at_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvAtShell, Co
         none_discriminant: none_variant.discriminant,
         some_discriminant: some_variant.discriminant,
         some_offset: some_field.offset,
+    })
+}
+
+/// Finds the verified enum metadata for the enum type `ty`, or an
+/// internal unsupported error naming `owner` (the operation's
+/// result, option or error payload position) when `ty` is not an
+/// enum type or its metadata is missing.
+fn mir_enum_for_type<'a>(
+    mir: &'a MirModule,
+    ty: Type,
+    owner: &str,
+) -> Result<&'a MirEnum, CodegenError> {
+    let Type::Enum(symbol) = ty else {
+        return Err(CodegenError::Unsupported(format!(
+            "{owner} type `{ty}` is not an enum"
+        )));
+    };
+    mir.enums
+        .iter()
+        .find(|enumeration| enumeration.symbol == symbol)
+        .ok_or_else(|| {
+            CodegenError::Unsupported(format!("missing metadata for {owner} enum {symbol}"))
+        })
+}
+
+/// Requires every name in `expected_in_tag_order` to be present in
+/// `enumeration` as a unit variant whose discriminant is exactly
+/// its index in the list. That equality is what licenses emission
+/// to store the runtime's nonnegative status tag directly as the
+/// error discriminant: a lookalike enum with a renamed, missing,
+/// payload-carrying or re-tagged variant is rejected here, before
+/// any host call is emitted.
+fn check_tagged_unit_variants(
+    enumeration: &MirEnum,
+    expected_in_tag_order: &[&str],
+    owner: &str,
+) -> Result<(), CodegenError> {
+    for (tag, name) in expected_in_tag_order.iter().enumerate() {
+        let variant = env_variant(enumeration, name, owner)?;
+        env_unit_variant(variant, owner)?;
+        let expected = u32::try_from(tag).map_err(|_| {
+            CodegenError::Unsupported(format!(
+                "{owner} has more variants than fit in a discriminant"
+            ))
+        })?;
+        if variant.discriminant != expected {
+            return Err(CodegenError::Unsupported(format!(
+                "{owner} variant `{name}` discriminant {} is not its canonical tag {expected}",
+                variant.discriminant
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Resolves the `Result[Option[string], EnvError]` shell for an
+/// `__env_get` destination from verified MIR metadata: `Ok` must
+/// carry exactly one nested `Option` enum payload (unit `None`,
+/// `Some` of exactly one `string`), `Err` exactly one `EnvError`
+/// enum payload, and that enum's canonical variants must be unit
+/// with discriminants equal to their runtime tags.
+fn resolve_env_get_shell(mir: &MirModule, dest_ty: Type) -> Result<EnvGetShell, CodegenError> {
+    let result = mir_enum_for_type(mir, dest_ty, "`__env_get` result")?;
+    let ok_variant = env_variant(result, "Ok", "`__env_get` result")?;
+    let ok_field = env_single_payload(ok_variant, "`__env_get` result")?;
+    let option = mir_enum_for_type(mir, ok_field.ty, "`__env_get` `Ok` payload")?;
+    let none_variant = env_variant(option, "None", "`__env_get` option")?;
+    env_unit_variant(none_variant, "`__env_get` option")?;
+    let some_variant = env_variant(option, "Some", "`__env_get` option")?;
+    let some_field = env_single_payload(some_variant, "`__env_get` option")?;
+    if some_field.ty != Type::primitive(Primitive::String) {
+        return Err(CodegenError::Unsupported(format!(
+            "`__env_get` `Some` payload type `{}` is not `string`",
+            some_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", "`__env_get` result")?;
+    let err_field = env_single_payload(err_variant, "`__env_get` result")?;
+    let env_error = mir_enum_for_type(mir, err_field.ty, "`__env_get` `Err` payload")?;
+    check_tagged_unit_variants(
+        env_error,
+        &ENV_ERROR_VARIANTS_IN_TAG_ORDER,
+        "`__env_get` error",
+    )?;
+    Ok(EnvGetShell {
+        result_layout: result.layout,
+        option_layout: option.layout,
+        env_error_layout: env_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+        none_discriminant: none_variant.discriminant,
+        some_discriminant: some_variant.discriminant,
+        some_offset: some_field.offset,
+    })
+}
+
+/// Resolves the `Result[string, FileError]` shell for a
+/// `__fs_read_text` destination from verified MIR metadata: `Ok`
+/// must carry exactly one `string` payload, `Err` exactly one
+/// `FileError` enum payload, and that enum's canonical variants
+/// must be unit with discriminants equal to their runtime tags.
+fn resolve_fs_read_text_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<FsReadTextShell, CodegenError> {
+    let result = mir_enum_for_type(mir, dest_ty, "`__fs_read_text` result")?;
+    let ok_variant = env_variant(result, "Ok", "`__fs_read_text` result")?;
+    let ok_field = env_single_payload(ok_variant, "`__fs_read_text` result")?;
+    if ok_field.ty != Type::primitive(Primitive::String) {
+        return Err(CodegenError::Unsupported(format!(
+            "`__fs_read_text` `Ok` payload type `{}` is not `string`",
+            ok_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", "`__fs_read_text` result")?;
+    let err_field = env_single_payload(err_variant, "`__fs_read_text` result")?;
+    let file_error = mir_enum_for_type(mir, err_field.ty, "`__fs_read_text` `Err` payload")?;
+    check_tagged_unit_variants(
+        file_error,
+        &FILE_ERROR_VARIANTS_IN_TAG_ORDER,
+        "`__fs_read_text` error",
+    )?;
+    Ok(FsReadTextShell {
+        result_layout: result.layout,
+        file_error_layout: file_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+    })
+}
+
+/// Resolves the `Result[void, FileError]` shell for a
+/// `__fs_write_text` destination from verified MIR metadata:
+/// `Ok` must be the unit success variant (a `void` success
+/// contributes no payload field), `Err` must carry exactly one
+/// `FileError` enum payload, and that enum's canonical variants
+/// must be unit with discriminants equal to their runtime tags.
+fn resolve_fs_write_text_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<FsWriteTextShell, CodegenError> {
+    let result = mir_enum_for_type(mir, dest_ty, "`__fs_write_text` result")?;
+    let ok_variant = env_variant(result, "Ok", "`__fs_write_text` result")?;
+    env_unit_variant(ok_variant, "`__fs_write_text` result")?;
+    let err_variant = env_variant(result, "Err", "`__fs_write_text` result")?;
+    let err_field = env_single_payload(err_variant, "`__fs_write_text` result")?;
+    let file_error = mir_enum_for_type(mir, err_field.ty, "`__fs_write_text` `Err` payload")?;
+    check_tagged_unit_variants(
+        file_error,
+        &FILE_ERROR_VARIANTS_IN_TAG_ORDER,
+        "`__fs_write_text` error",
+    )?;
+    Ok(FsWriteTextShell {
+        result_layout: result.layout,
+        file_error_layout: file_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
     })
 }
 
@@ -3259,7 +3824,10 @@ fn push_string(value: &ConstValue, seen: &mut HashSet<String>, strings: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::{descriptor_bytes, is_heap_type, resolve_env_args_shell, resolve_env_at_shell};
+    use super::{
+        descriptor_bytes, is_heap_type, resolve_env_args_shell, resolve_env_at_shell,
+        resolve_env_get_shell, resolve_fs_read_text_shell, resolve_fs_write_text_shell,
+    };
     use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
     use yom_resolve::SymbolId;
@@ -3752,5 +4320,395 @@ mod tests {
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(error.to_string().contains("`Some` payload"), "{error}");
         }
+    }
+
+    fn payload_field(ty: Type) -> MirEnumField {
+        MirEnumField { ty, offset: 8 }
+    }
+
+    fn unit_variant(name: &str, discriminant: u32) -> MirVariant {
+        MirVariant {
+            name: name.to_owned(),
+            discriminant,
+            payload: Vec::new(),
+        }
+    }
+
+    fn payload_variant(name: &str, discriminant: u32, ty: Type) -> MirVariant {
+        MirVariant {
+            name: name.to_owned(),
+            discriminant,
+            payload: vec![payload_field(ty)],
+        }
+    }
+
+    fn enum_shell(
+        symbol: SymbolId,
+        name: &str,
+        variants: Vec<MirVariant>,
+        copyable: bool,
+        layout: Layout,
+    ) -> MirEnum {
+        MirEnum {
+            symbol,
+            name: name.to_owned(),
+            variants,
+            copyable,
+            payload_offset: 8,
+            layout,
+        }
+    }
+
+    fn file_error_enum(symbol: SymbolId) -> MirEnum {
+        enum_shell(
+            symbol,
+            "FileError",
+            [
+                ("InvalidPath", 0),
+                ("NotFound", 1),
+                ("PermissionDenied", 2),
+                ("InvalidText", 3),
+                ("TooLarge", 4),
+                ("Io", 5),
+            ]
+            .iter()
+            .map(|(name, discriminant)| unit_variant(name, *discriminant))
+            .collect(),
+            true,
+            Layout { size: 8, align: 4 },
+        )
+    }
+
+    fn option_enum_with(
+        symbol: SymbolId,
+        none_payload: Vec<MirEnumField>,
+        some_ty: Type,
+    ) -> MirEnum {
+        enum_shell(
+            symbol,
+            "Option",
+            vec![
+                MirVariant {
+                    name: "None".to_owned(),
+                    discriminant: 0,
+                    payload: none_payload,
+                },
+                payload_variant("Some", 1, some_ty),
+            ],
+            false,
+            Layout { size: 16, align: 8 },
+        )
+    }
+
+    fn result_enum_with(symbol: SymbolId, ok_payload: Vec<MirEnumField>, err_ty: Type) -> MirEnum {
+        enum_shell(
+            symbol,
+            "Result",
+            vec![
+                MirVariant {
+                    name: "Ok".to_owned(),
+                    discriminant: 0,
+                    payload: ok_payload,
+                },
+                payload_variant("Err", 1, err_ty),
+            ],
+            false,
+            Layout { size: 16, align: 8 },
+        )
+    }
+
+    fn module_with_enums(enums: Vec<MirEnum>) -> MirModule {
+        MirModule {
+            structs: Vec::new(),
+            enums,
+            functions: Vec::new(),
+            tests: Vec::new(),
+        }
+    }
+
+    fn get_result_module(
+        ok_ty: Type,
+        err_ty: Type,
+        option: Option<MirEnum>,
+        env_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(50);
+        let option_symbol = SymbolId::from_index(51);
+        let env = SymbolId::from_index(52);
+        let module = module_with_enums(vec![
+            result_enum_with(result, vec![payload_field(ok_ty)], err_ty),
+            option.unwrap_or_else(|| {
+                option_enum_with(
+                    option_symbol,
+                    Vec::new(),
+                    Type::primitive(Primitive::String),
+                )
+            }),
+            env_error.unwrap_or_else(|| env_error_enum(env)),
+        ]);
+        (module, Type::Enum(result))
+    }
+
+    #[test]
+    fn env_get_shell_reads_nested_option_result_from_metadata() {
+        // Positive (ADR-029, P5.13): Ok 0 carries the nested
+        // `Option[string]` shell @8 (None 0 unit, Some 1 string
+        // @8), Err 1 carries `EnvError` @8, and every `EnvError`
+        // discriminant equals its runtime tag.
+        let option = SymbolId::from_index(51);
+        let env = SymbolId::from_index(52);
+        let (module, dest_ty) = get_result_module(Type::Enum(option), Type::Enum(env), None, None);
+        let shell = resolve_env_get_shell(&module, dest_ty).expect("get shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.option_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.env_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+        assert_eq!(shell.none_discriminant, 0);
+        assert_eq!(shell.some_discriminant, 1);
+        assert_eq!(shell.some_offset, 8);
+    }
+
+    #[test]
+    fn env_get_shell_rejects_forged_nested_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that is
+        // not the nested `Option` enum, a payload-carrying `None`,
+        // a `Some` payload that is not `string`, a non-enum `Err`
+        // payload, and an `EnvError` that is missing a variant,
+        // carries a payload variant, or re-tags a variant away
+        // from its runtime tag all fail before emission.
+        let option = SymbolId::from_index(51);
+        let env = SymbolId::from_index(52);
+        let (module, _) = get_result_module(Type::Enum(option), Type::Enum(env), None, None);
+        for bad_dest in [Type::Arguments, Type::int()] {
+            let error = resolve_env_get_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) = get_result_module(
+            Type::primitive(Primitive::String),
+            Type::Enum(env),
+            None,
+            None,
+        );
+        let error =
+            resolve_env_get_shell(&module, dest_ty).expect_err("non-enum Ok payload rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Ok` payload"), "{error}");
+
+        let bad_option = option_enum_with(option, Vec::new(), Type::Arguments);
+        let (module, dest_ty) =
+            get_result_module(Type::Enum(option), Type::Enum(env), Some(bad_option), None);
+        let error = resolve_env_get_shell(&module, dest_ty)
+            .expect_err("wrong Some payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Some` payload"), "{error}");
+
+        let bad_option = option_enum_with(
+            option,
+            vec![payload_field(Type::int())],
+            Type::primitive(Primitive::String),
+        );
+        let (module, dest_ty) =
+            get_result_module(Type::Enum(option), Type::Enum(env), Some(bad_option), None);
+        let error = resolve_env_get_shell(&module, dest_ty)
+            .expect_err("payload-carrying None must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("unit"), "{error}");
+
+        let (module, dest_ty) = get_result_module(Type::Enum(option), Type::int(), None, None);
+        let error =
+            resolve_env_get_shell(&module, dest_ty).expect_err("non-enum Err payload rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut missing_io = env_error_enum(env);
+        missing_io.variants.retain(|variant| variant.name != "Io");
+        let (module, dest_ty) =
+            get_result_module(Type::Enum(option), Type::Enum(env), None, Some(missing_io));
+        let error =
+            resolve_env_get_shell(&module, dest_ty).expect_err("missing Io must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("Io"), "{error}");
+
+        let mut retagged = env_error_enum(env);
+        retagged.variants[2].discriminant = 9;
+        let (module, dest_ty) =
+            get_result_module(Type::Enum(option), Type::Enum(env), None, Some(retagged));
+        let error =
+            resolve_env_get_shell(&module, dest_ty).expect_err("re-tagged Io must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let mut payload_text = env_error_enum(env);
+        payload_text.variants[1].payload = vec![payload_field(Type::int())];
+        let (module, dest_ty) = get_result_module(
+            Type::Enum(option),
+            Type::Enum(env),
+            None,
+            Some(payload_text),
+        );
+        let error = resolve_env_get_shell(&module, dest_ty)
+            .expect_err("payload-carrying InvalidText must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("unit"), "{error}");
+    }
+
+    fn fs_result_module(
+        ok_payload: Vec<MirEnumField>,
+        err_ty: Type,
+        file_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(60);
+        let file = SymbolId::from_index(61);
+        let module = module_with_enums(vec![
+            result_enum_with(result, ok_payload, err_ty),
+            file_error.unwrap_or_else(|| file_error_enum(file)),
+        ]);
+        (module, Type::Enum(result))
+    }
+
+    #[test]
+    fn fs_read_text_shell_reads_string_result_from_metadata() {
+        // Positive (ADR-029, P5.11): Ok 0 carries the owned
+        // `string` @8, Err 1 carries `FileError` @8, and every
+        // `FileError` discriminant equals its runtime tag.
+        let file = SymbolId::from_index(61);
+        let (module, dest_ty) = fs_result_module(
+            vec![payload_field(Type::primitive(Primitive::String))],
+            Type::Enum(file),
+            None,
+        );
+        let shell = resolve_fs_read_text_shell(&module, dest_ty).expect("read shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.file_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+    }
+
+    #[test]
+    fn fs_read_text_shell_rejects_forged_result_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that
+        // is not `string` (the unit-`Ok` and `Arguments` swaps
+        // included), a non-enum `Err` payload, and a `FileError`
+        // that is missing a variant, carries a payload variant,
+        // or re-tags a variant away from its runtime tag all fail
+        // before emission.
+        let file = SymbolId::from_index(61);
+        let string = vec![payload_field(Type::primitive(Primitive::String))];
+        let (module, _) = fs_result_module(string.clone(), Type::Enum(file), None);
+        for bad_dest in [Type::Arguments, Type::int()] {
+            let error = resolve_fs_read_text_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_payload in [
+            Vec::new(),
+            vec![payload_field(Type::Arguments)],
+            vec![payload_field(Type::int())],
+        ] {
+            let (module, dest_ty) = fs_result_module(ok_payload, Type::Enum(file), None);
+            let error = resolve_fs_read_text_shell(&module, dest_ty)
+                .expect_err("wrong Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) = fs_result_module(string.clone(), Type::int(), None);
+        let error = resolve_fs_read_text_shell(&module, dest_ty)
+            .expect_err("non-enum Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut missing_large = file_error_enum(file);
+        missing_large
+            .variants
+            .retain(|variant| variant.name != "TooLarge");
+        let (module, dest_ty) =
+            fs_result_module(string.clone(), Type::Enum(file), Some(missing_large));
+        let error = resolve_fs_read_text_shell(&module, dest_ty)
+            .expect_err("missing TooLarge must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("TooLarge"), "{error}");
+
+        let mut retagged = file_error_enum(file);
+        retagged.variants[1].discriminant = 9;
+        let (module, dest_ty) = fs_result_module(string.clone(), Type::Enum(file), Some(retagged));
+        let error = resolve_fs_read_text_shell(&module, dest_ty)
+            .expect_err("re-tagged NotFound must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let mut payload_io = file_error_enum(file);
+        payload_io.variants[5].payload = vec![payload_field(Type::int())];
+        let (module, dest_ty) = fs_result_module(string, Type::Enum(file), Some(payload_io));
+        let error = resolve_fs_read_text_shell(&module, dest_ty)
+            .expect_err("payload-carrying Io must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("unit"), "{error}");
+    }
+
+    #[test]
+    fn fs_write_text_shell_reads_unit_ok_result_from_metadata() {
+        // Positive (ADR-029, P5.11): Ok 0 is the unit success
+        // variant with no payload field, Err 1 carries
+        // `FileError` @8, and every `FileError` discriminant
+        // equals its runtime tag.
+        let file = SymbolId::from_index(61);
+        let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), None);
+        let shell = resolve_fs_write_text_shell(&module, dest_ty).expect("write shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.file_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+    }
+
+    #[test]
+    fn fs_write_text_shell_rejects_forged_result_shapes() {
+        // Negative: a non-enum destination, a payload-carrying
+        // `Ok` (a `void`-typed or `string` field included: the
+        // canonical success contributes no field at all), a
+        // non-enum `Err` payload, and a `FileError` that is
+        // missing a variant or re-tags a variant away from its
+        // runtime tag all fail before emission.
+        let file = SymbolId::from_index(61);
+        let (module, _) = fs_result_module(Vec::new(), Type::Enum(file), None);
+        for bad_dest in [Type::Arguments, Type::int()] {
+            let error = resolve_fs_write_text_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_ty in [Type::void(), Type::primitive(Primitive::String)] {
+            let (module, dest_ty) =
+                fs_result_module(vec![payload_field(ok_ty)], Type::Enum(file), None);
+            let error = resolve_fs_write_text_shell(&module, dest_ty)
+                .expect_err("payload-carrying Ok must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(error.to_string().contains("unit"), "{error}");
+        }
+        let (module, dest_ty) = fs_result_module(Vec::new(), Type::int(), None);
+        let error = resolve_fs_write_text_shell(&module, dest_ty)
+            .expect_err("non-enum Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut missing_io = file_error_enum(file);
+        missing_io.variants.retain(|variant| variant.name != "Io");
+        let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), Some(missing_io));
+        let error =
+            resolve_fs_write_text_shell(&module, dest_ty).expect_err("missing Io must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("Io"), "{error}");
+
+        let mut retagged = file_error_enum(file);
+        retagged.variants[0].discriminant = 9;
+        let (module, dest_ty) = fs_result_module(Vec::new(), Type::Enum(file), Some(retagged));
+        let error = resolve_fs_write_text_shell(&module, dest_ty)
+            .expect_err("re-tagged InvalidPath must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
     }
 }

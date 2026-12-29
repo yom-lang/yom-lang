@@ -72,6 +72,23 @@
  *     growth, accessors and drops balance in the leak counters exactly
  *     like strings and buffers (see the sealed-storage section below
  *     for per-operation accounting and ownership rules).
+ *   - Production OS adapters (P5.11/P5.13): `yom_env_get(name, out,
+ *     line, column)`, `yom_fs_read_text(path, out, line, column)` and
+ *     `yom_fs_write_text(path, text, line, column)` take borrowed
+ *     NUL-terminated UTF-8 strings (Yom strings never contain an
+ *     embedded NUL) and int64 caller coordinates for allocation
+ *     traps. They return -1 on success, -2 only for an absent
+ *     environment name, and otherwise the exact nonnegative
+ *     EnvError/FileError tag; no status sentinel reaches Yom. On
+ *     success the lookup/read adapters store one freshly tracked
+ *     owned string in `*out`; on absence or failure they clear
+ *     `*out` (when `out` itself is non-NULL) and create no string.
+ *     Windows strictly converts names and paths from UTF-8 to wide
+ *     units and strictly decodes wide environment values back;
+ *     Linux passes UTF-8 bytes to the host. File reads accept at
+ *     most 8 MiB plus one probe byte and only decode after the
+ *     size verdict; writes create/truncate, write completely and
+ *     flush the already-written bytes to the OS.
  */
 
 #if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
@@ -1876,4 +1893,527 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
     }
     return yom_unix_timespec_ns(ts, line, column);
 #endif
+}
+
+/*
+ * Production OS adapters (P5.11/P5.13; alpha4-interfaces F-A4-OS).
+ * The three public functions below are the internal C ABI named in
+ * the production-integration section: borrowed UTF-8 `name`/`path`/
+ * `text` arguments, `char **out` receiving one newly tracked owned
+ * string on a successful lookup/read, and int64 caller coordinates
+ * for the allocation traps `yom_string_new` can raise. Status is
+ * -1 for success, -2 only when `yom_env_get` finds its name absent,
+ * and otherwise the exact nonnegative canonical tag (EnvError:
+ * InvalidName 0, InvalidText 1, Io 2; FileError: InvalidPath 0,
+ * NotFound 1, PermissionDenied 2, InvalidText 3, TooLarge 4,
+ * Io 5). `yom_env_get` and `yom_fs_read_text` clear `*out` before
+ * doing any other work whenever `out` itself is non-NULL, so no
+ * caller-supplied pointer survives an absence or an error; a NULL
+ * `out` cannot be cleared and reports the operation's Io tag.
+ *
+ * Inputs are Yom strings, which are already validated UTF-8 without
+ * an embedded NUL; the strict native revalidation below is the
+ * defensive boundary for direct C callers. Because borrowed inputs
+ * are NUL-terminated, an embedded NUL is indistinguishable from the
+ * terminator at this ABI and can only be rejected when it appears
+ * inside a counted native payload (an environment value or file
+ * bytes), exactly as in the interpreter adapters. NULL, empty and
+ * malformed UTF-8 names/paths are InvalidName/InvalidPath, and
+ * malformed write text is InvalidText; all three are decided
+ * before any host lookup or file creation, so a rejected write
+ * never truncates its target. Windows converts names and paths
+ * from UTF-8 to UTF-16 once, strictly and without a lossy fallback,
+ * and decodes environment values with the same strict UTF-16 walk
+ * as the startup snapshot; Linux hands the UTF-8 bytes themselves
+ * to the host. Relative paths resolve against the working
+ * directory through ordinary host opening.
+ *
+ * Error mapping mirrors the accepted interpreter adapters: a
+ * missing file or parent (including a non-directory parent
+ * component) is NotFound, a directory or invalid path syntax
+ * (including an over-long component) is InvalidPath, access
+ * denial is PermissionDenied, and everything else is Io. Reads
+ * pull at most 8 MiB plus one probe byte through a tracked scratch
+ * buffer; the TooLarge verdict is reached before any decoding,
+ * and only an in-limit payload is strict-UTF-8/NUL validated and
+ * copied into the tracked result. Writes create/truncate, loop
+ * over partial writes, and flush (FlushFileBuffers on Windows; the
+ * write syscall itself hands bytes to the OS on Linux) with no
+ * atomicity or durability promise: a failed write leaves its
+ * prefix behind. Every handle is scoped to its call and closed on
+ * success and failure alike; close errors after the payload has
+ * been transferred follow the existing drop policy and are not
+ * reported. Scratch and result storage all go through
+ * `yom_alloc`/`yom_free`, so successful results account for one
+ * live string until dropped and rejected calls leave the live
+ * count unchanged.
+ */
+#if !defined(_MSC_VER)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
+#define YOM_OS_MAX_READ_BYTES 8388608ULL
+
+static int yom_os_valid_borrowed(const char *text) {
+    if (text == NULL) {
+        return 0;
+    }
+    return yom_valid_utf8_payload((const unsigned char *)text,
+                                  (uint64_t)strlen(text));
+}
+
+#if !defined(_MSC_VER)
+static int64_t yom_os_map_errno(int error_number) {
+    switch (error_number) {
+    case ENOENT:
+    case ENOTDIR:
+        return 1;
+    case EACCES:
+    case EPERM:
+        return 2;
+    case EISDIR:
+    case EINVAL:
+    case ENAMETOOLONG:
+        return 0;
+    default:
+        return 5;
+    }
+}
+
+/* 0 when `path` is an existing directory, -1 to proceed to open. */
+static int64_t yom_os_directory_tag_unix(const char *path) {
+    struct stat metadata;
+    if (stat(path, &metadata) == 0 && S_ISDIR(metadata.st_mode)) {
+        return 0;
+    }
+    return -1;
+}
+#endif
+
+#if defined(_MSC_VER)
+static int64_t yom_os_map_windows_error(DWORD error) {
+    switch (error) {
+    case ERROR_FILE_NOT_FOUND:
+    case ERROR_PATH_NOT_FOUND:
+    case ERROR_DIRECTORY:
+        return 1;
+    case ERROR_ACCESS_DENIED:
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+        return 2;
+    case ERROR_INVALID_NAME:
+    case ERROR_BAD_PATHNAME:
+    case ERROR_FILENAME_EXCED_RANGE:
+    case ERROR_INVALID_PARAMETER:
+        return 0;
+    default:
+        return 5;
+    }
+}
+
+/*
+ * The operating tag for an existing directory (0), a mapped
+ * metadata failure, or -1 to proceed: a NotFound metadata result
+ * defers to the authoritative open/create below, mirroring the
+ * interpreter adapter's is-directory probe.
+ */
+static int64_t yom_os_directory_tag_windows(const wchar_t *path) {
+    DWORD attributes = GetFileAttributesW(path);
+    int64_t tag;
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        tag = yom_os_map_windows_error(GetLastError());
+        return tag == 1 ? -1 : tag;
+    }
+    return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 0 : -1;
+}
+
+/*
+ * Encode one already-validated borrowed UTF-8 string as a tracked
+ * NUL-terminated wide string. At most one wide unit is produced
+ * per input byte, so the scratch allocation is input length plus
+ * terminator; the decode rechecks continuation bytes and scalar
+ * ranges defensively and returns NULL (never a lossy substitute)
+ * for anything malformed. Callers validate first, so a NULL here
+ * is reported as the operation's Io tag.
+ */
+static wchar_t *yom_os_utf8_to_wide(const char *text, int64_t line,
+                                    int64_t column) {
+    uint64_t length = (uint64_t)strlen(text);
+    uint64_t input = 0;
+    uint64_t output = 0;
+    wchar_t *wide;
+    if (length > SIZE_MAX / sizeof(wchar_t) - 1) {
+        yom_trap(6, line, column);
+    }
+    wide = (wchar_t *)yom_alloc((length + 1) * (uint64_t)sizeof(wchar_t),
+                                _Alignof(wchar_t), line, column);
+    while (input < length) {
+        unsigned char first = (unsigned char)text[input];
+        uint32_t scalar;
+        uint64_t extra;
+        uint64_t step;
+        uint32_t minimum;
+        if (first < 0x80) {
+            scalar = first;
+            extra = 0;
+            minimum = 1;
+        } else if (first >= 0xC2 && first <= 0xDF) {
+            scalar = first & 0x1Fu;
+            extra = 1;
+            minimum = 0x80;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            scalar = first & 0x0Fu;
+            extra = 2;
+            minimum = 0x800;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            scalar = first & 0x07u;
+            extra = 3;
+            minimum = 0x10000;
+        } else {
+            yom_free(wide);
+            return NULL;
+        }
+        for (step = 1; step <= extra; step += 1) {
+            unsigned char continuation;
+            if (input + step >= length) {
+                yom_free(wide);
+                return NULL;
+            }
+            continuation = (unsigned char)text[input + step];
+            if (continuation < 0x80 || continuation > 0xBF) {
+                yom_free(wide);
+                return NULL;
+            }
+            scalar = (scalar << 6) | (continuation & 0x3Fu);
+        }
+        if (scalar == 0 || scalar < minimum ||
+            (scalar >= 0xD800u && scalar <= 0xDFFFu) || scalar > 0x10FFFFu) {
+            yom_free(wide);
+            return NULL;
+        }
+        if (scalar < 0x10000u) {
+            wide[output] = (wchar_t)scalar;
+            output += 1;
+        } else {
+            uint32_t adjusted = scalar - 0x10000u;
+            wide[output] = (wchar_t)(0xD800u + (adjusted >> 10));
+            wide[output + 1] = (wchar_t)(0xDC00u + (adjusted & 0x3FFu));
+            output += 2;
+        }
+        input += extra + 1;
+    }
+    wide[output] = 0;
+    return wide;
+}
+#endif
+
+int64_t yom_env_get(const char *name, char **out, int64_t line,
+                    int64_t column) {
+    if (out == NULL) {
+        return 2;
+    }
+    *out = NULL;
+    if (name == NULL || name[0] == '\0' || strchr(name, '=') != NULL ||
+        !yom_os_valid_borrowed(name)) {
+        return 0;
+    }
+#if defined(_MSC_VER)
+    {
+        wchar_t *wide_name = yom_os_utf8_to_wide(name, line, column);
+        if (wide_name == NULL) {
+            return 2;
+        }
+        {
+            uint64_t capacity = 1024;
+            for (;;) {
+                DWORD written;
+                DWORD error;
+                wchar_t *buffer;
+                if (capacity > 0xFFFFFFFFULL) {
+                    yom_free(wide_name);
+                    yom_trap(6, line, column);
+                }
+                buffer = (wchar_t *)yom_alloc(
+                    capacity * (uint64_t)sizeof(wchar_t), _Alignof(wchar_t),
+                    line, column);
+                SetLastError(ERROR_SUCCESS);
+                written =
+                    GetEnvironmentVariableW(wide_name, buffer, (DWORD)capacity);
+                error = GetLastError();
+                if (written >= capacity) {
+                    /* Too small: the return value is the required
+                     * capacity. Grow past it (with room for the
+                     * terminator) and retry. */
+                    uint64_t required = written;
+                    yom_free(buffer);
+                    capacity = required + 1;
+                    continue;
+                }
+                if (written == 0 && error == ERROR_ENVVAR_NOT_FOUND) {
+                    yom_free(buffer);
+                    yom_free(wide_name);
+                    return -2;
+                }
+                if (written == 0 && error != ERROR_SUCCESS) {
+                    yom_free(buffer);
+                    yom_free(wide_name);
+                    return 2;
+                }
+                /* A zero written count with ERROR_SUCCESS is a
+                 * present empty value, distinct from absence. */
+                if (!yom_startup_arguments_wide_valid(buffer, written)) {
+                    yom_free(buffer);
+                    yom_free(wide_name);
+                    return 1;
+                }
+                *out = yom_startup_arguments_wide_string(buffer, written, line,
+                                                         column);
+                yom_free(buffer);
+                yom_free(wide_name);
+                return -1;
+            }
+        }
+    }
+#else
+    {
+        const char *value = getenv(name);
+        if (value == NULL) {
+            return -2;
+        }
+        if (!yom_os_valid_borrowed(value)) {
+            return 1;
+        }
+        *out = yom_string_new(value, (uint64_t)strlen(value), line, column);
+        return -1;
+    }
+#endif
+}
+
+#if defined(_MSC_VER)
+static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
+                                 uint64_t *out_length, int64_t line,
+                                 int64_t column) {
+    wchar_t *wide_path;
+    int64_t tag;
+    HANDLE file;
+    unsigned char *buffer;
+    uint64_t total = 0;
+    *out_data = NULL;
+    *out_length = 0;
+    wide_path = yom_os_utf8_to_wide(path, line, column);
+    if (wide_path == NULL) {
+        return 5;
+    }
+    tag = yom_os_directory_tag_windows(wide_path);
+    if (tag >= 0) {
+        yom_free(wide_path);
+        return tag;
+    }
+    file = CreateFileW(wide_path, GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        tag = yom_os_map_windows_error(GetLastError());
+        yom_free(wide_path);
+        return tag;
+    }
+    buffer = (unsigned char *)yom_alloc(YOM_OS_MAX_READ_BYTES + 1, 1, line,
+                                        column);
+    while (total < YOM_OS_MAX_READ_BYTES + 1) {
+        DWORD wanted = (DWORD)(YOM_OS_MAX_READ_BYTES + 1 - total);
+        DWORD got = 0;
+        if (!ReadFile(file, buffer + total, wanted, &got, NULL)) {
+            tag = yom_os_map_windows_error(GetLastError());
+            yom_free(buffer);
+            CloseHandle(file);
+            yom_free(wide_path);
+            return tag;
+        }
+        if (got == 0) {
+            break;
+        }
+        total += got;
+    }
+    CloseHandle(file);
+    yom_free(wide_path);
+    *out_data = buffer;
+    *out_length = total;
+    return total > YOM_OS_MAX_READ_BYTES ? 4 : -1;
+}
+#else
+static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
+                                 uint64_t *out_length, int64_t line,
+                                 int64_t column) {
+    int descriptor;
+    unsigned char *buffer;
+    uint64_t total = 0;
+    *out_data = NULL;
+    *out_length = 0;
+    if (yom_os_directory_tag_unix(path) >= 0) {
+        return 0;
+    }
+    descriptor = open(path, O_RDONLY);
+    if (descriptor < 0) {
+        return yom_os_map_errno(errno);
+    }
+    buffer = (unsigned char *)yom_alloc(YOM_OS_MAX_READ_BYTES + 1, 1, line,
+                                        column);
+    while (total < YOM_OS_MAX_READ_BYTES + 1) {
+        ssize_t got = read(descriptor, buffer + total,
+                           (size_t)(YOM_OS_MAX_READ_BYTES + 1 - total));
+        if (got < 0) {
+            int error_number = errno;
+            int64_t tag;
+            if (error_number == EINTR) {
+                continue;
+            }
+            tag = yom_os_map_errno(error_number);
+            yom_free(buffer);
+            close(descriptor);
+            return tag;
+        }
+        if (got == 0) {
+            break;
+        }
+        total += (uint64_t)got;
+    }
+    close(descriptor);
+    *out_data = buffer;
+    *out_length = total;
+    return total > YOM_OS_MAX_READ_BYTES ? 4 : -1;
+}
+#endif
+
+int64_t yom_fs_read_text(const char *path, char **out, int64_t line,
+                         int64_t column) {
+    unsigned char *data = NULL;
+    uint64_t length = 0;
+    int64_t status;
+    if (out == NULL) {
+        return 5;
+    }
+    *out = NULL;
+    if (path == NULL || path[0] == '\0' || !yom_os_valid_borrowed(path)) {
+        return 0;
+    }
+    status = yom_os_read_bytes(path, &data, &length, line, column);
+    if (status != -1) {
+        /* TooLarge hands its probe buffer back for release here;
+         * every other failure has already released its scratch. */
+        yom_free(data);
+        return status;
+    }
+    if (!yom_valid_utf8_payload(data, length)) {
+        yom_free(data);
+        return 3;
+    }
+    *out = yom_string_new((const char *)data, length, line, column);
+    yom_free(data);
+    return -1;
+}
+
+#if defined(_MSC_VER)
+static int64_t yom_os_write_bytes(const char *path,
+                                  const unsigned char *data, uint64_t length,
+                                  int64_t line, int64_t column) {
+    wchar_t *wide_path = yom_os_utf8_to_wide(path, line, column);
+    int64_t tag;
+    HANDLE file;
+    uint64_t offset = 0;
+    if (wide_path == NULL) {
+        return 5;
+    }
+    tag = yom_os_directory_tag_windows(wide_path);
+    if (tag >= 0) {
+        yom_free(wide_path);
+        return tag;
+    }
+    file = CreateFileW(wide_path, GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        tag = yom_os_map_windows_error(GetLastError());
+        yom_free(wide_path);
+        return tag;
+    }
+    while (offset < length) {
+        uint64_t remaining = length - offset;
+        DWORD wanted =
+            remaining > 1073741824ULL ? 1073741824UL : (DWORD)remaining;
+        DWORD written = 0;
+        if (!WriteFile(file, data + offset, wanted, &written, NULL)) {
+            tag = yom_os_map_windows_error(GetLastError());
+            CloseHandle(file);
+            yom_free(wide_path);
+            return tag;
+        }
+        if (written == 0) {
+            CloseHandle(file);
+            yom_free(wide_path);
+            return 5;
+        }
+        offset += written;
+    }
+    if (!FlushFileBuffers(file)) {
+        tag = yom_os_map_windows_error(GetLastError());
+        CloseHandle(file);
+        yom_free(wide_path);
+        return tag;
+    }
+    CloseHandle(file);
+    yom_free(wide_path);
+    return -1;
+}
+#else
+static int64_t yom_os_write_bytes(const char *path,
+                                  const unsigned char *data, uint64_t length,
+                                  int64_t line, int64_t column) {
+    int descriptor;
+    uint64_t offset = 0;
+    (void)line;
+    (void)column;
+    if (yom_os_directory_tag_unix(path) >= 0) {
+        return 0;
+    }
+    descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (descriptor < 0) {
+        return yom_os_map_errno(errno);
+    }
+    while (offset < length) {
+        ssize_t written = write(descriptor, data + offset,
+                                (size_t)(length - offset));
+        if (written < 0) {
+            int error_number = errno;
+            int64_t tag;
+            if (error_number == EINTR) {
+                continue;
+            }
+            tag = yom_os_map_errno(error_number);
+            close(descriptor);
+            return tag;
+        }
+        if (written == 0) {
+            close(descriptor);
+            return 5;
+        }
+        offset += (uint64_t)written;
+    }
+    close(descriptor);
+    return -1;
+}
+#endif
+
+int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
+                          int64_t column) {
+    if (path == NULL || path[0] == '\0' || !yom_os_valid_borrowed(path)) {
+        return 0;
+    }
+    if (text == NULL || !yom_os_valid_borrowed(text)) {
+        return 3;
+    }
+    return yom_os_write_bytes(path, (const unsigned char *)text,
+                              (uint64_t)strlen(text), line, column);
 }

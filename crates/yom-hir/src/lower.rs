@@ -1226,7 +1226,7 @@ impl Lowerer<'_> {
             .map(|symbol| (symbol.kind, symbol.name.as_str()))
         {
             Some((SymbolKind::Builtin, name)) => {
-                // Trusted environment operations (ADR-029) dispatch by
+                // Trusted OS operations (ADR-029) dispatch by
                 // the one descriptor table in `yom-types`, recovered
                 // from the resolved builtin symbol's spelling, so no
                 // second spelling or mode list lives here. A user

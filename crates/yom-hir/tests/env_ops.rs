@@ -1,5 +1,5 @@
-//! ADR-029 argument-bindings HIR tests: trusted `__env_*` calls
-//! lower to `CallTarget::Env` keyed by the single `yom_types::EnvOp`
+//! ADR-029 HIR tests: trusted `__env_*`/`__fs_*` calls lower to
+//! `CallTarget::Env` keyed by the single `yom_types::EnvOp`
 //! descriptor, preserving the written `mut`/`move` argument wrappers
 //! and checked types, while user declarations of the same spellings
 //! stay ordinary `CallTarget::Function` calls.
@@ -9,14 +9,17 @@ use yom_lexer::lex;
 use yom_parser::parse;
 use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops};
 use yom_source::{SourceFile, SourceId};
-use yom_types::{EnvOp, Type, check_module};
+use yom_types::{EnvOp, Primitive, Type, check_module};
 
-const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
     TrustedPrivateOp::EnvCount,
     TrustedPrivateOp::EnvAt,
+    TrustedPrivateOp::EnvGet,
+    TrustedPrivateOp::FsReadText,
+    TrustedPrivateOp::FsWriteText,
 ];
 
 struct Lowered {
@@ -30,7 +33,7 @@ fn lower_trusted(source: &str) -> Lowered {
     assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
     let parsed = parse(&lexed.tokens);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-    let resolved = resolve_module_with_trusted_ops(&parsed.module, &ALL_ENV_OPS);
+    let resolved = resolve_module_with_trusted_ops(&parsed.module, &ALL_TRUSTED_OPS);
     assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
@@ -176,6 +179,9 @@ fn trusted_env_calls_lower_to_env_targets_with_written_modes() {
         "    let value = \"x\"\n",
         "    __env_append(mut args, move value)\n",
         "    let first = __env_at(args, 0)\n",
+        "    let setting = __env_get(\"NAME\")\n",
+        "    let contents = __fs_read_text(\"settings.txt\")\n",
+        "    let saved = __fs_write_text(\"settings.txt\", \"x\")\n",
         "    return __env_count(args)\n",
     );
     let lowered = lower_trusted(source);
@@ -188,6 +194,9 @@ fn trusted_env_calls_lower_to_env_targets_with_written_modes() {
             CallTarget::Env(EnvOp::Args),
             CallTarget::Env(EnvOp::Append),
             CallTarget::Env(EnvOp::At),
+            CallTarget::Env(EnvOp::Get),
+            CallTarget::Env(EnvOp::ReadText),
+            CallTarget::Env(EnvOp::WriteText),
             CallTarget::Env(EnvOp::Count),
         ]
     );
@@ -214,9 +223,23 @@ fn trusted_env_calls_lower_to_env_targets_with_written_modes() {
     assert_eq!(local_name(&lowered, &at.args[0]), "args");
     assert_eq!(at.args[1].ty, Type::int());
 
-    let count = &calls[4];
+    let count = &calls[7];
     assert_eq!(count.args.len(), 1);
     assert_eq!(local_name(&lowered, &count.args[0]), "args");
+
+    // Get/read/write arguments are plain reads of string values: no
+    // `mut`/`move` wrappers are preserved on them.
+    for (index, arity) in [(4_usize, 1_usize), (5_usize, 1_usize), (6_usize, 2_usize)] {
+        let call = &calls[index];
+        assert_eq!(call.args.len(), arity, "call {index} arity");
+        for arg in &call.args {
+            assert!(
+                !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),
+                "call {index} keeps plain-read arguments"
+            );
+            assert_eq!(arg.ty, Type::Primitive(Primitive::String));
+        }
+    }
 }
 
 #[test]
@@ -276,5 +299,61 @@ fn user_function_with_env_spelling_stays_an_ordinary_call() {
         targets,
         [CallTarget::Print, CallTarget::Function(shadow.symbol),],
         "the user call inside print carries no env target"
+    );
+}
+
+#[test]
+fn user_functions_with_get_and_fs_spellings_stay_ordinary_calls() {
+    let source = concat!(
+        "fn __fs_read_text(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __env_get(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __fs_write_text(value: int):\n",
+        "    print(value)\n",
+        "fn main():\n",
+        "    print(__fs_read_text(41))\n",
+        "    print(__env_get(41))\n",
+        "    __fs_write_text(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    let read_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__fs_read_text")
+        .expect("user __fs_read_text function");
+    let get_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__env_get")
+        .expect("user __env_get function");
+    let write_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__fs_write_text")
+        .expect("user __fs_write_text function");
+    assert_eq!(
+        targets,
+        [
+            // The user function body: print(value).
+            CallTarget::Print,
+            // main: print(__fs_read_text(41)), print(__env_get(41)), __fs_write_text(1).
+            CallTarget::Print,
+            CallTarget::Function(read_shadow.symbol),
+            CallTarget::Print,
+            CallTarget::Function(get_shadow.symbol),
+            CallTarget::Function(write_shadow.symbol),
+        ],
+        "user get/fs declarations carry no env target"
+    );
+    assert!(
+        !targets.contains(&CallTarget::Env(EnvOp::ReadText))
+            && !targets.contains(&CallTarget::Env(EnvOp::Get))
+            && !targets.contains(&CallTarget::Env(EnvOp::WriteText))
     );
 }

@@ -2,10 +2,10 @@
 //! MIR. It captures stdout, reports traps with source spans and enforces step
 //! and recursion limits to protect host tests.
 
-// Host adapter checkpoints stay test-only until their verified call targets land.
-#[cfg(test)]
+// The env/fs adapters are production dispatch targets for the
+// verified `EnvOp::Get`, `EnvOp::ReadText` and `EnvOp::WriteText`
+// calls below. The JSON engine remains a test-only checkpoint.
 mod env;
-#[cfg(test)]
 mod fs;
 #[cfg(test)]
 mod json;
@@ -79,7 +79,7 @@ impl Interpreter {
         module: &VerifiedMir,
         mode: DetailMode,
     ) -> (ExecutionResult, Option<ContractDetail>) {
-        self.run_main_with_input_and_details(module, &mut std::io::empty(), mode, &[])
+        self.run_main_with_input_and_details(module, &mut std::io::empty(), mode, &[], &[])
     }
 
     /// Executes `main` with an injectable stdin byte stream
@@ -93,7 +93,7 @@ impl Interpreter {
         module: &VerifiedMir,
         input: &mut dyn std::io::Read,
     ) -> ExecutionResult {
-        self.run_main_with_input_and_details(module, input, DetailMode::Off, &[])
+        self.run_main_with_input_and_details(module, input, DetailMode::Off, &[], &[])
             .0
     }
 
@@ -113,8 +113,10 @@ impl Interpreter {
     /// snapshot. A non-empty injection is tracked like the native
     /// startup snapshot (one container allocation plus one per
     /// argument) and released before the leak check, so balanced
-    /// accounting is unchanged. The stdin stream is
-    /// deterministically empty, exactly as for `run_main`.
+    /// accounting is unchanged. The environment is empty (see
+    /// [`Interpreter::run_main_with_environment`]), and the stdin
+    /// stream is deterministically empty, exactly as for
+    /// `run_main`.
     pub fn run_main_with_arguments(
         &self,
         module: &VerifiedMir,
@@ -125,6 +127,44 @@ impl Interpreter {
             &mut std::io::empty(),
             DetailMode::Off,
             arguments,
+            &[],
+        )
+        .0
+    }
+
+    /// Executes `main` with explicit native argument and environment
+    /// injection (ADR-029), returning the usual execution result.
+    ///
+    /// `arguments` has the same meaning as for
+    /// [`Interpreter::run_main_with_arguments`]. `environment` is a
+    /// child-only snapshot of native `(name, value)` pairs consulted
+    /// by `env.get` in order (first match wins; host name case rules
+    /// apply to the snapshot: case-insensitive on Windows, exact on
+    /// Unix). The interpreter never reads or mutates the surrounding
+    /// process environment, and the snapshot itself is host-side
+    /// input, not tracked Yom storage: like a native `getenv` it
+    /// allocates nothing in the tracked counters, while a present
+    /// value still materializes as a tracked owned string inside
+    /// `Ok(Some(_))`. Filesystem operations use the real filesystem
+    /// exactly as for every other entry point. The stdin stream is
+    /// deterministically empty, exactly as for `run_main`.
+    ///
+    /// Every other entry point (`run_main`, `run_main_with_input`,
+    /// `run_main_with_details`, `run_main_with_arguments` and every
+    /// `run_test`) defaults to an empty environment, in which every
+    /// valid name is absent.
+    pub fn run_main_with_environment(
+        &self,
+        module: &VerifiedMir,
+        arguments: &[OsString],
+        environment: &[(OsString, OsString)],
+    ) -> ExecutionResult {
+        self.run_main_with_input_and_details(
+            module,
+            &mut std::io::empty(),
+            DetailMode::Off,
+            arguments,
+            environment,
         )
         .0
     }
@@ -135,6 +175,7 @@ impl Interpreter {
         input: &mut dyn std::io::Read,
         detail_mode: DetailMode,
         arguments: &[OsString],
+        environment: &[(OsString, OsString)],
     ) -> (ExecutionResult, Option<ContractDetail>) {
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
@@ -162,13 +203,14 @@ impl Interpreter {
                 None,
             );
         };
-        let mut runner = Runner::with_input(
+        let mut runner = Runner::with_input_and_environment(
             module,
             self.step_limit,
             self.recursion_limit,
             Box::new(Borrowed(input)),
             detail_mode,
             arguments,
+            environment,
         );
         let result = runner
             .exec_function(main, Vec::new())
@@ -798,6 +840,14 @@ struct Runner<'a, 'i> {
     contract_detail: Option<ContractDetail>,
     /// Native units remain undecoded until requested by Yom code.
     startup_arguments: Vec<OsString>,
+    /// Child-only injected environment consulted by `env.get`:
+    /// empty for every default entry point, so every valid name is
+    /// absent unless the caller injected entries through
+    /// `run_main_with_environment`. The host process environment
+    /// is never read or mutated, and the snapshot is untracked
+    /// host input (like the injected stdin stream), never counted
+    /// as Yom storage.
+    environment: env::InjectedEnvironment,
 }
 
 impl<'a, 'i> Runner<'a, 'i> {
@@ -820,6 +870,26 @@ impl<'a, 'i> Runner<'a, 'i> {
         detail_mode: DetailMode,
         arguments: &[OsString],
     ) -> Self {
+        Self::with_input_and_environment(
+            module,
+            step_limit,
+            recursion_limit,
+            input,
+            detail_mode,
+            arguments,
+            &[],
+        )
+    }
+
+    fn with_input_and_environment(
+        module: &'a MirModule,
+        step_limit: u64,
+        recursion_limit: usize,
+        input: Box<dyn std::io::Read + 'i>,
+        detail_mode: DetailMode,
+        arguments: &[OsString],
+        environment: &[(OsString, OsString)],
+    ) -> Self {
         let mut runner = Self {
             module,
             stdout: String::new(),
@@ -836,6 +906,7 @@ impl<'a, 'i> Runner<'a, 'i> {
             detail_mode,
             contract_detail: None,
             startup_arguments: arguments.to_vec(),
+            environment: env::InjectedEnvironment::new(environment.to_vec()),
         };
         if !arguments.is_empty() {
             runner.allocations += 1 + arguments.len() as u64;
@@ -2339,6 +2410,100 @@ impl<'a, 'i> Runner<'a, 'i> {
             })
     }
 
+    /// Finds a closed OS error variant by its canonical name and
+    /// re-checks that its declared discriminant is the exact tag
+    /// the adapter reported, mirroring the `InvalidText` tag check
+    /// in `exec_env_args`: the interpreter/native status mapping
+    /// keys on that tag, so a lookalike enum must fail here rather
+    /// than materialize a mis-tagged error value.
+    fn checked_os_error_variant(
+        info: &MirEnum,
+        variant: &str,
+        tag: u32,
+    ) -> Result<usize, RunError> {
+        let index = Self::env_enum_variant(info, variant)?;
+        let discriminant = info
+            .variants
+            .get(index)
+            .map(|candidate| candidate.discriminant);
+        if discriminant != Some(tag) {
+            return Err(RunError::Internal(format!(
+                "`{}` `{variant}` variant does not carry tag {tag}",
+                info.name
+            )));
+        }
+        Ok(index)
+    }
+
+    /// Resolves the `Result` destination of a trusted OS operation
+    /// to its enum symbol, `Ok`/`Err` variant indices and error
+    /// enum identity, before any host effect or tracked allocation.
+    /// The full canonical shape (payload order/types, layout) is
+    /// the verifier's contract; this re-checks only the identities
+    /// the interpreter relies on, exactly like `exec_env_args`.
+    #[allow(clippy::type_complexity)]
+    fn os_result_destination(
+        &self,
+        function: &MirFunction,
+        dest: Option<crate::ir::LocalId>,
+        name: &str,
+    ) -> Result<
+        (
+            crate::ir::LocalId,
+            SymbolId,
+            MirEnum,
+            usize,
+            usize,
+            SymbolId,
+        ),
+        RunError,
+    > {
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        let Type::Enum(result_symbol) = dest_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not a Result"
+            )));
+        };
+        let result_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == result_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown result enum {result_symbol}")))?;
+        let ok_index = Self::env_enum_variant(&result_info, "Ok")?;
+        let err_index = Self::env_enum_variant(&result_info, "Err")?;
+        let err_payload_ty = result_info
+            .variants
+            .get(err_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        let Some(Type::Enum(error_symbol)) = err_payload_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no error-enum payload"
+            )));
+        };
+        Ok((
+            dest_local,
+            result_symbol,
+            result_info,
+            ok_index,
+            err_index,
+            error_symbol,
+        ))
+    }
+
+    /// Finds the error-enum metadata named by an OS result's `Err`
+    /// payload identity.
+    fn os_error_info(&self, error_symbol: SymbolId) -> Result<MirEnum, RunError> {
+        self.module
+            .enums
+            .iter()
+            .find(|info| info.symbol == error_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown error enum {error_symbol}")))
+    }
+
     #[inline(never)]
     fn exec_env_op(
         &mut self,
@@ -2349,16 +2514,21 @@ impl<'a, 'i> Runner<'a, 'i> {
         args: &[Operand],
         values: &[Value],
     ) -> Result<(), RunError> {
-        // Trusted private operations (ADR-029 argument checkpoint):
-        // `__env_args`, `__env_empty_args`, `__env_append`,
-        // `__env_count` and `__env_at`, dispatched by the verified
-        // `EnvOp` identity, never by name spelling. Arity and modes
-        // come from the one descriptor table (`EnvOp::modes`, mirrored
-        // by `EnvOp::signature`); the verifier has already enforced
-        // exact shapes, borrow windows and destinations, and this
-        // interpreter re-checks the parts it relies on before touching
-        // the heap. No host arguments are read: `Args` materializes
-        // only the explicitly injected startup snapshot.
+        // Trusted private operations (ADR-029): the five argument
+        // operations plus `Get`, `ReadText` and `WriteText`,
+        // dispatched by the verified `EnvOp` identity, never by name
+        // spelling. Arity and modes come from the one descriptor
+        // table (`EnvOp::modes`, mirrored by `EnvOp::signature`);
+        // the verifier has already enforced exact shapes, borrow
+        // windows and destinations, and this interpreter re-checks
+        // the parts it relies on before touching the heap or (for
+        // the filesystem operations) the host filesystem. No host
+        // arguments or process environment are read: `Args`
+        // materializes only the explicitly injected startup
+        // snapshot, and `Get` consults only the injected child
+        // environment. The lookup/filesystem helpers are separate
+        // `#[inline(never)]` functions (below) so their frames
+        // stay off the recursive instruction path.
         let name = op.trusted().name();
         let modes = op.modes();
         if args.len() != modes.len() || values.len() != modes.len() {
@@ -2482,6 +2652,11 @@ impl<'a, 'i> Runner<'a, 'i> {
                 };
                 Self::write_local(locals, dest_local, result_value)?;
                 Ok(())
+            }
+            EnvOp::Get => self.exec_env_get(function, locals, dest, values, modes, name),
+            EnvOp::ReadText => self.exec_fs_read_text(function, locals, dest, values, modes, name),
+            EnvOp::WriteText => {
+                self.exec_fs_write_text(function, locals, dest, values, modes, name)
             }
         }
     }
@@ -2672,6 +2847,253 @@ impl<'a, 'i> Runner<'a, 'i> {
                 )));
             }
         }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_env_get(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-029): `env.get(name)` ->
+        // `Result[Option[string], EnvError]` over the child-only
+        // injected snapshot. The name operand is read-only and
+        // stays live; every destination/enum identity is resolved
+        // before the lookup, and a tracked string/Option/Result
+        // shell is allocated only for the validated outcome
+        // (present adds the string, absent adds only the two
+        // shells, an error adds the error and result shells). The
+        // snapshot lookup itself is untracked host input, exactly
+        // like native `getenv`.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its string operand"
+            )));
+        }
+        let (dest_local, result_symbol, result_info, ok_index, err_index, env_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_ty = result_info
+            .variants
+            .get(ok_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        let Some(Type::Enum(option_symbol)) = ok_payload_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` result has no Option payload"
+            )));
+        };
+        let option_info = self
+            .module
+            .enums
+            .iter()
+            .find(|info| info.symbol == option_symbol)
+            .cloned()
+            .ok_or_else(|| RunError::Internal(format!("unknown option enum {option_symbol}")))?;
+        let none_index = Self::env_enum_variant(&option_info, "None")?;
+        let some_index = Self::env_enum_variant(&option_info, "Some")?;
+        let env_info = self.os_error_info(env_symbol)?;
+        let Some(Value::String(name_id)) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a string name")));
+        };
+        let name_text = self.text_of(*name_id)?;
+        let result_value = match env::get(&self.environment, &name_text) {
+            Ok(Some(text)) => {
+                let string_id = self.allocate(HeapObject::String(text));
+                let option_id = self.allocate(HeapObject::Enum {
+                    variant_index: some_index,
+                    fields: vec![Value::String(string_id)],
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: vec![Value::Enum {
+                        id: option_id,
+                        ty: option_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Ok(None) => {
+                let option_id = self.allocate(HeapObject::Enum {
+                    variant_index: none_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: vec![Value::Enum {
+                        id: option_id,
+                        ty: option_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Err(error) => {
+                let error_index =
+                    Self::checked_os_error_variant(&env_info, error.variant_name(), error.tag())?;
+                let env_id = self.allocate(HeapObject::Enum {
+                    variant_index: error_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: err_index,
+                    fields: vec![Value::Enum {
+                        id: env_id,
+                        ty: env_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_fs_read_text(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-029): `fs.read_text(path)`
+        // -> `Result[string, FileError]` against the real
+        // filesystem. The path operand is read-only and stays
+        // live; every destination/enum identity is resolved
+        // before the file is opened, and a tracked string is
+        // allocated only on validated success (success: string +
+        // result shell; failure: error + result shells).
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its string operand"
+            )));
+        }
+        let (dest_local, result_symbol, _result_info, ok_index, err_index, file_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let file_info = self.os_error_info(file_symbol)?;
+        let Some(Value::String(path_id)) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a string path")));
+        };
+        let path_text = self.text_of(*path_id)?;
+        let result_value = match fs::read_text(&path_text) {
+            Ok(text) => {
+                let string_id = self.allocate(HeapObject::String(text));
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: vec![Value::String(string_id)],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Err(error) => {
+                let error_index =
+                    Self::checked_os_error_variant(&file_info, error.variant_name(), error.tag())?;
+                let file_id = self.allocate(HeapObject::Enum {
+                    variant_index: error_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: err_index,
+                    fields: vec![Value::Enum {
+                        id: file_id,
+                        ty: file_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_fs_write_text(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-029): `fs.write_text(path,
+        // text)` -> `Result[void, FileError]` against the real
+        // filesystem. Both string operands are read-only and stay
+        // live; every destination/enum identity and both operand
+        // strings are resolved *before* the file is created or
+        // truncated, so a forged call has no host effect. Success
+        // allocates only the unit `Ok` result shell; failure
+        // allocates the error and result shells, and a failed
+        // write can leave the truncated prefix behind (the
+        // adapter's documented no-atomicity rule).
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its string operands"
+            )));
+        }
+        let (dest_local, result_symbol, _result_info, ok_index, err_index, file_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let file_info = self.os_error_info(file_symbol)?;
+        let Some(Value::String(path_id)) = values.first() else {
+            return Err(RunError::Internal(format!("`{name}` needs a string path")));
+        };
+        let Some(Value::String(text_id)) = values.get(1) else {
+            return Err(RunError::Internal(format!("`{name}` needs a string text")));
+        };
+        let path_text = self.text_of(*path_id)?;
+        let text = self.text_of(*text_id)?;
+        let result_value = match fs::write_text(&path_text, &text) {
+            Ok(()) => {
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: Vec::new(),
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Err(error) => {
+                let error_index =
+                    Self::checked_os_error_variant(&file_info, error.variant_name(), error.tag())?;
+                let file_id = self.allocate(HeapObject::Enum {
+                    variant_index: error_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: err_index,
+                    fields: vec![Value::Enum {
+                        id: file_id,
+                        ty: file_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+        };
+        Self::write_local(locals, dest_local, result_value)?;
         Ok(())
     }
 
@@ -3154,6 +3576,22 @@ mod tests {
         )
     }
 
+    fn make_runner_with_environment<'m>(
+        module: &'m MirModule,
+        arguments: &[OsString],
+        environment: &[(OsString, OsString)],
+    ) -> Runner<'m, 'static> {
+        Runner::with_input_and_environment(
+            module,
+            1000,
+            16,
+            Box::new(std::io::empty()),
+            DetailMode::Off,
+            arguments,
+            environment,
+        )
+    }
+
     fn env_span() -> SourceSpan {
         SourceSpan::from_bounds(SourceId::from_index(0), 0, 1).expect("valid span")
     }
@@ -3161,6 +3599,10 @@ mod tests {
     const ENV_RESULT_SYMBOL: usize = 90;
     const ENV_ERROR_SYMBOL: usize = 91;
     const ENV_OPTION_SYMBOL: usize = 92;
+    const FILE_ERROR_SYMBOL: usize = 93;
+    const READ_RESULT_SYMBOL: usize = 94;
+    const WRITE_RESULT_SYMBOL: usize = 95;
+    const GET_RESULT_SYMBOL: usize = 96;
 
     fn env_variant(name: &str, discriminant: u32, payload: &[Type]) -> MirVariant {
         MirVariant {
@@ -3179,7 +3621,10 @@ mod tests {
 
     /// Hand-built enum metadata with the exact checkpoint shapes:
     /// `Result[Arguments, EnvError]` (Ok 0 / Err 1, `EnvError.InvalidText`
-    /// at tag 1) and `Option[string]` (None 0 / Some 1).
+    /// at tag 1), `Option[string]` (None 0 / Some 1), and the
+    /// lookup/filesystem shapes `Result[Option[string], EnvError]`,
+    /// `Result[string, FileError]` (unit error tags 0-5) and
+    /// `Result[void, FileError]` (unit `Ok`).
     fn env_module() -> MirModule {
         MirModule {
             structs: Vec::new(),
@@ -3217,6 +3662,70 @@ mod tests {
                     variants: vec![
                         env_variant("None", 0, &[]),
                         env_variant("Some", 1, &[Type::primitive(Primitive::String)]),
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(FILE_ERROR_SYMBOL),
+                    name: "FileError".to_owned(),
+                    variants: vec![
+                        env_variant("InvalidPath", 0, &[]),
+                        env_variant("NotFound", 1, &[]),
+                        env_variant("PermissionDenied", 2, &[]),
+                        env_variant("InvalidText", 3, &[]),
+                        env_variant("TooLarge", 4, &[]),
+                        env_variant("Io", 5, &[]),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 8, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(READ_RESULT_SYMBOL),
+                    name: "Result[string, FileError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[Type::primitive(Primitive::String)]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(FILE_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(WRITE_RESULT_SYMBOL),
+                    name: "Result[void, FileError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(FILE_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(GET_RESULT_SYMBOL),
+                    name: "Result[Option[string], EnvError]".to_owned(),
+                    variants: vec![
+                        env_variant(
+                            "Ok",
+                            0,
+                            &[Type::Enum(SymbolId::from_index(ENV_OPTION_SYMBOL))],
+                        ),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(ENV_ERROR_SYMBOL))],
+                        ),
                     ],
                     copyable: false,
                     payload_offset: 8,
@@ -3301,6 +3810,17 @@ mod tests {
             Some(HeapObject::Arguments { entries }) => entries.clone(),
             _ => panic!("arguments handle {id} is missing"),
         }
+    }
+
+    fn set_string_local(
+        runner: &mut Runner<'_, '_>,
+        locals: &mut [Option<Value>],
+        index: usize,
+        text: &str,
+    ) -> u64 {
+        let id = runner.allocate(HeapObject::String(text.to_owned()));
+        locals[index] = Some(Value::String(id));
+        id
     }
 
     fn take_local(locals: &mut [Option<Value>], index: usize) -> Value {
@@ -4023,5 +4543,373 @@ mod tests {
         runner.drop_value(take_local(&mut locals, 5)).unwrap();
         assert_eq!(runner.allocations, runner.deallocations);
         assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn env_get_present_empty_absent_invalid_name_and_invalid_text() {
+        assert_eq!(EnvOp::ALL.len(), 8);
+        for op in [EnvOp::Get, EnvOp::ReadText, EnvOp::WriteText] {
+            assert!(EnvOp::ALL.contains(&op), "EnvOp::ALL contains {op:?}");
+        }
+        let module = env_module();
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![b'a', 0xFF])
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0x0061, 0xD800])
+        };
+        #[cfg(not(any(unix, windows)))]
+        let invalid = OsString::from("a\u{0}b");
+        let environment = vec![
+            (OsString::from("YOM_TEST_VALUE"), OsString::from("")),
+            (OsString::from("YOM_TEST_NATIVE"), invalid),
+        ];
+        let mut runner = make_runner_with_environment(&module, &[], &environment);
+        assert_eq!(
+            runner.allocations, 0,
+            "the injected snapshot is untracked host input"
+        );
+        let get_result_ty = Type::Enum(SymbolId::from_index(GET_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(get_result_ty),
+            env_local(Type::primitive(Primitive::String)),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None];
+        let name_arg = || vec![Operand::Local(LocalId::from_index(1))];
+
+        // Present but empty is `Ok(Some(""))`: string, Option shell
+        // and Result shell over the name string allocation.
+        set_string_local(&mut runner, &mut locals, 1, "YOM_TEST_VALUE");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::Get,
+            name_arg(),
+        )
+        .expect("present lookup");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
+        assert_eq!(variant, 0, "Ok");
+        let (option_variant, option_fields) = heap_enum(&runner, &fields[0]);
+        assert_eq!(option_variant, 1, "Some");
+        let Some(Value::String(string_id)) = option_fields.first() else {
+            panic!("Some payload must be a string");
+        };
+        assert_eq!(runner.text_of(*string_id).unwrap(), "");
+        assert_eq!(runner.allocations, 4, "name plus string/Option/Result");
+        assert!(locals[1].is_some(), "read operand stays live");
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+
+        // Absent is `Ok(None)`: only the two shells are allocated.
+        set_string_local(&mut runner, &mut locals, 1, "YOM_TEST_NEVER_SET_7F3A");
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::Get,
+            name_arg(),
+        )
+        .expect("absent lookup");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
+        assert_eq!(variant, 0, "Ok");
+        let (option_variant, option_fields) = heap_enum(&runner, &fields[0]);
+        assert_eq!(option_variant, 0, "None");
+        assert!(option_fields.is_empty());
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+
+        // Invalid names and invalid native text are typed errors.
+        for (name, error_variant) in [("A=B", 0usize), ("", 0), ("YOM_TEST_NATIVE", 1)] {
+            set_string_local(&mut runner, &mut locals, 1, name);
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::Get,
+                name_arg(),
+            )
+            .unwrap_or_else(|error| panic!("lookup {name:?} failed: {error:?}"));
+            let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("result"));
+            assert_eq!(variant, 1, "Err for {name:?}");
+            assert_eq!(
+                heap_enum(&runner, &fields[0]).0,
+                error_variant,
+                "EnvError tag for {name:?}"
+            );
+            runner.drop_value(take_local(&mut locals, 0)).unwrap();
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+            assert_eq!(runner.allocations, runner.deallocations);
+        }
+        assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn fs_read_text_and_write_text_round_trip_on_the_real_filesystem() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("yom-interpret-fs-{}-{counter}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let path_text =
+            |path: &std::path::Path| path.to_str().expect("temp path is text").to_owned();
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let write_result_ty = Type::Enum(SymbolId::from_index(WRITE_RESULT_SYMBOL));
+        let read_result_ty = Type::Enum(SymbolId::from_index(READ_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(write_result_ty),
+            env_local(read_result_ty),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::primitive(Primitive::String)),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None, None];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+
+        // Write creates/truncates and reports unit `Ok(())`.
+        let file = dir.join("settings.txt");
+        let text = "first\r\n雪 second\r\n";
+        set_string_local(&mut runner, &mut locals, 2, &path_text(&file));
+        set_string_local(&mut runner, &mut locals, 3, text);
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::WriteText,
+            vec![local(2), local(3)],
+        )
+        .expect("write succeeds");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("write result"));
+        assert_eq!((variant, fields.len()), (0, 0), "unit Ok");
+        assert_eq!(std::fs::read(&file).expect("raw read"), text.as_bytes());
+        assert!(
+            locals[2].is_some() && locals[3].is_some(),
+            "read operands stay live"
+        );
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // Read returns the exact text, including CRLF.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(1),
+            EnvOp::ReadText,
+            vec![local(2)],
+        )
+        .expect("read succeeds");
+        let (variant, fields) = heap_enum(&runner, locals[1].as_ref().expect("read result"));
+        assert_eq!(variant, 0, "Ok");
+        let Some(Value::String(string_id)) = fields.first() else {
+            panic!("Ok payload must be a string");
+        };
+        assert_eq!(runner.text_of(*string_id).unwrap(), text);
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+
+        // A missing parent is `NotFound` and creates nothing.
+        let orphan = dir.join("no-such-dir").join("file.txt");
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        set_string_local(&mut runner, &mut locals, 2, &path_text(&orphan));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::WriteText,
+            vec![local(2), local(3)],
+        )
+        .expect("missing parent is a typed error, not a trap");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("write result"));
+        assert_eq!(
+            (variant, heap_enum(&runner, &fields[0]).0),
+            (1, 1),
+            "Err(NotFound)"
+        );
+        assert!(!orphan.exists());
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // A missing file is `NotFound` on read too.
+        let missing = dir.join("nope.txt");
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        set_string_local(&mut runner, &mut locals, 2, &path_text(&missing));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(1),
+            EnvOp::ReadText,
+            vec![local(2)],
+        )
+        .expect("missing file is a typed error, not a trap");
+        let (variant, fields) = heap_enum(&runner, locals[1].as_ref().expect("read result"));
+        assert_eq!(
+            (variant, heap_enum(&runner, &fields[0]).0),
+            (1, 1),
+            "Err(NotFound)"
+        );
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+
+        // A directory and an empty path are `InvalidPath`, never a trap.
+        for path in [path_text(&dir), String::new()] {
+            runner.drop_value(take_local(&mut locals, 2)).unwrap();
+            set_string_local(&mut runner, &mut locals, 2, &path);
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ReadText,
+                vec![local(2)],
+            )
+            .expect("invalid path is a typed error, not a trap");
+            let (variant, fields) = heap_enum(&runner, locals[1].as_ref().expect("read result"));
+            assert_eq!(
+                (variant, heap_enum(&runner, &fields[0]).0),
+                (1, 0),
+                "Err(InvalidPath) for {path:?}"
+            );
+            runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        }
+
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lookup_and_fs_ops_reject_forged_calls_without_allocations_or_effects() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "yom-interpret-fs-forge-{}-{counter}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir creates");
+        let target = dir.join("must-not-exist.txt");
+        let target_text = target.to_str().expect("temp path is text").to_owned();
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let get_result_ty = Type::Enum(SymbolId::from_index(GET_RESULT_SYMBOL));
+        let read_result_ty = Type::Enum(SymbolId::from_index(READ_RESULT_SYMBOL));
+        let write_result_ty = Type::Enum(SymbolId::from_index(WRITE_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(get_result_ty),
+            env_local(read_result_ty),
+            env_local(write_result_ty),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::int()),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None, None, None, None, Some(Value::Int(3))];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        set_string_local(&mut runner, &mut locals, 3, &target_text);
+        let baseline = runner.allocations;
+
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                None,
+                EnvOp::Get,
+                vec![local(3)],
+            ),
+            "no destination",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(4),
+                EnvOp::Get,
+                vec![local(3)],
+            ),
+            "is not a Result",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ReadText,
+                vec![],
+            ),
+            "expects 1 argument",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ReadText,
+                vec![local(4)],
+            ),
+            "needs a string path",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(2),
+                EnvOp::WriteText,
+                vec![local(3), local(4)],
+            ),
+            "needs a string text",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::Get,
+                vec![local(4)],
+            ),
+            "needs a string name",
+        );
+        // A forged write destination is rejected before the file
+        // is created or truncated.
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(4),
+                EnvOp::WriteText,
+                vec![local(3), local(3)],
+            ),
+            "is not a Result",
+        );
+        assert!(!target.exists(), "forged write must have no host effect");
+        assert_eq!(runner.allocations, baseline);
+        assert_eq!(runner.deallocations, 0);
+        assert!(locals[3].is_some(), "read operands stay live");
+
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

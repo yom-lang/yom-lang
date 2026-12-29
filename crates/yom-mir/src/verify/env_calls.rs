@@ -1,6 +1,8 @@
-//! Trusted `std.env` operation descriptors and canonical-shape
-//! tables for the MIR verifier (ADR-029, argument-bindings
-//! checkpoint).
+//! Trusted `std.env`/`std.fs` operation descriptors and
+//! canonical-shape tables for the MIR verifier (ADR-029,
+//! argument-bindings checkpoint and the P5.11/P5.13 production
+//! integration: `get`, `read_text` and `write_text` join the five
+//! argument operations, eight in all).
 //!
 //! The parameter modes and canonical signature come from the one
 //! descriptor table in `yom-types` ([`EnvOp::modes`] and
@@ -12,19 +14,23 @@
 //! the [`EnvGrants`] context the driver built from the validated
 //! catalog.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
-use yom_types::{CanonicalType, EnvOp, Layout, OsEnum, Primitive, Type, align_up, slot_layout};
+use yom_types::{
+    CanonicalType, EnvOp, INPUT_ERROR_VARIANTS, Layout, OsEnum, Primitive, Type, align_up,
+    slot_layout,
+};
 
 use crate::ir::{MirEnum, ParamMode};
 
-/// Trusted verifier context for the private `std.env` operations
-/// (ADR-029): the validated wrapper functions that may call them,
-/// and the canonical enum symbols the operations produce and
-/// consume. The driver builds this from the validated catalog
-/// after symbol remapping; default verification
+/// Trusted verifier context for the private `std.env`/`std.fs`
+/// operations (ADR-029): the validated wrapper functions that may
+/// call them, and the canonical enum symbols the operations
+/// produce and consume. The driver builds this from the validated
+/// catalog after symbol remapping and supplies every canonical
+/// enum entry the operations use; default verification
 /// ([`super::verify_module`]) carries no grants at all, so every
 /// `CallTarget::Env` instruction is rejected there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,15 +40,18 @@ pub struct EnvGrants {
     /// inside the function whose symbol maps to exactly that
     /// operation here.
     pub wrappers: HashMap<SymbolId, EnvOp>,
-    /// Symbol of the canonical `EnvError` enum in the module being
-    /// verified.
-    pub env_error: SymbolId,
-    /// Symbol of the canonical `Result[Arguments, EnvError]`
-    /// specialization in the module being verified.
-    pub args_result: SymbolId,
-    /// Symbol of the canonical `Option[string]` specialization in
-    /// the module being verified.
-    pub string_option: SymbolId,
+    /// Canonical type to its enum symbol in the module being
+    /// verified, for every canonical enum the granted operations
+    /// name — directly or nested inside another granted shape
+    /// (for example `Option[string]` inside
+    /// `Result[Option[string], EnvError]`): `EnvError`,
+    /// `FileError`, `Option[string]`, `Result[Arguments, EnvError]`,
+    /// `Result[Option[string], EnvError]`, `Result[string,
+    /// FileError]` and the unit-success `Result[void, FileError]`.
+    /// The verifier validates each granted enum's exact shape
+    /// against its canonical key and requires every entry the
+    /// operations in use need to be present here.
+    pub enums: HashMap<CanonicalType, SymbolId>,
 }
 
 /// The materialized return shape of one env operation: `void` for
@@ -119,32 +128,54 @@ pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalTyp
             ],
             CanonicalType::Option(Box::new(CanonicalType::Primitive(Primitive::String))),
         ),
+        EnvOp::Get => (
+            vec![CanonicalType::Primitive(Primitive::String)],
+            CanonicalType::Result(
+                Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                    Primitive::String,
+                )))),
+                Box::new(CanonicalType::Os(OsEnum::EnvError)),
+            ),
+        ),
+        EnvOp::ReadText => (
+            vec![CanonicalType::Primitive(Primitive::String)],
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::String)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
+        EnvOp::WriteText => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Primitive(Primitive::String),
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::Primitive(Primitive::Void)),
+                Box::new(CanonicalType::Os(OsEnum::FileError)),
+            ),
+        ),
     }
 }
 
 /// Projects one canonical type into its MIR type through the
-/// granted enum symbols. Only the shapes the env operations use
-/// materialize; anything else returns `None`.
+/// granted enum symbols. Primitives and the sealed owners
+/// materialize directly; every enum-bearing canonical type (an OS
+/// enum, `Option[T]`, or `Result[T, E]`, including nested shapes
+/// such as `Result[Option[string], EnvError]` and the unit-success
+/// `Result[void, FileError]`) materializes through its entry in
+/// the granted [`EnvGrants::enums`] map. Canonical types with no
+/// enum symbol and no env-operation use (arrays) return `None`.
 fn materialize(canonical: &CanonicalType, grants: Option<&EnvGrants>) -> Option<Type> {
     match canonical {
         CanonicalType::Primitive(primitive) => Some(Type::Primitive(*primitive)),
         CanonicalType::Arguments => Some(Type::Arguments),
         CanonicalType::ProcessOutput => Some(Type::ProcessOutput),
-        CanonicalType::Os(OsEnum::EnvError) => grants.map(|granted| Type::Enum(granted.env_error)),
-        CanonicalType::Option(payload)
-            if matches!(
-                payload.as_ref(),
-                CanonicalType::Primitive(Primitive::String)
-            ) =>
-        {
-            grants.map(|granted| Type::Enum(granted.string_option))
-        }
-        CanonicalType::Result(success, error)
-            if matches!(success.as_ref(), CanonicalType::Arguments)
-                && matches!(error.as_ref(), CanonicalType::Os(OsEnum::EnvError)) =>
-        {
-            grants.map(|granted| Type::Enum(granted.args_result))
-        }
+        CanonicalType::InputError
+        | CanonicalType::Os(_)
+        | CanonicalType::Option(_)
+        | CanonicalType::Result(_, _) => grants
+            .and_then(|granted| granted.enums.get(canonical).copied())
+            .map(Type::Enum),
         _ => None,
     }
 }
@@ -175,88 +206,246 @@ pub(super) fn descriptor(op: EnvOp, span: SourceSpan, grants: Option<&EnvGrants>
     }
 }
 
-/// Validates the granted canonical enums that the operations in
-/// use need. `check_env_error`/`check_args_result` are set when an
-/// `Args` wrapper or call is present, `check_string_option` when
-/// an `At` wrapper or call is present; each enabled role must
-/// resolve through its granted symbol to an enum with the exact
-/// reviewed variants (names, tags, payload order/types), physical
-/// layout and copyability. Returns one message per defect; the
-/// caller reports them as spanless `E9000` diagnostics, like the
-/// other enum-metadata checks.
+/// One expected variant of a granted canonical enum: its name,
+/// tag (variants are listed in tag order starting at 0) and exact
+/// payload field types in declaration order.
+struct ExpectedVariant {
+    name: String,
+    discriminant: u32,
+    payload: Vec<Type>,
+}
+
+/// Derives the exact reviewed shape of the enum-bearing canonical
+/// type `canonical` from the canonical identity itself: OS enums
+/// carry their closed variant lists (only `Termination` payloads
+/// are non-unit), `Option[T]` is `None`/`Some(T)`, and
+/// `Result[T, E]` is `Ok(T)`/`Err(E)` with a `void` success
+/// contributing no payload (the unit-`Ok` form). Nested canonical
+/// types materialize through the granted [`EnvGrants::enums`] map,
+/// so a nested shape such as `Option[string]` inside
+/// `Result[Option[string], EnvError]` is checked through its own
+/// granted symbol. Returns `Err` naming the defect when `canonical`
+/// is not an enum shape the verifier can grant, or a nested type
+/// has no granted symbol to materialize through.
+fn expected_variants(
+    canonical: &CanonicalType,
+    grants: &EnvGrants,
+) -> Result<Vec<ExpectedVariant>, String> {
+    let nested = |inner: &CanonicalType| -> Result<Type, String> {
+        materialize(inner, Some(grants)).ok_or_else(|| {
+            format!(
+                "nested canonical type `{}` has no granted enum symbol",
+                inner.display_name()
+            )
+        })
+    };
+    match canonical {
+        CanonicalType::InputError => Ok(INPUT_ERROR_VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| ExpectedVariant {
+                name: (*name).to_owned(),
+                discriminant: tag as u32,
+                payload: Vec::new(),
+            })
+            .collect()),
+        CanonicalType::Os(os) => Ok(os
+            .variants()
+            .iter()
+            .enumerate()
+            .map(|(tag, name)| ExpectedVariant {
+                name: (*name).to_owned(),
+                discriminant: tag as u32,
+                payload: if *os == OsEnum::Termination {
+                    vec![Type::int()]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect()),
+        CanonicalType::Option(payload) => Ok(vec![
+            ExpectedVariant {
+                name: "None".to_owned(),
+                discriminant: 0,
+                payload: Vec::new(),
+            },
+            ExpectedVariant {
+                name: "Some".to_owned(),
+                discriminant: 1,
+                payload: vec![nested(payload)?],
+            },
+        ]),
+        CanonicalType::Result(success, error) => {
+            let ok_payload =
+                if matches!(success.as_ref(), CanonicalType::Primitive(Primitive::Void)) {
+                    Vec::new()
+                } else {
+                    vec![nested(success)?]
+                };
+            Ok(vec![
+                ExpectedVariant {
+                    name: "Ok".to_owned(),
+                    discriminant: 0,
+                    payload: ok_payload,
+                },
+                ExpectedVariant {
+                    name: "Err".to_owned(),
+                    discriminant: 1,
+                    payload: vec![nested(error)?],
+                },
+            ])
+        }
+        other => Err(format!(
+            "canonical type `{}` is not a grantable enum shape",
+            other.display_name()
+        )),
+    }
+}
+
+/// Whether values of the canonical type are Copy, derived from the
+/// canonical identity alone: string/buffer handles and the sealed
+/// owners are not Copy, a `void` `Result` success is the unit
+/// payload and contributes no non-Copy field, and every other
+/// shape is Copy exactly when its payloads are.
+fn canonical_copyable(canonical: &CanonicalType) -> bool {
+    match canonical {
+        CanonicalType::Primitive(primitive) => !matches!(
+            primitive,
+            Primitive::String | Primitive::Buffer | Primitive::Void
+        ),
+        CanonicalType::InputError | CanonicalType::Os(_) => true,
+        CanonicalType::Arguments | CanonicalType::ProcessOutput => false,
+        CanonicalType::Option(payload) => canonical_copyable(payload),
+        CanonicalType::Result(success, error) => {
+            (matches!(success.as_ref(), CanonicalType::Primitive(Primitive::Void))
+                || canonical_copyable(success))
+                && canonical_copyable(error)
+        }
+        CanonicalType::Array(element, _) => canonical_copyable(element),
+    }
+}
+
+/// Collects every enum-bearing canonical type named by
+/// `canonical`, including `canonical` itself and nested shapes,
+/// in first-mention order without duplicates.
+fn collect_enum_canonicals(canonical: &CanonicalType, into: &mut Vec<CanonicalType>) {
+    match canonical {
+        CanonicalType::InputError
+        | CanonicalType::Os(_)
+        | CanonicalType::Option(_)
+        | CanonicalType::Result(_, _) => {
+            if !into.contains(canonical) {
+                into.push(canonical.clone());
+            }
+            match canonical {
+                CanonicalType::Option(payload) => collect_enum_canonicals(payload, into),
+                CanonicalType::Result(success, error) => {
+                    collect_enum_canonicals(success, into);
+                    collect_enum_canonicals(error, into);
+                }
+                _ => {}
+            }
+        }
+        CanonicalType::Array(element, _) => collect_enum_canonicals(element, into),
+        _ => {}
+    }
+}
+
+/// Every canonical enum the operations in `needed` name, in
+/// descriptor order (the [`EnvOp::ALL`] order), including nested
+/// shapes: an `Args` call needs `Result[Arguments, EnvError]` and
+/// `EnvError`, an `At` call needs `Option[string]`, a `Get` call
+/// needs `Result[Option[string], EnvError]`, `Option[string]` and
+/// `EnvError`, and the file operations need their result and
+/// `FileError`. Operations over primitives and sealed owners name
+/// no enums.
+fn required_canonicals(needed: &HashSet<EnvOp>) -> Vec<CanonicalType> {
+    let mut required = Vec::new();
+    for op in EnvOp::ALL {
+        if !needed.contains(&op) {
+            continue;
+        }
+        let (params, result) = expected_canonical(op);
+        for canonical in params.iter().chain(std::iter::once(&result)) {
+            collect_enum_canonicals(canonical, &mut required);
+        }
+    }
+    required
+}
+
+/// Validates every granted canonical enum against the module being
+/// verified. Every canonical enum the operations in use need
+/// (a present granted wrapper or env call) must have a granted
+/// symbol, and each granted enum must match its exact reviewed
+/// shape: variant names, tags, payload order and types
+/// (including nested enum symbols and the unit `Ok` of a `void`
+/// success), physical layout and copyability. The driver passes
+/// only canonical enums required by the granted operations; no
+/// unrelated or underivable entry is tolerated in a grant map.
+/// Two distinct canonical types may not share one granted symbol.
+/// Returns one message per defect; the caller reports them as
+/// spanless `E9000` diagnostics, like the other enum-metadata
+/// checks.
 pub(super) fn validate_canonical_shapes(
     enums: &HashMap<SymbolId, MirEnum>,
     grants: &EnvGrants,
-    check_env_error: bool,
-    check_args_result: bool,
-    check_string_option: bool,
+    needed: &HashSet<EnvOp>,
 ) -> Vec<String> {
     let mut errors = Vec::new();
-    if grants.env_error == grants.args_result
-        || grants.env_error == grants.string_option
-        || grants.args_result == grants.string_option
-    {
-        errors.push(
-            "env grant symbol collision: `EnvError`, `Result[Arguments, EnvError]` and \
-             `Option[string]` must be three distinct symbols"
-                .to_owned(),
-        );
+    // Deterministic order for diagnostics: by canonical spelling.
+    let mut granted: Vec<(&CanonicalType, SymbolId)> = grants
+        .enums
+        .iter()
+        .map(|(canonical, symbol)| (canonical, *symbol))
+        .collect();
+    granted.sort_by_key(|(canonical, _)| canonical.display_name());
+    let mut by_symbol: HashMap<SymbolId, &CanonicalType> = HashMap::new();
+    for (canonical, symbol) in &granted {
+        if let Some(previous) = by_symbol.insert(*symbol, canonical) {
+            errors.push(format!(
+                "env grant symbol collision: canonical `{}` and `{}` both map to symbol \
+                 {symbol}; granted canonical enums must be distinct symbols",
+                previous.display_name(),
+                canonical.display_name()
+            ));
+        }
     }
-    if check_env_error {
-        let expected = [
-            ("InvalidName", 0, Vec::new()),
-            ("InvalidText", 1, Vec::new()),
-            ("Io", 2, Vec::new()),
-        ];
-        validate_role(
-            enums,
-            grants.env_error,
-            "EnvError",
-            &expected,
-            true,
-            &mut errors,
-        );
+    let required = required_canonicals(needed);
+    for canonical in &required {
+        if !grants.enums.contains_key(canonical) {
+            errors.push(format!(
+                "env grant `{}` canonical type is missing from the granted enums",
+                canonical.display_name()
+            ));
+        }
     }
-    if check_args_result {
-        let expected = [
-            ("Ok", 0, vec![Type::Arguments]),
-            ("Err", 1, vec![Type::Enum(grants.env_error)]),
-        ];
-        validate_role(
-            enums,
-            grants.args_result,
-            "Result[Arguments, EnvError]",
-            &expected,
-            false,
-            &mut errors,
-        );
-    }
-    if check_string_option {
-        let expected = [
-            ("None", 0, Vec::new()),
-            ("Some", 1, vec![Type::primitive(Primitive::String)]),
-        ];
-        validate_role(
-            enums,
-            grants.string_option,
-            "Option[string]",
-            &expected,
-            false,
-            &mut errors,
-        );
+    for (canonical, symbol) in &granted {
+        let role = canonical.display_name();
+        match expected_variants(canonical, grants) {
+            Err(defect) => errors.push(format!("env grant `{role}`: {defect}")),
+            Ok(expected) => validate_role(
+                enums,
+                *symbol,
+                &role,
+                &expected,
+                canonical_copyable(canonical),
+                &mut errors,
+            ),
+        }
     }
     errors
 }
 
-/// Validates one granted enum role against its expected variants,
-/// copyability and physical layout (4-byte tag plus the aligned
-/// payload union, recomputed from the expected payload types with
-/// the same slot rules as the generic enum-metadata check).
+/// Validates one granted canonical enum against its expected
+/// variants, copyability and physical layout (4-byte tag plus the
+/// aligned payload union, recomputed from the expected payload
+/// types with the same slot rules as the generic enum-metadata
+/// check).
 fn validate_role(
     enums: &HashMap<SymbolId, MirEnum>,
     symbol: SymbolId,
     role: &str,
-    expected_variants: &[(&str, u32, Vec<Type>)],
+    expected_variants: &[ExpectedVariant],
     expected_copyable: bool,
     errors: &mut Vec<String>,
 ) {
@@ -273,33 +462,37 @@ fn validate_role(
             expected_variants.len()
         ));
     }
-    for (index, (variant, (name, discriminant, payload))) in actual
+    for (index, (variant, expected)) in actual
         .variants
         .iter()
         .zip(expected_variants.iter())
         .enumerate()
     {
+        let name = &expected.name;
         if variant.name != *name {
             errors.push(format!(
                 "env grant `{role}` variant {index} is named `{}`, expected `{name}`",
                 variant.name
             ));
         }
-        if variant.discriminant != *discriminant {
+        if variant.discriminant != expected.discriminant {
             errors.push(format!(
-                "env grant `{role}` variant `{name}` has discriminant {}, expected {discriminant}",
-                variant.discriminant
+                "env grant `{role}` variant `{name}` has discriminant {}, expected {}",
+                variant.discriminant, expected.discriminant
             ));
         }
-        if variant.payload.len() != payload.len() {
+        if variant.payload.len() != expected.payload.len() {
             errors.push(format!(
                 "env grant `{role}` variant `{name}` has {} payload field(s), expected {}",
                 variant.payload.len(),
-                payload.len()
+                expected.payload.len()
             ));
         }
-        for (field_index, (field, expected_ty)) in
-            variant.payload.iter().zip(payload.iter()).enumerate()
+        for (field_index, (field, expected_ty)) in variant
+            .payload
+            .iter()
+            .zip(expected.payload.iter())
+            .enumerate()
         {
             if field.ty != *expected_ty {
                 errors.push(format!(
@@ -322,7 +515,8 @@ fn validate_role(
     let mut max_align = 1usize;
     let mut layouts_valid = true;
     let mut slot_layouts: Vec<Vec<Option<Layout>>> = Vec::with_capacity(expected_variants.len());
-    for (_, _, payload) in expected_variants {
+    for expected in expected_variants {
+        let payload = &expected.payload;
         let mut variant_layouts = Vec::with_capacity(payload.len());
         for ty in payload {
             match slot_layout(*ty) {

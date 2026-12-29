@@ -121,6 +121,12 @@ Independent re-review **accepted** Restock and all bounded checkpoints
 through `81c9e64`. Process dispatch still needs a cancellable reader
 decision. See [checkpoint scope](phase-05/alpha4-adapters.md).
 
+Production `env.get`, `fs.read_text` and `fs.write_text` are implemented across
+compiler, interpreter and native runtime. The full workspace gate passed
+(`20261229T123908Z-00eb73fccd8b`, `build_exit=0`), including native runtime
+probes, 32 MIR verification tests and all Cargo tests. Dual-host CI and
+independent integration review remain pending.
+
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.

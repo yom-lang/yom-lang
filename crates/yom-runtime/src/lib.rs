@@ -23,8 +23,13 @@
 //! reached from generated code only through descriptor clone/drop
 //! leaves 6/7 in this checkpoint, plus `yom_arguments_from_startup`,
 //! which strictly validates the whole raw snapshot before allocating
-//! and returns NULL with no partial list on invalid text), and
-//! descriptor-driven aggregate
+//! and returns NULL with no partial list on invalid text), and the
+//! production OS adapters (`yom_env_get`, `yom_fs_read_text`,
+//! `yom_fs_write_text`; P5.11/P5.13: borrowed UTF-8 inputs, one newly
+//! owned string through `out` on a successful lookup/read, -1 for
+//! success, -2 only for an absent environment name, otherwise the
+//! exact nonnegative EnvError/FileError tag, with `*out` cleared on
+//! absence and failure), and descriptor-driven aggregate
 //! clone/drop helpers with a versioned internal C ABI. The
 //! MSVC build archives to `yom_runtime.lib` and links `/MT`
 //! consistently; the Linux build keeps `libyom_runtime.a`.
@@ -334,6 +339,9 @@ mod tests {
             b"yom_string_byte_at".as_slice(),
             b"yom_string_slice".as_slice(),
             b"yom_write_stream".as_slice(),
+            b"yom_env_get".as_slice(),
+            b"yom_fs_read_text".as_slice(),
+            b"yom_fs_write_text".as_slice(),
             b"yom_decode_utf8".as_slice(),
             b"yom_encode_utf8".as_slice(),
             b"yom_string_concat".as_slice(),

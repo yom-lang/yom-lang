@@ -6,10 +6,10 @@
 //! results own their storage, inputs are read for the call, and
 //! failures are the closed typed [`FileError`] set below — no
 //! message parsing, sentinel or borrowed OS handle crosses this
-//! boundary. This adapter has no dispatch wiring yet: it is
-//! exercised only by its unit tests until the parent module
-//! connects it, and it never runs during compilation or editor
-//! analysis.
+//! boundary. The interpreter dispatches the verified
+//! `EnvOp::ReadText`/`EnvOp::WriteText` calls to [`read_text`] and
+//! [`write_text`] against the real filesystem; this adapter never
+//! runs during compilation or editor analysis.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -45,6 +45,7 @@ pub(super) enum FileError {
 
 impl FileError {
     /// Every variant, in tag order.
+    #[allow(dead_code)]
     pub(super) const ALL: [Self; 6] = [
         Self::InvalidPath,
         Self::NotFound,

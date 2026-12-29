@@ -1,9 +1,9 @@
 # Stdlib
 
-[std.env](stdlib/env.md) provides command-line arguments in Alpha 4 development builds.
+[std.env](stdlib/env.md) provides command-line arguments and environment lookup in Alpha 4 development builds. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes.
 
-[ADR-029](ADR-029.md) specifies the early OS foundation. `std.path` remains
-lexical; `std.fs` and `std.process` are targets, not yet imports.
+[ADR-029](ADR-029.md) specifies the OS foundation. `std.path` remains
+lexical. `std.process` remains a target, not yet an import.
 
 ## Required for Core v0.1
 
@@ -45,7 +45,7 @@ or a second test runner. See the [early delivery plan](../planning/milestone-2/L
 
 ## Pre-release catalog (P3.40, accepted at `ea2b833`)
 
-Use `import std.NAME` and call `NAME.function(...)`. All 19 modules
+Use `import std.NAME` and call `NAME.function(...)`. All 20 modules
 below are embedded in the compiler. The links document the current
 subsets, not completion of the entire Core target.
 
@@ -55,7 +55,7 @@ subsets, not completion of the entire Core target.
 | Computation | [math](stdlib/math.md), [decimal](stdlib/decimal.md), [random](stdlib/random.md), [time](stdlib/time.md) |
 | Outcomes and tests | [option](stdlib/option.md), [result](stdlib/result.md), [testing](stdlib/testing.md) |
 | Byte collections | [collections](stdlib/collections.md), [sort](stdlib/sort.md) |
-| Streams, paths and arguments | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md), [env](stdlib/env.md) |
+| Streams, paths and arguments | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md), [env](stdlib/env.md), [fs](stdlib/fs.md) |
 
 Before, a space-padded score failed strict integer parsing:
 `let n = convert.parse_int(text)?`. Now choose trimming explicitly:
@@ -76,12 +76,10 @@ This reuses the ordinary qualified call and propagation rules. `trim`
 is ASCII-only. Search offsets are UTF-8 bytes. See the [runnable
 fixture](../fixtures/phase-3/library/score.yom).
 
-The remaining modules need explicit OS interfaces: `std.env` needs
-typed missing/invalid environment outcomes on
-both hosts; `std.fs` needs native path conversion, file errors and
-scoped handles; `std.process` needs owned argument lists and distinct
-launch and child-exit outcomes. General lists/maps, list-based split
-and join, arbitrary record sorting, nested JSON values and generic
+`std.env` and `std.fs` now expose the reviewed host operations and typed
+failures. `std.process` still needs owned argument lists, captured output
+and distinct launch and child-exit outcomes. General lists/maps, list-based
+split and join, arbitrary record sorting, nested JSON values and generic
 outcome helpers need richer exported types or collection storage.
 
 ## Early bundled slice (P3.26, ADR-015)

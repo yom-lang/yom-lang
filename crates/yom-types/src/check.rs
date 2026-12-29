@@ -257,14 +257,16 @@ pub struct ExternalFunctionInfo {
     pub span: SourceSpan,
 }
 
-/// One trusted private environment operation (ADR-029 argument
-/// bindings checkpoint): the five compiler intrinsics behind the
-/// bundled `std.env` argument-list wrappers. This enum is the single
-/// descriptor source for the operation spellings, parameter modes,
-/// parameter names, canonical parameter types and result shared by
-/// the resolver identities ([`TrustedPrivateOp`]), the catalog
-/// signatures materialized for importers, the checker call path and
-/// HIR lowering; no peer crate keeps a second mode or signature list.
+/// One trusted private OS operation (ADR-029): the six compiler
+/// intrinsics behind the bundled `std.env` wrappers (the five
+/// argument-list operations plus environment lookup) and the two
+/// behind the bundled `std.fs` text-file wrappers. This enum is the
+/// single descriptor source for the operation spellings, parameter
+/// modes, parameter names, canonical parameter types and result
+/// shared by the resolver identities ([`TrustedPrivateOp`]), the
+/// catalog signatures materialized for importers, the checker call
+/// path and HIR lowering; no peer crate keeps a second mode or
+/// signature list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EnvOp {
     /// `__env_args() -> Result[Arguments, EnvError]`: snapshot the
@@ -280,17 +282,48 @@ pub enum EnvOp {
     /// `__env_at(args: Arguments, index: int) -> Option[string]`: a
     /// fresh owned copy of one entry, or absence out of range.
     At,
+    /// `__env_get(name: string) -> Result[Option[string], EnvError]`:
+    /// the value of one environment variable (bound only in the
+    /// trusted `std.env` source), absence when unset.
+    Get,
+    /// `__fs_read_text(path: string) -> Result[string, FileError]`:
+    /// the whole UTF-8 text contents of one file (bound only in the
+    /// trusted `std.fs` source).
+    ReadText,
+    /// `__fs_write_text(path: string, text: string) ->
+    /// Result[void, FileError]`: create or truncate a file with the
+    /// given text and flush it (bound only in the trusted `std.fs`
+    /// source).
+    WriteText,
 }
 
 impl EnvOp {
-    /// All five trusted environment operations, in catalog order.
-    pub const ALL: [EnvOp; 5] = [
+    /// All eight trusted OS operations, in catalog order: the six
+    /// `std.env` operations followed by the two `std.fs` operations.
+    pub const ALL: [EnvOp; 8] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
         EnvOp::Append,
         EnvOp::Count,
         EnvOp::At,
+        EnvOp::Get,
+        EnvOp::ReadText,
+        EnvOp::WriteText,
     ];
+
+    /// The six trusted `std.env` operations, in catalog order: the
+    /// five argument-list operations plus environment lookup.
+    pub const ENV: [EnvOp; 6] = [
+        EnvOp::Args,
+        EnvOp::EmptyArgs,
+        EnvOp::Append,
+        EnvOp::Count,
+        EnvOp::At,
+        EnvOp::Get,
+    ];
+
+    /// The two trusted `std.fs` operations, in catalog order.
+    pub const FS: [EnvOp; 2] = [EnvOp::ReadText, EnvOp::WriteText];
 
     /// Returns the resolver-side trusted identity of this operation.
     pub const fn trusted(self) -> TrustedPrivateOp {
@@ -300,26 +333,37 @@ impl EnvOp {
             EnvOp::Append => TrustedPrivateOp::EnvAppend,
             EnvOp::Count => TrustedPrivateOp::EnvCount,
             EnvOp::At => TrustedPrivateOp::EnvAt,
+            EnvOp::Get => TrustedPrivateOp::EnvGet,
+            EnvOp::ReadText => TrustedPrivateOp::FsReadText,
+            EnvOp::WriteText => TrustedPrivateOp::FsWriteText,
         }
     }
 
-    /// Public wrapper name. Private spellings come from `trusted().name()`.
-    pub fn name(self) -> &'static str {
-        self.trusted()
-            .name()
-            .strip_prefix("__env_")
-            .expect("env intrinsic")
+    /// Public wrapper name within its `std.env` / `std.fs` module.
+    /// Private spellings come from `trusted().name()`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            EnvOp::Args => "args",
+            EnvOp::EmptyArgs => "empty_args",
+            EnvOp::Append => "append",
+            EnvOp::Count => "count",
+            EnvOp::At => "at",
+            EnvOp::Get => "get",
+            EnvOp::ReadText => "read_text",
+            EnvOp::WriteText => "write_text",
+        }
     }
 
     /// Returns the parameter ownership modes in declaration order:
     /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`, and
-    /// all-read parameters for `Count`/`At`.
+    /// all-read parameters for `Count`/`At`/`Get`/`ReadText`/
+    /// `WriteText`.
     pub const fn modes(self) -> &'static [ParamMode] {
         match self {
             EnvOp::Args | EnvOp::EmptyArgs => &[],
             EnvOp::Append => &[ParamMode::Mut, ParamMode::Take],
-            EnvOp::Count => &[ParamMode::Read],
-            EnvOp::At => &[ParamMode::Read, ParamMode::Read],
+            EnvOp::Count | EnvOp::Get | EnvOp::ReadText => &[ParamMode::Read],
+            EnvOp::At | EnvOp::WriteText => &[ParamMode::Read, ParamMode::Read],
         }
     }
 
@@ -331,14 +375,17 @@ impl EnvOp {
             EnvOp::Append => &["args", "value"],
             EnvOp::Count => &["args"],
             EnvOp::At => &["args", "index"],
+            EnvOp::Get => &["name"],
+            EnvOp::ReadText => &["path"],
+            EnvOp::WriteText => &["path", "text"],
         }
     }
 
     /// Returns this operation's complete signature in canonical form,
     /// keyed at `span`: the same parameters (types, modes and names)
-    /// and result the trusted `std.env` wrapper declarations must
-    /// declare exactly, and the signature the checker projects into
-    /// the ordinary function-call path for direct trusted calls.
+    /// and result the trusted `std.env`/`std.fs` wrapper declarations
+    /// must declare exactly, and the signature the checker projects
+    /// into the ordinary function-call path for direct trusted calls.
     pub fn signature(self, span: SourceSpan) -> ExternalFunctionInfo {
         let (params, return_type): (Vec<CanonicalType>, CanonicalType) = match self {
             EnvOp::Args => (
@@ -367,6 +414,32 @@ impl EnvOp {
                 ],
                 CanonicalType::Option(Box::new(CanonicalType::Primitive(Primitive::String))),
             ),
+            EnvOp::Get => (
+                vec![CanonicalType::Primitive(Primitive::String)],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Option(Box::new(CanonicalType::Primitive(
+                        Primitive::String,
+                    )))),
+                    Box::new(CanonicalType::Os(OsEnum::EnvError)),
+                ),
+            ),
+            EnvOp::ReadText => (
+                vec![CanonicalType::Primitive(Primitive::String)],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::String)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+            ),
+            EnvOp::WriteText => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Primitive(Primitive::String),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Primitive(Primitive::Void)),
+                    Box::new(CanonicalType::Os(OsEnum::FileError)),
+                ),
+            ),
         };
         ExternalFunctionInfo {
             params,
@@ -382,8 +455,8 @@ impl EnvOp {
     }
 }
 
-/// Returns the trusted environment operation bound to the private
-/// source spelling `name`, if any (ADR-029). Dispatch is always by
+/// Returns the trusted OS operation bound to the private source
+/// spelling `name`, if any (ADR-029). Dispatch is always by
 /// resolved builtin identity at the call sites; this lookup only
 /// recovers which operation a builtin symbol denotes.
 fn env_op_from_name(name: &str) -> Option<EnvOp> {
@@ -4811,7 +4884,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::Name(ident) => {
                 // Direct mode conflicts are a user-function/method
-                // signature rule, extended to the trusted environment
+                // signature rule, extended to the trusted OS
                 // operations (ADR-029), whose descriptor signature is
                 // projected onto this same ordinary call path. Other
                 // builtins are gated here so an invalid builtin call
@@ -5322,7 +5395,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .signatures
                         .get(&symbol)
                         .map(|signature| signature.params.len()),
-                    // Trusted environment operations take their arity
+                    // Trusted OS operations take their arity
                     // from the one descriptor table (ADR-029).
                     SymbolKind::Builtin => {
                         if let Some(op) = env_op_from_name(&info.name) {
@@ -8166,8 +8239,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    /// Checks one trusted environment call (`__env_args`,
-    /// `__env_empty_args`, `__env_append`, `__env_count`, `__env_at`)
+    /// Checks one trusted OS call (the six `__env_*` operations and
+    /// `__fs_read_text`/`__fs_write_text`)
     /// against its [`EnvOp`] descriptor (ADR-029): the canonical
     /// signature is materialized with this checker's interners and
     /// projected into the ordinary function-call argument path, so
@@ -8213,7 +8286,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn infer_builtin_call(&mut self, name: &str, args: &[Expr], span: SourceSpan) -> Type {
-        // Trusted environment operations (ADR-029) are the one builtin
+        // Trusted OS operations (ADR-029) are the one builtin
         // family with non-read parameters: they are checked through
         // their descriptor signature on the ordinary function-call
         // path below, never through the plain-read rule here. This

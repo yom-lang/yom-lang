@@ -1,0 +1,66 @@
+import std.env
+import std.fs
+
+fn inspect(name: string):
+    match env.get(name):
+        case Result.Ok(setting):
+            match setting:
+                case Option.Some(value):
+                    print("present:" + value)
+                case Option.None:
+                    print("absent")
+        case Result.Err(error):
+            match error:
+                case EnvError.InvalidName:
+                    print("invalid name")
+                case EnvError.InvalidText:
+                    print("invalid text")
+                case EnvError.Io:
+                    print("io")
+
+fn round_trip(path: string) -> Result[string, FileError]:
+    fs.write_text(path, "longer content")?
+    fs.write_text(path, "雪")?
+    return fs.read_text(path)
+
+fn failure(error: FileError):
+    match error:
+        case FileError.InvalidPath:
+            print("invalid path")
+        case FileError.NotFound:
+            print("missing")
+        case FileError.PermissionDenied:
+            print("denied")
+        case FileError.InvalidText:
+            print("invalid text")
+        case FileError.TooLarge:
+            print("too large")
+        case FileError.Io:
+            print("io")
+
+fn run(path: string):
+    match fs.read_text(path):
+        case Result.Ok(text):
+            print("read")
+        case Result.Err(error):
+            failure(error)
+    match round_trip(path):
+        case Result.Ok(text):
+            print(text)
+        case Result.Err(error):
+            failure(error)
+
+fn main():
+    inspect("YOM_HOST_EMPTY")
+    inspect("YOM_HOST_MISSING")
+    inspect("YOM_HOST_VALUE")
+    inspect("bad=name")
+    match env.get("YOM_HOST_PATH"):
+        case Result.Ok(setting):
+            match setting:
+                case Option.Some(path):
+                    run(path)
+                case Option.None:
+                    assert false
+        case Result.Err(error):
+            assert false

@@ -78,8 +78,9 @@ above.
   modules; check `STDLIB.md`, `stdlib/*.md` and `DIAGNOSTICS.md` for exact
   signatures and failure behavior. Project-local imports use the nearest
   `yom.toml` `[dependencies]` path entries and never search the current
-  directory. Use `std.env` for arguments after `yom run FILE --`.
-  `std.fs` and `std.process` are not available yet.
+  directory. Use `std.env` for arguments after `yom run FILE --` and
+  environment lookup, and `std.fs` for bounded UTF-8 text files.
+  `std.process` is not available yet.
 - Diagnostics use stable codes such as `E2001` (use after move), `E2005`
   (type mismatch), `E2010` (invalid call), `E2025` (unhandled Result) and
   `E2024` (unknown module/export). Read the full diagnostic and the referenced

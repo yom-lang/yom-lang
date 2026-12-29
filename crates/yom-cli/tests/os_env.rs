@@ -30,7 +30,10 @@ fn restock_uses_local_stock_rules_and_native_arguments() {
             &["9", "cups", "2x"],
             "Quantities must be nonnegative integers.",
         ),
-        (&[], "Usage: restock TARGET ITEM CURRENT"),
+        (
+            &[],
+            "Usage: restock [TARGET] ITEM CURRENT | --set-target TARGET",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_yom"))
             .args(["run", source, "--"])
@@ -40,6 +43,42 @@ fn restock_uses_local_stock_rules_and_native_arguments() {
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
     }
+}
+
+#[test]
+fn restock_persists_only_on_explicit_request() {
+    let dir = std::env::temp_dir().join(format!("restock-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let settings = dir.join("雪 target.txt");
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/restock/main.yom");
+    let run = |args: &[&str], expected: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_yom"))
+            .current_dir(&dir)
+            .env("RESTOCK_SETTINGS", "雪 target.txt")
+            .arg("run")
+            .arg(&source)
+            .arg("--")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, format!("{expected}\n").as_bytes());
+    };
+    run(&["Tea", "5"], "Set a target with --set-target TARGET.");
+    assert!(!settings.exists());
+    run(&["--set-target", "12"], "Saved target: 12");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "12");
+    run(&["Green tea", "5"], "Green tea: order 7");
+    run(
+        &["--set-target", "-1"],
+        "Target must be a nonnegative integer.",
+    );
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "12");
+    std::fs::write(&settings, "oops").unwrap();
+    run(&["Tea", "5"], "Invalid saved target.");
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), "oops");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

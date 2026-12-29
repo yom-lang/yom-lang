@@ -113,7 +113,8 @@ or schema-v1 JSON on stdout with `--json`; stdout/stderr routing is stable.
   path entries and `import name` (see `TOOLCHAIN.md` and `ADR-010.md`); there
   is no general package manager or registry, and editor/LSP queries remain
   single-file in this preview. Alpha 4 development builds support command-line
-  arguments through `std.env`. Alpha 3 does not include this module.
+  arguments and environment lookup through `std.env` and bounded UTF-8 text
+  files through `std.fs`. Alpha 3 does not include these modules.
 
 ## Ownership and cleanup
 
@@ -189,9 +190,10 @@ Park-Miller sampling, not cryptography. `std.testing.assert_eq_int` and
 `assert_ne_int` trap at the caller with actual/expected values on both
 backends.
 
-Use `env.args()`, `env.count()` and `env.at()` as shown in
-[`examples/restock`](../examples/restock/) for Alpha 4 development builds.
-Environment lookup, `std.fs`, `std.process` and networking remain unavailable.
+Use `env.args()`, `env.count()`, `env.at()` and `env.get()` as shown in
+[`examples/restock`](../examples/restock/) and `docs/stdlib/env.md`, and
+`fs.read_text`/`fs.write_text` from `docs/stdlib/fs.md` in Alpha 4 development
+builds. `std.process` and networking remain unavailable.
 Do not invent calls for them; explain the limitation. Read `STDLIB.md` and
 each `stdlib/*.md` page for exact functions, preconditions, return types and
 boundaries.

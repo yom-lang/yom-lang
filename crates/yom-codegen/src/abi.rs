@@ -92,6 +92,13 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) arguments_append: FuncId,
     pub(crate) arguments_count: FuncId,
     pub(crate) arguments_at: FuncId,
+    // Production OS adapters (P5.11/P5.13): the environment lookup
+    // and text-file helpers, declared through the same table so
+    // generated code can reach them only through a verified
+    // `CallTarget::Env`.
+    pub(crate) env_get: FuncId,
+    pub(crate) fs_read_text: FuncId,
+    pub(crate) fs_write_text: FuncId,
 }
 
 fn declare_import(
@@ -178,10 +185,10 @@ pub(crate) fn declare_startup_release(
     declare_import(module, target, "yom_startup_release", &[], None)
 }
 
-/// Returns the runtime C symbol for a trusted environment operation
-/// (ADR-029 argument checkpoint). This is codegen's only name table:
-/// emission and import declaration both key off it, so the two cannot
-/// drift apart.
+/// Returns the runtime C symbol for a trusted OS operation
+/// (ADR-029). This is codegen's only name table: emission and
+/// import declaration both key off it, so the two cannot drift
+/// apart.
 ///
 /// * `Args` → `yom_arguments_from_startup(L, C) -> Arguments*`; a
 ///   NULL result is exactly the invalid-text outcome (the runtime
@@ -191,6 +198,19 @@ pub(crate) fn declare_startup_release(
 /// * `Count` → `yom_arguments_count(Arguments*) -> i64`.
 /// * `At` → `yom_arguments_at(Arguments*, i64, L, C) -> char*`; NULL
 ///   is absence (negative or past-end index).
+/// * `Get` → `yom_env_get(char*, char**, L, C) -> i64`: the name is
+///   borrowed, `*out` receives one newly owned string on a present
+///   success, and the status is `-1` present, `-2` absent (`*out`
+///   cleared), or otherwise the exact nonnegative `EnvError` tag
+///   (`*out` cleared).
+/// * `ReadText` → `yom_fs_read_text(char*, char**, L, C) -> i64`:
+///   the path is borrowed, `*out` receives one newly owned string
+///   on success, and the status is `-1` success or otherwise the
+///   exact nonnegative `FileError` tag (`*out` cleared).
+/// * `WriteText` → `yom_fs_write_text(char*, char*, L, C) -> i64`:
+///   path and text are both borrowed, there is no out parameter,
+///   and the status is `-1` success or otherwise the exact
+///   nonnegative `FileError` tag.
 pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
     match op {
         EnvOp::Args => "yom_arguments_from_startup",
@@ -198,13 +218,21 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::Append => "yom_arguments_append",
         EnvOp::Count => "yom_arguments_count",
         EnvOp::At => "yom_arguments_at",
+        EnvOp::Get => "yom_env_get",
+        EnvOp::ReadText => "yom_fs_read_text",
+        EnvOp::WriteText => "yom_fs_write_text",
     }
 }
 
 /// Returns the machine parameter types of [`env_runtime_symbol`] on
-/// `target`: sealed `Arguments` handles and owned `string` handles
-/// cross as the target's pointer type, while the index and the `L, C`
+/// `target`: sealed `Arguments` handles, owned and borrowed
+/// `string` handles and the `char **` out slot cross as the
+/// target's pointer type, while the index and the `L, C`
 /// allocation-trap location pair are plain `i64` (ADR-029).
+/// `Get`/`ReadText` take `(borrowed, out, L, C)` and `WriteText`
+/// takes `(borrowed path, borrowed text, L, C)`: the same machine
+/// shape with different pointer meanings, distinguished only by
+/// the symbol table above.
 pub(crate) fn env_runtime_params(
     target: Target,
     op: EnvOp,
@@ -221,12 +249,17 @@ pub(crate) fn env_runtime_params(
         EnvOp::Append => vec![pointer, pointer, types::I64, types::I64],
         EnvOp::Count => vec![pointer],
         EnvOp::At => vec![pointer, types::I64, types::I64, types::I64],
+        EnvOp::Get | EnvOp::ReadText | EnvOp::WriteText => {
+            vec![pointer, pointer, types::I64, types::I64]
+        }
     })
 }
 
 /// Returns the machine return type of [`env_runtime_symbol`] on
-/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At`, `i64` for
-/// `Count`, and no result for the in-place `Append`.
+/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At`, the
+/// `i64` entry count for `Count`, the `i64` private status
+/// (`-1`/`-2`/nonnegative error tag) for `Get`/`ReadText`/
+/// `WriteText`, and no result for the in-place `Append`.
 pub(crate) fn env_runtime_return(
     target: Target,
     op: EnvOp,
@@ -240,7 +273,7 @@ pub(crate) fn env_runtime_return(
     })?;
     Ok(match op {
         EnvOp::Args | EnvOp::EmptyArgs | EnvOp::At => Some(pointer),
-        EnvOp::Count => Some(types::I64),
+        EnvOp::Count | EnvOp::Get | EnvOp::ReadText | EnvOp::WriteText => Some(types::I64),
         EnvOp::Append => None,
     })
 }
@@ -517,6 +550,9 @@ impl RuntimeSymbols {
             arguments_append: declare_env_import(module, target, EnvOp::Append)?,
             arguments_count: declare_env_import(module, target, EnvOp::Count)?,
             arguments_at: declare_env_import(module, target, EnvOp::At)?,
+            env_get: declare_env_import(module, target, EnvOp::Get)?,
+            fs_read_text: declare_env_import(module, target, EnvOp::ReadText)?,
+            fs_write_text: declare_env_import(module, target, EnvOp::WriteText)?,
         })
     }
 }
@@ -537,18 +573,26 @@ mod tests {
     }
 
     #[test]
-    fn env_runtime_symbols_are_the_reviewed_argument_helpers() {
+    fn env_runtime_symbols_are_the_reviewed_os_helpers() {
         // ADR-029: `Args` is the new startup decode; the other four
-        // are the sealed-storage helpers. No two operations share a
-        // symbol, and no symbol is a pre-existing unrelated helper.
+        // argument operations are the sealed-storage helpers, and
+        // `Get`/`ReadText`/`WriteText` are the production OS
+        // adapters (P5.11/P5.13). `EnvOp::ALL` holds exactly these
+        // eight operations, no two share a symbol, and no symbol is
+        // a pre-existing unrelated helper.
         let cases = [
             (EnvOp::Args, "yom_arguments_from_startup"),
             (EnvOp::EmptyArgs, "yom_arguments_new"),
             (EnvOp::Append, "yom_arguments_append"),
             (EnvOp::Count, "yom_arguments_count"),
             (EnvOp::At, "yom_arguments_at"),
+            (EnvOp::Get, "yom_env_get"),
+            (EnvOp::ReadText, "yom_fs_read_text"),
+            (EnvOp::WriteText, "yom_fs_write_text"),
         ];
+        assert_eq!(EnvOp::ALL.len(), cases.len());
         for (op, symbol) in cases {
+            assert!(EnvOp::ALL.contains(&op), "{op:?} is in EnvOp::ALL");
             assert_eq!(env_runtime_symbol(op), symbol);
         }
     }
@@ -557,11 +601,15 @@ mod tests {
     fn env_runtime_abi_follows_pointer_and_location_conventions() {
         // Both described targets are 8-byte pointer targets, so every
         // handle parameter/return is the target pointer type; `L, C`
-        // and the `At` index are `i64`; `Count` returns `i64` and
-        // `Append` returns nothing.
+        // and the `At` index are `i64`; `Count` and the three
+        // production adapters return `i64` (the count and the private
+        // status respectively); and `Append` returns nothing. `Get`
+        // and `ReadText` take `(borrowed, out, L, C)`; `WriteText`
+        // takes `(borrowed path, borrowed text, L, C)` — the same
+        // machine shape with different pointer meanings.
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
-            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 5] = [
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 8] = [
                 (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
                 (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
@@ -574,6 +622,21 @@ mod tests {
                     EnvOp::At,
                     &[pointer, types::I64, types::I64, types::I64],
                     Some(pointer),
+                ),
+                (
+                    EnvOp::Get,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::ReadText,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
+                ),
+                (
+                    EnvOp::WriteText,
+                    &[pointer, pointer, types::I64, types::I64],
+                    Some(types::I64),
                 ),
             ];
             for (op, params, returns) in cases {
@@ -595,14 +658,10 @@ mod tests {
     fn env_call_validation_accepts_each_descriptor_shape() {
         // Positive: arity and destination presence follow the one
         // `yom-types` descriptor (`op.modes()` / `op.signature(span)`)
-        // for every operation, with `Append` the only void result.
-        for op in [
-            EnvOp::Args,
-            EnvOp::EmptyArgs,
-            EnvOp::Append,
-            EnvOp::Count,
-            EnvOp::At,
-        ] {
+        // for every operation in `EnvOp::ALL`, with `Append` the only
+        // directly void result (`WriteText` returns a `Result`, so it
+        // does take a destination).
+        for op in EnvOp::ALL {
             let modes = op.modes();
             let has_dest = !matches!(op, EnvOp::Append);
             let signature =
@@ -615,6 +674,29 @@ mod tests {
             append.return_type,
             yom_types::CanonicalType::Primitive(Primitive::Void)
         );
+        // The three production adapters are all-read string
+        // operations returning a `Result` (the nested
+        // `Result[Option[string], EnvError]` for `Get`, the unit-Ok
+        // `Result[void, FileError]` for `WriteText`).
+        let string = yom_types::CanonicalType::Primitive(Primitive::String);
+        for (op, params) in [
+            (EnvOp::Get, vec![string.clone()]),
+            (EnvOp::ReadText, vec![string.clone()]),
+            (EnvOp::WriteText, vec![string.clone(), string]),
+        ] {
+            let signature =
+                validate_env_call(op, span(), params.len(), true).expect("adapter shape");
+            assert_eq!(signature.params, params, "{op:?}");
+            assert_eq!(
+                signature.param_modes.as_slice(),
+                op.modes(),
+                "{op:?} keeps its all-read descriptor modes"
+            );
+            assert!(
+                matches!(signature.return_type, yom_types::CanonicalType::Result(..)),
+                "{op:?} returns a Result"
+            );
+        }
     }
 
     #[test]
@@ -623,13 +705,7 @@ mod tests {
         // operation with inverted destination presence, is an
         // internal unsupported error naming the runtime helper (no
         // object can be produced from such a call).
-        for op in [
-            EnvOp::Args,
-            EnvOp::EmptyArgs,
-            EnvOp::Append,
-            EnvOp::Count,
-            EnvOp::At,
-        ] {
+        for op in EnvOp::ALL {
             let modes = op.modes();
             let has_dest = !matches!(op, EnvOp::Append);
             let symbol = env_runtime_symbol(op);

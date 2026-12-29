@@ -1,6 +1,8 @@
 //! Private `std.env` lookup adapter (P5.13 lookup row, ADR-029;
-//! interface in `planning/phase-05/alpha4-interfaces.md`). Adapter
-//! only: parent-module dispatch wiring is a later step.
+//! interface in `planning/phase-05/alpha4-interfaces.md`). The
+//! interpreter dispatches the verified `EnvOp::Get` call to [`get`]
+//! over its child-only injected snapshot ([`InjectedEnvironment`]);
+//! the host process environment is never read by the interpreter.
 //!
 //! `env.get(name)` returns `Result[Option[string], EnvError]`: an
 //! unset name is absence, a present empty value is `Some("")`, and
@@ -39,6 +41,7 @@ pub(super) enum EnvLookupError {
 
 impl EnvLookupError {
     /// Every variant, in tag order.
+    #[allow(dead_code)]
     pub(super) const ALL: [Self; 3] = [Self::InvalidName, Self::InvalidText, Self::Io];
 
     /// The exact canonical `EnvError` discriminant of this variant.
@@ -69,8 +72,13 @@ pub(super) trait EnvironmentSource {
 
 /// The host process environment. `var_os` cannot fail, so this
 /// source never reports `Io`; name case rules are the host's.
+/// Interpreter dispatch never uses it (the injected snapshot is
+/// the only source); it remains for adapter tests that pin the
+/// host case rules through a child process.
+#[allow(dead_code)]
 pub(super) struct ProcessEnvironment;
 
+#[allow(dead_code)]
 impl EnvironmentSource for ProcessEnvironment {
     fn lookup(&self, name: &OsStr) -> Result<Option<OsString>, std::io::Error> {
         Ok(std::env::var_os(name))
@@ -93,6 +101,7 @@ impl InjectedEnvironment {
     }
 
     /// An empty child environment: every name is absent.
+    #[allow(dead_code)]
     pub(super) const fn empty() -> Self {
         Self {
             entries: Vec::new(),

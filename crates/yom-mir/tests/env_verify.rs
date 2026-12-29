@@ -1,12 +1,16 @@
-//! MIR forgery tests for the private `std.env` operations
-//! (ADR-029, argument-bindings checkpoint): hand-built modules
-//! exercising `verify_module_with_env` positively for all five
+//! MIR forgery tests for the private `std.env`/`std.fs`
+//! operations (ADR-029, argument-bindings checkpoint and the
+//! P5.11/P5.13 production integration): hand-built modules
+//! exercising `verify_module_with_env` positively for all eight
 //! operations inside their granted wrappers, and negatively for
 //! ungranted or wrong-wrapper targets, descriptor arity, nonlocal
 //! and wrongly typed operands, mode and alias violations, reused
 //! `take` flow, borrow-marker windows, missing or extra
 //! destinations, owner swaps, and lookalike canonical enums
-//! (wrong variants, tags, payloads, layouts or copyability).
+//! (wrong variants, tags, payloads, layouts or copyability),
+//! including the nested `Result[Option[string], EnvError]` shape
+//! of `get` and the unit-`Ok` `Result[void, FileError]` shape of
+//! `write_text`.
 
 use std::collections::HashMap;
 
@@ -19,17 +23,24 @@ use yom_mir::{
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
-use yom_types::{EnvOp, Layout, Primitive, Type};
+use yom_types::{CanonicalType, EnvOp, Layout, OsEnum, Primitive, Type};
 
 const MAIN: usize = 0;
 const ENV_ERROR: usize = 10;
 const ARGS_RESULT: usize = 11;
 const STRING_OPTION: usize = 12;
+const FILE_ERROR: usize = 13;
+const GET_RESULT: usize = 14;
+const READ_TEXT_RESULT: usize = 15;
+const WRITE_TEXT_RESULT: usize = 16;
 const WRAPPER_ARGS: usize = 20;
 const WRAPPER_EMPTY_ARGS: usize = 21;
 const WRAPPER_APPEND: usize = 22;
 const WRAPPER_COUNT: usize = 23;
 const WRAPPER_AT: usize = 24;
+const WRAPPER_GET: usize = 25;
+const WRAPPER_READ_TEXT: usize = 26;
+const WRAPPER_WRITE_TEXT: usize = 27;
 
 fn sym(index: usize) -> SymbolId {
     SymbolId::from_index(index)
@@ -221,10 +232,117 @@ fn string_option_enum() -> MirEnum {
     }
 }
 
+fn file_error_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(FILE_ERROR),
+        name: "FileError".to_owned(),
+        variants: vec![
+            unit_variant("InvalidPath", 0),
+            unit_variant("NotFound", 1),
+            unit_variant("PermissionDenied", 2),
+            unit_variant("InvalidText", 3),
+            unit_variant("TooLarge", 4),
+            unit_variant("Io", 5),
+        ],
+        copyable: true,
+        payload_offset: 4,
+        layout: Layout { size: 4, align: 4 },
+    }
+}
+
+fn get_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(GET_RESULT),
+        name: "Result[Option[string], EnvError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::Enum(sym(STRING_OPTION))),
+            payload_variant("Err", 1, Type::Enum(sym(ENV_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn read_text_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(READ_TEXT_RESULT),
+        name: "Result[string, FileError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::primitive(Primitive::String)),
+            payload_variant("Err", 1, Type::Enum(sym(FILE_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn write_text_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(WRITE_TEXT_RESULT),
+        name: "Result[void, FileError]".to_owned(),
+        variants: vec![
+            unit_variant("Ok", 0),
+            payload_variant("Err", 1, Type::Enum(sym(FILE_ERROR))),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
 /// The canonical enums in fixed order: `EnvError`, the arguments
-/// result, then the string option.
+/// result, the string option, then `FileError` and the
+/// `get`/`read_text`/`write_text` results.
 fn canonical_enums() -> Vec<MirEnum> {
-    vec![env_error_enum(), args_result_enum(), string_option_enum()]
+    vec![
+        env_error_enum(),
+        args_result_enum(),
+        string_option_enum(),
+        file_error_enum(),
+        get_result_enum(),
+        read_text_result_enum(),
+        write_text_result_enum(),
+    ]
+}
+
+fn string_key() -> CanonicalType {
+    CanonicalType::Primitive(Primitive::String)
+}
+
+fn env_error_key() -> CanonicalType {
+    CanonicalType::Os(OsEnum::EnvError)
+}
+
+fn file_error_key() -> CanonicalType {
+    CanonicalType::Os(OsEnum::FileError)
+}
+
+fn string_option_key() -> CanonicalType {
+    CanonicalType::Option(Box::new(string_key()))
+}
+
+fn args_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::Arguments),
+        Box::new(env_error_key()),
+    )
+}
+
+fn get_result_key() -> CanonicalType {
+    CanonicalType::Result(Box::new(string_option_key()), Box::new(env_error_key()))
+}
+
+fn read_text_result_key() -> CanonicalType {
+    CanonicalType::Result(Box::new(string_key()), Box::new(file_error_key()))
+}
+
+fn write_text_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::Primitive(Primitive::Void)),
+        Box::new(file_error_key()),
+    )
 }
 
 fn grants() -> EnvGrants {
@@ -235,11 +353,26 @@ fn grants() -> EnvGrants {
             (sym(WRAPPER_APPEND), EnvOp::Append),
             (sym(WRAPPER_COUNT), EnvOp::Count),
             (sym(WRAPPER_AT), EnvOp::At),
+            (sym(WRAPPER_GET), EnvOp::Get),
+            (sym(WRAPPER_READ_TEXT), EnvOp::ReadText),
+            (sym(WRAPPER_WRITE_TEXT), EnvOp::WriteText),
         ]),
-        env_error: sym(ENV_ERROR),
-        args_result: sym(ARGS_RESULT),
-        string_option: sym(STRING_OPTION),
+        enums: HashMap::from([
+            (env_error_key(), sym(ENV_ERROR)),
+            (file_error_key(), sym(FILE_ERROR)),
+            (string_option_key(), sym(STRING_OPTION)),
+            (args_result_key(), sym(ARGS_RESULT)),
+            (get_result_key(), sym(GET_RESULT)),
+            (read_text_result_key(), sym(READ_TEXT_RESULT)),
+            (write_text_result_key(), sym(WRITE_TEXT_RESULT)),
+        ]),
     }
+}
+
+fn grants_without(canonical: &CanonicalType) -> EnvGrants {
+    let mut granted = grants();
+    granted.enums.remove(canonical);
+    granted
 }
 
 fn args_wrapper() -> MirFunction {
@@ -347,6 +480,76 @@ fn at_wrapper() -> MirFunction {
     )
 }
 
+fn get_wrapper() -> MirFunction {
+    function(
+        "env_get",
+        WRAPPER_GET,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(GET_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::Get, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(GET_RESULT)),
+    )
+}
+
+fn read_text_wrapper() -> MirFunction {
+    function(
+        "fs_read_text",
+        WRAPPER_READ_TEXT,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(READ_TEXT_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ReadText, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(READ_TEXT_RESULT)),
+    )
+}
+
+fn write_text_wrapper() -> MirFunction {
+    function(
+        "fs_write_text",
+        WRAPPER_WRITE_TEXT,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(WRITE_TEXT_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::WriteText,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(WRITE_TEXT_RESULT)),
+    )
+}
+
 fn all_wrappers_module() -> MirModule {
     module_with(
         canonical_enums(),
@@ -356,6 +559,9 @@ fn all_wrappers_module() -> MirModule {
             append_wrapper(),
             count_wrapper(),
             at_wrapper(),
+            get_wrapper(),
+            read_text_wrapper(),
+            write_text_wrapper(),
         ],
     )
 }
@@ -383,12 +589,16 @@ fn expect_invalid(module: &MirModule, needle: &str) {
     check_invalid(verify_module_with_env(module, &grants()), needle);
 }
 
+fn expect_invalid_with(module: &MirModule, granted: &EnvGrants, needle: &str) {
+    check_invalid(verify_module_with_env(module, granted), needle);
+}
+
 fn expect_invalid_default(module: &MirModule, needle: &str) {
     check_invalid(verify_module(module), needle);
 }
 
 #[test]
-fn all_five_wrappers_verify_with_grants() {
+fn all_eight_wrappers_verify_with_grants() {
     verify_module_with_env(&all_wrappers_module(), &grants())
         .expect("granted wrappers with canonical shapes should verify");
 }
@@ -940,4 +1150,285 @@ fn owner_swap_is_rejected() {
         &module_with(canonical_enums(), vec![empty]),
         "destination type",
     );
+}
+
+#[test]
+fn new_op_in_wrong_wrapper_is_rejected() {
+    // The read-text wrapper's symbol authorizes only read-text; a
+    // perfectly shaped get call inside it is a substitution.
+    let forged = function(
+        "fs_read_text",
+        WRAPPER_READ_TEXT,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(GET_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::Get, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+}
+
+#[test]
+fn new_op_destination_forgeries_are_rejected() {
+    // Missing destination on the non-void get operation.
+    let missing_get = function(
+        "env_get",
+        WRAPPER_GET,
+        vec![lid(0)],
+        vec![param_local(
+            Type::primitive(Primitive::String),
+            ParamMode::Read,
+        )],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::Get, None, vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    expect_invalid(
+        &module_with(canonical_enums(), vec![missing_get]),
+        "requires exactly one destination",
+    );
+
+    // Missing destination on write-text, whose unit success still
+    // travels inside a `Result[void, FileError]` destination.
+    let missing_write = function(
+        "fs_write_text",
+        WRAPPER_WRITE_TEXT,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::WriteText,
+                    None,
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    expect_invalid(
+        &module_with(canonical_enums(), vec![missing_write]),
+        "requires exactly one destination",
+    );
+
+    // Wrong destination type on write-text.
+    let wrong_write = function(
+        "fs_write_text",
+        WRAPPER_WRITE_TEXT,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::primitive(Primitive::String)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::WriteText,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    expect_invalid(
+        &module_with(canonical_enums(), vec![wrong_write]),
+        "destination type",
+    );
+}
+
+#[test]
+fn write_text_missing_borrow_markers_are_rejected() {
+    // Both read-string arguments need shared-borrow markers; a
+    // bare two-argument call has neither.
+    let unmarked = function(
+        "fs_write_text",
+        WRAPPER_WRITE_TEXT,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(WRITE_TEXT_RESULT))),
+        ],
+        vec![block(
+            vec![env_call(
+                EnvOp::WriteText,
+                Some(2),
+                vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+            )],
+            ret(2),
+        )],
+        Type::Enum(sym(WRITE_TEXT_RESULT)),
+    );
+    expect_invalid(
+        &module_with(canonical_enums(), vec![unmarked]),
+        "missing borrow markers",
+    );
+}
+
+#[test]
+fn nested_option_shape_forgeries_are_rejected() {
+    // Flattened success: `Ok` carries the string directly instead
+    // of the nested `Option[string]` enum.
+    let mut enums = canonical_enums();
+    enums[4].variants[0].payload[0].ty = Type::primitive(Primitive::String);
+    expect_invalid(
+        &module_with(enums, vec![get_wrapper()]),
+        "variant `Ok` field 0",
+    );
+
+    // Wrong nested enum identity: `Ok` carries the arguments
+    // result instead of `Option[string]`.
+    let mut enums = canonical_enums();
+    enums[4].variants[0].payload[0].ty = Type::Enum(sym(ARGS_RESULT));
+    expect_invalid(
+        &module_with(enums, vec![get_wrapper()]),
+        "variant `Ok` field 0",
+    );
+}
+
+#[test]
+fn void_success_shape_forgeries_are_rejected() {
+    // The unit `Ok` of `Result[void, FileError]` gains a payload.
+    let mut enums = canonical_enums();
+    enums[6].variants[0] = payload_variant("Ok", 0, Type::primitive(Primitive::String));
+    expect_invalid(
+        &module_with(enums, vec![write_text_wrapper()]),
+        "variant `Ok` has 1 payload field",
+    );
+
+    // Wrong physical layout for the unit-success result.
+    let mut enums = canonical_enums();
+    enums[6].layout.size = 8;
+    expect_invalid(
+        &module_with(enums, vec![write_text_wrapper()]),
+        "env grant `Result[void, FileError]` layout size 8",
+    );
+
+    // The unit-success result is Copy (unit `Ok`, Copy `FileError`
+    // in `Err`); claiming otherwise is a shape forgery.
+    let mut enums = canonical_enums();
+    enums[6].copyable = false;
+    expect_invalid(
+        &module_with(enums, vec![write_text_wrapper()]),
+        "copyable false does not match expected true",
+    );
+}
+
+#[test]
+fn file_error_shape_forgeries_are_rejected() {
+    let mut enums = canonical_enums();
+    enums[3].variants[3].name = "Bogus".to_owned();
+    expect_invalid(
+        &module_with(enums, vec![read_text_wrapper()]),
+        "variant 3 is named `Bogus`, expected `InvalidText`",
+    );
+
+    let mut enums = canonical_enums();
+    enums[3].variants.push(unit_variant("Bogus", 6));
+    expect_invalid(
+        &module_with(enums, vec![read_text_wrapper()]),
+        "has 7 variant(s), expected 6",
+    );
+}
+
+#[test]
+fn read_text_wrong_error_enum_is_rejected() {
+    // `Err` carries `EnvError` instead of the canonical
+    // `FileError` identity.
+    let mut enums = canonical_enums();
+    enums[5].variants[1].payload[0].ty = Type::Enum(sym(ENV_ERROR));
+    expect_invalid(
+        &module_with(enums, vec![read_text_wrapper()]),
+        "variant `Err` field 0",
+    );
+}
+
+#[test]
+fn unrelated_granted_enum_is_rejected() {
+    let mut extra = grants();
+    extra.enums.insert(CanonicalType::InputError, sym(77));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![args_wrapper()]),
+        &extra,
+        "is not present in the module enums",
+    );
+}
+
+#[test]
+fn missing_grant_for_new_op_is_rejected() {
+    // The nested `Option[string]` grant is absent, so the get
+    // result cannot be named at its exact shape.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![get_wrapper()]),
+        &grants_without(&string_option_key()),
+        "canonical type is missing from the granted enums",
+    );
+
+    // The file-error grant is absent for write-text.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![write_text_wrapper()]),
+        &grants_without(&file_error_key()),
+        "canonical type is missing from the granted enums",
+    );
+
+    // The get result grant itself is absent.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![get_wrapper()]),
+        &grants_without(&get_result_key()),
+        "Result[Option[string], EnvError]` canonical type is missing",
+    );
+}
+
+#[test]
+fn grant_symbol_collision_is_rejected() {
+    // Two distinct canonical types granted one symbol: the
+    // env-error identity and the arguments-result specialization
+    // may not alias.
+    let mut collided = grants();
+    let _ = collided.enums.insert(env_error_key(), sym(ARGS_RESULT));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![args_wrapper()]),
+        &collided,
+        "env grant symbol collision",
+    );
+}
+
+#[test]
+fn new_op_owner_swap_is_rejected() {
+    for mut forged in [get_wrapper(), read_text_wrapper(), write_text_wrapper()] {
+        forged.locals[0].ty = Type::ProcessOutput;
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "signature does not match");
+    }
 }

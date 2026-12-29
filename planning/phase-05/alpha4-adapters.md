@@ -51,3 +51,28 @@ design, editor snapshots and integration design. At native integration,
 compare Windows injected name matching with OS Unicode case tables.
 Process dispatch remains blocked on cancellable reader approval.
 Full task acceptance dependencies still apply.
+
+## P5.11/P5.13 production integration
+
+Extend allowed files to `crates/yom-{resolve,types,hir,mir,ownership,runtime,codegen,driver,cli}/**`,
+`stdlib/std/{env,fs}.yom`, `docs/stdlib/{env,fs}.md`, `docs/STDLIB.md`,
+`docs/ADR-029.md`, `examples/restock/**`. Use the exact three signatures
+and errors from alpha4-interfaces. Reuse the EnvOp descriptor pipeline:
+Get, ReadText, WriteText, read-only string parameters. Grant only the
+validated module's operations; verify nested canonical shapes, ownership,
+and contract exclusions. C ABI `int64_t yom_env_get(name,out,line,column)`,
+`yom_fs_read_text(path,out,line,column)`, `yom_fs_write_text(path,text,line,column)`
+with borrowed UTF-8 strings, `char **out` for newly owned successes and
+`int64_t` coordinates. Private status -1 success, -2 absent (lookup only),
+otherwise the exact nonnegative error tag. Clear out on absence/error.
+No sentinel is observable from Yom. Interpreter uses injected environment
+and real scoped files. Validate CLI/driver `os_host` fixtures for absent,
+empty, Unicode, invalid names, missing, invalid text/path, limits, truncation,
+no effects during check, propagation and Restock across two invocations.
+Run focused tests, workspace check and dual-host CI, then independent review.
+
+Working-tree validation before the integration commit: native runtime 3 tests
+(`20261229T122211Z-092d9eba4e99`), MIR env verification 32 tests
+(`20261229T123032Z-af1607aa1b08`) and full workspace check including
+formatting, clippy, build and all tests (`20261229T123908Z-00eb73fccd8b`,
+`build_exit=0`). Independent review and dual-host CI remain required.

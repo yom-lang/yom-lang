@@ -41,8 +41,8 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// One trusted private operation a bundled module may use (ADR-020,
-/// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations per
-/// ADR-029). These are *not* fallback
+/// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations and the
+/// `Fs*` operations per ADR-029). These are *not* fallback
 /// builtins: resolution binds one only when the driver passes the
 /// matching capability for that specific trusted bundled module,
 /// after ordinary lexical lookup, so entry code sees an ordinary
@@ -94,6 +94,19 @@ pub enum TrustedPrivateOp {
     /// bound only in the trusted `std.env` bundled source: a fresh
     /// owned copy of one entry, or absence out of range.
     EnvAt,
+    /// `__env_get(name: string) -> Result[Option[string], EnvError]`,
+    /// bound only in the trusted `std.env` bundled source (ADR-029):
+    /// the value of one environment variable, or absence when unset.
+    EnvGet,
+    /// `__fs_read_text(path: string) -> Result[string, FileError]`,
+    /// bound only in the trusted `std.fs` bundled source (ADR-029):
+    /// the whole UTF-8 text contents of one file.
+    FsReadText,
+    /// `__fs_write_text(path: string, text: string) ->
+    /// Result[void, FileError]`, bound only in the trusted `std.fs`
+    /// bundled source: create or truncate one file with the given
+    /// UTF-8 text and flush it.
+    FsWriteText,
 }
 
 impl TrustedPrivateOp {
@@ -114,6 +127,9 @@ impl TrustedPrivateOp {
             Self::EnvAppend => "__env_append",
             Self::EnvCount => "__env_count",
             Self::EnvAt => "__env_at",
+            Self::EnvGet => "__env_get",
+            Self::FsReadText => "__fs_read_text",
+            Self::FsWriteText => "__fs_write_text",
         }
     }
 }

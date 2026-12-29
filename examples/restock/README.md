@@ -8,5 +8,15 @@ yom run examples/restock/main.yom -- 12 "Green tea" 5
 
 `Green tea: order 7` means you need seven more units to reach twelve.
 The three arguments are target quantity, item name and current quantity.
-The local `stock` package computes the order quantity. This version reads
-the target from the command line on every run.
+The local `stock` package computes the order quantity. To reuse a target:
+
+```powershell
+$env:RESTOCK_SETTINGS = "tea target.txt"
+yom run examples/restock/main.yom -- --set-target 12
+yom run examples/restock/main.yom -- "Green tea" 5
+```
+
+Only `--set-target` creates or overwrites the file. The default is
+`restock.target` in the working directory when `RESTOCK_SETTINGS` is unset.
+The file contains a single nonnegative decimal integer without a newline.
+The three-argument form bypasses settings entirely.

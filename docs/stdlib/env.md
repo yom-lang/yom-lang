@@ -1,6 +1,6 @@
-# std.env arguments
+# std.env — arguments and environment lookup
 
-Alpha 4 development builds include [argument access](../ADR-029.md#production-argument-bindings).
+Alpha 4 development builds include [argument access and environment lookup](../ADR-029.md#production-host-operations).
 Save this as `count.yom` and run `yom run count.yom -- "a b" --flag` to print `2`.
 
 ```yom
@@ -44,4 +44,9 @@ assert env.count(args) == 1
 `env.at(args, index)` returns an independent `Option[string]`:
 an empty argument is `Some("")`, an out-of-range index is `None`.
 
-Environment lookup needs a separate review.
+`env.get(name)` returns `Result[Option[string], EnvError]`. `Option.None`
+means the variable is unset; `Option.Some("")` means it is set to an empty
+value. Invalid names (empty, containing `=` or NUL), invalid native text, and
+host lookup failures return the typed `EnvError`. Host name case follows the
+platform: case-insensitive on Windows and exact on Unix. Matching uses the
+native process environment; no normalization or splitting is performed.

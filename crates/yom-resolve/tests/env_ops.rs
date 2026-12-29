@@ -1,9 +1,10 @@
-//! ADR-029 argument-bindings resolver tests: the five `__env_*`
-//! trusted private operations bind as builtin symbols only under an
-//! explicit capability for the trusted `std.env` source, one shared
-//! symbol per operation, and only after ordinary lexical lookup —
-//! so an ungranted module sees an ordinary undefined name and a user
-//! declaration of the same spelling always keeps its own meaning.
+//! ADR-029 resolver tests: the six `__env_*` trusted private
+//! operations and the two `__fs_*` operations bind as builtin
+//! symbols only under an explicit capability for the trusted
+//! `std.env`/`std.fs` source, one shared symbol per operation, and
+//! only after ordinary lexical lookup — so an ungranted module sees
+//! an ordinary undefined name and a user declaration of the same
+//! spelling always keeps its own meaning.
 
 use yom_ast::Module;
 use yom_lexer::lex;
@@ -13,12 +14,15 @@ use yom_resolve::{
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
 
-const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 8] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
     TrustedPrivateOp::EnvCount,
     TrustedPrivateOp::EnvAt,
+    TrustedPrivateOp::EnvGet,
+    TrustedPrivateOp::FsReadText,
+    TrustedPrivateOp::FsWriteText,
 ];
 
 fn parse_source(source: &str) -> Module {
@@ -82,6 +86,9 @@ fn env_trusted_op_spellings_are_exact() {
     assert_eq!(TrustedPrivateOp::EnvAppend.name(), "__env_append");
     assert_eq!(TrustedPrivateOp::EnvCount.name(), "__env_count");
     assert_eq!(TrustedPrivateOp::EnvAt.name(), "__env_at");
+    assert_eq!(TrustedPrivateOp::EnvGet.name(), "__env_get");
+    assert_eq!(TrustedPrivateOp::FsReadText.name(), "__fs_read_text");
+    assert_eq!(TrustedPrivateOp::FsWriteText.name(), "__fs_write_text");
 }
 
 #[test]
@@ -97,7 +104,7 @@ fn env_ops_bind_as_shared_builtins_only_with_capability() {
         "    let again = __env_count(args)\n",
         "    return n\n",
     );
-    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
     assert!(
         output.diagnostics.is_empty(),
         "granted env ops resolve cleanly: {:?}",
@@ -202,7 +209,7 @@ fn user_declarations_shadow_env_ops_even_with_capability() {
         "fn main():\n",
         "    print(__env_count(41))\n",
     );
-    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
     assert!(
         output.diagnostics.is_empty(),
         "the user declaration shadows cleanly: {:?}",
@@ -227,7 +234,7 @@ fn user_declarations_shadow_env_ops_even_with_capability() {
         "    let __env_count = 3\n",
         "    print(__env_count)\n",
     );
-    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let spans = spans_of(source, "__env_count");
     assert_eq!(spans.len(), 2);
@@ -240,4 +247,123 @@ fn user_declarations_shadow_env_ops_even_with_capability() {
         Some(SymbolKind::Local)
     );
     assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+}
+
+#[test]
+fn get_and_fs_ops_bind_as_shared_builtins_only_with_capability() {
+    let source = concat!(
+        "fn probe(name: int) -> int:\n",
+        "    let value = __env_get(\"NAME\")\n",
+        "    let text = __fs_read_text(\"settings.txt\")\n",
+        "    let saved = __fs_write_text(\"settings.txt\", \"x\")\n",
+        "    let again = __env_get(\"NAME\")\n",
+        "    return name\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "granted get/fs ops resolve cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in ["__fs_read_text", "__fs_write_text"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 1, "{name}");
+        let symbol = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} use must record a symbol"));
+        assert_eq!(
+            output.resolution.symbols().get(symbol).map(|s| s.kind),
+            Some(SymbolKind::Builtin),
+            "{name} binds as a builtin under capability"
+        );
+    }
+    // Repeated uses of `__env_get` share one builtin symbol.
+    let get_spans = spans_of(source, "__env_get");
+    assert_eq!(get_spans.len(), 2);
+    let first_symbol = output
+        .resolution
+        .symbol_at(get_spans[0])
+        .expect("first get use");
+    assert_eq!(
+        output.resolution.symbol_at(get_spans[1]),
+        Some(first_symbol)
+    );
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(first_symbol)
+            .map(|s| s.kind),
+        Some(SymbolKind::Builtin)
+    );
+
+    // Without any capability every new spelling is an ordinary
+    // undefined name: no path or spelling confers the operation.
+    let module = parse_source(source);
+    let ungranted = resolve_module(&module);
+    let ungranted_codes = codes(&ungranted);
+    let undefined = ungranted_codes
+        .iter()
+        .filter(|code| code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 4,
+        "four ungranted get/fs uses are four E2002s: {ungranted_codes:?}"
+    );
+    assert_eq!(
+        ungranted
+            .resolution
+            .symbol_at(spans_of(source, "__fs_read_text")[0]),
+        None
+    );
+
+    // A partial capability binds only the granted operation: `std.env`
+    // may hold `__env_get` without either filesystem operation.
+    let output = resolve_trusted(source, &[TrustedPrivateOp::EnvGet]);
+    assert_eq!(
+        codes(&output),
+        vec!["E2002".to_owned(), "E2002".to_owned()],
+        "only the ungranted fs ops are undefined: {:?}",
+        output.diagnostics
+    );
+    assert_eq!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "__fs_write_text")[0]),
+        None
+    );
+}
+
+#[test]
+fn user_declarations_shadow_get_and_fs_ops_even_with_capability() {
+    let source = concat!(
+        "fn __fs_read_text(path: int) -> int:\n",
+        "    return path + 1\n",
+        "fn __env_get(name: int) -> int:\n",
+        "    return name + 1\n",
+        "fn main():\n",
+        "    print(__fs_read_text(41))\n",
+        "    print(__env_get(41))\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "the user declarations shadow cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in ["__fs_read_text", "__env_get"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 2, "{name}");
+        let decl = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} user declaration"));
+        assert_eq!(
+            output.resolution.symbols().get(decl).map(|s| s.kind),
+            Some(SymbolKind::Function),
+            "{name} is the user's function, not a builtin"
+        );
+        assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+    }
 }
