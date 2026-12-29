@@ -655,9 +655,7 @@ fn distinct_manifests_sharing_one_entry_are_ambiguous_under_one_qualifier() {
     );
     root.write(
         "shared/src/yom.toml",
-        concat!(
-            "schema_version = 1\n\n[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"lib.yom\"\n",
-        ),
+        "schema_version = 1\n\n[package]\nname = \"shared\"\nversion = \"0.1.0\"\nentry = \"lib.yom\"\n",
     );
     root.write(
         "left/yom.toml",
