@@ -12,7 +12,7 @@
   "out_of_scope": ["Automatic execution of programs on save, workspace-selected executables and shell command strings"],
   "inputs": ["Active saved .yom document, trust state, user override and schema-v1 JSON"],
   "outputs": ["Correct Problems entries, command output and actionable setup guidance"],
-  "fixtures": ["Missing or invalid override, spaces in paths, trust denial before save, save failure, split tabs, reordered responses, LF and CRLF with é😀 followed by @, malformed JSON and missing linker"],
+  "fixtures": ["Windows: find %LOCALAPPDATA%\\Programs\\Yom\\bin\\yom.exe when desktop VS Code inherited a stale PATH; prefer explicit user selection and report invalid overrides", "Missing or invalid override, spaces in paths, trust denial before save, save failure, split tabs, reordered responses, LF and CRLF with é😀 followed by @, malformed JSON and missing linker"],
   "deliverables": ["Discovery policy, command guards, diagnostic mapping and negative host tests"],
   "acceptance_criteria": ["Honor explicit user override and find normal installs. Never launch a CLI in restricted mode or execute stale disk contents after failed saves.", "Save checks only. Verify all explicit commands, correct UTF-16 spans, clearing after correction, failure recovery and independent acceptance."],
   "validation_commands": ["rbuild --profile editor node --test editors/vscode/tests/unit.test.js", "rbuild --profile editor"],

@@ -9,6 +9,16 @@ for Windows and Linux x86-64. [P3.24](../planning/phase-03/P3.24.json)
 validated a development extension on Linux. The release contained no editor
 package. Closing that gap comes before new language machinery.
 
+## Windows-first delivery
+
+Start each milestone with the Windows x64 user journey: ordinary PowerShell,
+VS Code launched from the desktop, a per-user installation and native MSVC
+discovery. Write Windows instructions first and prioritize Windows setup
+blockers when scheduling fixes. Use this workstation for setup inventory;
+run builds and validation remotely on native Windows Actions, with Linux
+in parallel under the [remote workflow](../AGENTS.md). Neither host waits
+for the other to start. Both remain required for release.
+
 ## Release milestones
 
 Windows are initial estimates from DX kickoff, not deadlines. Re-estimate after

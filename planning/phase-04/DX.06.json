@@ -9,7 +9,7 @@
   "required_phase_gate": "P3",
   "specifications": ["docs/CORE.md", "planning/releases/v0.1.0-alpha.2.md"],
   "allowed_files": ["README.md", "docs/GETTING_STARTED.md", "docs/AI_AGENTS.md", "editors/vscode/README.md", "docs/releases/v0.1.0-alpha.2.md"],
-  "scope": ["Document prerequisites, install, discovery, first edit, diagnostics, explicit commands, removal and recovery using the packaged product."],
+  "scope": ["Lead with Windows PowerShell and desktop VS Code. Show the per-user bin path, editor restart, explicit user override and MSVC setup. Document both hosts' prerequisites, install, discovery, first edit, diagnostics, explicit commands, removal and recovery using the packaged product."],
   "out_of_scope": ["Unverified platforms, unpublished store links and unsupported commands"],
   "inputs": ["DX.05 installed-host observations, starter project and hello.yom"],
   "outputs": ["Bundled tutorial, agent instructions and troubleshooting examples"],

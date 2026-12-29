@@ -11,6 +11,14 @@ ledger files. Ready means eligible, not running.
 
 ## Dispatch at kickoff
 
+**Windows is the lead environment.** Start the native `windows-2025` harness
+on day one, alongside Linux. Do not wait for a Linux editor pass to prepare
+the Windows job. If capacity is limited, prioritize Windows. Report its
+first results separately so corrections can begin before host comparison.
+Use ordinary PowerShell without a developer shell or WSL, a fresh VS Code
+profile and a path containing spaces. Model a desktop editor that inherited
+an older PATH. Never require a particular developer's username.
+
 Before dispatch, independently review the shared interfaces below, pin a
 common base SHA and refine each task's commands, fixtures and file boundaries.
 Use one isolated worktree per writer. Start these five tracks together:

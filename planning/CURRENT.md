@@ -1,5 +1,10 @@
 # Yom: start here
 
+**Windows first:** use this workstation's native VS Code, ordinary PowerShell
+and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
+journey. Start Windows setup and discovery work at kickoff. Reproduce on
+`windows-2025` in Actions; run Linux in parallel. Both hosts must pass.
+
 **Next: Alpha 2 — five parallel starts.** [DX.01 audit](phase-04/DX.01.json),
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
