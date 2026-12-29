@@ -21,7 +21,7 @@
   ],
   "wordPattern": "[A-Za-z_][A-Za-z0-9_]*",
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(pub\\s+)?(fn|struct|test|if|else\\s+if|else|while)\\b(?:[^#\"]|\"[^\"]*\")*:\\s*(#.*)?$",
-    "decreaseIndentPattern": "^\\s*else\\b"
+    "increaseIndentPattern": "^\\s*(pub\\s+)?(fn|struct|enum|resource|test|if|else\\s+if|else|while|match|case|with)\\b(?:[^#\"]|\"[^\"]*\")*:\\s*(#.*)?$",
+    "decreaseIndentPattern": "^\\s*else\\b|^\\s*case\\b"
   }
 }

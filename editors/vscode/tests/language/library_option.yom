@@ -1,0 +1,22 @@
+import std.csv
+
+fn show_field(label: string, take value: Option[string]):
+    match value:
+        case Option.Some(text):
+            print(label + "=" + text)
+        case Option.None:
+            print(label + "=None")
+
+fn show_count(label: string, value: Option[int]):
+    match value:
+        case Option.Some(count):
+            print(label + "=" + to_string(count))
+        case Option.None:
+            print(label + "=None")
+
+fn main():
+    let record = "a,b"
+    let field = csv.field_at(record, 0)
+    show_field("f0", move field)
+    show_count("count", csv.field_count(record))
+    print(csv.quote_field("a,b"))

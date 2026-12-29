@@ -1,0 +1,61 @@
+# Completed snippet defaults in context (DX.02). Each declaration or
+# statement below is the default expansion of the named snippet in
+# snippets/yom.json, placed where that snippet is meant to be inserted:
+# the main body is extended by inserting the statement snippets at the
+# main snippet's final tabstop, and the requires, ensures, invariant and
+# guarded-ensures snippets sit in their contract or declaration bodies.
+import std.math
+
+enum Color:
+    Red
+    Green
+
+struct Name:
+    field: int = 0
+    invariant true
+
+resource Ticket:
+    id: int
+
+    fn close(mut self):
+        print(self.id)
+
+fn name(argument: int) -> int:
+    requires true
+    ensures true
+    return argument
+
+fn guarded() -> Result[int, string]:
+    ensures Result.Ok: true
+    ensures Result.Err: true
+    return Result.Ok(0)
+
+fn main():
+    let value = 0
+    var count = 0
+    count = 1
+    print(value)
+    print(count)
+    print(math.min(7, 3))
+    print(len([0]))
+    print(to_string(0))
+    print(0)
+    assert true
+    if true:
+        print(0)
+    else if true:
+        print(0)
+    else:
+        print(0)
+    while false:
+        print(0)
+    match Option.Some(0):
+        case Option.Some(value):
+            print(value)
+        case Option.None:
+            print(0)
+    with ticket = Ticket { id: 0 }:
+        print(ticket.id)
+
+test "name":
+    assert true

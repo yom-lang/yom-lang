@@ -2,32 +2,32 @@
   "Function": {
     "prefix": "fn",
     "body": [
-      "fn ${1:name}(${2:argument}: ${3:int}) -> ${4:int}:",
-      "    ${0:return}"
+      "fn ${1:name}(${2:argument}: ${3:int}) -> int:",
+      "    return $2"
     ],
-    "description": "Yom function"
+    "description": "Yom function; completing the defaults returns the int argument"
   },
   "Main function": {
     "prefix": "main",
     "body": [
       "fn main():",
-      "    $0"
+      "    ${0:print(0)}"
     ],
     "description": "Yom main function"
   },
   "If statement": {
     "prefix": "if",
     "body": [
-      "if ${1:condition}:",
-      "    $0"
+      "if ${1:true}:",
+      "    ${0:print(0)}"
     ],
     "description": "Yom if statement"
   },
   "Else if": {
     "prefix": "else if",
     "body": [
-      "else if ${1:condition}:",
-      "    $0"
+      "else if ${1:true}:",
+      "    ${0:print(0)}"
     ],
     "description": "Yom else if branch (ADR-011 spelling, no extra indentation)"
   },
@@ -35,26 +35,26 @@
     "prefix": "else",
     "body": [
       "else:",
-      "    $0"
+      "    ${0:print(0)}"
     ],
     "description": "Yom else branch"
   },
   "While loop": {
     "prefix": "while",
     "body": [
-      "while ${1:condition}:",
-      "    $0"
+      "while ${1:false}:",
+      "    ${0:print(0)}"
     ],
-    "description": "Yom while loop"
+    "description": "Yom while loop; the default condition is false so a completed expansion does not loop forever"
   },
   "Let binding": {
     "prefix": "let",
-    "body": "let ${1:name} = ${0:value}",
+    "body": "let ${1:value} = ${0:0}",
     "description": "Yom immutable binding"
   },
   "Var binding": {
     "prefix": "var",
-    "body": "var ${1:name} = ${0:value}",
+    "body": "var ${1:count} = ${0:0}",
     "description": "Yom mutable binding"
   },
   "Struct": {
@@ -66,32 +66,102 @@
     ],
     "description": "Yom struct declaration"
   },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Color}:",
+      "    ${2:Red}",
+      "    ${3:Green}",
+      "    $0"
+    ],
+    "description": "Yom enum declaration; add payload types in parentheses after a variant name"
+  },
+  "Resource": {
+    "prefix": "resource",
+    "body": [
+      "resource ${1:Ticket}:",
+      "    ${2:id}: int",
+      "",
+      "    fn close(mut self):",
+      "        ${0:print(self.id)}"
+    ],
+    "description": "Yom resource declaration with its fn close(mut self) hook; rename the field and the hook body together"
+  },
+  "With scoped resource": {
+    "prefix": "with",
+    "body": [
+      "with ${1:ticket} = ${2:Ticket { id: 0 }}:",
+      "    ${0:print(ticket.id)}"
+    ],
+    "description": "Yom scoped resource block; defaults assume a resource Ticket with an int field id in scope, as the resource snippet produces"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": [
+      "match ${1:Option.Some(0)}:",
+      "    case Option.Some(${2:value}):",
+      "        ${0:print(value)}",
+      "    case Option.None:",
+      "        print(0)"
+    ],
+    "description": "Yom match with exhaustive Option arms; change the qualifier and arms to your enum"
+  },
+  "Import": {
+    "prefix": "import",
+    "body": "import ${0:std.math}",
+    "description": "Yom import of a bundled std module"
+  },
   "Test": {
     "prefix": "test",
     "body": [
       "test \"${1:name}\":",
-      "    assert ${0:condition}"
+      "    assert ${0:true}"
     ],
     "description": "Yom test declaration"
   },
   "Print": {
     "prefix": "print",
-    "body": "print(${0:value})",
+    "body": "print(${0:0})",
     "description": "Yom print builtin"
   },
   "Len": {
     "prefix": "len",
-    "body": "len(${0:values})",
+    "body": "len(${0:[0]})",
     "description": "Fixed-array length (ADR-011 fallback builtin; reads, does not consume)"
   },
   "To string": {
     "prefix": "to_string",
-    "body": "to_string(${0:number})",
+    "body": "to_string(${0:0})",
     "description": "Integer to decimal string (ADR-011 fallback builtin)"
   },
   "Requires": {
     "prefix": "requires",
-    "body": "requires ${0:condition}",
-    "description": "Function precondition clause"
+    "body": "requires ${0:true}",
+    "description": "Function precondition clause; insert in the contract prefix of a function body"
+  },
+  "Ensures": {
+    "prefix": "ensures",
+    "body": "ensures ${0:true}",
+    "description": "Function postcondition clause; insert in the contract prefix of a function body"
+  },
+  "Ensures Ok": {
+    "prefix": "ensures-ok",
+    "body": "ensures Result.Ok: ${0:true}",
+    "description": "Outcome-guarded postcondition for Result success; only in a function returning Result"
+  },
+  "Ensures Err": {
+    "prefix": "ensures-err",
+    "body": "ensures Result.Err: ${0:true}",
+    "description": "Outcome-guarded postcondition for Result failure; only in a function returning Result"
+  },
+  "Invariant": {
+    "prefix": "invariant",
+    "body": "invariant ${0:true}",
+    "description": "Struct or resource invariant clause; insert in a struct or resource body"
+  },
+  "Assert": {
+    "prefix": "assert",
+    "body": "assert ${0:true}",
+    "description": "Yom assert statement"
   }
 }
