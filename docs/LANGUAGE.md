@@ -547,10 +547,13 @@ explicit release, no lifetime annotations.
   `[t]`, `[t; 2]`, nested forms alike), each reported once at the
   offending element, payload, or annotation. A resource may also
   declare an `invariant` (P3.17): it is checked after complete
-  construction and at ordinary method boundaries (entry before
-  `requires`, exit after `ensures`, including on `Err`), but never
-  while the destruction hook runs, so `close` may clear a field the
-  invariant requires; change invariant-guarded fields through
+  construction, at ordinary method boundaries (entry before
+  `requires`, exit after `ensures`, including on `Err`), and at the
+  entry of any function receiving it as an invariant-bearing parameter
+  (ADR-028; `mut` parameters are rechecked on normal exit and method
+  return values are checked after `ensures`; enum payload stores check
+  invariant-bearing payloads), but never while the destruction hook
+  runs, so `close` may clear a field the invariant requires; change invariant-guarded fields through
   checked methods instead of `ticket.id = 8` (`E2018` externally).
   Constructing a resource inside a contract predicate is an
   effect `E2013` (structure/loop invariants `E2020`, including through

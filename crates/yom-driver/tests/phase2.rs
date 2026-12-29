@@ -216,6 +216,25 @@ fn assert_trap(label: &str, source: &str, expected: TrapKind, expected_stdout: &
     }
 }
 
+fn assert_trap_line(label: &str, source: &str, expected_fragment: &str) {
+    let path = TempDir::new(label);
+    let source_path = path.write("program.yom", source);
+    let executable = path.join(&executable_name("program-bin"));
+    let outcome = build_file(&source_path, &executable);
+    assert!(
+        !outcome.has_errors(),
+        "{label}: build failed: {:?}",
+        outcome.diagnostics
+    );
+    let native = Command::new(&executable).output().expect("binary runs");
+    assert!(!native.status.success(), "{label}: native must abort");
+    let stderr = String::from_utf8_lossy(&native.stderr);
+    assert!(
+        stderr.contains(expected_fragment),
+        "{label}: expected {expected_fragment:?} in native stderr, got {stderr:?}"
+    );
+}
+
 fn fixture_path(relative: &str) -> PathBuf {
     fixtures_dir().join(relative)
 }
@@ -483,6 +502,518 @@ fn method_exit_ensures_precede_invariants() {
         "    print(g.broken())\n",
     );
     assert_trap("exit-order", source, TrapKind::PostconditionFailed, "");
+}
+
+#[test]
+fn function_parameter_invariants_trap_at_callee_entry() {
+    // ADR-028: a mut method temporarily breaks its own invariant and
+    // passes itself to a free function. The read parameter is an
+    // invariant-bearing object boundary, so `inspect` traps before
+    // executing or printing anything.
+    let source = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn adjust(mut self):\n",
+        "        self.quantity = -5\n",
+        "        inspect(self)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn inspect(item: Item):\n",
+        "    print(item.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.adjust()\n",
+    );
+    let span = assert_trap(
+        "param-read-invariant",
+        source,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &source[span.start()..span.end()],
+        "invariant self.quantity >= 0"
+    );
+    assert_trap_line(
+        "param-read-invariant-line",
+        source,
+        "fatal error: invariant failed in function `inspect` at line 3, column 5",
+    );
+
+    // A valid argument satisfies the entry check and the body runs.
+    assert_stdout(
+        "param-read-invariant-valid",
+        concat!(
+            "struct Item:\n",
+            "    quantity: int\n",
+            "    invariant self.quantity >= 0\n",
+            "\n",
+            "fn inspect(item: Item):\n",
+            "    print(item.quantity)\n",
+            "\n",
+            "fn main():\n",
+            "    var item = Item { quantity: 10 }\n",
+            "    inspect(item)\n",
+        ),
+        "10\n",
+    );
+
+    // Parameter invariants run before the callee's preconditions.
+    let ordered = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn adjust(mut self):\n",
+        "        self.quantity = -5\n",
+        "        inspect(self)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn inspect(item: Item):\n",
+        "    requires false\n",
+        "    print(item.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.adjust()\n",
+    );
+    assert_trap(
+        "param-invariant-before-requires",
+        ordered,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // `mut` parameters are checked at entry too.
+    let mut_source = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn adjust(mut self):\n",
+        "        self.quantity = -5\n",
+        "        var copy = self\n",
+        "        inspect_mut(mut copy)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn inspect_mut(mut item: Item):\n",
+        "    print(item.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.adjust()\n",
+    );
+    assert_trap(
+        "param-mut-invariant",
+        mut_source,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // `take` parameters are checked at entry too.
+    let take_source = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn adjust(mut self):\n",
+        "        self.quantity = -5\n",
+        "        var copy = self\n",
+        "        inspect_take(move copy)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn inspect_take(take item: Item):\n",
+        "    print(item.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.adjust()\n",
+    );
+    assert_trap(
+        "param-take-invariant",
+        take_source,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // A method's non-receiver invariant-bearing parameter is checked
+    // as well, after the receiver passes its own entry check.
+    let method_source = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn break_and_merge(mut self):\n",
+        "        self.quantity = -5\n",
+        "        var other = Item { quantity: 1 }\n",
+        "        other.merge(self)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "    fn merge(mut self, other: Item):\n",
+        "        print(other.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.break_and_merge()\n",
+    );
+    let method_span = assert_trap(
+        "param-method-extra-invariant",
+        method_source,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &method_source[method_span.start()..method_span.end()],
+        "invariant self.quantity >= 0"
+    );
+    assert_trap_line(
+        "param-method-extra-invariant-line",
+        method_source,
+        "fatal error: invariant failed in function `Item.merge` at line 3, column 5",
+    );
+
+    // Resource parameters use the same checked boundary; a hook's own
+    // receiver remains excluded (P3.17), but an ordinary function that
+    // receives a torn-down resource traps at entry.
+    let resource_source = concat!(
+        "resource Ticket:\n",
+        "    id: int\n",
+        "    invariant self.id > 0\n",
+        "\n",
+        "    fn break_and_audit(mut self):\n",
+        "        self.id = 0\n",
+        "        audit(self)\n",
+        "        self.id = 1\n",
+        "\n",
+        "    fn close(mut self):\n",
+        "        print(self.id)\n",
+        "\n",
+        "fn audit(ticket: Ticket):\n",
+        "    print(ticket.id)\n",
+        "\n",
+        "fn main():\n",
+        "    var ticket = Ticket { id: 5 }\n",
+        "    ticket.break_and_audit()\n",
+    );
+    assert_trap(
+        "param-resource-invariant",
+        resource_source,
+        TrapKind::InvariantFailed,
+        "",
+    );
+}
+
+#[test]
+fn aggregate_and_exit_invariant_boundaries_trap() {
+    // A Wrapper parameter carries an Item nested in a by-value field; the
+    // callee entry check traverses the field and traps before printing.
+    let nested = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self):\n",
+        "        self.quantity = -5\n",
+        "        var copy = self\n",
+        "        var outer = Outer { inner: copy }\n",
+        "        observe_outer(outer)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "struct Outer:\n",
+        "    inner: Item\n",
+        "\n",
+        "fn observe_outer(outer: Outer):\n",
+        "    print(outer.inner.quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.leak()\n",
+    );
+    let span = assert_trap(
+        "param-nested-struct-invariant",
+        nested,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &nested[span.start()..span.end()],
+        "invariant self.quantity >= 0"
+    );
+    assert_trap_line(
+        "param-nested-struct-invariant-line",
+        nested,
+        "fatal error: invariant failed in function `observe_outer` at line 3, column 5",
+    );
+
+    // A fixed-array parameter loops over its elements at entry; the
+    // invalid element sits after a valid one to pin the loop progression.
+    let array = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self):\n",
+        "        self.quantity = -5\n",
+        "        var items: [Item; 2] = [Item { quantity: 1 }, Item { quantity: 2 }]\n",
+        "        items[1] = self\n",
+        "        observe_array(items)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn observe_array(items: [Item; 2]):\n",
+        "    print(items[0].quantity + items[1].quantity)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.leak()\n",
+    );
+    let span = assert_trap(
+        "param-array-invariant",
+        array,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &array[span.start()..span.end()],
+        "invariant self.quantity >= 0"
+    );
+    assert_trap_line(
+        "param-array-invariant-line",
+        array,
+        "fatal error: invariant failed in function `observe_array` at line 3, column 5",
+    );
+
+    // Enum payload stores check invariant-bearing payloads so an invalid
+    // Item cannot enter `Option[Item]` in the first place.
+    let option = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self):\n",
+        "        self.quantity = -5\n",
+        "        let o = Option.Some(self)\n",
+        "        observe_option(o)\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn observe_option(o: Option[Item]):\n",
+        "    match o:\n",
+        "        case Option.Some(item):\n",
+        "            print(item.quantity)\n",
+        "        case Option.None:\n",
+        "            print(-999)\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    item.leak()\n",
+    );
+    let span = assert_trap(
+        "param-enum-payload-invariant",
+        option,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &option[span.start()..span.end()],
+        "invariant self.quantity >= 0"
+    );
+
+    // A `mut` parameter replaced with the temporarily invalid receiver is
+    // rechecked on normal exit before copy-out.
+    let mut_param = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn swap(mut self, mut other: Item):\n",
+        "        self.quantity = -5\n",
+        "        other = self\n",
+        "        self.quantity = 20\n",
+        "\n",
+        "fn main():\n",
+        "    var a = Item { quantity: 10 }\n",
+        "    var b = Item { quantity: 3 }\n",
+        "    a.swap(mut b)\n",
+        "    print(b.quantity)\n",
+    );
+    assert_trap(
+        "param-mut-exit-invariant",
+        mut_param,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // A Result payload is checked at EnumLit construction too.
+    let result = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self) -> Result[Item, int]:\n",
+        "        self.quantity = -5\n",
+        "        let wrapped: Result[Item, int] = Result.Ok(self)\n",
+        "        self.quantity = 20\n",
+        "        return wrapped\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    match item.leak():\n",
+        "        case Result.Ok(value):\n",
+        "            print(value.quantity)\n",
+        "        case Result.Err(code):\n",
+        "            print(code)\n",
+    );
+    assert_trap(
+        "param-result-payload-invariant",
+        result,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // A method returning a direct copy of the temporarily invalid receiver is
+    // caught by the exit return-value check.
+    let return_copy = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self) -> Item:\n",
+        "        self.quantity = -5\n",
+        "        let copy = self\n",
+        "        self.quantity = 20\n",
+        "        return copy\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    let copy = item.leak()\n",
+        "    print(copy.quantity)\n",
+    );
+    let span = assert_trap(
+        "param-return-copy-invariant",
+        return_copy,
+        TrapKind::InvariantFailed,
+        "",
+    );
+    assert_eq!(
+        &return_copy[span.start()..span.end()],
+        "invariant self.quantity >= 0"
+    );
+
+    // A method returning a copy of the temporarily invalid receiver inside
+    // an aggregate is caught by the exit return-value check.
+    let return_wrapper = concat!(
+        "struct Item:\n",
+        "    quantity: int\n",
+        "    invariant self.quantity >= 0\n",
+        "\n",
+        "    fn leak(mut self) -> Wrapper:\n",
+        "        self.quantity = -5\n",
+        "        let w = Wrapper { item: self }\n",
+        "        self.quantity = 20\n",
+        "        return w\n",
+        "\n",
+        "struct Wrapper:\n",
+        "    item: Item\n",
+        "\n",
+        "fn main():\n",
+        "    var item = Item { quantity: 10 }\n",
+        "    let w = item.leak()\n",
+        "    print(w.item.quantity)\n",
+    );
+    assert_trap(
+        "param-return-wrapper-invariant",
+        return_wrapper,
+        TrapKind::InvariantFailed,
+        "",
+    );
+
+    // Valid nested, array, mutable-array and method-return values pass
+    // the entry/exit checks unchanged.
+    assert_stdout(
+        "param-aggregate-valid",
+        concat!(
+            "struct Item:\n",
+            "    quantity: int\n",
+            "    invariant self.quantity >= 0\n",
+            "\n",
+            "    fn bump(mut self) -> Outer:\n",
+            "        self.quantity += 1\n",
+            "        let outer = Outer { inner: self }\n",
+            "        return outer\n",
+            "\n",
+            "struct Outer:\n",
+            "    inner: Item\n",
+            "\n",
+            "fn observe_outer(outer: Outer) -> int:\n",
+            "    return outer.inner.quantity\n",
+            "\n",
+            "fn observe_array(items: [Item; 2]) -> int:\n",
+            "    return items[0].quantity + items[1].quantity\n",
+            "\n",
+            "fn observe_mut(mut items: [Item; 2]) -> int:\n",
+            "    return items[0].quantity + items[1].quantity\n",
+            "\n",
+            "fn main():\n",
+            "    var item = Item { quantity: 7 }\n",
+            "    let outer = item.bump()\n",
+            "    print(observe_outer(outer))\n",
+            "    var items: [Item; 2] = [Item { quantity: 3 }, Item { quantity: 4 }]\n",
+            "    print(observe_array(items))\n",
+            "    print(observe_mut(mut items))\n",
+        ),
+        "8\n7\n7\n",
+    );
+
+    // Valid Option payloads pass the EnumLit store guard.
+    assert_stdout(
+        "param-option-valid",
+        concat!(
+            "struct Item:\n",
+            "    quantity: int\n",
+            "    invariant self.quantity >= 0\n",
+            "\n",
+            "fn observe(o: Option[Item]) -> int:\n",
+            "    match o:\n",
+            "        case Option.Some(item):\n",
+            "            return item.quantity\n",
+            "        case Option.None:\n",
+            "            return 0\n",
+            "\n",
+            "fn main():\n",
+            "    let item = Item { quantity: 9 }\n",
+            "    let o = Option.Some(item)\n",
+            "    print(observe(o))\n",
+        ),
+        "9\n",
+    );
+
+    // A valid invariant-bearing Err payload propagated with `?` passes
+    // the error-payload store guard.
+    assert_stdout(
+        "param-propagation-error-payload-valid",
+        concat!(
+            "struct Item:\n",
+            "    quantity: int\n",
+            "    invariant self.quantity >= 0\n",
+            "\n",
+            "fn fail() -> Result[int, Item]:\n",
+            "    return Result.Err(Item { quantity: 7 })\n",
+            "\n",
+            "fn run() -> Result[int, Item]:\n",
+            "    let value = fail()?\n",
+            "    return Result.Ok(value)\n",
+            "\n",
+            "fn main():\n",
+            "    match run():\n",
+            "        case Result.Ok(value):\n",
+            "            print(value)\n",
+            "        case Result.Err(item):\n",
+            "            print(item.quantity)\n",
+        ),
+        "7\n",
+    );
 }
 
 #[test]

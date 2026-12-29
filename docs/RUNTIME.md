@@ -2,7 +2,7 @@
 
 Small Rust runtime linked as static archive where possible. Expose versioned internal C ABI for allocation, RC, weak upgrade, strings, panic, IO and scheduler. Allocator uses platform allocator initially; alignment and overflow checked. No hidden tracing GC. Runtime metadata records payload layout and drop function. Panic prints span and terminates immediately (Linux `abort()`, MSVC `_exit(1)`; see the abort-only section below). Debug instrumentation tracks allocation counts and leaks; release checks retain memory safety. Async runtime may wrap proven Rust libraries rather than custom reactor; evaluate Tokio versus smaller executor at phase gate. Runtime ABI internal, compiler/runtime versions must match.
 
-Contract failure reports clause metadata and terminates immediately; no cleanup guarantee on a fatal exit. Structure and loop invariant failures use the `invariant failed` category with the invariant clause span.
+Contract failure reports clause metadata and terminates immediately; no cleanup guarantee on a fatal exit. Structure, function-parameter and loop invariant failures use the `invariant failed` category with the invariant clause span and the name of the function whose check failed (ADR-028 covers parameter entry, `mut` parameter exit and method return-value checks; test bodies without a function symbol keep the unnamed form).
 
 ## Phase 2 runtime implementation
 
@@ -155,8 +155,9 @@ leak diagnostic.
 Native code implements the boundary in the trap entry points above: the
 runtime flushes stdout, writes the single
 `fatal error: <category> at line <line>, column <column>` line to stderr
-(contract clause failures name the clause and function instead), and
-terminates immediately through the one shared fatal helper used by
+(contract clause failures and invariant failures in named functions name the
+function; for example ``fatal error: invariant failed in function `inspect` at
+line 3, column 5``), and terminates immediately through the one shared fatal helper used by
 every fatal path including leak failures: `abort()` on Linux and
 `_exit(1)` on MSVC (ADR-026), which avoids UCRT abort dialogs, extra
 messages and status 3 while a normal `return 3` still exits 3. The

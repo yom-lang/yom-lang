@@ -4,8 +4,10 @@
 //! The construction check branches immediately after the contiguous
 //! initialization stores (or the zero-field allocation); ordinary
 //! receiver entry checks precede preconditions and the shared exit
-//! check follows postconditions; the verified destruction hook and
-//! plain transfers carry no invariant traps at all.
+//! check follows postconditions; the verified destruction hook carries
+//! no invariant traps. ADR-028 checks invariant-bearing parameters at
+//! entry (including a `take` transfer), without an exit or construction
+//! check for the transfer itself.
 
 mod common;
 
@@ -123,9 +125,17 @@ fn construction_check_branches_after_the_contiguous_stores() {
     assert!(trap_blocks(close, TrapKind::PreconditionFailed).is_empty());
     assert!(trap_blocks(close, TrapKind::PostconditionFailed).is_empty());
 
-    // A plain transfer/return rechecks nothing.
+    // A plain transfer/return checks its take parameter once at entry
+    // (ADR-028) and adds no exit or construction check.
     let keep = find_function(&module, "keep");
-    assert!(trap_blocks(keep, TrapKind::InvariantFailed).is_empty());
+    assert_eq!(trap_blocks(keep, TrapKind::InvariantFailed).len(), 1);
+    assert!(
+        matches!(
+            keep.blocks[0].terminator.kind,
+            TerminatorKind::Branch { .. }
+        ),
+        "the take parameter check must branch in the entry block"
+    );
 }
 
 #[test]
