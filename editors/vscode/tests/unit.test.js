@@ -1412,6 +1412,264 @@ function tick(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms || 30));
 }
 
+async function waitUntil(predicate, label) {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (await predicate()) {
+      return;
+    }
+    await tick(10);
+  }
+  throw new Error(`Timed out waiting for: ${label}`);
+}
+
+function makeLspDocument(uri, text, version) {
+  return {
+    uri: {
+      scheme: uri.split(':')[0],
+      fsPath: uri.replace(/^file:\/\//, ''),
+      toString: () => uri,
+    },
+    languageId: 'yom',
+    version: version === undefined ? 1 : version,
+    text,
+    getText() {
+      return this.text;
+    },
+  };
+}
+
+function loadExtensionHarness(options) {
+  const opts = options || {};
+  const providers = new Map();
+  const commandHandlers = new Map();
+  const listeners = new Map();
+  const diagnosticMap = new Map();
+  const logs = [];
+  const received = [];
+  const children = [];
+  let launches = 0;
+  let lspEnabled = opts.enabled !== false;
+  const disposable = () => ({ dispose() {} });
+  const addListener = (name) => (callback) => {
+    const list = listeners.get(name) || [];
+    list.push(callback);
+    listeners.set(name, list);
+    return disposable();
+  };
+  const fire = (name, ...args) => {
+    for (const callback of listeners.get(name) || []) {
+      callback(...args);
+    }
+  };
+  const cliPath = process.platform === 'win32' ? 'C:\\fake\\yom.exe' : '/fake/yom';
+  class FakePosition {
+    constructor(line, character) {
+      this.line = line;
+      this.character = character;
+    }
+  }
+  class FakeRange {
+    constructor(startLine, startCharacter, endLine, endCharacter) {
+      this.start = new FakePosition(startLine, startCharacter);
+      this.end = new FakePosition(endLine, endCharacter);
+    }
+  }
+  class FakeDiagnostic {
+    constructor(range, message, severity) {
+      this.range = range;
+      this.message = message;
+      this.severity = severity;
+    }
+  }
+  class FakeLocation {
+    constructor(uri, range) {
+      this.uri = uri;
+      this.range = range;
+    }
+  }
+  class FakeMarkdownString {
+    constructor(value) {
+      this.value = value;
+      this.isTrusted = false;
+    }
+  }
+  class FakeCompletionItem {
+    constructor(label, kind) {
+      this.label = label;
+      this.kind = kind;
+    }
+  }
+  const vscode = {
+    Position: FakePosition,
+    Range: FakeRange,
+    Diagnostic: FakeDiagnostic,
+    Location: FakeLocation,
+    MarkdownString: FakeMarkdownString,
+    CompletionItem: FakeCompletionItem,
+    CompletionItemKind: { Text: 0 },
+    DiagnosticSeverity: { Error: 0, Warning: 1, Information: 2, Hint: 3 },
+    DiagnosticTag: { Unnecessary: 1, Deprecated: 2 },
+    StatusBarAlignment: { Left: 1 },
+    languages: {
+      createDiagnosticCollection: () => ({
+        set(uri, diagnostics) {
+          diagnosticMap.set(uri.toString(), diagnostics);
+        },
+        delete(uri) {
+          diagnosticMap.delete(uri.toString());
+        },
+        clear() {
+          diagnosticMap.clear();
+        },
+        dispose() {},
+      }),
+      registerCompletionItemProvider: (selector, provider) => (
+        providers.set('completion', provider),
+        disposable()
+      ),
+      registerHoverProvider: (selector, provider) => (
+        providers.set('hover', provider),
+        disposable()
+      ),
+      registerDefinitionProvider: (selector, provider) => (
+        providers.set('definition', provider),
+        disposable()
+      ),
+      registerSignatureHelpProvider: (selector, provider) => (
+        providers.set('signature', provider),
+        disposable()
+      ),
+      registerDocumentFormattingEditProvider: (selector, provider) => (
+        providers.set('formatting', provider),
+        disposable()
+      ),
+    },
+    commands: {
+      registerCommand: (id, handler) => (commandHandlers.set(id, handler), disposable()),
+      executeCommand: async () => undefined,
+    },
+    window: {
+      createOutputChannel: () => ({
+        appendLine(line) {
+          logs.push(line);
+        },
+        dispose() {},
+      }),
+      createStatusBarItem: () => ({ show() {}, dispose() {} }),
+      showErrorMessage() {},
+      showWarningMessage() {},
+    },
+    workspace: {
+      isTrusted: opts.trusted !== false,
+      textDocuments: opts.textDocuments || [],
+      workspaceFolders: [],
+      getConfiguration: () => ({
+        inspect: (key) => (key === 'cliPath' ? { globalValue: cliPath } : {}),
+        get: (key) => {
+          if (key === 'lsp.enabled') {
+            return lspEnabled;
+          }
+          if (key === 'checkOnSave') {
+            return true;
+          }
+          return undefined;
+        },
+      }),
+      onDidOpenTextDocument: addListener('open'),
+      onDidChangeTextDocument: addListener('change'),
+      onDidCloseTextDocument: addListener('close'),
+      onDidSaveTextDocument: addListener('save'),
+      onDidGrantWorkspaceTrust: addListener('grant'),
+      onDidChangeWorkspaceTrust: addListener('trustChange'),
+      onDidChangeConfiguration: addListener('config'),
+    },
+  };
+  const spawnImpl = (executable, args, spawnOptions) => {
+    launches += 1;
+    const child = fakeLspChild((msg, serverChild) => {
+      received.push(msg);
+      if (opts.onMessage && opts.onMessage(msg, serverChild) === 'handled') {
+        return;
+      }
+      if (msg.method === 'initialize') {
+        serverChild.sendMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            capabilities: {
+              completionProvider: {},
+              hoverProvider: true,
+              definitionProvider: true,
+              signatureHelpProvider: { triggerCharacters: ['(', ','] },
+              documentFormattingProvider: true,
+            },
+          },
+        });
+      } else if (msg.method === 'shutdown') {
+        serverChild.sendMessage({ jsonrpc: '2.0', id: msg.id, result: null });
+      } else if (msg.method === 'exit') {
+        queueMicrotask(() => serverChild.emit('close', 0, null));
+      }
+    });
+    children.push(child);
+    return child;
+  };
+  const loadScript = (file, requireShim) => {
+    const module = { exports: {} };
+    const factory = require('node:vm').compileFunction(
+      fs.readFileSync(file, 'utf8'),
+      ['require', 'module']
+    );
+    factory(requireShim, module);
+    return module.exports;
+  };
+  const fakeChildProcess = { spawn: spawnImpl };
+  const lspModule = loadScript(path.join(EXT_ROOT, 'src', 'lsp.js'), (id) => {
+    if (id === 'child_process') {
+      return fakeChildProcess;
+    }
+    if (id === './lib') {
+      return lib;
+    }
+    return require(id);
+  });
+  const extensionModule = loadScript(path.join(EXT_ROOT, 'src', 'extension.js'), (id) => {
+    if (id === 'vscode') {
+      return vscode;
+    }
+    if (id === 'child_process') {
+      return fakeChildProcess;
+    }
+    if (id === './lib') {
+      return lib;
+    }
+    if (id === './lsp') {
+      return lspModule;
+    }
+    return require(id);
+  });
+  extensionModule.activate({
+    subscriptions: [],
+    extension: { packageJSON: { version: 'test' } },
+  });
+  return {
+    vscode,
+    providers,
+    commandHandlers,
+    listeners,
+    fire,
+    diagnosticMap,
+    logs,
+    received,
+    children,
+    launches: () => launches,
+    setLspEnabled: (value) => {
+      lspEnabled = value;
+    },
+    deactivate: () => extensionModule.deactivate(),
+  };
+}
+
 test('LSP client handshakes, syncs snapshots, correlates out-of-order replies, and drops stale diagnostics', async () => {
   const pendingCompletions = [];
   const { client, received, diagnostics, logs, children } = makeFakeLsp((msg, child) => {
@@ -1594,6 +1852,154 @@ test('LSP client surfaces server errors as undefined and garbage stdout as a sto
   );
 });
 
+test('LSP provider replies for a superseded document version are discarded', async () => {
+  const uri = 'file:///tmp/stale-provider.yom';
+  const document = makeLspDocument(uri, 'fn main():\n    let total = ad\n', 1);
+  let held = null;
+  const harness = loadExtensionHarness({
+    textDocuments: [document],
+    onMessage(msg, child) {
+      if (msg.method === 'textDocument/completion') {
+        held = { msg, child };
+        return 'handled';
+      }
+      return undefined;
+    },
+  });
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose() {} }),
+  };
+  const pending = harness
+    .providers.get('completion')
+    .provideCompletionItems(document, { line: 1, character: 16 }, token, {});
+  await waitUntil(() => held !== null, 'completion request');
+  document.version = 2;
+  document.text = 'fn main():\n    let total = add\n';
+  held.child.sendMessage({
+    jsonrpc: '2.0',
+    id: held.msg.id,
+    result: [{ label: 'stale' }],
+  });
+  assert.deepEqual(await pending, []);
+  assert.ok(
+    harness.logs.some((line) => line.includes('Discarded a stale textDocument/completion reply'))
+  );
+  await harness.deactivate();
+});
+
+test('stopping the language server clears its live diagnostics', async () => {
+  const uri = 'file:///tmp/live-diagnostics.yom';
+  const document = makeLspDocument(uri, 'fn main():\n', 1);
+  const harness = loadExtensionHarness({
+    textDocuments: [document],
+    onMessage(msg, child) {
+      if (
+        msg.method === 'textDocument/didOpen' ||
+        msg.method === 'textDocument/didChange'
+      ) {
+        child.sendMessage({
+          jsonrpc: '2.0',
+          method: 'textDocument/publishDiagnostics',
+          params: {
+            uri: msg.params.textDocument.uri,
+            version: msg.params.textDocument.version,
+            diagnostics: [
+              {
+                range: {
+                  start: { line: 0, character: 0 },
+                  end: { line: 0, character: 1 },
+                },
+                severity: 1,
+                code: 'E2002',
+                source: 'yom',
+                message: 'unknown name',
+              },
+            ],
+          },
+        });
+        return 'handled';
+      }
+      return undefined;
+    },
+  });
+  await waitUntil(() => {
+    const items = harness.diagnosticMap.get(uri);
+    return Array.isArray(items) && items.length === 1;
+  }, 'live diagnostics');
+  assert.equal(harness.diagnosticMap.get(uri)[0].code, 'E2002');
+  const cliOnlyUri = 'file:///tmp/cli-only.yom';
+  harness.diagnosticMap.set(cliOnlyUri, ['cli diagnostic']);
+
+  harness.setLspEnabled(false);
+  harness.fire('config', {
+    affectsConfiguration: (key) => key === 'yom.lsp.enabled',
+  });
+  assert.equal(harness.diagnosticMap.has(uri), false, 'disabling clears live diagnostics');
+  assert.deepEqual(
+    harness.diagnosticMap.get(cliOnlyUri),
+    ['cli diagnostic'],
+    'CLI-owned diagnostics are preserved'
+  );
+  await tick(50);
+  assert.equal(harness.launches(), 1, 'disabled server is not restarted');
+
+  // Re-enable, wait for fresh live diagnostics, then simulate a server crash.
+  harness.setLspEnabled(true);
+  harness.fire('config', {
+    affectsConfiguration: (key) => key === 'yom.lsp.enabled',
+  });
+  await waitUntil(() => {
+    const items = harness.diagnosticMap.get(uri);
+    return harness.children.length === 2 && Array.isArray(items) && items.length === 1;
+  }, 'live diagnostics after restart');
+  harness.children[1].emit('close', 1, null);
+  assert.equal(harness.diagnosticMap.has(uri), false, 'server exit clears live diagnostics');
+  await harness.deactivate();
+});
+
+test('documents closed while the language server is starting are not synced', async () => {
+  let heldInitialize = null;
+  const documents = [];
+  const openDoc = makeLspDocument('file:///tmp/closed-open.yom', 'fn main():\n', 1);
+  const queryDoc = makeLspDocument('file:///tmp/closed-query.yom', 'fn main():\n', 1);
+  const harness = loadExtensionHarness({
+    textDocuments: documents,
+    onMessage(msg, child) {
+      if (msg.method === 'initialize') {
+        heldInitialize = { msg, child };
+        return 'handled';
+      }
+      return undefined;
+    },
+  });
+  await waitUntil(() => heldInitialize !== null, 'initialize request');
+  documents.push(openDoc, queryDoc);
+  harness.fire('open', openDoc);
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose() {} }),
+  };
+  const query = harness
+    .providers.get('completion')
+    .provideCompletionItems(queryDoc, { line: 0, character: 0 }, token, {});
+  documents.splice(0, documents.length);
+  harness.fire('close', openDoc);
+  harness.fire('close', queryDoc);
+  heldInitialize.child.sendMessage({
+    jsonrpc: '2.0',
+    id: heldInitialize.msg.id,
+    result: { capabilities: { completionProvider: {} } },
+  });
+  assert.deepEqual(await query, []);
+  await tick(100);
+  const synced = harness.received.filter(
+    (msg) => msg.method === 'textDocument/didOpen' || msg.method === 'textDocument/didChange'
+  );
+  assert.deepEqual(synced, [], 'closed documents are not re-opened after the start completes');
+  await harness.deactivate();
+});
+
 test('LSP providers stay empty and spawn nothing while untrusted or disabled', async () => {
   const loadExtension = (trusted, enabled) => {
     const providers = new Map();
@@ -1633,16 +2039,36 @@ test('LSP providers stay empty and spawn nothing while untrusted or disabled', a
         onDidChangeConfiguration: disposable,
       },
     };
-    const entry = path.join(EXT_ROOT, 'src', 'extension.js');
-    const load = require('node:vm').compileFunction(fs.readFileSync(entry, 'utf8'), ['require', 'module']);
-    const instance = { exports: {} };
-    load((id) => {
-      if (id === 'vscode') return vscode;
-      if (id === 'child_process') return { spawn() { launches++; assert.fail('unexpected spawn'); } };
+    const fakeChildProcess = {
+      spawn() {
+        launches++;
+        assert.fail('unexpected spawn');
+      },
+    };
+    const loadModule = (file, requireShim) => {
+      const module = { exports: {} };
+      const factory = require('node:vm').compileFunction(
+        fs.readFileSync(file, 'utf8'),
+        ['require', 'module']
+      );
+      factory(requireShim, module);
+      return module.exports;
+    };
+    const lspModule = loadModule(path.join(EXT_ROOT, 'src', 'lsp.js'), (id) => {
+      if (id === 'child_process') return fakeChildProcess;
       if (id === './lib') return lib;
-      if (id === './lsp') return require(path.join(EXT_ROOT, 'src', 'lsp.js'));
       return require(id);
-    }, instance);
+    });
+    const entry = path.join(EXT_ROOT, 'src', 'extension.js');
+    const instance = {
+      exports: loadModule(entry, (id) => {
+        if (id === 'vscode') return vscode;
+        if (id === 'child_process') return fakeChildProcess;
+        if (id === './lib') return lib;
+        if (id === './lsp') return lspModule;
+        return require(id);
+      }),
+    };
     instance.exports.activate({ subscriptions: [], extension: { packageJSON: { version: 'test' } } });
     return { providers, instance, launches: () => launches };
   };

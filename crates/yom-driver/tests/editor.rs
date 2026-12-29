@@ -233,6 +233,110 @@ fn contract_errors_are_preserved() {
 }
 
 #[test]
+fn method_call_hover_definition_and_signature_follow_the_receiver_type() {
+    let source = concat!(
+        "struct First:\n",
+        "    value: int\n",
+        "    fn choose(self, left: int, right: int) -> int:\n",
+        "        requires left >= 0\n",
+        "        return self.value + left + right\n",
+        "\n",
+        "struct Second:\n",
+        "    value: int\n",
+        "    fn choose(self, left: int, right: int) -> int:\n",
+        "        requires right >= 0\n",
+        "        return self.value - left - right\n",
+        "\n",
+        "fn main():\n",
+        "    let first = First { value: 10 }\n",
+        "    let second = Second { value: 20 }\n",
+        "    print(first.choose(1, 2))\n",
+        "    print(second.choose(3, 4))\n",
+    );
+    let first_declaration = source.find("fn choose").expect("first declaration") + "fn ".len();
+    let second_declaration = source[first_declaration..]
+        .find("fn choose")
+        .expect("second declaration")
+        + first_declaration
+        + "fn ".len();
+
+    let first = analyze(source, cursor_after(source, "first."));
+    assert_eq!(
+        first.hover.as_deref(),
+        Some("choose(self, left: int, right: int) -> int\nrequires left >= 0")
+    );
+    assert_eq!(
+        first.definition,
+        Some(first_declaration..first_declaration + "choose".len())
+    );
+
+    let second = analyze(source, cursor_after(source, "second."));
+    assert_eq!(
+        second.hover.as_deref(),
+        Some("choose(self, left: int, right: int) -> int\nrequires right >= 0")
+    );
+    assert_eq!(
+        second.definition,
+        Some(second_declaration..second_declaration + "choose".len())
+    );
+
+    let signature = analyze(source, cursor_after(source, "first.choose(1, "))
+        .signature
+        .expect("method signature");
+    assert_eq!(
+        signature.label,
+        "choose(self, left: int, right: int) -> int"
+    );
+    assert_eq!(
+        signature.parameters,
+        vec!["left: int".to_owned(), "right: int".to_owned()]
+    );
+    assert_eq!(signature.active, 1);
+}
+
+#[test]
+fn active_parameter_ignores_commas_in_struct_literals_and_nested_calls() {
+    let source = concat!(
+        "struct Point:\n",
+        "    x: int\n",
+        "    y: int\n",
+        "\n",
+        "fn add(a: int, b: int) -> int:\n",
+        "    return a + b\n",
+        "\n",
+        "fn consume(point: Point, left: int, right: int) -> int:\n",
+        "    return point.x + left + right\n",
+        "\n",
+        "fn main():\n",
+        "    let value = consume(Point { x: add(1, 2), y: 2 }, 3, 4)\n",
+        "    print(value)\n",
+    );
+    let outer = analyze(
+        source,
+        cursor_after(source, "consume(Point { x: add(1, 2), y: 2 }, 3, "),
+    );
+    let signature = outer.signature.expect("outer call signature");
+    assert_eq!(
+        signature.label,
+        "consume(point: Point, left: int, right: int) -> int"
+    );
+    assert_eq!(
+        signature.parameters,
+        vec![
+            "point: Point".to_owned(),
+            "left: int".to_owned(),
+            "right: int".to_owned()
+        ]
+    );
+    assert_eq!(signature.active, 2);
+
+    let nested = analyze(source, cursor_after(source, "add(1,"));
+    let nested_signature = nested.signature.expect("nested call signature");
+    assert_eq!(nested_signature.label, "add(a: int, b: int) -> int");
+    assert_eq!(nested_signature.active, 1);
+}
+
+#[test]
 fn cursor_is_clamped_and_floored_to_a_character_boundary() {
     let source = format!("# \u{1f600}\n{STARTER}");
     let past_end = analyze(&source, usize::MAX);

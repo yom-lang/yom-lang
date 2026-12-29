@@ -14,7 +14,7 @@ mod resolve;
 mod scope;
 mod symbol;
 
-pub use query::visible_symbol_ids;
+pub use query::{method_call_span_at_cursor, method_call_span_for_field, visible_symbol_ids};
 pub use resolve::{
     ResolveOutput, TrustedPrivateOp, resolve_module, resolve_module_with_imports,
     resolve_module_with_trusted_ops,

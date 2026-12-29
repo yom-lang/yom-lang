@@ -30,6 +30,7 @@ let lspClient;
 let lspStartInFlight = null;
 let lspLastFailureAt = 0;
 let lspLastFailureExecutable = null;
+const lspDiagnosticUris = new Map();
 let extensionVersion = 'unknown';
 const activeChildren = new Set();
 const suppressedSaveChecks = new Set();
@@ -701,6 +702,21 @@ function findTextDocument(uriKey) {
   return vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uriKey);
 }
 
+function isLiveTextDocument(document) {
+  return Boolean(document) && findTextDocument(document.uri.toString()) === document;
+}
+
+// Clearing only URIs whose diagnostics came from the language server
+// leaves ordinary save-triggered CLI diagnostics untouched.
+function clearLspDiagnostics() {
+  if (diagnosticCollection) {
+    for (const uri of lspDiagnosticUris.values()) {
+      diagnosticCollection.delete(uri);
+    }
+  }
+  lspDiagnosticUris.clear();
+}
+
 function syncOpenDocuments() {
   if (!lspClient || !lspClient.isReady) {
     return;
@@ -827,6 +843,11 @@ function applyLspDiagnostics(params) {
     diagnostics.push(diagnostic);
   }
   diagnosticCollection.set(document.uri, diagnostics);
+  if (diagnostics.length > 0) {
+    lspDiagnosticUris.set(params.uri, document.uri);
+  } else {
+    lspDiagnosticUris.delete(params.uri);
+  }
 }
 
 // Resolves the executable for the language server with the same
@@ -849,6 +870,7 @@ function resolveLspExecutable() {
 }
 
 async function forgetLspClient(reason) {
+  clearLspDiagnostics();
   if (!lspClient) {
     return;
   }
@@ -964,7 +986,7 @@ async function prepareLspRequest(document, token) {
     return null;
   }
   const client = await awaitLspReady();
-  if (!client || token?.isCancellationRequested) {
+  if (!client || token?.isCancellationRequested || !isLiveTextDocument(document)) {
     return null;
   }
   // Opening (or catching up) the snapshot for the exact buffer the
@@ -1177,11 +1199,11 @@ const signatureHelpProvider = {
       );
       return info;
     });
-    return new vscode.SignatureHelp(
-      signatures,
-      normalized.activeSignature,
-      normalized.activeParameter
-    );
+    const help = new vscode.SignatureHelp();
+    help.signatures = signatures;
+    help.activeSignature = normalized.activeSignature;
+    help.activeParameter = normalized.activeParameter;
+    return help;
   },
 };
 
@@ -1275,9 +1297,14 @@ function activate(context) {
     log: (line) => logLine(line),
     onDiagnostics: (params) => applyLspDiagnostics(params),
     onSpawn: (child) => activeChildren.add(child),
-    onExit: (child) => activeChildren.delete(child),
-    onProtocolError: (err) =>
-      logLine(`[yom] LSP protocol error: ${err && err.message ? err.message : err}`),
+    onExit: (child) => {
+      activeChildren.delete(child);
+      clearLspDiagnostics();
+    },
+    onProtocolError: (err) => {
+      clearLspDiagnostics();
+      logLine(`[yom] LSP protocol error: ${err && err.message ? err.message : err}`);
+    },
     killTree: killProcessTree,
   });
   registerLspProviders(context);
@@ -1306,12 +1333,14 @@ function activate(context) {
       });
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
-      gate.invalidate(document.uri.toString());
+      const uriKey = document.uri.toString();
+      gate.invalidate(uriKey);
       diagnosticCollection.delete(document.uri);
+      lspDiagnosticUris.delete(uriKey);
       // The server forgets this document too; snapshots are gone
       // before any late reply for the URI can arrive.
       if (lspClient) {
-        lspClient.closeDocument(document.uri.toString());
+        lspClient.closeDocument(uriKey);
       }
     }),
     // Current VS Code retains document models after the last
@@ -1355,6 +1384,7 @@ function activate(context) {
             if (lib.shouldForgetDocumentOnTabClose(uriKey, remainingOpenUriKeys())) {
               gate.invalidate(uriKey);
               diagnosticCollection.delete(input.uri);
+              lspDiagnosticUris.delete(uriKey);
               if (lspClient) {
                 lspClient.closeDocument(uriKey);
               }
@@ -1380,8 +1410,10 @@ function activate(context) {
         }
         for (const doc of vscode.workspace.textDocuments) {
           if (doc.languageId === 'yom') {
-            gate.invalidate(doc.uri.toString());
+            const uriKey = doc.uri.toString();
+            gate.invalidate(uriKey);
             diagnosticCollection.delete(doc.uri);
+            lspDiagnosticUris.delete(uriKey);
           }
         }
         // Restricted Mode must not keep a server running: stop it
@@ -1403,7 +1435,7 @@ function activate(context) {
         if (lib.isLspDocumentCandidate(document)) {
           ensureLspStarted()
             .then((client) => {
-              if (client) {
+              if (client && isLiveTextDocument(document)) {
                 client.syncDocument(lspDocLike(document));
               }
             })
@@ -1426,7 +1458,7 @@ function activate(context) {
         }
         ensureLspStarted()
           .then((client) => {
-            if (client) {
+            if (client && isLiveTextDocument(document)) {
               client.syncDocument(lspDocLike(document));
             }
           })

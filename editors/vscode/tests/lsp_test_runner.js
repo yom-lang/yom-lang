@@ -289,7 +289,7 @@ async function run() {
     const formattingOptions = { tabSize: 4, insertSpaces: true };
     const edits = asArray(
       await vscode.commands.executeCommand(
-        'vscode.executeDocumentFormattingEditProvider',
+        'vscode.executeFormatDocumentProvider',
         formatUri,
         formattingOptions
       )
@@ -312,7 +312,7 @@ async function run() {
     const formattedOnce = formatDoc.getText();
     const secondEdits = asArray(
       await vscode.commands.executeCommand(
-        'vscode.executeDocumentFormattingEditProvider',
+        'vscode.executeFormatDocumentProvider',
         formatUri,
         formattingOptions
       )

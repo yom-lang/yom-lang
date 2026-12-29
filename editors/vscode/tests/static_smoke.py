@@ -305,7 +305,7 @@ def check_editor_and_cli_runners():
     lsp_runner = read_text("tests/lsp_test_runner.js")
     for needle in ["vscode.executeCompletionItemProvider", "vscode.executeHoverProvider",
                    "vscode.executeDefinitionProvider", "vscode.executeSignatureHelpProvider",
-                   "vscode.executeDocumentFormattingEditProvider", "YOM_LSP_SMOKE_PASSED",
+                   "vscode.executeFormatDocumentProvider", "YOM_LSP_SMOKE_PASSED",
                    "YOM_LSP_SMOKE_CLI"]:
         check(needle in lsp_runner, f"lsp_test_runner.js exercises {needle}")
     lsp_launcher = read_text("tests/lsp_smoke.py")

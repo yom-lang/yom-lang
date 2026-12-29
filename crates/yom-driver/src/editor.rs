@@ -16,7 +16,10 @@ use std::ops::Range;
 use yom_diagnostics::Diagnostic;
 use yom_lexer::{Keyword, Token, TokenKind, lex};
 use yom_parser::{ParseResult, parse};
-use yom_resolve::{Resolution, Symbol, SymbolKind, resolve_module, visible_symbol_ids};
+use yom_resolve::{
+    Resolution, Symbol, SymbolKind, method_call_span_at_cursor, method_call_span_for_field,
+    resolve_module, visible_symbol_ids,
+};
 use yom_source::{SourceMap, SourceSpan};
 use yom_types::{Type, TypeInfo, check_module};
 
@@ -87,7 +90,14 @@ pub fn analyze(text: &str, cursor: usize) -> Analysis {
     let completions = completions_at(text, cursor, &parsed, resolution);
     let (hover, definition) =
         hover_and_definition_at(text, &parsed, resolution, info.as_ref(), cursor);
-    let signature = signature_at_cursor(text, &lexed.tokens, &parsed, resolution, cursor);
+    let signature = signature_at_cursor(
+        text,
+        &lexed.tokens,
+        &parsed,
+        resolution,
+        info.as_ref(),
+        cursor,
+    );
 
     Analysis {
         diagnostics,
@@ -161,7 +171,7 @@ fn hover_and_definition_at(
     info: Option<&TypeInfo>,
     cursor: usize,
 ) -> (Option<String>, Option<Range<usize>>) {
-    let Some(symbol) = symbol_at_cursor(resolution, cursor) else {
+    let Some(symbol) = symbol_at_cursor(parsed, resolution, info, cursor) else {
         return (None, None);
     };
     let definition = symbol
@@ -174,15 +184,27 @@ fn hover_and_definition_at(
 }
 
 /// Returns the symbol recorded for the identifier containing `cursor`
-/// (the end offset still counts as on the identifier), if the
-/// resolver recorded one at all.
-fn symbol_at_cursor(resolution: &Resolution, cursor: usize) -> Option<&Symbol> {
-    resolution
+/// (the end offset still counts as on the identifier), if the resolver
+/// recorded one at all. Method names in calls have no resolver record,
+/// so they resolve through the checked call target instead.
+fn symbol_at_cursor<'a>(
+    parsed: &ParseResult,
+    resolution: &'a Resolution,
+    info: Option<&TypeInfo>,
+    cursor: usize,
+) -> Option<&'a Symbol> {
+    if let Some(symbol) = resolution
         .names()
         .iter()
         .rev()
         .find(|name| name.span.start() <= cursor && cursor <= name.span.end())
         .and_then(|name| resolution.symbols().get(name.symbol))
+    {
+        return Some(symbol);
+    }
+    let call_span = method_call_span_at_cursor(&parsed.module, cursor)?;
+    let symbol_id = info?.method_target(call_span)?;
+    resolution.symbols().get(symbol_id)
 }
 
 /// Renders the hover text for one known declaration.
@@ -398,6 +420,7 @@ fn signature_at_cursor(
     tokens: &[Token],
     parsed: &ParseResult,
     resolution: &Resolution,
+    info: Option<&TypeInfo>,
     cursor: usize,
 ) -> Option<Signature> {
     // Pass 1: the innermost unmatched `(` before the cursor.
@@ -429,8 +452,8 @@ fn signature_at_cursor(
             break;
         }
         match token.kind {
-            TokenKind::LParen | TokenKind::LBracket => depth += 1,
-            TokenKind::RParen | TokenKind::RBracket => {
+            TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+            TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
                 if depth == 0 {
                     break;
                 }
@@ -454,19 +477,25 @@ fn signature_at_cursor(
         return None;
     }
 
-    let mut symbol_id = resolution.symbol_at(tokens[callee_index].span);
-    if symbol_id.is_none() && !is_member {
-        // The callee may be unrecorded when recovery dropped the use;
-        // accept only an exact in-scope function declaration.
-        symbol_id = visible_symbol_ids(&parsed.module, resolution, cursor)
-            .into_iter()
-            .find(|&id| {
-                resolution.symbols().get(id).is_some_and(|symbol| {
-                    symbol.name == callee_name && symbol.kind == SymbolKind::Function
-                })
-            });
-    }
-    let symbol = resolution.symbols().get(symbol_id?)?;
+    let symbol_id = if is_member {
+        let call_span = method_call_span_for_field(&parsed.module, tokens[callee_index].span)?;
+        info?.method_target(call_span)?
+    } else {
+        let mut symbol_id = resolution.symbol_at(tokens[callee_index].span);
+        if symbol_id.is_none() {
+            // The callee may be unrecorded when recovery dropped the use;
+            // accept only an exact in-scope function declaration.
+            symbol_id = visible_symbol_ids(&parsed.module, resolution, cursor)
+                .into_iter()
+                .find(|&id| {
+                    resolution.symbols().get(id).is_some_and(|symbol| {
+                        symbol.name == callee_name && symbol.kind == SymbolKind::Function
+                    })
+                });
+        }
+        symbol_id?
+    };
+    let symbol = resolution.symbols().get(symbol_id)?;
     let mut signature = signature_for_symbol(symbol, text, parsed)?;
     signature.active = if signature.parameters.is_empty() {
         0
