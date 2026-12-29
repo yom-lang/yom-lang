@@ -1,0 +1,243 @@
+//! ADR-029 argument-bindings resolver tests: the five `__env_*`
+//! trusted private operations bind as builtin symbols only under an
+//! explicit capability for the trusted `std.env` source, one shared
+//! symbol per operation, and only after ordinary lexical lookup —
+//! so an ungranted module sees an ordinary undefined name and a user
+//! declaration of the same spelling always keeps its own meaning.
+
+use yom_ast::Module;
+use yom_lexer::lex;
+use yom_parser::parse;
+use yom_resolve::{
+    ResolveOutput, SymbolKind, TrustedPrivateOp, resolve_module, resolve_module_with_trusted_ops,
+};
+use yom_source::{SourceFile, SourceId, SourceSpan};
+
+const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
+    TrustedPrivateOp::EnvArgs,
+    TrustedPrivateOp::EnvEmptyArgs,
+    TrustedPrivateOp::EnvAppend,
+    TrustedPrivateOp::EnvCount,
+    TrustedPrivateOp::EnvAt,
+];
+
+fn parse_source(source: &str) -> Module {
+    let file = SourceFile::new(SourceId::from_index(0), "test.yom", source);
+    let lexed = lex(&file);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "lex diagnostics: {:?}",
+        lexed.diagnostics
+    );
+    let parsed = parse(&lexed.tokens);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    parsed.module
+}
+
+fn resolve_trusted(source: &str, ops: &[TrustedPrivateOp]) -> ResolveOutput {
+    let module = parse_source(source);
+    resolve_module_with_trusted_ops(&module, ops)
+}
+
+fn spans_of(source: &str, needle: &str) -> Vec<SourceSpan> {
+    let mut spans = Vec::new();
+    let mut offset = 0;
+    while let Some(index) = source[offset..].find(needle) {
+        let start = offset + index;
+        let end = start + needle.len();
+        let is_boundary =
+            |byte: Option<u8>| !matches!(byte, Some(b) if b.is_ascii_alphanumeric() || b == b'_');
+        let before = if start == 0 {
+            None
+        } else {
+            Some(source.as_bytes()[start - 1])
+        };
+        let after = source.as_bytes().get(end).copied();
+        offset = end;
+        if is_boundary(before) && is_boundary(after) {
+            spans.push(
+                SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span"),
+            );
+        }
+    }
+    spans
+}
+
+fn codes(output: &ResolveOutput) -> Vec<String> {
+    output
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn env_trusted_op_spellings_are_exact() {
+    assert_eq!(TrustedPrivateOp::EnvArgs.name(), "__env_args");
+    assert_eq!(TrustedPrivateOp::EnvEmptyArgs.name(), "__env_empty_args");
+    assert_eq!(TrustedPrivateOp::EnvAppend.name(), "__env_append");
+    assert_eq!(TrustedPrivateOp::EnvCount.name(), "__env_count");
+    assert_eq!(TrustedPrivateOp::EnvAt.name(), "__env_at");
+}
+
+#[test]
+fn env_ops_bind_as_shared_builtins_only_with_capability() {
+    let source = concat!(
+        "fn probe() -> int:\n",
+        "    var args = __env_empty_args()\n",
+        "    let snapshot = __env_args()\n",
+        "    let value = \"x\"\n",
+        "    __env_append(mut args, move value)\n",
+        "    let n = __env_count(args)\n",
+        "    let first = __env_at(args, 0)\n",
+        "    let again = __env_count(args)\n",
+        "    return n\n",
+    );
+    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "granted env ops resolve cleanly: {:?}",
+        output.diagnostics
+    );
+
+    for name in [
+        "__env_args",
+        "__env_empty_args",
+        "__env_append",
+        "__env_at",
+    ] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 1, "{name}");
+        let symbol = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} use must record a symbol"));
+        assert_eq!(
+            output.resolution.symbols().get(symbol).map(|s| s.kind),
+            Some(SymbolKind::Builtin),
+            "{name} binds as a builtin under capability"
+        );
+    }
+
+    // Repeated uses of one operation share one builtin symbol.
+    let count_spans = spans_of(source, "__env_count");
+    assert_eq!(count_spans.len(), 2);
+    let first_symbol = output
+        .resolution
+        .symbol_at(count_spans[0])
+        .expect("first count use");
+    assert_eq!(
+        output.resolution.symbol_at(count_spans[1]),
+        Some(first_symbol)
+    );
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(first_symbol)
+            .map(|s| s.kind),
+        Some(SymbolKind::Builtin)
+    );
+
+    // Without any capability every env spelling is an ordinary
+    // undefined name: no path or spelling confers the operation.
+    let module = parse_source(source);
+    let ungranted = resolve_module(&module);
+    let ungranted_codes = codes(&ungranted);
+    let undefined = ungranted_codes
+        .iter()
+        .filter(|code| code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 6,
+        "six ungranted env uses are six E2002s: {ungranted_codes:?}"
+    );
+    assert_eq!(ungranted.resolution.symbol_at(spans_of(source, "__env_at")[0]), None);
+}
+
+#[test]
+fn partial_capability_binds_only_the_granted_op() {
+    let source = concat!(
+        "fn probe(args: int) -> int:\n",
+        "    let n = __env_count(args)\n",
+        "    let first = __env_at(args, 0)\n",
+        "    return n\n",
+    );
+    let output = resolve_trusted(source, &[TrustedPrivateOp::EnvCount]);
+    assert_eq!(
+        codes(&output),
+        vec!["E2002".to_owned()],
+        "only the ungranted `__env_at` is undefined: {:?}",
+        output.diagnostics
+    );
+    let count_symbol = output
+        .resolution
+        .symbol_at(spans_of(source, "__env_count")[0])
+        .expect("granted count use");
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(count_symbol)
+            .map(|s| s.kind),
+        Some(SymbolKind::Builtin)
+    );
+    assert_eq!(
+        output.resolution.symbol_at(spans_of(source, "__env_at")[0]),
+        None
+    );
+}
+
+#[test]
+fn user_declarations_shadow_env_ops_even_with_capability() {
+    // A module function with the trusted spelling keeps its ordinary
+    // function meaning; the capability never rebinds its uses.
+    let source = concat!(
+        "fn __env_count(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__env_count(41))\n",
+    );
+    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "the user declaration shadows cleanly: {:?}",
+        output.diagnostics
+    );
+    let spans = spans_of(source, "__env_count");
+    assert_eq!(spans.len(), 2);
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("user function declaration");
+    assert_eq!(
+        output.resolution.symbols().get(decl).map(|s| s.kind),
+        Some(SymbolKind::Function),
+        "the declaration is the user's function, not a builtin"
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+
+    // A local binding of the same spelling shadows identically.
+    let source = concat!(
+        "fn main():\n",
+        "    let __env_count = 3\n",
+        "    print(__env_count)\n",
+    );
+    let output = resolve_trusted(source, &ALL_ENV_OPS);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "__env_count");
+    assert_eq!(spans.len(), 2);
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("local declaration");
+    assert_eq!(
+        output.resolution.symbols().get(decl).map(|s| s.kind),
+        Some(SymbolKind::Local)
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+}

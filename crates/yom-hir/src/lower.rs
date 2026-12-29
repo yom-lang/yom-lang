@@ -7,7 +7,7 @@ use yom_ast::{
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
 use yom_source::SourceSpan;
-use yom_types::{ConstValue, Primitive, Type, TypeInfo};
+use yom_types::{ConstValue, EnvOp, Primitive, Type, TypeInfo};
 
 use crate::{
     CallTarget, ContractKind, HirBlock, HirContractClause, HirContractSelector, HirEnum,
@@ -1225,34 +1225,46 @@ impl Lowerer<'_> {
             .get(symbol)
             .map(|symbol| (symbol.kind, symbol.name.as_str()))
         {
-            Some((SymbolKind::Builtin, name)) => match name {
-                "print" => Ok(CallTarget::Print),
-                "clone" => Ok(CallTarget::Clone),
-                "buffer_new" => Ok(CallTarget::BufferNew),
-                "buffer_push" => Ok(CallTarget::BufferPush),
-                "buffer_get" => Ok(CallTarget::BufferGet),
-                "buffer_len" => Ok(CallTarget::BufferLen),
-                "__write_stdout" => Ok(CallTarget::WriteStdout),
-                "__write_stderr" => Ok(CallTarget::WriteStderr),
-                "__decode_utf8" => Ok(CallTarget::DecodeUtf8),
-                "__encode_utf8" => Ok(CallTarget::EncodeUtf8),
-                "string_len" => Ok(CallTarget::StringLen),
-                "len" => Ok(CallTarget::ArrayLen),
-                "to_string" => Ok(CallTarget::IntToString),
-                "alloc_count" => Ok(CallTarget::AllocCount),
-                "free_count" => Ok(CallTarget::FreeCount),
-                "live_allocations" => Ok(CallTarget::LiveAllocations),
-                "discard_result" => Ok(CallTarget::DiscardResult),
-                "__monotonic_ns" => Ok(CallTarget::MonotonicNs),
-                "__unix_ns" => Ok(CallTarget::UnixNs),
-                "__read_line" => Ok(CallTarget::ReadLine),
-                "__byte_at" => Ok(CallTarget::StringByteAt),
-                "__slice" => Ok(CallTarget::StringSlice),
-                _ => Err(self.internal(
-                    callee.span,
-                    format!("unknown builtin `{name}` in HIR lowering"),
-                )),
-            },
+            Some((SymbolKind::Builtin, name)) => {
+                // Trusted environment operations (ADR-029) dispatch by
+                // the one descriptor table in `yom-types`, recovered
+                // from the resolved builtin symbol's spelling, so no
+                // second spelling or mode list lives here. A user
+                // declaration of the same spelling resolves as a
+                // function above and never reaches this arm.
+                if let Some(op) = EnvOp::ALL.into_iter().find(|op| op.name() == name) {
+                    Ok(CallTarget::Env(op))
+                } else {
+                    match name {
+                        "print" => Ok(CallTarget::Print),
+                        "clone" => Ok(CallTarget::Clone),
+                        "buffer_new" => Ok(CallTarget::BufferNew),
+                        "buffer_push" => Ok(CallTarget::BufferPush),
+                        "buffer_get" => Ok(CallTarget::BufferGet),
+                        "buffer_len" => Ok(CallTarget::BufferLen),
+                        "__write_stdout" => Ok(CallTarget::WriteStdout),
+                        "__write_stderr" => Ok(CallTarget::WriteStderr),
+                        "__decode_utf8" => Ok(CallTarget::DecodeUtf8),
+                        "__encode_utf8" => Ok(CallTarget::EncodeUtf8),
+                        "string_len" => Ok(CallTarget::StringLen),
+                        "len" => Ok(CallTarget::ArrayLen),
+                        "to_string" => Ok(CallTarget::IntToString),
+                        "alloc_count" => Ok(CallTarget::AllocCount),
+                        "free_count" => Ok(CallTarget::FreeCount),
+                        "live_allocations" => Ok(CallTarget::LiveAllocations),
+                        "discard_result" => Ok(CallTarget::DiscardResult),
+                        "__monotonic_ns" => Ok(CallTarget::MonotonicNs),
+                        "__unix_ns" => Ok(CallTarget::UnixNs),
+                        "__read_line" => Ok(CallTarget::ReadLine),
+                        "__byte_at" => Ok(CallTarget::StringByteAt),
+                        "__slice" => Ok(CallTarget::StringSlice),
+                        _ => Err(self.internal(
+                            callee.span,
+                            format!("unknown builtin `{name}` in HIR lowering"),
+                        )),
+                    }
+                }
+            }
             Some((SymbolKind::Function | SymbolKind::Method, _)) => {
                 // Defensive parity with the qualified-call branch:
                 // a placeholder symbol can only be recorded for a

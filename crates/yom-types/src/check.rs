@@ -7,7 +7,7 @@ use yom_ast::{
     Ident, MatchArm, Module, ParamMode, ResultSelector, Stmt, StmtKind, TypeExpr, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
-use yom_resolve::{Resolution, SymbolId, SymbolKind};
+use yom_resolve::{Resolution, SymbolId, SymbolKind, TrustedPrivateOp};
 use yom_source::SourceSpan;
 
 use crate::ops::{negative_literal_fits, unsigned_literal_fits};
@@ -255,6 +255,134 @@ pub struct ExternalFunctionInfo {
     /// Export declaration span, used as the first-mention span when an
     /// imported specialization is interned in the importer.
     pub span: SourceSpan,
+}
+
+/// One trusted private environment operation (ADR-029 argument
+/// bindings checkpoint): the five compiler intrinsics behind the
+/// bundled `std.env` argument-list wrappers. This enum is the single
+/// descriptor source for the operation spellings, parameter modes,
+/// parameter names, canonical parameter types and result shared by
+/// the resolver identities ([`TrustedPrivateOp`]), the catalog
+/// signatures materialized for importers, the checker call path and
+/// HIR lowering; no peer crate keeps a second mode or signature list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EnvOp {
+    /// `__env_args() -> Result[Arguments, EnvError]`: snapshot the
+    /// native program arguments, excluding the executable.
+    Args,
+    /// `__env_empty_args() -> Arguments`: a fresh empty argument list.
+    EmptyArgs,
+    /// `__env_append(mut args: Arguments, move value: string)`: append
+    /// one owned string to the list in place, leaving it usable.
+    Append,
+    /// `__env_count(args: Arguments) -> int`: the number of entries.
+    Count,
+    /// `__env_at(args: Arguments, index: int) -> Option[string]`: a
+    /// fresh owned copy of one entry, or absence out of range.
+    At,
+}
+
+impl EnvOp {
+    /// All five trusted environment operations, in catalog order.
+    pub const ALL: [EnvOp; 5] = [
+        EnvOp::Args,
+        EnvOp::EmptyArgs,
+        EnvOp::Append,
+        EnvOp::Count,
+        EnvOp::At,
+    ];
+
+    /// Returns the resolver-side trusted identity of this operation.
+    pub const fn trusted(self) -> TrustedPrivateOp {
+        match self {
+            EnvOp::Args => TrustedPrivateOp::EnvArgs,
+            EnvOp::EmptyArgs => TrustedPrivateOp::EnvEmptyArgs,
+            EnvOp::Append => TrustedPrivateOp::EnvAppend,
+            EnvOp::Count => TrustedPrivateOp::EnvCount,
+            EnvOp::At => TrustedPrivateOp::EnvAt,
+        }
+    }
+
+    /// Returns the private source spelling bound in the trusted
+    /// `std.env` source. The spelling has exactly one source:
+    /// [`TrustedPrivateOp::name`] for [`EnvOp::trusted`].
+    pub const fn name(self) -> &'static str {
+        self.trusted().name()
+    }
+
+    /// Returns the parameter ownership modes in declaration order:
+    /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`, and
+    /// all-read parameters for `Count`/`At`.
+    pub const fn modes(self) -> &'static [ParamMode] {
+        match self {
+            EnvOp::Args | EnvOp::EmptyArgs => &[],
+            EnvOp::Append => &[ParamMode::Mut, ParamMode::Take],
+            EnvOp::Count => &[ParamMode::Read],
+            EnvOp::At => &[ParamMode::Read, ParamMode::Read],
+        }
+    }
+
+    /// Returns the parameter names in declaration order, parallel to
+    /// [`EnvOp::modes`].
+    const fn param_names(self) -> &'static [&'static str] {
+        match self {
+            EnvOp::Args | EnvOp::EmptyArgs => &[],
+            EnvOp::Append => &["args", "value"],
+            EnvOp::Count => &["args"],
+            EnvOp::At => &["args", "index"],
+        }
+    }
+
+    /// Returns this operation's complete signature in canonical form,
+    /// keyed at `span`: the same parameters (types, modes and names)
+    /// and result the trusted `std.env` wrapper declarations must
+    /// declare exactly, and the signature the checker projects into
+    /// the ordinary function-call path for direct trusted calls.
+    pub fn signature(self, span: SourceSpan) -> ExternalFunctionInfo {
+        let (params, return_type): (Vec<CanonicalType>, CanonicalType) = match self {
+            EnvOp::Args => (
+                Vec::new(),
+                CanonicalType::Result(
+                    Box::new(CanonicalType::Arguments),
+                    Box::new(CanonicalType::Os(OsEnum::EnvError)),
+                ),
+            ),
+            EnvOp::EmptyArgs => (Vec::new(), CanonicalType::Arguments),
+            EnvOp::Append => (
+                vec![
+                    CanonicalType::Arguments,
+                    CanonicalType::Primitive(Primitive::String),
+                ],
+                CanonicalType::Primitive(Primitive::Void),
+            ),
+            EnvOp::Count => (
+                vec![CanonicalType::Arguments],
+                CanonicalType::Primitive(Primitive::Int),
+            ),
+            EnvOp::At => (
+                vec![
+                    CanonicalType::Arguments,
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Option(Box::new(CanonicalType::Primitive(Primitive::String))),
+            ),
+        };
+        ExternalFunctionInfo {
+            params,
+            param_modes: self.modes().to_vec(),
+            param_names: self.param_names().iter().map(|name| (*name).to_owned()).collect(),
+            return_type,
+            span,
+        }
+    }
+}
+
+/// Returns the trusted environment operation bound to the private
+/// source spelling `name`, if any (ADR-029). Dispatch is always by
+/// resolved builtin identity at the call sites; this lookup only
+/// recovers which operation a builtin symbol denotes.
+fn env_op_from_name(name: &str) -> Option<EnvOp> {
+    EnvOp::ALL.into_iter().find(|op| op.name() == name)
 }
 
 /// Checked metadata for one nominal struct.
@@ -4676,17 +4804,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::Name(ident) => {
                 // Direct mode conflicts are a user-function/method
-                // signature rule. Builtins are gated here so an invalid
-                // builtin call (e.g. `print(mut x, x)`, already `E2010`)
-                // does not cascade a spurious `E2021` (review B6).
+                // signature rule, extended to the trusted environment
+                // operations (ADR-029), whose descriptor signature is
+                // projected onto this same ordinary call path. Other
+                // builtins are gated here so an invalid builtin call
+                // (e.g. `print(mut x, x)`, already `E2010`) does not
+                // cascade a spurious `E2021` (review B6).
                 let Some(symbol) = self.resolution.symbol_at(ident.span) else {
                     return;
                 };
-                let callable = self
-                    .resolution
-                    .symbols()
-                    .get(symbol)
-                    .is_some_and(|info| info.kind == SymbolKind::Function);
+                let callable = self.resolution.symbols().get(symbol).is_some_and(|info| {
+                    info.kind == SymbolKind::Function
+                        || (info.kind == SymbolKind::Builtin
+                            && env_op_from_name(&info.name).is_some())
+                });
                 if !callable {
                     return;
                 }
@@ -5184,15 +5315,23 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .signatures
                         .get(&symbol)
                         .map(|signature| signature.params.len()),
-                    SymbolKind::Builtin => Some(match info.name.as_str() {
-                        "__write_stdout" | "__write_stderr" => 1,
-                        "__decode_utf8" | "__encode_utf8" => 1,
-                        "print" | "clone" | "buffer_len" | "string_len" | "len" | "to_string"
-                        | "discard_result" => 1,
-                        "buffer_push" | "buffer_get" | "__byte_at" => 2,
-                        "__slice" => 3,
-                        _ => 0,
-                    }),
+                    // Trusted environment operations take their arity
+                    // from the one descriptor table (ADR-029).
+                    SymbolKind::Builtin => {
+                        if let Some(op) = env_op_from_name(&info.name) {
+                            Some(op.modes().len())
+                        } else {
+                            Some(match info.name.as_str() {
+                                "__write_stdout" | "__write_stderr" => 1,
+                                "__decode_utf8" | "__encode_utf8" => 1,
+                                "print" | "clone" | "buffer_len" | "string_len" | "len"
+                                | "to_string" | "discard_result" => 1,
+                                "buffer_push" | "buffer_get" | "__byte_at" => 2,
+                                "__slice" => 3,
+                                _ => 0,
+                            })
+                        }
+                    }
                     _ => None,
                 }
             }
@@ -8020,7 +8159,63 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    /// Checks one trusted environment call (`__env_args`,
+    /// `__env_empty_args`, `__env_append`, `__env_count`, `__env_at`)
+    /// against its [`EnvOp`] descriptor (ADR-029): the canonical
+    /// signature is materialized with this checker's interners and
+    /// projected into the ordinary function-call argument path, so
+    /// arity (`E2010`), explicit modes (`E2010` for a plain read
+    /// where `mut`/`move` is required or a modifier on a read
+    /// parameter, `E2004` for a `mut` argument that does not name a
+    /// mutable binding, `E2001`/`E2026` for an invalid `move`
+    /// target) and argument types (`E2005`, including a substituted
+    /// sealed owner) are exactly the diagnostics an ordinary wrapper
+    /// call with the same signature would report. Like every call,
+    /// the result stays impure in contract predicates.
+    fn infer_env_call(&mut self, op: EnvOp, args: &[Expr], span: SourceSpan) -> Type {
+        let signature = op.signature(span);
+        if args.len() != signature.params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "function `{}` expects {} argument(s), found {}",
+                    op.name(),
+                    signature.params.len(),
+                    args.len()
+                ),
+                span,
+            );
+        }
+        let mut params = Vec::with_capacity(signature.params.len());
+        for param in &signature.params {
+            params.push(self.materialize_canonical(param, span));
+        }
+        let return_type = self.materialize_canonical(&signature.return_type, span);
+        for (index, arg) in args.iter().enumerate() {
+            // Extra arguments are covered by the arity `E2010` alone
+            // (no duplicate mode `E2010`), exactly as for functions.
+            let Some(expected) = params.get(index).copied() else {
+                let _ = self.infer_expr(arg, None);
+                continue;
+            };
+            let mode = op.modes()[index];
+            let param_name = signature.param_names[index].as_str();
+            self.check_call_argument(arg, mode, Some(expected), param_name, op.name());
+        }
+        return_type
+    }
+
     fn infer_builtin_call(&mut self, name: &str, args: &[Expr], span: SourceSpan) -> Type {
+        // Trusted environment operations (ADR-029) are the one builtin
+        // family with non-read parameters: they are checked through
+        // their descriptor signature on the ordinary function-call
+        // path below, never through the plain-read rule here. This
+        // dispatch is reached only for a resolved builtin symbol, so
+        // a user declaration of the same spelling keeps its ordinary
+        // function meaning and never arrives here.
+        if let Some(op) = env_op_from_name(name) {
+            return self.infer_env_call(op, args, span);
+        }
         // Builtins borrow their arguments read-only (except `buffer_push`,
         // which is checked separately below); explicit `mut`/`move`
         // argument modifiers are never accepted here (P3.01). Only

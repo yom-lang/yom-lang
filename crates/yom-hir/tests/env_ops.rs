@@ -1,0 +1,285 @@
+//! ADR-029 argument-bindings HIR tests: trusted `__env_*` calls
+//! lower to `CallTarget::Env` keyed by the single `yom_types::EnvOp`
+//! descriptor, preserving the written `mut`/`move` argument wrappers
+//! and checked types, while user declarations of the same spellings
+//! stay ordinary `CallTarget::Function` calls.
+
+use yom_hir::{CallTarget, HirExprKind, HirStmtKind, lower_module};
+use yom_lexer::lex;
+use yom_parser::parse;
+use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops};
+use yom_source::{SourceFile, SourceId};
+use yom_types::{EnvOp, Type, check_module};
+
+const ALL_ENV_OPS: [TrustedPrivateOp; 5] = [
+    TrustedPrivateOp::EnvArgs,
+    TrustedPrivateOp::EnvEmptyArgs,
+    TrustedPrivateOp::EnvAppend,
+    TrustedPrivateOp::EnvCount,
+    TrustedPrivateOp::EnvAt,
+];
+
+struct Lowered {
+    resolution: Resolution,
+    hir: yom_hir::HirModule,
+}
+
+fn lower_trusted(source: &str) -> Lowered {
+    let file = SourceFile::new(SourceId::from_index(0), "test.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module_with_trusted_ops(&parsed.module, &ALL_ENV_OPS);
+    assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
+    let checked = check_module(&parsed.module, &resolved.resolution);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    let hir = lower_module(&parsed.module, &resolved.resolution, &checked.info)
+        .expect("valid module lowers");
+    Lowered {
+        resolution: resolved.resolution,
+        hir,
+    }
+}
+
+/// One `(target, args)` pair found by walking expressions and
+/// statements; nested calls inside the walked forms are recorded in
+/// evaluation order (outer call before its arguments' calls).
+#[derive(Debug)]
+struct FoundCall {
+    target: CallTarget,
+    args: Vec<yom_hir::HirExpr>,
+}
+
+fn collect_calls(lowered: &Lowered) -> Vec<FoundCall> {
+    fn walk_expr(expr: &yom_hir::HirExpr, calls: &mut Vec<FoundCall>) {
+        match &expr.kind {
+            HirExprKind::Call { target, args } => {
+                calls.push(FoundCall {
+                    target: *target,
+                    args: args.clone(),
+                });
+                for arg in args {
+                    walk_expr(arg, calls);
+                }
+            }
+            HirExprKind::Unary { operand, .. } => walk_expr(operand, calls),
+            HirExprKind::Binary { left, right, .. } => {
+                walk_expr(left, calls);
+                walk_expr(right, calls);
+            }
+            HirExprKind::MutArg(inner) | HirExprKind::MoveArg(inner) => {
+                walk_expr(inner, calls);
+            }
+            HirExprKind::Old(inner) => walk_expr(inner, calls),
+            HirExprKind::Propagate { operand, .. } => walk_expr(operand, calls),
+            HirExprKind::Member { object, .. } => walk_expr(object, calls),
+            HirExprKind::Index { object, index, .. } => {
+                walk_expr(object, calls);
+                walk_expr(index, calls);
+            }
+            HirExprKind::StructLit { fields, .. } => {
+                for (_, value) in fields {
+                    walk_expr(value, calls);
+                }
+            }
+            HirExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    walk_expr(element, calls);
+                }
+            }
+            HirExprKind::ArrayRepeat { value, .. } => walk_expr(value, calls),
+            HirExprKind::EnumLit { args, .. } => {
+                for arg in args {
+                    walk_expr(arg, calls);
+                }
+            }
+            HirExprKind::Literal(_)
+            | HirExprKind::Local(_)
+            | HirExprKind::FunctionRef(_) => {}
+        }
+    }
+
+    fn walk_block(block: &yom_hir::HirBlock, calls: &mut Vec<FoundCall>) {
+        for statement in &block.statements {
+            match &statement.kind {
+                HirStmtKind::Let { value: Some(value), .. } => walk_expr(value, calls),
+                HirStmtKind::Let { .. } => {}
+                HirStmtKind::Assign { value, .. } => walk_expr(value, calls),
+                HirStmtKind::Expr(expr) => walk_expr(expr, calls),
+                HirStmtKind::Return {
+                    value: Some(value),
+                } => walk_expr(value, calls),
+                HirStmtKind::Return { value: None } => {}
+                HirStmtKind::Assert { condition } => walk_expr(condition, calls),
+                HirStmtKind::If {
+                    condition,
+                    then_block,
+                    else_block,
+                } => {
+                    walk_expr(condition, calls);
+                    walk_block(then_block, calls);
+                    if let Some(else_block) = else_block {
+                        walk_block(else_block, calls);
+                    }
+                }
+                HirStmtKind::With { value, body, .. } => {
+                    walk_expr(value, calls);
+                    walk_block(body, calls);
+                }
+                HirStmtKind::While {
+                    condition, body, ..
+                } => {
+                    walk_expr(condition, calls);
+                    walk_block(body, calls);
+                }
+                HirStmtKind::Match { scrutinee, arms } => {
+                    walk_expr(scrutinee, calls);
+                    for arm in arms {
+                        walk_block(&arm.body, calls);
+                    }
+                }
+                HirStmtKind::Break | HirStmtKind::Continue => {}
+            }
+        }
+    }
+
+    let mut calls = Vec::new();
+    for function in &lowered.hir.functions {
+        walk_block(&function.body, &mut calls);
+        for clause in &function.contracts {
+            walk_expr(&clause.expr, &mut calls);
+        }
+    }
+    for test in &lowered.hir.tests {
+        walk_block(&test.body, &mut calls);
+    }
+    calls
+}
+
+fn local_name(lowered: &Lowered, expr: &yom_hir::HirExpr) -> String {
+    let HirExprKind::Local(symbol) = &expr.kind else {
+        panic!("expected a local argument, found {:?}", expr.kind);
+    };
+    lowered
+        .resolution
+        .symbols()
+        .get(*symbol)
+        .map(|symbol| symbol.name.clone())
+        .expect("local symbol is recorded")
+}
+
+#[test]
+fn trusted_env_calls_lower_to_env_targets_with_written_modes() {
+    let source = concat!(
+        "fn main() -> int:\n",
+        "    var args = __env_empty_args()\n",
+        "    let snapshot = __env_args()\n",
+        "    let value = \"x\"\n",
+        "    __env_append(mut args, move value)\n",
+        "    let first = __env_at(args, 0)\n",
+        "    return __env_count(args)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Env(EnvOp::EmptyArgs),
+            CallTarget::Env(EnvOp::Args),
+            CallTarget::Env(EnvOp::Append),
+            CallTarget::Env(EnvOp::At),
+            CallTarget::Env(EnvOp::Count),
+        ]
+    );
+
+    // Append keeps the written wrappers exactly: `mut` on the list,
+    // `move` on the string, each still naming its binding.
+    let append = &calls[2];
+    assert_eq!(append.args.len(), 2);
+    let HirExprKind::MutArg(list) = &append.args[0].kind else {
+        panic!("append list argument keeps its `mut` wrapper");
+    };
+    assert_eq!(local_name(&lowered, list), "args");
+    assert_eq!(list.ty, Type::Arguments);
+    let HirExprKind::MoveArg(text) = &append.args[1].kind else {
+        panic!("append text argument keeps its `move` wrapper");
+    };
+    assert_eq!(local_name(&lowered, text), "value");
+
+    // Count/at arguments stay plain reads of the same binding.
+    let at = &calls[3];
+    assert_eq!(at.args.len(), 2);
+    assert!(!matches!(at.args[0].kind, HirExprKind::MutArg(_)));
+    assert!(!matches!(at.args[0].kind, HirExprKind::MoveArg(_)));
+    assert_eq!(local_name(&lowered, &at.args[0]), "args");
+    assert_eq!(at.args[1].ty, Type::int());
+
+    let count = &calls[4];
+    assert_eq!(count.args.len(), 1);
+    assert_eq!(local_name(&lowered, &count.args[0]), "args");
+}
+
+#[test]
+fn trusted_wrapper_shape_lowers_env_call_only_at_intrinsic_site() {
+    // The wrapper body forwards `mut args`/`move value` into the
+    // intrinsic, which alone lowers to `CallTarget::Env`; a caller
+    // of the wrapper lowers to the ordinary function target.
+    let source = concat!(
+        "fn append(mut args: Arguments, take value: string):\n",
+        "    __env_append(mut args, move value)\n",
+        "fn main() -> int:\n",
+        "    var args = __env_empty_args()\n",
+        "    let value = \"x\"\n",
+        "    append(mut args, move value)\n",
+        "    return __env_count(args)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+
+    let wrapper = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "append")
+        .expect("append wrapper");
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Env(EnvOp::Append),
+            CallTarget::Env(EnvOp::EmptyArgs),
+            CallTarget::Function(wrapper.symbol),
+            CallTarget::Env(EnvOp::Count),
+        ]
+    );
+}
+
+#[test]
+fn user_function_with_env_spelling_stays_an_ordinary_call() {
+    let source = concat!(
+        "fn __env_count(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__env_count(41))\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+
+    let shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__env_count")
+        .expect("user __env_count function");
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Print,
+            CallTarget::Function(shadow.symbol),
+        ],
+        "the user call inside print carries no env target"
+    );
+}

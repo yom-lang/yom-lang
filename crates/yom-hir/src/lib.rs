@@ -499,6 +499,14 @@ pub enum CallTarget {
     /// source; checked UTF-8 byte-range slice returning freshly
     /// owned `string` on scalar boundaries.
     StringSlice,
+    /// Trusted private environment operation (ADR-029): one of the
+    /// five `__env_*` intrinsics bound by resolved identity only
+    /// inside the bundled `std.env` source, keyed by the single
+    /// [`EnvOp`](yom_types::EnvOp) descriptor (spelling, modes,
+    /// canonical signature) in `yom-types`. Arguments keep their
+    /// written `mut`/`move` wrappers, exactly as for an ordinary
+    /// call with the descriptor signature.
+    Env(yom_types::EnvOp),
 }
 
 /// Typed expression forms.

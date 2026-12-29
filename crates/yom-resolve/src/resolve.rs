@@ -41,7 +41,8 @@ const PREDECLARED_BUILTINS: [&str; 10] = [
 const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// One trusted private operation a bundled module may use (ADR-020,
-/// P3.23; `__slice` per ADR-027, P3.40). These are *not* fallback
+/// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations per
+/// ADR-029). These are *not* fallback
 /// builtins: resolution binds one only when the driver passes the
 /// matching capability for that specific trusted bundled module,
 /// after ordinary lexical lookup, so entry code sees an ordinary
@@ -74,6 +75,25 @@ pub enum TrustedPrivateOp {
     /// `__slice(text: string, start: int, end: int) -> string`, bound
     /// only in the trusted `std.string` bundled source.
     Slice,
+    /// `__env_args() -> Result[Arguments, EnvError]`, bound only in
+    /// the trusted `std.env` bundled source (ADR-029 argument
+    /// bindings checkpoint): a snapshot of the native program
+    /// arguments, excluding the executable.
+    EnvArgs,
+    /// `__env_empty_args() -> Arguments`, bound only in the trusted
+    /// `std.env` bundled source: a fresh empty argument list.
+    EnvEmptyArgs,
+    /// `__env_append(mut args: Arguments, move value: string)`,
+    /// bound only in the trusted `std.env` bundled source: appends
+    /// one owned string to the list in place.
+    EnvAppend,
+    /// `__env_count(args: Arguments) -> int`, bound only in the
+    /// trusted `std.env` bundled source: the number of entries.
+    EnvCount,
+    /// `__env_at(args: Arguments, index: int) -> Option[string]`,
+    /// bound only in the trusted `std.env` bundled source: a fresh
+    /// owned copy of one entry, or absence out of range.
+    EnvAt,
 }
 
 impl TrustedPrivateOp {
@@ -89,6 +109,11 @@ impl TrustedPrivateOp {
             Self::ReadLine => "__read_line",
             Self::ByteAt => "__byte_at",
             Self::Slice => "__slice",
+            Self::EnvArgs => "__env_args",
+            Self::EnvEmptyArgs => "__env_empty_args",
+            Self::EnvAppend => "__env_append",
+            Self::EnvCount => "__env_count",
+            Self::EnvAt => "__env_at",
         }
     }
 }
