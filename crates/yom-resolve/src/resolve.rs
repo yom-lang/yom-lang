@@ -879,7 +879,7 @@ impl Resolver {
                 self.resolve_contract_expr(left, allow_result, result_symbol);
                 self.resolve_contract_expr(right, allow_result, result_symbol);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.resolve_contract_expr(callee, allow_result, result_symbol);
                 for arg in args {
                     self.resolve_contract_expr(arg, allow_result, result_symbol);
@@ -1038,7 +1038,7 @@ impl Resolver {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 self.resolve_expr(callee);
                 for arg in args {
                     self.resolve_expr(arg);

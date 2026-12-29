@@ -118,7 +118,7 @@ fn find_method_call_in_expr(
         ExprKind::Unary { operand, .. } => find_method_call_in_expr(operand, predicate),
         ExprKind::Binary { left, right, .. } => find_method_call_in_expr(left, predicate)
             .or_else(|| find_method_call_in_expr(right, predicate)),
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             find_method_call_in_expr(callee, predicate).or_else(|| {
                 args.iter()
                     .find_map(|arg| find_method_call_in_expr(arg, predicate))

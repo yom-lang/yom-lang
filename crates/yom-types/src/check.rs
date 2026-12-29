@@ -3356,7 +3356,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_contract_calls(left, spans, resource_spans, visited);
                 self.collect_contract_calls(right, spans, resource_spans, visited);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 // Checked predicate helpers (P3.19) are admitted by
                 // resolved identity; their arguments are still
                 // recursively checked below. Every other call — an
@@ -3684,7 +3684,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     stack.push(right);
                     stack.push(left);
                 }
-                ExprKind::Call { callee, args } => {
+                ExprKind::Call { callee, args, .. } => {
                     for arg in args.iter().rev() {
                         stack.push(arg);
                     }
@@ -3859,7 +3859,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     cap_expansion_path(left_path.max(right_path).saturating_add(1)),
                 )
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 let mut size = 1usize;
                 let mut path = 1usize;
                 for child in std::iter::once(callee.as_ref()).chain(args.iter()) {
@@ -3966,7 +3966,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     stack.push((right, here));
                     stack.push((left, here));
                 }
-                ExprKind::Call { callee, args } => {
+                ExprKind::Call { callee, args, .. } => {
                     for arg in args.iter().rev() {
                         stack.push((arg, here));
                     }
@@ -4288,7 +4288,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Binary { left, right, .. } => self
                 .count_expansion_in_expr(left, costs, total)
                 .or_else(|| self.count_expansion_in_expr(right, costs, total)),
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 if let Some(span) = self.count_expansion_in_expr(callee, costs, total) {
                     return Some(span);
                 }
@@ -5330,7 +5330,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.check_borrow_overlaps_expr(left);
                 self.check_borrow_overlaps_expr(right);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 // Enum construction evaluates and stores each payload
                 // argument in turn (like a struct literal), so no
                 // argument stays live across a later one.
@@ -5681,7 +5681,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_read_roots(left, operand_index, out);
                 self.collect_read_roots(right, operand_index, out);
             }
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 // `clone(...)` completes a deep copy into fresh storage
                 // before any consumer runs, so reads inside it are
                 // completed snapshots, not live whole-root accesses
@@ -5949,7 +5949,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     /// receiver, so neither counts here.
     fn collect_root_mutations(&self, expr: &Expr, mutations: &mut Vec<(SymbolId, SourceSpan)>) {
         match &expr.kind {
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 // Declared-arity truncation (R3.3): mutations from
                 // extra operands must not cascade `E2021`.
                 let arity = self
@@ -6176,7 +6176,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Binary { op, left, right } => {
                 self.infer_binary(*op, left, right, expected, expr.span)
             }
-            ExprKind::Call { callee, args } => self.infer_call(callee, args, expr.span, expected),
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => self.infer_call(callee, type_args.as_deref(), args, expr.span, expected),
             ExprKind::Member { object, field } => {
                 // `Enum.Variant` construction: the object is the enum
                 // type name itself, not a value, so it is never inferred
@@ -8623,12 +8627,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn infer_call(
         &mut self,
         callee: &Expr,
+        type_args: Option<&[TypeExpr]>,
         args: &[Expr],
         span: SourceSpan,
         expected: Option<Type>,
     ) -> Type {
         match &callee.kind {
-            ExprKind::Name(ident) => self.infer_named_call(ident, callee, args, span, expected),
+            ExprKind::Name(ident) => {
+                self.infer_named_call(ident, callee, type_args, args, span, expected)
+            }
             ExprKind::Member { object, field } => {
                 self.info.record_expr(callee.span, Type::Error);
                 // `Enum.Variant(args...)` construction, not a method call.
@@ -8859,6 +8866,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         &mut self,
         ident: &Ident,
         callee: &Expr,
+        type_args: Option<&[TypeExpr]>,
         args: &[Expr],
         span: SourceSpan,
         expected: Option<Type>,
@@ -8867,15 +8875,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(symbol) = self.resolution.symbol_at(ident.span)
             && let Some(signature) = self.generics.get(&symbol).cloned()
         {
-            return self.infer_generic(
-                &signature,
-                callee.type_args.as_deref(),
-                args,
-                span,
-                expected,
-            );
+            return self.infer_generic(&signature, type_args, args, span, expected);
         }
-        if callee.type_args.is_some() {
+        if type_args.is_some() {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
                 format!("`{}` is not generic; remove the type arguments", ident.name),

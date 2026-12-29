@@ -78,7 +78,7 @@ pub fn render_expr(expr: &Expr) -> String {
             };
             format!("({op} {} {})", render_expr(left), render_expr(right))
         }
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             let args: Vec<String> = args.iter().map(render_expr).collect();
             format!("Call({}, [{}])", render_expr(callee), args.join(", "))
         }

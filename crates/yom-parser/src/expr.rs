@@ -1,6 +1,6 @@
 //! Expression parsing with foundation precedence and associativity.
 
-use yom_ast::{BinaryOp, Expr, ExprKind, FieldInit, Ident, UnaryOp};
+use yom_ast::{BinaryOp, Expr, ExprKind, FieldInit, Ident, TypeExpr, UnaryOp};
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::{Keyword, TokenKind};
 
@@ -203,7 +203,12 @@ impl Parser<'_> {
     }
 
     fn parse_postfix(&mut self) -> Expr {
-        let mut expr = self.parse_primary();
+        let mut type_args = None;
+        let expr = self.parse_primary(&mut type_args);
+        self.finish_postfix(expr, type_args)
+    }
+
+    fn finish_postfix(&mut self, mut expr: Expr, mut type_args: Option<Box<[TypeExpr]>>) -> Expr {
         loop {
             match self.current().kind {
                 TokenKind::LParen => {
@@ -217,6 +222,7 @@ impl Parser<'_> {
                     let span = self.make_span(expr.span.start(), end.max(expr.span.end()));
                     expr = self.make_expr(
                         ExprKind::Call {
+                            type_args: type_args.take(),
                             callee: Box::new(expr),
                             args,
                         },
@@ -370,7 +376,18 @@ impl Parser<'_> {
         false
     }
 
-    fn parse_primary(&mut self) -> Expr {
+    fn parse_primary(&mut self, type_args: &mut Option<Box<[TypeExpr]>>) -> Expr {
+        // Grouping can recurse to the full nesting limit. Keep the larger
+        // literal and constructor temporaries out of that stack frame.
+        if self.eat(&TokenKind::LParen).is_some() {
+            let inner = self.parse_expr();
+            self.expect_kind(&TokenKind::RParen, "`)` after parenthesized expression");
+            return inner;
+        }
+        self.parse_atom(type_args)
+    }
+
+    fn parse_atom(&mut self, type_args: &mut Option<Box<[TypeExpr]>>) -> Expr {
         let kind = self.current().kind.clone();
         match kind {
             TokenKind::Int(value) => {
@@ -395,9 +412,8 @@ impl Parser<'_> {
             }
             TokenKind::Identifier(_) if self.starts_explicit_call() => {
                 let application = self.parse_type_expr();
-                let mut expr = self.make_expr(ExprKind::Name(application.name), application.span);
-                expr.type_args = application.type_args.map(Vec::into_boxed_slice);
-                expr
+                *type_args = application.type_args.map(Vec::into_boxed_slice);
+                self.make_expr(ExprKind::Name(application.name), application.span)
             }
             TokenKind::Identifier(name) => {
                 let span = self.bump().span;
@@ -413,12 +429,6 @@ impl Parser<'_> {
                 self.make_expr(ExprKind::Name(Ident::new("self", span)), span)
             }
             TokenKind::LBracket => self.parse_array_literal(),
-            TokenKind::LParen => {
-                self.bump();
-                let inner = self.parse_expr();
-                self.expect_kind(&TokenKind::RParen, "`)` after parenthesized expression");
-                inner
-            }
             TokenKind::Eq | TokenKind::PlusEq | TokenKind::MinusEq => {
                 let op = self.bump();
                 self.diagnostic(

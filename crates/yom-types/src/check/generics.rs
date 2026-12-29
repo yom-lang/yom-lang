@@ -493,7 +493,7 @@ impl<'m> TypeChecker<'_, 'm> {
         mut pattern: &'b Pattern,
         mut record: impl FnMut(Constructor<'b>),
     ) -> (&'b Expr, &'b Pattern) {
-        while let ExprKind::Call { callee, args } = &arg.kind
+        while let ExprKind::Call { callee, args, .. } = &arg.kind
             && let ExprKind::Member { object, field } = &callee.kind
             && let [payload] = args.as_slice()
             && argument_mode(payload) == ParamMode::Read
@@ -533,7 +533,11 @@ impl<'m> TypeChecker<'_, 'm> {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => {
                 if let ExprKind::Member { object, .. } = &callee.kind
                     && (self.option_fallback_ident(object).is_some()
                         || self.result_fallback_ident(object).is_some())
@@ -550,7 +554,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 else {
                     return 0;
                 };
-                if callee.type_args.is_some() || matches!(sig.output, Pattern::Known(_)) {
+                if type_args.is_some() || matches!(sig.output, Pattern::Known(_)) {
                     return 0;
                 }
                 let mut priorities = vec![3; sig.declaration.type_params.len()];

@@ -487,8 +487,6 @@ pub enum AssignOp {
 /// An expression with its source span.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Expr {
-    /// Explicit type arguments on a named call's callee, in source order.
-    pub type_args: Option<Box<[TypeExpr]>>,
     /// The expression kind and operands.
     pub kind: ExprKind,
     /// The expression span.
@@ -498,11 +496,7 @@ pub struct Expr {
 impl Expr {
     /// Creates an expression node.
     pub fn new(kind: ExprKind, span: SourceSpan) -> Self {
-        Self {
-            kind,
-            span,
-            type_args: None,
-        }
+        Self { kind, span }
     }
 }
 
@@ -537,6 +531,8 @@ pub enum ExprKind {
     },
     /// A call expression `callee(args...)`.
     Call {
+        /// Explicit type arguments on a named call, in source order.
+        type_args: Option<Box<[TypeExpr]>>,
         /// The callee expression.
         callee: Box<Expr>,
         /// Arguments in source order.
@@ -689,6 +685,7 @@ mod tests {
         let init = Expr::new(ExprKind::IntLit(2), span(40, 41));
         let call = Expr::new(
             ExprKind::Call {
+                type_args: None,
                 callee: Box::new(Expr::new(
                     ExprKind::Name(ident("puts", 30, 34)),
                     span(30, 34),

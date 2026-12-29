@@ -33,6 +33,33 @@ fn binary_op(expr: &yom_ast::Expr) -> Option<BinaryOp> {
 }
 
 #[test]
+fn explicit_types_belong_only_to_the_named_call() {
+    let expr = initializer("make[Option[u8], bool](x)[i](y)");
+    let ExprKind::Call {
+        callee,
+        type_args: None,
+        ..
+    } = expr.kind
+    else {
+        panic!("expected ordinary outer call");
+    };
+    let ExprKind::Index { object, .. } = callee.kind else {
+        panic!("expected index");
+    };
+    let ExprKind::Call {
+        type_args: Some(types),
+        ..
+    } = object.kind
+    else {
+        panic!("expected explicit inner call");
+    };
+    assert_eq!(types.len(), 2);
+    assert_eq!(types[0].name.name, "Option");
+    assert_eq!(types[0].type_args.as_ref().unwrap()[0].name.name, "u8");
+    assert_eq!(types[1].name.name, "bool");
+}
+
+#[test]
 fn precedence_levels_are_enforced() {
     let expr = initializer("a or b and c < d + e * f");
     // or
@@ -139,7 +166,7 @@ fn unary_and_postfix_bind_tighter_than_binary() {
     ));
 
     let expr = initializer("f(1, 2).member[0](3)");
-    let ExprKind::Call { callee, args } = &expr.kind else {
+    let ExprKind::Call { callee, args, .. } = &expr.kind else {
         panic!("expected outer call");
     };
     assert_eq!(args.len(), 1);
@@ -153,6 +180,7 @@ fn unary_and_postfix_bind_tighter_than_binary() {
     let ExprKind::Call {
         callee: inner,
         args,
+        ..
     } = &object.kind
     else {
         panic!("expected inner call");

@@ -138,7 +138,7 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
         ExprKind::Unary { operand, .. } => collect_result_symbol(operand, resolution),
         ExprKind::Binary { left, right, .. } => collect_result_symbol(left, resolution)
             .or_else(|| collect_result_symbol(right, resolution)),
-        ExprKind::Call { callee, args } => {
+        ExprKind::Call { callee, args, .. } => {
             collect_result_symbol(callee, resolution).or_else(|| {
                 args.iter()
                     .find_map(|arg| collect_result_symbol(arg, resolution))
@@ -944,7 +944,7 @@ impl Lowerer<'_> {
                 left: Box::new(self.lower_expr(left)?),
                 right: Box::new(self.lower_expr(right)?),
             },
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args, .. } => {
                 if let ExprKind::Member { object, field } = &callee.kind
                     && let Some(construction) = self.enum_construction(object, field, ty)
                 {
