@@ -2,10 +2,11 @@
   "id": "DX.03",
   "phase": 4,
   "title": "Harden compiler discovery and editor diagnostics",
-  "status": "changes_requested",
+  "status": "testing",
   "review": "Independent review through 0584175 requested explicit missing-linker command coverage and artifact identity for Windows at the integrated extension revision.",
   "follow_up": "Linux rbuild --profile editor 20261229T033345Z-1ebf7b586e4c passed after the split-close fix, including registered-handler tests for untrusted, false, throwing and still-dirty saves across all four commands, and real-host split-view retention, final close and diagnostic recovery.",
   "evidence": [
+    "Linux rbuild --profile editor 20261229T034255Z-bbf681881670 exposed a timeout misclassified as a spawn failure. After separating the two, 20261229T035129Z-6e6a39c0685a passed both markers on VS Code 1.151.1. A timed-out Check retained CRLF diagnostics. With YOM_CC pointing to an absent executable, Run, Build and Test each exited 1 with E0106 on stderr and in Output, no Problems entries or build artifact, and Check recovered. Windows discovery rerun required for the timeout change.",
     "Integrated extension rerun https://github.com/yom-lang/yom-lang/actions/runs/52442250733/job/162227903856 at ed26487a654c23d8c51a93dd2c6d9fa742ff7015, windows-2025 image 20261213.340.1, VS Code 1.151.1, same Alpha 1 ZIP as below. GitHub artifact editor-windows-discovery-1 SHA-256 89e79da7bedf826da6c515182371b6142438fb48d7ed40ae46bfe5d470be79e7. Reviewed observations.json in %TEMP%/opencode/dx-discovery-52442250733: both PATH modes and override passed, invalid and missing CLI cancelled without fallback, Restricted Mode refused Check and Run.",
     "Native Windows development host https://github.com/yom-lang/yom-lang/actions/runs/52441457554/job/162225279683 at b95081190a3596650b6cea8a3d8bbf572fcd5a71: windows-2025 image 20261213.340.1, VS Code 1.151.1, published Alpha 1 ZIP SHA-256 c88524c4c3cf4bf8efc0bdd0f5de121d72aaaa0ce4830db3bf994d6f775d16b0. Stale and refreshed PATH both checked cleanly; valid override won, invalid override and missing CLI cancelled, Restricted Mode (isTrusted=false) cancelled Check and Run. Artifact editor-windows-discovery-1. No installed VSIX claim.",
     "Linux rbuild 20261229T033133Z-e10597a419be preserved the diagnostic in a split but retained it after final close. Changed the close handler to use the tab model instead of stale visible editors."

@@ -1020,10 +1020,10 @@ test('indentation regexes match block headers and reject non-headers', () => {
   for (const line of nonHeaders) {
     assert.ok(!increase.test(line), `no increase: ${JSON.stringify(line)}`);
   }
-  for (const line of ['else:', '    else if x:', 'else: # comment']) {
+  for (const line of ['else:', '    else if x:', 'else: # comment', '        case Option.None:']) {
     assert.ok(decrease.test(line), `decrease: ${JSON.stringify(line)}`);
   }
-  for (const line of ['fn main():', 'if x:', 'while x:', 'let elsex = 1']) {
+  for (const line of ['fn main():', 'if x:', 'while x:', 'let elsex = 1', '    casey = 1']) {
     assert.ok(!decrease.test(line), `no decrease: ${JSON.stringify(line)}`);
   }
 });

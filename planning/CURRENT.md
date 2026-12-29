@@ -7,8 +7,8 @@ journey. Start Windows setup and discovery work at kickoff. Reproduce on
 
 **Alpha 2:** [DX.01 audit](phase-04/DX.01.json) independently accepted at
 `c4e5d67`. [DX.02 language support](phase-04/DX.02.json) accepted through
-`0584175`. [DX.03 compiler integration](phase-04/DX.03.json) needs
-missing-linker command coverage and re-review.
+`0584175`. [DX.03 compiler integration](phase-04/DX.03.json) passed Linux
+timeout and missing-linker recovery; Windows rerun and re-review pending.
 [DX.04 packaging](phase-04/DX.04.json), [DX.05 host harness](phase-04/DX.05.json),
 [DX.06 onboarding](phase-04/DX.06.json) and [DX.07 measurement design](phase-04/DX.07.json)
 started from `c787232` in isolated worktrees. The [audit](phase-04/editor-audit.md)

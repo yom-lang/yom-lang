@@ -657,6 +657,47 @@ async function run() {
       'CRLF diagnostic ends at line 1, character 18'
     );
 
+    // Use the real CLI with a missing linker only in its child environment.
+    // Check must still work without a linker, even after a failed build.
+    const noLinkerCli = writeFakeCli('no-linker-yom', [
+      '#!/bin/sh',
+      'export YOM_CC="$0.missing-cc"',
+      'exec "$YOM_EDITOR_SMOKE_CLI" "$@"',
+    ]);
+    const timeoutCli = writeFakeCli('timeout-yom', ['#!/bin/sh', 'exec sleep 15']);
+    const previousTimeout = config.inspect('timeoutSeconds').globalValue;
+    try {
+      await config.update('cliPath', timeoutCli, vscode.ConfigurationTarget.Global);
+      await config.update('timeoutSeconds', 1, vscode.ConfigurationTarget.Global);
+      const timeout = await vscode.commands.executeCommand('yom.check');
+      assert.equal(timeout.timedOut, true);
+      assert.equal(timeout.cancelled, true);
+      assert.deepEqual(vscode.languages.getDiagnostics(crlfUri), crlfDiagnostics);
+      await config.update('cliPath', noLinkerCli, vscode.ConfigurationTarget.Global);
+      await config.update('timeoutSeconds', previousTimeout, vscode.ConfigurationTarget.Global);
+      const linkUri = vscode.Uri.file(path.join(spacedDir, 'no-linker.yom'));
+      fs.writeFileSync(linkUri.fsPath, HELLO, 'utf8');
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(linkUri));
+      for (const command of ['yom.run', 'yom.build', 'yom.test']) {
+        const result = await vscode.commands.executeCommand(command);
+        assert.equal(result.exitCode, 1, `${command}: ${JSON.stringify(result)}`);
+        assert.match(result.stderr, /E0106/);
+        if (command === 'yom.build') assert.equal(fs.existsSync(result.outputPath), false);
+        assert.deepEqual(vscode.languages.getDiagnostics(linkUri), []);
+      }
+      await waitFor('all three E0106 messages in the Yom output channel', () =>
+        vscode.workspace.textDocuments.some(doc => doc.uri.scheme === 'output' &&
+          doc.getText().includes('no-linker.yom') && (doc.getText().match(/E0106/g) || []).length >= 3)
+      , 5000);
+      const recovered = await vscode.commands.executeCommand('yom.check');
+      assert.equal(recovered.diagnostics, 0);
+      assert.deepEqual(vscode.languages.getDiagnostics(linkUri), []);
+      console.log('[editor-smoke] timeout retention, missing linker and Check recovery passed');
+    } finally {
+      await config.update('timeoutSeconds', previousTimeout, vscode.ConfigurationTarget.Global);
+      await config.update('cliPath', cli, vscode.ConfigurationTarget.Global);
+    }
+
     // Malformed JSON from the CLI is reported as an editor-level
     // diagnostic, and restoring the real CLI recovers cleanly.
     const malformedCli = writeFakeCli('fake-malformed-yom', [

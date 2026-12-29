@@ -168,10 +168,6 @@ async function executeCli(resolved, argv, options) {
 }
 
 function reportSpawnFailure(result, executable, explicit, missingHint) {
-  if (result.timedOut) {
-    logLine(`[yom] Command timed out and was cancelled: ${executable}`);
-    return true;
-  }
   if (!result.spawnError) {
     return false;
   }
@@ -579,6 +575,7 @@ async function runExplicit(kind, document) {
     logLine(`[yom] ${kind} exited with code ${result.exitCode}.`);
   }
   return {
+    ...(result.timedOut ? { cancelled: true } : {}),
     exitCode: result.exitCode,
     timedOut: result.timedOut,
     stdout: result.stdout.toString('utf8'),

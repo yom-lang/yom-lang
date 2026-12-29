@@ -150,7 +150,7 @@ async function collectFacts() {
     };
   }
 
-  facts.helloRun = { attempted: false, reason: 'yom.run not registered' };
+  facts.helloRun = { attempted: false, reason: 'not exercised in this scenario' };
   if (process.env.YOM_AUDIT_EXERCISE_FULL === '1') {
     facts.badCheck = { attempted: false, reason: 'yom.check not registered' };
     const badPath = process.env.YOM_AUDIT_FIXTURE_BAD;
