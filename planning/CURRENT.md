@@ -38,6 +38,21 @@ SHA-256. See the [release record](releases/v0.1.0-alpha.3.md).
 
 **Alpha 4 in progress:** the owner authorized proceeding with the Alpha 4 local-module slice on 2026-12-29. Early [P5.09](phase-05/P5.09.json), [P5.10](phase-05/P5.10.json), [P5.17](phase-05/P5.17.json) and [P5.18](phase-05/P5.18.json) scope is implemented at `34e505c`: `yom.toml` manifests, `[dependencies]` path entries, transitive local imports, `pub fn` exports, deterministic `E2024` rejection of missing/private/ambiguous/cyclic/undeclared modules, and build-output protection for every loaded source and manifest. Independent review returned **ACCEPT** at `34e505c`. `rbuild --profile check` (`20261229T083852Z-b5c47a75a107`), the final clean `rbuild --profile editor` (`20261229T084223Z-1a9d1aca3196`) and [Actions run 52484277400](https://github.com/yom-lang/yom-lang/actions/runs/52484277400) (Windows `162366255939`, Linux `162366255654`) passed. OS services (`std.env`, `std.fs`, `std.process`), JSON values and the full task/P4 gates remain open.
 
+**ADR-028 integration:** `dx/alpha3` merge `e433d3dcfef4b88d76b888bcaf42231b19639a3d`
+passed `rbuild --profile check` (`20261229T090019Z-4ebd2d01ea3c`) and
+[Actions run 52486713614](https://github.com/yom-lang/yom-lang/actions/runs/52486713614)
+(Windows `162374468836`, Linux `162374469593`).
+
+**Parallel kickoff (2026-12-29, base `01c6e52`):** [P5.18](phase-05/P5.18.json)
+package identity and root-manifest protection follow-up passed independent
+review at `4b7f211`. After a test-only lint fix, `d4478bf` passed the remote
+workspace check (`20261229T090737Z-6ea25ec1de78`) and
+[Windows/Linux CI](https://github.com/yom-lang/yom-lang/actions/runs/52488129032).
+[Interface proposals](phase-05/alpha4-interfaces.md) cover
+F-A4-OS, JSON storage and trusted editor reads with unsaved buffers. See the
+[dependency plan](phase-04/acceleration.md#alpha-4--practical-applications).
+Review the shared contract and confirm scope before dispatching OS adapters.
+
 **Progress:** 118/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.

@@ -5,6 +5,8 @@
   "status": "in_progress",
   "parallel_scope": "Owner approved proceeding with the Alpha 4 local-module slice on 2026-12-29. Local absolute/relative path dependencies and a shared library graph are implemented ahead of the P4 gate; full task completion remains pending.",
   "evidence": [
+    "Reviewed code 4b7f211e0b2be928912b8e12a4a6e3ad7aec44f5 passed https://github.com/yom-lang/yom-lang/actions/runs/52487776998 on Windows (162378011596) and Linux (162378011259) before the test-only lint cleanup.",
+    "Independent code review ACCEPT at 4b7f211 for native canonical manifest/entry identity, shared diamond, distinct manifests sharing an entry, and root manifest aliases. d4478bf4537d599b5a406fdb78e7fb3c8d5d104e removes a redundant concat! from one test literal after Clippy. Remote workspace check 20261229T090737Z-6ea25ec1de78 passed including project_modules; https://github.com/yom-lang/yom-lang/actions/runs/52488129032 passed on Windows (162379194766) and Linux (162379195188). No task or gate approval.",
     "Local-module slice in 34e505c resolves local path dependencies relative to the declaring manifest (absolute paths and paths with spaces supported), builds transitive graphs, reflects library edits on the next build, protects every loaded source and manifest from build-output aliasing, and rejects missing, private, undeclared, ambiguous and cyclic dependencies with E2024 and no artifact. Independent review ACCEPT at 34e505c; tests in 20261229T083451Z-ffb82c2e6a3c, workspace gate 20261229T083852Z-b5c47a75a107 and Actions run 52484277400 (Windows 162366255939, Linux 162366255654) passed."
   ],
   "dependencies": [
@@ -17,6 +19,7 @@
     "docs/TOOLCHAIN.md"
   ],
   "scope": [
+    "Follow-up at 01c6e52 (ADR-010): crates/yom-driver/src/{modules,pipeline}.rs and tests/project_modules.rs only. Resolve a diamond with one canonical manifest and entry once; distinct manifests sharing an entry under one qualifier must produce E2024 and no artifact. Reject output aliases of the root manifest with E0104 and preserve bytes. Compare native paths without lossy conversion.",
     "Local dependencies",
     "Build local dependency graph"
   ],
@@ -36,6 +39,9 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
+    "rbuild cargo test --locked -p yom-driver --test project_modules",
+    "rbuild --profile check",
+    "GitHub Actions alpha3.yml on windows-2025 and ubuntu-24.04",
     "cargo fmt --all -- --check",
     "cargo clippy --workspace --all-targets -- -D warnings",
     "cargo test --workspace",
