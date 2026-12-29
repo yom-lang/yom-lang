@@ -1375,6 +1375,74 @@ impl<'a, 'i> Runner<'a, 'i> {
         locals: &mut [Option<Value>],
         instruction: &Instruction,
     ) -> Result<(), RunError> {
+        // Keep the large non-recursive instruction frame off the stack
+        // across Yom calls, especially on Windows debug builds.
+        let InstructionKind::Call {
+            dest,
+            target: CallTarget::Function(symbol),
+            args,
+        } = &instruction.kind
+        else {
+            return self.exec_nonrecursive_instruction(function, locals, instruction);
+        };
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            values.push(self.read_operand(locals, arg)?);
+        }
+        let module = self.module;
+        let Some(callee) = module
+            .functions
+            .iter()
+            .find(|function| function.symbol == Some(*symbol))
+        else {
+            return Err(RunError::Internal(format!(
+                "call to unknown function symbol {symbol}"
+            )));
+        };
+        let (result, final_params) = self.exec_function(callee, values)?;
+        if let Some(dest) = dest {
+            let Some(value) = result else {
+                return Err(RunError::Internal(format!(
+                    "void function `{}` returned no value for destination {dest}",
+                    callee.name
+                )));
+            };
+            Self::write_local(locals, *dest, value)?;
+        }
+        // Copy mut parameters back on normal return, like native slot pointers.
+        for (index, arg) in args.iter().enumerate() {
+            let is_mut = callee.params.get(index).is_some_and(|param| {
+                callee
+                    .locals
+                    .get(param.index())
+                    .is_some_and(|local| local.param_mode.is_exclusive())
+            });
+            if !is_mut {
+                continue;
+            }
+            let Operand::Local(local) = arg else {
+                continue;
+            };
+            let final_value = final_params.get(index).cloned().flatten();
+            match locals.get_mut(local.index()) {
+                Some(slot) => *slot = final_value,
+                None => {
+                    return Err(RunError::Internal(format!(
+                        "mut copy-back target {local} is out of range"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_nonrecursive_instruction(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        instruction: &Instruction,
+    ) -> Result<(), RunError> {
         let span = instruction.span;
         match &instruction.kind {
             InstructionKind::Const { dest, value } => {
@@ -1848,55 +1916,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                         self.stdout.push_str(&text);
                         self.stdout.push('\n');
                     }
-                    CallTarget::Function(symbol) => {
-                        let module = self.module;
-                        let Some(callee) = module
-                            .functions
-                            .iter()
-                            .find(|function| function.symbol == Some(*symbol))
-                        else {
-                            return Err(RunError::Internal(format!(
-                                "call to unknown function symbol {symbol}"
-                            )));
-                        };
-                        let (result, final_params) = self.exec_function(callee, values)?;
-                        if let Some(dest) = dest {
-                            let Some(value) = result else {
-                                return Err(RunError::Internal(format!(
-                                    "void function `{}` returned no value for destination {dest}",
-                                    callee.name
-                                )));
-                            };
-                            Self::write_local(locals, *dest, value)?;
-                        }
-                        // Copy `mut` parameters back into the caller's
-                        // argument locals on normal return (the native
-                        // backend achieves the same copy-in/copy-out
-                        // through a slot pointer; see codegen docs).
-                        for (index, arg) in args.iter().enumerate() {
-                            let is_mut = callee.params.get(index).is_some_and(|param| {
-                                callee
-                                    .locals
-                                    .get(param.index())
-                                    .is_some_and(|local| local.param_mode.is_exclusive())
-                            });
-                            if !is_mut {
-                                continue;
-                            }
-                            let Operand::Local(local) = arg else {
-                                continue;
-                            };
-                            let final_value = final_params.get(index).cloned().flatten();
-                            match locals.get_mut(local.index()) {
-                                Some(slot) => *slot = final_value,
-                                None => {
-                                    return Err(RunError::Internal(format!(
-                                        "mut copy-back target {local} is out of range"
-                                    )));
-                                }
-                            }
-                        }
-                    }
+                    CallTarget::Function(_) => unreachable!("handled by exec_instruction"),
                     CallTarget::DiscardResult => {
                         // Acknowledgement only (ADR-019): the argument
                         // was evaluated once into `values` above as an
