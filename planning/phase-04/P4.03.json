@@ -2,7 +2,7 @@
   "id": "P4.03",
   "phase": 4,
   "title": "Monomorphization",
-  "status": "pending",
+  "status": "ready",
   "dependencies": [
     "P4.02"
   ],
@@ -23,6 +23,8 @@
     "Concrete HIR and layout identities with direct targets, bounded expansion diagnostics and instance counters; ordinary verified MIR only"
   ],
   "allowed_files": [
+    "crates/yom-driver/src/modules/interactive.rs", "crates/yom-mir/tests/env_modes.rs",
+    ".github/workflows/windows-native.yml",
     "planning/phase-04/P4.03.json", "planning/CURRENT.md", "planning/progress.json",
     "docs/TYPE_SYSTEM.md", "docs/GRAMMAR.md", "docs/CONTRACTS.md", "docs/DIAGNOSTICS.md",
     "crates/yom-ast/src/lib.rs", "crates/yom-parser/src/expr.rs", "crates/yom-parser/src/parser.rs",
@@ -35,6 +37,9 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Start with private free functions whose sole statement returns one resolved parameter of matching symbolic type. Keep a diagnostic for unsupported bodies and contracts until checked. Repeated equal keys emit one instance; distinct declared identities and ordered arguments never alias.",
+    "Limit to 4096 distinct instances per merged program and 64 active expansion levels (inclusive); test limits and one beyond, checking reuse before either limit. Same-key recursion is a reference, not expansion.",
+    "Approved Actions windows-native.yml native matrix: ubuntu-24.04 x86_64-unknown-linux-gnu and windows-2025 x86_64-pc-windows-msvc. Exercise interpreter and native generic fixtures in debug and release, record head SHA, run URL and job IDs before acceptance.",
     "crates/yom-driver/tests/generics.rs: identity[int], identity[u8], repeated and nested calls, same-instance recursion, expanding recursion, invalid unused body, move-only take and use-after-move, failing requires and ensures with original spans",
     "Pair[A, B] and Choice[T]: distinct concrete field and payload layouts, invariant failures, rejection of invalid resource storage, direct and recursive layout cycles",
     "Concrete baseline, generic equivalent, repeated identical calls and growing distinct type sets; record instance counts, median of five warm pass timings and native executable byte deltas per ADR-032"

@@ -2,8 +2,8 @@
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
-at `a9dd7e1`. [P4.02](phase-04/P4.02.json) nested inference corrections passed
-the remote workspace check and await re-review. Execution remains gated.
+at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference independently accepted
+at `2a81cd1`. Next: [P4.03](phase-04/P4.03.json) specialization.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference
@@ -167,7 +167,7 @@ awaits P5.14 and P4. Next: [project-aware editor support](phase-05/editor-projec
 as one planning package for Yom v0.1.0. No port, replacement or change to
 the P5.22 subset or phase gates is authorized by this design work.
 
-**Progress:** 119/257 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 120/257 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 

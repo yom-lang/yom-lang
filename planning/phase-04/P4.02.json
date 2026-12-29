@@ -2,8 +2,9 @@
   "id": "P4.02",
   "phase": 4,
   "title": "Generic type inference",
-  "status": "review",
+  "status": "completed",
   "evidence": [
+    "Independent re-review ACCEPT 2a81cd1 (ses_d3c3e7aacffeydyQZ3AScC0rnK): all prior blockers resolved, payload storage backstops and remote job logs verified.",
     "Independent review 186efc9 requested corrections for nested concrete evidence through constructors/array patterns and partial Result context. Add both-order, Ok/Err and storage regressions.",
     "Revised: follow parameter occurrences through compound signatures and active constructor payloads. Reassemble partial constructors after sibling constraints. Existing intern_option/intern_result storage checks covered by regressions for all three slots.",
     "Nine source inference tests passed 20261229T213235Z-07afc16b3011 and after callback cleanup 20261229T213424Z-48076d6f5948. Full rbuild --profile check 20261229T213446Z-840476ae555f passed; PowerShell pipeline reported 1 after Tailscale SSH timeout, rbuild --jobs independently confirms passed exit=0.",
