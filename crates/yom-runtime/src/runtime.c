@@ -2039,6 +2039,39 @@ static int64_t yom_os_directory_tag_windows(const wchar_t *path) {
  * for anything malformed. Callers validate first, so a NULL here
  * is reported as the operation's Io tag.
  */
+/*
+ * Checks the wide path's Win32 shape before host probing: NTFS
+ * components are limited to 255 UTF-16 units and the extended path
+ * limit is 32,767 units. A path violating either is InvalidPath,
+ * not a missing file merely because Win32 reports a generic
+ * not-found error for an over-long component.
+ */
+static int yom_os_wide_path_shape_valid(const wchar_t *path) {
+    size_t index = 0;
+    size_t component = 0;
+    for (;;) {
+        wchar_t unit = path[index];
+        if (unit == 0) {
+            return component <= 255;
+        }
+        if (unit == L'/' || unit == L'\\') {
+            if (component > 255) {
+                return 0;
+            }
+            component = 0;
+        } else {
+            if (component == 255) {
+                return 0;
+            }
+            component += 1;
+        }
+        index += 1;
+        if (index >= 32768) {
+            return 0;
+        }
+    }
+}
+
 static wchar_t *yom_os_utf8_to_wide(const char *text, int64_t line,
                                     int64_t column) {
     uint64_t length = (uint64_t)strlen(text);
@@ -2207,6 +2240,10 @@ static int64_t yom_os_read_bytes(const char *path, unsigned char **out_data,
     if (wide_path == NULL) {
         return 5;
     }
+    if (!yom_os_wide_path_shape_valid(wide_path)) {
+        yom_free(wide_path);
+        return 0;
+    }
     tag = yom_os_directory_tag_windows(wide_path);
     if (tag >= 0) {
         yom_free(wide_path);
@@ -2325,6 +2362,10 @@ static int64_t yom_os_write_bytes(const char *path,
     uint64_t offset = 0;
     if (wide_path == NULL) {
         return 5;
+    }
+    if (!yom_os_wide_path_shape_valid(wide_path)) {
+        yom_free(wide_path);
+        return 0;
     }
     tag = yom_os_directory_tag_windows(wide_path);
     if (tag >= 0) {
