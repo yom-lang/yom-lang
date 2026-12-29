@@ -156,13 +156,27 @@ fn os_enum_from_name(name: &str) -> Option<OsEnum> {
     OsEnum::ALL.into_iter().find(|os| os.name() == name)
 }
 
-/// Returns whether `name` is one of the two reserved sealed-owner
-/// type names `Arguments` / `ProcessOutput` (ADR-029). Those types
-/// are not represented by this checkpoint: the names are reserved
-/// against declaration and direct type use, and neither buffers nor
-/// integers can construct them.
+/// Returns whether `name` is one of the two sealed-owner type
+/// names `Arguments` / `ProcessOutput` (ADR-029). The names remain
+/// reserved against struct/enum declarations (`E2023`); in type
+/// position they denote the sealed owner types returned by
+/// [`sealed_os_type_from_name`], and in value position they have no
+/// constructor syntax at all.
 fn is_reserved_sealed_os_type(name: &str) -> bool {
     matches!(name, "Arguments" | "ProcessOutput")
+}
+
+/// Returns the sealed owned type named `name` (ADR-029), if it is
+/// one of the two sealed-owner spellings. Neither sealed type is a
+/// primitive, an array element or a constructor type: values are
+/// obtainable only from the compiler-provided OS operations, or by
+/// an explicit `clone` of such a value.
+fn sealed_os_type_from_name(name: &str) -> Option<Type> {
+    match name {
+        "Arguments" => Some(Type::Arguments),
+        "ProcessOutput" => Some(Type::ProcessOutput),
+        _ => None,
+    }
 }
 
 /// Returns the payload type of `os`'s variant at `tag`: `int` for
@@ -187,6 +201,10 @@ pub enum CanonicalType {
     InputError,
     /// One of the four compiler-provided OS enums (ADR-029).
     Os(OsEnum),
+    /// The sealed `Arguments` owned handle (ADR-029).
+    Arguments,
+    /// The sealed `ProcessOutput` owned handle (ADR-029).
+    ProcessOutput,
     /// `Option[T]` keyed by its canonical payload.
     Option(Box<CanonicalType>),
     /// `Result[T, E]` keyed by its canonical ordered payload pair.
@@ -202,6 +220,8 @@ impl CanonicalType {
             Self::Primitive(primitive) => primitive.name().to_owned(),
             Self::InputError => "InputError".to_owned(),
             Self::Os(os) => os.name().to_owned(),
+            Self::Arguments => "Arguments".to_owned(),
+            Self::ProcessOutput => "ProcessOutput".to_owned(),
             Self::Option(payload) => format!("Option[{}]", payload.display_name()),
             Self::Result(success, error) => {
                 format!(
@@ -390,10 +410,11 @@ impl TypeInfo {
     /// Returns the semantic (symbol-independent) canonical form of a
     /// type checked in this module, if it has one (ADR-020, P3.23).
     ///
-    /// Primitives, fixed arrays of primitives, and the compiler-known
+    /// Primitives, fixed arrays of primitives, the compiler-known
     /// enums (`InputError`, the ADR-029 OS enums, `Option[T]`,
     /// `Result[T, E]`, keyed structurally by kind and recursively
-    /// canonical payloads) have
+    /// canonical payloads) and the sealed ADR-029 owners
+    /// (`Arguments`, `ProcessOutput`) have
     /// canonical forms; user structs/enums and arrays of them do not,
     /// because their identity is the declaring module's symbol, never
     /// an exporter-local number another checker could reuse. This is
@@ -439,11 +460,15 @@ impl TypeInfo {
     }
 
     /// Returns whether values of `ty` are trivially Copy in this module.
+    /// The sealed `Arguments`/`ProcessOutput` owners are never Copy
+    /// (ADR-029), so every aggregate or specialization containing
+    /// one is non-Copy as well.
     pub fn is_copy_type(&self, ty: Type) -> bool {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer) => false,
             Type::Primitive(Primitive::Void) => false,
             Type::Primitive(_) => true,
+            Type::Arguments | Type::ProcessOutput => false,
             Type::Struct(symbol) => self
                 .struct_by_symbol(symbol)
                 .is_some_and(|info| info.copyable),
@@ -1932,29 +1957,37 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             return self.intern_os_enum(os, ty.span);
         }
-        // Reserved sealed-owner names (ADR-029): `Arguments` and
-        // `ProcessOutput` are compiler-provided sealed handles, not
-        // user types. This checkpoint represents neither as a `Type`,
-        // so a direct type use is rejected here; a declaration is
-        // already `E2023` above, and neither buffers nor integers
-        // can construct them.
-        if is_reserved_sealed_os_type(&ty.name.name) {
+        // Sealed owned OS types (ADR-029): `Arguments` and
+        // `ProcessOutput` are compiler-provided sealed handles,
+        // available in type position everywhere, even without
+        // imports, and reserved against struct/enum declarations
+        // (`E2023` above) before ordinary lookup, so no user type
+        // shadows them here. Like the OS enums, they take no type
+        // arguments. Neither is a primitive or an array element
+        // (the array branch above rejects them), and neither has
+        // any constructor or implicit conversion: values come only
+        // from the compiler-provided OS operations, or an explicit
+        // `clone` of such a value — never from integers, buffers,
+        // member syntax or a call.
+        if let Some(sealed_ty) = sealed_os_type_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
                     let _ = self.resolve_type(arg, false);
                 }
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    format!(
+                        "`{}` does not take type arguments, found {}; \
+                         write `{}` as the type",
+                        ty.name.name,
+                        args.len(),
+                        ty.name.name
+                    ),
+                    ty.span,
+                );
+                return Type::Error;
             }
-            self.error(
-                DiagnosticCode::UNKNOWN_TYPE,
-                format!(
-                    "`{}` is a reserved sealed type name and cannot be \
-                     declared or used as an ordinary type; obtain it \
-                     from the compiler-provided OS operations",
-                    ty.name.name
-                ),
-                ty.span,
-            );
-            return Type::Error;
+            return sealed_ty;
         }
         if let Some(args) = &ty.type_args {
             for arg in args {
@@ -2078,6 +2111,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .enum_by_symbol(symbol)
                 .map(|info| info.name.clone())
                 .unwrap_or_else(|| ty.name()),
+            Type::Arguments | Type::ProcessOutput => ty.name(),
             Type::Array { element, length } => {
                 format!("[{}; {length}]", self.display_type(element.to_type()))
             }
@@ -4745,6 +4779,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 ty,
                 Type::Struct(_)
                     | Type::Enum(_)
+                    | Type::Arguments
+                    | Type::ProcessOutput
                     | Type::Array { .. }
                     | Type::Primitive(Primitive::String | Primitive::Buffer)
             )
@@ -4973,6 +5009,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ty,
                     Type::Struct(_)
                         | Type::Enum(_)
+                        | Type::Arguments
+                        | Type::ProcessOutput
                         | Type::Array { .. }
                         | Type::Primitive(Primitive::String | Primitive::Buffer)
                 );
@@ -5000,6 +5038,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ty,
             Type::Struct(_)
                 | Type::Enum(_)
+                | Type::Arguments
+                | Type::ProcessOutput
                 | Type::Array { .. }
                 | Type::Primitive(Primitive::String | Primitive::Buffer)
         );
@@ -5293,6 +5333,28 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     };
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                }
+                // Member syntax on a bare sealed-owner name is a
+                // construction attempt (ADR-029): the sealed types
+                // have no members and no constructor, so this is
+                // `E2010`, never a forged owner. A *value* of a
+                // sealed type falls through to the generic
+                // member-access rejection below instead.
+                if let Some(sealed_ty) = self.sealed_fallback_type(object) {
+                    self.info.record_expr(object.span, sealed_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!(
+                            "`{}` is a sealed compiler-provided type and has no \
+                             member `{}`; it cannot be constructed with member \
+                             syntax — obtain it from the compiler-provided OS \
+                             operations",
+                            sealed_ty.name(),
+                            field.name
+                        ),
+                        field.span,
+                    );
+                    return Type::Error;
                 }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
@@ -5759,6 +5821,29 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.os_enum_of_symbol(symbol).is_some()
     }
 
+    /// Returns the sealed type `ident` denotes as a fallback name
+    /// (ADR-029): exact `Arguments`/`ProcessOutput` spelling, no
+    /// resolved symbol at all, and no user struct/enum type of that
+    /// name (such a declaration is separately rejected `E2023`). A
+    /// lexical binding of the same spelling keeps its ordinary
+    /// meaning and is never reinterpreted as the sealed type. This
+    /// identifies a *rejected* construction use of the name in value
+    /// position — the sealed types have no constructor syntax.
+    fn sealed_fallback_type_name(&self, ident: &Ident) -> Option<Type> {
+        let ty = sealed_os_type_from_name(&ident.name)?;
+        self.is_fallback_name(ident, &ident.name).then_some(ty)
+    }
+
+    /// Returns the sealed type when `object` is exactly a fallback
+    /// sealed-owner name (ADR-029), under the same true-absence rule
+    /// as [`Self::sealed_fallback_type_name`].
+    fn sealed_fallback_type(&self, object: &Expr) -> Option<Type> {
+        let ExprKind::Name(ident) = &object.kind else {
+            return None;
+        };
+        self.sealed_fallback_type_name(ident)
+    }
+
     /// Returns whether `ident` is the fallback `Option` name (ADR-016):
     /// spelled `Option`, with **no resolved symbol at all** in
     /// resolution, and no user struct/enum type of that name. True
@@ -5844,6 +5929,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .get(&symbol)
                 .cloned()
                 .unwrap_or_else(|| ty.name()),
+            Type::Arguments | Type::ProcessOutput => ty.name(),
             Type::Array { element, length } => {
                 format!(
                     "[{}; {length}]",
@@ -5866,6 +5952,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         match ty {
             Type::Primitive(Primitive::String | Primitive::Buffer | Primitive::Void) => false,
             Type::Primitive(_) => true,
+            // Sealed owners are never Copy (ADR-029), so any
+            // specialization carrying one is non-Copy too.
+            Type::Arguments | Type::ProcessOutput => false,
             Type::Struct(symbol) => self
                 .info
                 .struct_by_symbol(symbol)
@@ -6158,6 +6247,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
             CanonicalType::InputError => self.intern_input_error(span),
             CanonicalType::Os(os) => self.intern_os_enum(*os, span),
+            CanonicalType::Arguments => Type::Arguments,
+            CanonicalType::ProcessOutput => Type::ProcessOutput,
             CanonicalType::Option(payload) => {
                 let payload_ty = self.materialize_canonical(payload, span);
                 self.intern_option(payload_ty, span)
@@ -6858,8 +6949,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 ArrayElement::Struct(symbol)
             }
-            // Enum array elements stay deferred in P3.06 (ADR-012).
-            Type::Enum(_) => {
+            // Enum array elements stay deferred in P3.06 (ADR-012),
+            // and the sealed owners are never array elements either
+            // (ADR-029).
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -6924,11 +7017,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             return Type::Error;
         }
-        // Enum array elements stay deferred (ADR-012): reject with
+        // Enum array elements stay deferred (ADR-012) and the sealed
+        // owners are never array elements (ADR-029): reject with
         // `E2006` before the Copy-element check, so a non-Copy enum
-        // repeat reports only the deferred-element error, not `E2016`
-        // (B3).
-        if matches!(value_ty, Type::Enum(_)) {
+        // or sealed repeat reports only the deferred-element error,
+        // not `E2016` (B3).
+        if matches!(value_ty, Type::Enum(_) | Type::Arguments | Type::ProcessOutput) {
             self.error(
                 DiagnosticCode::UNKNOWN_TYPE,
                 "array element type must be a primitive or struct type",
@@ -6951,8 +7045,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 ArrayElement::Primitive(primitive)
             }
             Type::Struct(symbol) => ArrayElement::Struct(symbol),
-            // Enum array elements stay deferred in P3.06 (ADR-012).
-            Type::Enum(_) => {
+            // Enum array elements stay deferred in P3.06 (ADR-012),
+            // and the sealed owners are never array elements either
+            // (ADR-029).
+            Type::Enum(_) | Type::Arguments | Type::ProcessOutput => {
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
                     "array element type must be a primitive or struct type",
@@ -7064,6 +7160,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                          no import)",
                         os.name(),
                         os.name()
+                    ),
+                    ident.span,
+                );
+            }
+            if let Some(sealed_ty) = self.sealed_fallback_type_name(ident) {
+                // Bare sealed-owner name in value position (ADR-029):
+                // a type name, never a value or a construction.
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` alone is not a value; it is a sealed \
+                         compiler-provided type and cannot be constructed \
+                         — obtain it from the compiler-provided OS operations",
+                        sealed_ty.name()
                     ),
                     ident.span,
                 );
@@ -7590,6 +7700,31 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     self.info.record_expr(object.span, Type::Enum(enum_symbol));
                     return self.infer_enum_construction(enum_symbol, field, args, span, false);
                 }
+                // `Arguments.member(...)` construction (ADR-029): the
+                // sealed types have no members, methods or
+                // constructors, so a call through the bare name is
+                // `E2010` and forges nothing. A method call on a
+                // sealed *value* is rejected by the generic
+                // method-call path below instead.
+                if let Some(sealed_ty) = self.sealed_fallback_type(object) {
+                    self.info.record_expr(object.span, sealed_ty);
+                    self.error(
+                        DiagnosticCode::INVALID_CALL,
+                        format!(
+                            "`{}` is a sealed compiler-provided type and has no \
+                             member `{}`; it cannot be constructed with member \
+                             syntax — obtain it from the compiler-provided OS \
+                             operations",
+                            sealed_ty.name(),
+                            field.name
+                        ),
+                        field.span,
+                    );
+                    for arg in args {
+                        let _ = self.infer_expr(arg, None);
+                    }
+                    return Type::Error;
+                }
                 // `qualifier.export(args...)` on an imported module is an
                 // ordinary direct call to the exported function, never a
                 // method call with the module as a receiver (ADR-015).
@@ -7781,6 +7916,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         "`{}` alone is not callable; construct a variant \
                          such as `{example}`",
                         os.name()
+                    ),
+                    ident.span,
+                );
+            }
+            if let Some(sealed_ty) = self.sealed_fallback_type_name(ident) {
+                // `Arguments(...)` / `ProcessOutput(...)` (ADR-029):
+                // the sealed types are not callable constructors, so
+                // no integer, buffer or other argument can forge one.
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "`{}` alone is not callable; it is a sealed \
+                         compiler-provided type and cannot be constructed \
+                         — obtain it from the compiler-provided OS operations",
+                        sealed_ty.name()
                     ),
                     ident.span,
                 );
@@ -8186,6 +8336,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
 fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
     match ty {
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
+        Type::Arguments => Some(CanonicalType::Arguments),
+        Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
         Type::Array { element, length } => match element {
             ArrayElement::Primitive(primitive) => Some(CanonicalType::Array(
                 Box::new(CanonicalType::Primitive(primitive)),
@@ -8393,9 +8545,9 @@ fn type_layout_and_copy(
         Type::Primitive(Primitive::Void) => Err(LayoutCheckError::Layout(
             "`void` is not a valid field or array element type".to_owned(),
         )),
-        Type::Primitive(Primitive::String | Primitive::Buffer) => {
-            Ok((Layout { size: 8, align: 8 }, false))
-        }
+        Type::Primitive(Primitive::String | Primitive::Buffer)
+        | Type::Arguments
+        | Type::ProcessOutput => Ok((Layout { size: 8, align: 8 }, false)),
         Type::Primitive(primitive) => Ok((primitive.layout(), true)),
         Type::Struct(symbol) => {
             if let Some(found) = cache.get(&symbol) {

@@ -11,8 +11,8 @@ use yom_parser::parse;
 use yom_resolve::{ResolveOutput, resolve_module};
 use yom_source::{SourceFile, SourceId, SourceSpan};
 use yom_types::{
-    CanonicalType, Layout, OsEnum, Primitive, Type, TypeCheckResult, check_module,
-    check_module_with_external_canonical,
+    CanonicalType, HANDLE_LAYOUT, Layout, OsEnum, OwnershipCategory, Primitive, Type,
+    TypeCheckResult, check_module, check_module_with_external_canonical, slot_layout,
 };
 
 fn parse_and_resolve(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -33,6 +33,27 @@ fn parse_and_resolve(source: &str) -> (yom_ast::Module, ResolveOutput) {
 fn check(source: &str) -> (Vec<String>, TypeCheckResult) {
     let (module, resolved) = parse_and_resolve(source);
     let checked = check_module(&module, &resolved.resolution);
+    let codes = checked
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.code.as_str().to_owned())
+        .collect();
+    (codes, checked)
+}
+
+/// Like [`check`], but tolerates resolution diagnostics. Used only
+/// for bare sealed-owner construction syntax, where resolution
+/// deliberately leaves the name undefined (it is not a fallback
+/// constructor) while the checker itself must still reject the use
+/// with its sealed-owner diagnostic when run standalone.
+fn check_ignoring_resolution(source: &str) -> (Vec<String>, TypeCheckResult) {
+    let file = SourceFile::new(SourceId::from_index(0), "os_enums.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    let checked = check_module(&parsed.module, &resolved.resolution);
     let codes = checked
         .diagnostics
         .iter()
@@ -499,17 +520,408 @@ fn all_six_type_names_are_reserved_against_declarations() {
 }
 
 #[test]
-fn sealed_owner_names_cannot_be_used_as_ordinary_types() {
-    for name in ["Arguments", "ProcessOutput"] {
-        let source = format!("fn f(value: {name}) -> int:\n    return 0\n");
-        expect_message(
-            &source,
-            "E2006",
-            &format!(
-                "`{name}` is a reserved sealed type name and cannot be declared or used as an ordinary type"
-            ),
+fn sealed_owner_identities_layout_and_ownership() {
+    assert_ne!(Type::Arguments, Type::ProcessOutput);
+    assert_eq!(Type::Arguments.name(), "Arguments");
+    assert_eq!(Type::ProcessOutput.name(), "ProcessOutput");
+    // Neither sealed owner is a primitive (ADR-029), and neither can
+    // be printed as one.
+    assert_eq!(Type::Arguments.as_primitive(), None);
+    assert_eq!(Type::ProcessOutput.as_primitive(), None);
+    assert!(!Type::Arguments.is_printable());
+    assert!(!Type::ProcessOutput.is_printable());
+    // Both have pointer-sized handle layout and owned (non-Copy)
+    // ownership, exactly like the string/buffer handles.
+    assert_eq!(Type::Arguments.layout(), Some(HANDLE_LAYOUT));
+    assert_eq!(Type::ProcessOutput.layout(), Some(HANDLE_LAYOUT));
+    assert_eq!(slot_layout(Type::Arguments), Ok(HANDLE_LAYOUT));
+    assert_eq!(slot_layout(Type::ProcessOutput), Ok(HANDLE_LAYOUT));
+    assert_eq!(Type::Arguments.ownership_category(), OwnershipCategory::Owned);
+    assert_eq!(Type::ProcessOutput.ownership_category(), OwnershipCategory::Owned);
+    assert_eq!(CanonicalType::Arguments.display_name(), "Arguments");
+    assert_eq!(CanonicalType::ProcessOutput.display_name(), "ProcessOutput");
+}
+
+#[test]
+fn sealed_owner_annotations_transport_read_mut_take_and_clone() {
+    let checked = expect_clean(concat!(
+        "fn read_args(args: Arguments) -> int:\n",
+        "    return 0\n",
+        "fn touch(mut args: Arguments):\n",
+        "    read_args(args)\n",
+        "fn forward_mut(mut args: Arguments):\n",
+        "    touch(mut args)\n",
+        "fn consume(take output: ProcessOutput) -> ProcessOutput:\n",
+        "    return output\n",
+        "fn forward_take(take args: Arguments) -> Arguments:\n",
+        "    return args\n",
+        "fn clone_args(args: Arguments) -> Arguments:\n",
+        "    return clone(args)\n",
+        "fn clone_output(output: ProcessOutput) -> ProcessOutput:\n",
+        "    return clone(output)\n",
+        "fn make_args() -> Result[Arguments, EnvError]:\n",
+        "    return Result.Err(EnvError.Io)\n",
+        "fn make_output() -> Result[ProcessOutput, ProcessError]:\n",
+        "    return Result.Err(ProcessError.Launch)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    assert!(!checked.info.is_copy_type(Type::Arguments));
+    assert!(!checked.info.is_copy_type(Type::ProcessOutput));
+    assert_eq!(checked.info.ownership_of(Type::Arguments), OwnershipCategory::Owned);
+    assert_eq!(checked.info.ownership_of(Type::ProcessOutput), OwnershipCategory::Owned);
+}
+
+#[test]
+fn sealed_owner_canonical_forms_nest_in_result_and_option() {
+    let checked = expect_clean(concat!(
+        "fn make_args() -> Result[Arguments, EnvError]:\n",
+        "    return Result.Err(EnvError.Io)\n",
+        "fn make_output() -> Result[ProcessOutput, ProcessError]:\n",
+        "    return Result.Err(ProcessError.Launch)\n",
+        "fn maybe_output() -> Option[ProcessOutput]:\n",
+        "    return Option.None\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+
+    assert_eq!(checked.info.canonical_type_of(Type::Arguments), Some(CanonicalType::Arguments));
+    assert_eq!(
+        checked.info.canonical_type_of(Type::ProcessOutput),
+        Some(CanonicalType::ProcessOutput)
+    );
+
+    let args_result = checked
+        .info
+        .enum_by_name("Result[Arguments, EnvError]")
+        .expect("Result[Arguments, EnvError] specialization");
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(args_result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Arguments),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ))
+    );
+    assert!(!args_result.copyable, "a sealed payload is never Copy");
+    assert_eq!(args_result.layout, Layout { size: 16, align: 8 });
+    assert_eq!(
+        CanonicalType::Result(
+            Box::new(CanonicalType::Arguments),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        )
+        .display_name(),
+        "Result[Arguments, EnvError]"
+    );
+
+    let output_result = checked
+        .info
+        .enum_by_name("Result[ProcessOutput, ProcessError]")
+        .expect("Result[ProcessOutput, ProcessError] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(Type::Enum(output_result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::ProcessOutput),
+            Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+        ))
+    );
+    assert!(!output_result.copyable);
+
+    let option = checked
+        .info
+        .enum_by_name("Option[ProcessOutput]")
+        .expect("Option[ProcessOutput] specialization");
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(option.symbol)),
+        Some(CanonicalType::Option(Box::new(
+            CanonicalType::ProcessOutput
+        )))
+    );
+    assert!(!option.copyable);
+    assert_eq!(option.layout, Layout { size: 16, align: 8 });
+}
+
+#[test]
+fn sealed_owner_materialization_round_trips_into_annotations() {
+    let source = concat!(
+        "fn keep_args(args: Arguments) -> Arguments:\n",
+        "    return clone(args)\n",
+        "fn keep_output(take output: ProcessOutput) -> ProcessOutput:\n",
+        "    return output\n",
+        "fn main():\n",
+        "    print(1)\n",
+    );
+    let (module, resolved) = parse_and_resolve(source);
+    let span = spans_of(source, "print")[0];
+    let materialize: Vec<(CanonicalType, SourceSpan)> = [
+        CanonicalType::Arguments,
+        CanonicalType::ProcessOutput,
+        CanonicalType::Result(
+            Box::new(CanonicalType::Arguments),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ),
+    ]
+    .into_iter()
+    .map(|canonical| (canonical, span))
+    .collect();
+    let checked = check_module_with_external_canonical(
+        &module,
+        &resolved.resolution,
+        &HashMap::new(),
+        &materialize,
+    );
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+
+    // The materialized sealed types are the very types the local
+    // annotations resolve to, reached the other way round through
+    // the recorded parameter symbols.
+    let args_symbol = resolved
+        .resolution
+        .symbol_at(spans_of(source, "args")[0])
+        .expect("args parameter symbol");
+    assert_eq!(checked.info.symbol_type(args_symbol), Some(Type::Arguments));
+    let output_symbol = resolved
+        .resolution
+        .symbol_at(spans_of(source, "output")[0])
+        .expect("output parameter symbol");
+    assert_eq!(checked.info.symbol_type(output_symbol), Some(Type::ProcessOutput));
+    assert_eq!(checked.info.canonical_type_of(Type::Arguments), Some(CanonicalType::Arguments));
+
+    let result_info = checked
+        .info
+        .enum_by_name("Result[Arguments, EnvError]")
+        .expect("materialized Result specialization");
+    assert_eq!(
+        checked.info.canonical_type_of(Type::Enum(result_info.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::Arguments),
+            Box::new(CanonicalType::Os(OsEnum::EnvError)),
+        ))
+    );
+}
+
+#[test]
+fn sealed_owners_in_aggregates_have_handle_layout_and_are_not_copy() {
+    let checked = expect_clean(concat!(
+        "struct Holder:\n",
+        "    args: Arguments\n",
+        "    output: ProcessOutput\n",
+        "    n: int\n",
+        "fn keep(holder: Holder) -> int:\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    let holder = checked.info.struct_by_name("Holder").expect("Holder");
+    assert!(!holder.copyable, "a struct with sealed fields is non-Copy");
+    assert_eq!(holder.layout, Layout { size: 24, align: 8 });
+    let field_types: Vec<Type> = holder.fields.iter().map(|f| f.ty).collect();
+    assert_eq!(field_types, [Type::Arguments, Type::ProcessOutput, Type::int()]);
+    let offsets: Vec<usize> = holder.fields.iter().map(|f| f.offset).collect();
+    assert_eq!(offsets, [0, 8, 16], "sealed fields are handle slots");
+    assert!(!checked.info.is_copy_type(Type::Struct(holder.symbol)));
+
+    let checked = expect_clean(concat!(
+        "enum Stored:\n",
+        "    Value(Arguments)\n",
+        "    Empty\n",
+        "fn keep(take stored: Stored) -> int:\n",
+        "    return 0\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    let stored = checked.info.enum_by_name("Stored").expect("Stored");
+    assert!(!stored.copyable, "an enum carrying a sealed owner is non-Copy");
+    assert_eq!(stored.layout, Layout { size: 16, align: 8 });
+    assert_eq!(stored.payload_offset, 8);
+    assert_eq!(stored.variants[0].payload[0].ty, Type::Arguments);
+    assert_eq!(stored.variants[0].payload[0].offset, 8);
+}
+
+#[test]
+fn sealed_owner_wrong_owner_and_wrong_mode_calls_are_rejected() {
+    // Wrong owner: an `Arguments` is not a `ProcessOutput`, ever.
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> ProcessOutput:\n",
+            "    return args\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> Arguments:\n",
+            "    return output\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn keep_args(args: Arguments) -> int:\n",
+            "    return 0\n",
+            "fn f(output: ProcessOutput) -> int:\n",
+            "    return keep_args(output)\n",
+        ),
+        "E2005",
+    );
+    // A plain read cannot feed a `take` parameter.
+    expect_any_code(
+        concat!(
+            "fn consume(take output: ProcessOutput) -> int:\n",
+            "    return 0\n",
+            "fn f(output: ProcessOutput) -> int:\n",
+            "    return consume(output)\n",
+        ),
+        "E2010",
+    );
+    // A `move` cannot feed an ordinary read parameter.
+    expect_any_code(
+        concat!(
+            "fn read_args(args: Arguments) -> int:\n",
+            "    return 0\n",
+            "fn f(take args: Arguments) -> int:\n",
+            "    return read_args(move args)\n",
+        ),
+        "E2010",
+    );
+}
+
+#[test]
+fn sealed_owners_cannot_be_forged_from_integers_or_buffers() {
+    expect_message(
+        "fn main():\n    let args: Arguments = 1\n    print(1)\n",
+        "E2005",
+        "expected `Arguments`, found `int`",
+    );
+    expect_message(
+        "fn main():\n    let output: ProcessOutput = buffer_new()\n    print(1)\n",
+        "E2005",
+        "expected `ProcessOutput`, found `buffer`",
+    );
+    expect_any_code(
+        "fn main():\n    let args: Arguments = \"text\"\n    print(1)\n",
+        "E2005",
+    );
+}
+
+#[test]
+fn sealed_owner_bare_names_calls_and_members_are_not_constructors() {
+    for source in [
+        "fn main():\n    let args = Arguments\n    print(1)\n",
+        "fn main():\n    let args = Arguments(1)\n    print(1)\n",
+        "fn main():\n    let output = ProcessOutput.new\n    print(1)\n",
+        "fn main():\n    let output = ProcessOutput.new(1)\n    print(1)\n",
+    ] {
+        let (codes, _) = check_ignoring_resolution(source);
+        assert!(
+            codes.iter().any(|code| code == "E2010"),
+            "expected E2010 in {codes:?} for {source:?}"
         );
     }
+    let (_, checked) = check_ignoring_resolution(
+        "fn main():\n    let args = Arguments(1)\n    print(1)\n",
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "E2010" && d.message.contains("cannot be constructed")),
+        "expected a sealed-construction diagnostic in {:?}",
+        checked.diagnostics
+    );
+}
+
+#[test]
+fn sealed_owner_type_arguments_and_array_elements_are_rejected() {
+    expect_message(
+        "fn f(args: Arguments[int]) -> int:\n    return 0\n",
+        "E2006",
+        "`Arguments` does not take type arguments, found 1; write `Arguments` as the type",
+    );
+    expect_any_code(
+        "fn f(output: ProcessOutput[string]) -> int:\n    return 0\n",
+        "E2006",
+    );
+    // Neither sealed owner is an array element, by annotation,
+    // literal, or repeat.
+    expect_any_code(
+        "fn f(values: [Arguments; 2]) -> int:\n    return 0\n",
+        "E2006",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> int:\n",
+            "    let values = [args, args]\n",
+            "    return 0\n",
+        ),
+        "E2006",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> int:\n",
+            "    let values = [output; 2]\n",
+            "    return 0\n",
+        ),
+        "E2006",
+    );
+}
+
+#[test]
+fn sealed_owner_members_methods_print_and_equality_are_rejected() {
+    // Member access on a sealed *value* (true-absence member
+    // construction is covered by the constructor test above).
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> int:\n",
+            "    let value = args.len\n",
+            "    return 0\n",
+        ),
+        "E2007",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> int:\n",
+            "    let value = output.text()\n",
+            "    return 0\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments):\n",
+            "    print(args)\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> bool:\n",
+            "    return args == args\n",
+        ),
+        "E2007",
+    );
+}
+
+#[test]
+fn lexical_shadow_named_arguments_keeps_its_ordinary_meaning() {
+    // A parameter merely spelled `Arguments` is an ordinary value:
+    // it is never reinterpreted as the sealed type or a
+    // construction attempt.
+    expect_clean(concat!(
+        "fn f(Arguments: int) -> int:\n",
+        "    return Arguments\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    expect_any_code(
+        concat!(
+            "fn f(Arguments: int) -> int:\n",
+            "    let value = Arguments.len\n",
+            "    return 0\n",
+        ),
+        "E2007",
+    );
 }
 
 #[test]
