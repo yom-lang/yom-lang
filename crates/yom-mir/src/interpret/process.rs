@@ -647,24 +647,25 @@ impl InteractiveChild {
             if capture_failed {
                 return Err(ProcessError::Capture);
             }
-            if !self.stdin_is_closed && offset < input.len() {
-                if let Some(writer) = self.stdin.as_mut() {
-                    let remaining = &input[offset..];
-                    let offered = &remaining[..remaining.len().min(PUMP_CHUNK_BYTES)];
-                    match writer.try_write(offered) {
-                        Ok(TryWriteChunk::Written(count)) => {
-                            accepted = count as i64;
-                            progress |= count > 0;
-                        }
-                        Ok(TryWriteChunk::WouldBlock) => {}
-                        Ok(TryWriteChunk::Closed) => {
-                            stdin_broke = true;
-                            progress = true;
-                        }
-                        Err(_) => {
-                            self.capture_failed = true;
-                            return Err(ProcessError::Capture);
-                        }
+            if !self.stdin_is_closed
+                && offset < input.len()
+                && let Some(writer) = self.stdin.as_mut()
+            {
+                let remaining = &input[offset..];
+                let offered = &remaining[..remaining.len().min(PUMP_CHUNK_BYTES)];
+                match writer.try_write(offered) {
+                    Ok(TryWriteChunk::Written(count)) => {
+                        accepted = count as i64;
+                        progress |= count > 0;
+                    }
+                    Ok(TryWriteChunk::WouldBlock) => {}
+                    Ok(TryWriteChunk::Closed) => {
+                        stdin_broke = true;
+                        progress = true;
+                    }
+                    Err(_) => {
+                        self.capture_failed = true;
+                        return Err(ProcessError::Capture);
                     }
                 }
             }
@@ -738,6 +739,10 @@ impl Drop for InteractiveChild {
 }
 
 fn pump_attempt_read(reader: &mut PipeReader, eof: &mut bool, sink: &mut Vec<u8>) -> (bool, bool) {
+    #[cfg(test)]
+    if INTERACTIVE_READ_FAULT.with(|fault| fault.take()) {
+        return (false, true);
+    }
     let mut buffer = [0u8; PUMP_CHUNK_BYTES];
     match reader.try_read_chunk(&mut buffer) {
         Ok(TryReadChunk::Data(count)) => {
@@ -888,6 +893,15 @@ enum ReaderFault {
 #[cfg(test)]
 thread_local! {
     static SECOND_READER_FAULT: std::cell::Cell<Option<ReaderFault>> = const { std::cell::Cell::new(None) };
+}
+
+/// One-shot interactive read-failure injection (host tests
+/// only): the next `pump_attempt_read` on this thread reports a
+/// read failure instead of touching its pipe, mirroring the
+/// reader-fault seam above. Production pumps never set it.
+#[cfg(test)]
+thread_local! {
+    static INTERACTIVE_READ_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Drains one pipe into a bounded buffer and sends its outcome.
@@ -1528,6 +1542,27 @@ mod tests {
         }
     }
 
+    /// Fails the next `try_wait` polls with a non-interrupted
+    /// error, then delegates to the real child: the exit-poll
+    /// failure injection for interactive pump steps.
+    struct TryWaitFailOnceProvider {
+        failures_left: usize,
+    }
+
+    impl WaitProvider for TryWaitFailOnceProvider {
+        fn wait(&mut self, child: &mut Child) -> io::Result<Termination> {
+            Ok(termination_from_status(child.wait()?))
+        }
+
+        fn try_wait(&mut self, child: &mut Child) -> io::Result<Option<Termination>> {
+            if self.failures_left > 0 {
+                self.failures_left -= 1;
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            }
+            Ok(child.try_wait()?.map(termination_from_status))
+        }
+    }
+
     #[test]
     fn typed_error_and_termination_tags_are_exact() {
         use yom_types::OsEnum;
@@ -2127,13 +2162,34 @@ mod tests {
     #[test]
     fn interactive_premature_finish_is_invalid_and_child_stays_usable() {
         let mut child = spawn_interactive("duplex-echo", &[]);
+        // A premature finish changes nothing: cached flags and
+        // (still empty) chunks are exactly as before.
+        assert!(!child.exited() && !child.done() && !child.stdin_closed());
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
         assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
-        // Still usable: input flows, echo returns, then cancel.
+        assert!(!child.exited() && !child.done() && !child.stdin_closed());
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
+        // Still usable: input flows and echo returns, leaving a
+        // nonempty latest chunk.
         let input: &[u8] = b"still-live";
-        let accepted = child
-            .pump(input, 0, 1_000)
-            .expect("pump after premature finish");
-        assert!(accepted > 0);
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        while !contains_subslice(&stdout_total, input) {
+            let accepted = child.pump(input, offset, 1_000).expect("pump echoes");
+            offset += accepted;
+            stdout_total.extend_from_slice(child.stdout_chunk());
+            stderr_total.extend_from_slice(child.stderr_chunk());
+        }
+        let kept_stdout = child.stdout_chunk().to_vec();
+        let kept_stderr = child.stderr_chunk().to_vec();
+        assert!(!kept_stdout.is_empty(), "echo chunk is retained");
+        // A second premature finish (live child, EOF pending)
+        // also leaves flags and chunks untouched.
+        assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
+        assert!(!child.exited() && !child.done() && !child.stdin_closed());
+        assert_eq!(child.stdout_chunk(), kept_stdout.as_slice());
+        assert_eq!(child.stderr_chunk(), kept_stderr.as_slice());
         let termination = child.cancel().expect("cancel live echo child");
         #[cfg(unix)]
         assert_eq!(termination, Termination::Signaled(9));
@@ -2337,7 +2393,7 @@ mod tests {
         assert!(child.stdin_closed(), "cancel closed the pipes first");
         assert!(
             !child.exit_observed,
-            "no termination was observed yet (field, not the polling query)"
+            "no termination was observed yet"
         );
         let termination = child.cancel().expect("retry cancel finalizes");
         #[cfg(unix)]
@@ -2346,5 +2402,131 @@ mod tests {
         assert_eq!(termination, Termination::Exited(1));
         assert!(child.exited() && child.done());
         assert_eq!(child.cancel().err(), Some(ProcessError::InvalidArgument));
+    }
+
+    #[test]
+    fn interactive_injected_read_failure_delivers_nothing_and_sticks() {
+        // One injected stdout read failure: the pump step must
+        // report Capture without attempting the stdin write, so
+        // the nonempty input is never delivered. The failure is
+        // sticky: both finalization attempts report Capture (the
+        // termination is never handed out) while cleanup remains
+        // the caller's, and drop reaps without recording again.
+        let mut child = spawn_interactive("duplex-echo", &[]);
+        let input: &[u8] = b"never-delivered\x00\xff";
+        INTERACTIVE_READ_FAULT.with(|fault| fault.set(true));
+        assert_eq!(
+            child.pump(input, 0, 1_000).err(),
+            Some(ProcessError::Capture),
+            "injected read failure is Capture"
+        );
+        assert!(child.capture_failed, "capture failure is recorded");
+        assert!(!child.stdin_closed(), "stdin was never touched");
+
+        // Drain to done behind the fault (now consumed): the echo
+        // child sees stdin EOF with zero bytes delivered.
+        child.close_stdin().expect("close after capture");
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        pump_until_done(
+            &mut child,
+            b"",
+            &mut offset,
+            &mut stdout_total,
+            &mut stderr_total,
+        );
+        assert!(
+            !contains_subslice(&stdout_total, input),
+            "no input was delivered on the failed step: {stdout_total:?}"
+        );
+        assert_eq!(stderr_total, b"stdin-eof");
+        assert!(child.exited() && child.done());
+
+        // Sticky capture on finalization: finish and cancel both
+        // reap/observe but report Capture instead of terminating.
+        assert_eq!(child.finish().err(), Some(ProcessError::Capture));
+        assert_eq!(child.cancel().err(), Some(ProcessError::Capture));
+        assert!(child.capture_failed);
+        let started = Instant::now();
+        drop(child);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "drop after sticky capture is prompt, balanced cleanup"
+        );
+    }
+
+    #[test]
+    fn interactive_try_wait_failure_delivers_nothing_and_recovers() {
+        // One injected exit-poll failure: the pump step reports
+        // Wait (before any write attempt), so the nonempty input
+        // is not delivered and no capture is recorded. Later
+        // pumps observe normally and the child finishes cleanly.
+        let provider = Box::new(TryWaitFailOnceProvider { failures_left: 1 });
+        let mut child =
+            spawn_with_provider(&child_executable(), &child_args("duplex-echo", &[]), provider)
+                .expect("interactive child spawns");
+        let input: &[u8] = b"also-never-delivered\x00\xff";
+        assert_eq!(
+            child.pump(input, 0, 1_000).err(),
+            Some(ProcessError::Wait),
+            "injected exit-poll failure is Wait"
+        );
+        assert!(!child.capture_failed, "Wait is not a capture failure");
+        assert!(!child.stdin_closed(), "stdin was never touched");
+
+        child.close_stdin().expect("close after wait failure");
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        pump_until_done(
+            &mut child,
+            b"",
+            &mut offset,
+            &mut stdout_total,
+            &mut stderr_total,
+        );
+        assert!(
+            !contains_subslice(&stdout_total, input),
+            "no input was delivered on the failed step: {stdout_total:?}"
+        );
+        assert_eq!(stderr_total, b"stdin-eof");
+        assert_eq!(
+            child.finish().expect("finish after wait recovery"),
+            Termination::Exited(7)
+        );
+        assert!(child.exited() && child.done() && child.stdin_closed());
+        drop(child);
+    }
+
+    #[test]
+    fn interactive_queries_are_cached_and_premature_finish_is_pure() {
+        // The child exits immediately, but nothing has observed
+        // that yet: the public queries report only cached state
+        // (they never poll), and a premature finish observes
+        // nothing either. A later pump is what records the exit
+        // and both EOFs.
+        let mut child = spawn_interactive("exit-with", &["7"]);
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(!child.exited(), "exit not yet observed by any pump");
+        assert!(!child.done(), "EOFs not yet observed by any pump");
+        assert!(!child.stdin_closed());
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
+        assert_eq!(child.finish().err(), Some(ProcessError::InvalidArgument));
+        assert!(!child.exited() && !child.done() && !child.stdin_closed());
+        assert!(child.stdout_chunk().is_empty() && child.stderr_chunk().is_empty());
+
+        let mut offset: i64 = 0;
+        let mut stdout_total = Vec::new();
+        let mut stderr_total = Vec::new();
+        pump_until_done(
+            &mut child,
+            b"",
+            &mut offset,
+            &mut stdout_total,
+            &mut stderr_total,
+        );
+        assert!(child.exited() && child.done());
+        assert_eq!(child.finish().expect("finish after observing"), Termination::Exited(7));
     }
 }

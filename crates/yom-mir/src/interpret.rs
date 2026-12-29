@@ -924,6 +924,27 @@ enum ProcessChildBoolQuery {
     StdinClosed,
 }
 
+/// The operands of one interactive boolean-query call, bundled
+/// so the dispatch helper stays within the argument budget of
+/// its sibling operations (the `ProcessStreamArgs` precedent).
+struct ProcessChildBoolArgs<'v> {
+    dest: Option<crate::ir::LocalId>,
+    values: &'v [Value],
+    modes: &'v [ParamMode],
+    name: &'v str,
+    query: ProcessChildBoolQuery,
+}
+
+/// The operands of one `finish`/`cancel` call, bundled likewise
+/// so the shared dispatch helper stays within the argument budget.
+struct ProcessFinishArgs<'v> {
+    dest: Option<crate::ir::LocalId>,
+    values: &'v [Value],
+    modes: &'v [ParamMode],
+    name: &'v str,
+    cancel: bool,
+}
+
 impl<'a, 'i> Runner<'a, 'i> {
     fn new(module: &'a MirModule, step_limit: u64, recursion_limit: usize) -> Self {
         Self::with_input(
@@ -1055,17 +1076,37 @@ impl<'a, 'i> Runner<'a, 'i> {
     }
 
     /// Registers one interactive child owner (ADR-031) under a
-    /// fresh tracked heap id. The owner counts the one tracked
-    /// allocation of its sealed handle, mirroring
-    /// [`Self::allocate_process_output`]'s container; its live
-    /// pipe ends and latest-chunk scratch are host resources, not
-    /// tracked Yom allocations (exactly like the reader buffers
-    /// behind a `run` capture). Chunk copies handed to Yom code
-    /// count as ordinary buffers at the copy site.
+    /// fresh tracked heap id, mirroring the native sealed storage
+    /// (`yom_child_drop` frees exactly this shape): the child
+    /// container is the one `allocate` allocation, plus the two
+    /// chunk buffer headers. Both latest chunks start empty, so
+    /// no capacity allocation is counted yet; capacities join and
+    /// leave with pump replacements (see
+    /// [`Self::account_child_chunk_replacement`]). The live pipe
+    /// ends themselves are host resources, not tracked storage.
     fn allocate_child(&mut self, child: process::InteractiveChild) -> Value {
+        self.allocations += 2;
         let id = self.allocate(HeapObject::Child);
         self.children.insert(id, child);
         Value::Child(id)
+    }
+
+    /// Counts one valid pump's chunk replacement with the native
+    /// event shape (`yom_child_replace_chunks`): two fresh chunk
+    /// headers are allocated and the previous chunk storage (two
+    /// headers plus one capacity per nonempty chunk) is freed,
+    /// then a capacity allocation joins for each nonempty new
+    /// chunk a step read into the replacement buffers. A live
+    /// child therefore holds 3..=5 tracked allocations (container
+    /// + two headers + capacities), and `LiveAllocations` moves
+    /// by exactly the nonempty delta.
+    fn account_child_chunk_replacement(
+        &mut self,
+        old_nonempty: [bool; 2],
+        new_nonempty: [bool; 2],
+    ) {
+        self.allocations += 2 + u64::from(new_nonempty[0]) + u64::from(new_nonempty[1]);
+        self.deallocations += 2 + u64::from(old_nonempty[0]) + u64::from(old_nonempty[1]);
     }
 
     /// Capacity of one native buffer clone holding `length` bytes:
@@ -1349,6 +1390,13 @@ impl<'a, 'i> Runner<'a, 'i> {
                         "invalid child handle {id}: owner state missing"
                     )));
                 };
+                // The two chunk headers plus one capacity per
+                // nonempty latest chunk: exactly the storage
+                // `allocate_child` and pump replacements counted,
+                // freed here just like `yom_child_drop`.
+                self.deallocations += 2
+                    + u64::from(!child.stdout_chunk().is_empty())
+                    + u64::from(!child.stderr_chunk().is_empty());
                 // Dropping the owner runs its infallible
                 // best-effort cleanup (close ends, kill a live
                 // direct child, wait if unreaped, never twice);
@@ -3209,47 +3257,85 @@ impl<'a, 'i> Runner<'a, 'i> {
             EnvOp::ProcessPump => {
                 self.exec_process_pump(function, locals, dest, values, modes, name)
             }
-            EnvOp::ProcessStdoutChunk => {
-                self.exec_process_child_chunk(function, locals, dest, values, modes, name, false)
-            }
-            EnvOp::ProcessStderrChunk => {
-                self.exec_process_child_chunk(function, locals, dest, values, modes, name, true)
-            }
+            EnvOp::ProcessStdoutChunk => self.exec_process_child_chunk(
+                function,
+                locals,
+                ProcessStreamArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    stderr_stream: false,
+                },
+            ),
+            EnvOp::ProcessStderrChunk => self.exec_process_child_chunk(
+                function,
+                locals,
+                ProcessStreamArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    stderr_stream: true,
+                },
+            ),
             EnvOp::ProcessCloseStdin => {
                 self.exec_process_close_stdin(function, locals, dest, values, modes, name)
             }
             EnvOp::ProcessExited => self.exec_process_child_bool(
                 function,
                 locals,
-                dest,
-                values,
-                modes,
-                name,
-                ProcessChildBoolQuery::Exited,
+                ProcessChildBoolArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    query: ProcessChildBoolQuery::Exited,
+                },
             ),
             EnvOp::ProcessDone => self.exec_process_child_bool(
                 function,
                 locals,
-                dest,
-                values,
-                modes,
-                name,
-                ProcessChildBoolQuery::Done,
+                ProcessChildBoolArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    query: ProcessChildBoolQuery::Done,
+                },
             ),
-            EnvOp::ProcessFinish => {
-                self.exec_process_finish(function, locals, dest, values, modes, name, false)
-            }
-            EnvOp::ProcessCancel => {
-                self.exec_process_finish(function, locals, dest, values, modes, name, true)
-            }
+            EnvOp::ProcessFinish => self.exec_process_finish(
+                function,
+                locals,
+                ProcessFinishArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    cancel: false,
+                },
+            ),
+            EnvOp::ProcessCancel => self.exec_process_finish(
+                function,
+                locals,
+                ProcessFinishArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    cancel: true,
+                },
+            ),
             EnvOp::ProcessStdinClosed => self.exec_process_child_bool(
                 function,
                 locals,
-                dest,
-                values,
-                modes,
-                name,
-                ProcessChildBoolQuery::StdinClosed,
+                ProcessChildBoolArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    query: ProcessChildBoolQuery::StdinClosed,
+                },
             ),
         }
     }
@@ -4246,9 +4332,13 @@ impl<'a, 'i> Runner<'a, 'i> {
         // heap id and is mutated in place; the input buffer is
         // borrowed directly from the separate buffer heap (the
         // adapter validates offset/timeout before any I/O or
-        // chunk replacement). Success allocates only the result
-        // shell; the child's latest chunks are untracked host
-        // scratch until copied out by a chunk accessor.
+        // chunk replacement). A validation-passing pump — success
+        // or a Capture/Wait step error, drained included —
+        // replaces both native chunk buffers, counted by
+        // `account_child_chunk_replacement` from the chunk
+        // emptiness before and after the step; an `InvalidArgument`
+        // pump replaces nothing. The result shell is the only
+        // other allocation.
         if !matches!(
             modes,
             [
@@ -4299,10 +4389,26 @@ impl<'a, 'i> Runner<'a, 'i> {
                 )));
             }
         };
-        let child = self.children.get_mut(&child_id).ok_or_else(|| {
-            RunError::Internal(format!("`{name}` invalid child handle {child_id}"))
-        })?;
-        let outcome = child.pump(input_bytes, offset, timeout_ms);
+        let (outcome, old_nonempty, new_nonempty) = {
+            let child = self.children.get_mut(&child_id).ok_or_else(|| {
+                RunError::Internal(format!("`{name}` invalid child handle {child_id}"))
+            })?;
+            let old_nonempty = [
+                !child.stdout_chunk().is_empty(),
+                !child.stderr_chunk().is_empty(),
+            ];
+            let outcome = child.pump(input_bytes, offset, timeout_ms);
+            let new_nonempty = [
+                !child.stdout_chunk().is_empty(),
+                !child.stderr_chunk().is_empty(),
+            ];
+            (outcome, old_nonempty, new_nonempty)
+        };
+        // Every pump outcome other than the pre-I/O validation
+        // failure replaced the chunk buffers inside the adapter.
+        if !matches!(outcome, Err(process::ProcessError::InvalidArgument)) {
+            self.account_child_chunk_replacement(old_nonempty, new_nonempty);
+        }
         let result_value = match outcome {
             Ok(accepted) => {
                 self.process_result_ok(result_symbol, ok_index, Some(Value::Int(accepted)))
@@ -4320,12 +4426,15 @@ impl<'a, 'i> Runner<'a, 'i> {
         &mut self,
         function: &MirFunction,
         locals: &mut [Option<Value>],
-        dest: Option<crate::ir::LocalId>,
-        values: &[Value],
-        modes: &[ParamMode],
-        name: &str,
-        stderr_stream: bool,
+        args: ProcessStreamArgs<'_>,
     ) -> Result<(), RunError> {
+        let ProcessStreamArgs {
+            dest,
+            values,
+            modes,
+            name,
+            stderr_stream,
+        } = args;
         // Trusted private operations (ADR-031):
         // `process.stdout_chunk(child)` / `stderr_chunk(child)`
         // -> `buffer`, an independent copy of the latest chunk.
@@ -4419,17 +4528,20 @@ impl<'a, 'i> Runner<'a, 'i> {
         &mut self,
         function: &MirFunction,
         locals: &mut [Option<Value>],
-        dest: Option<crate::ir::LocalId>,
-        values: &[Value],
-        modes: &[ParamMode],
-        name: &str,
-        query: ProcessChildBoolQuery,
+        args: ProcessChildBoolArgs<'_>,
     ) -> Result<(), RunError> {
+        let ProcessChildBoolArgs {
+            dest,
+            values,
+            modes,
+            name,
+            query,
+        } = args;
         // Trusted private operations (ADR-031): `exited(child)`,
         // `done(child)` and `stdin_closed(child)` -> `bool`. The
         // destination must be exactly `bool` before the child is
-        // consulted; the exit queries record a newly observed
-        // direct exit in the host-side owner state.
+        // consulted; the queries are pure reads of the cached
+        // observed state and never poll the OS.
         if !matches!(modes, [ParamMode::Read]) {
             return Err(RunError::Internal(format!(
                 "`{name}` descriptor does not read its child operand"
@@ -4462,12 +4574,15 @@ impl<'a, 'i> Runner<'a, 'i> {
         &mut self,
         function: &MirFunction,
         locals: &mut [Option<Value>],
-        dest: Option<crate::ir::LocalId>,
-        values: &[Value],
-        modes: &[ParamMode],
-        name: &str,
-        cancel: bool,
+        args: ProcessFinishArgs<'_>,
     ) -> Result<(), RunError> {
+        let ProcessFinishArgs {
+            dest,
+            values,
+            modes,
+            name,
+            cancel,
+        } = args;
         // Trusted private operations (ADR-031):
         // `process.finish(mut child)` / `cancel(mut child)` ->
         // `Result[Termination, ProcessError]`. The result and
@@ -7439,7 +7554,10 @@ mod tests {
         ];
         let child = super::process::spawn(&exe, &args).expect("sleeping child spawns");
         let value = runner.allocate_child(child);
-        assert_eq!(runner.allocations, 1, "one tracked child owner");
+        assert_eq!(
+            runner.allocations, 3,
+            "child container + two empty chunk headers, mirroring native storage"
+        );
 
         match runner.clone_value(&value) {
             Err(RunError::Internal(message)) => {
@@ -7456,6 +7574,218 @@ mod tests {
             runner.drop_value(value),
             Err(RunError::Internal(_))
         ));
+    }
+
+    #[test]
+    fn process_child_storage_accounting_mirrors_native() {
+        use super::process::CHILD_MAGIC;
+
+        // Native sealed storage (runtime.c): the child container
+        // plus two chunk buffer headers, plus one capacity
+        // allocation per nonempty latest chunk. Spawn counts
+        // 3 + result shell; a validation-passing pump allocates
+        // two fresh headers (+ capacities for nonempty new
+        // chunks) and frees the old chunk storage; an invalid or
+        // finalized pump replaces nothing; cancel replaces
+        // nothing; drop frees shell + container + chunk storage.
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
+        let pump_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_PUMP_RESULT_SYMBOL));
+        let finish_result_ty =
+            Type::Enum(SymbolId::from_index(PROCESS_CHILD_FINISH_RESULT_SYMBOL));
+        let function = env_function(vec![
+            env_local(spawn_result_ty),                    // 0 spawn result
+            env_local(Type::Child),                        // 1 child alias
+            env_local(pump_result_ty),                     // 2 pump result
+            env_local(Type::primitive(Primitive::Buffer)), // 3 chunk buffer
+            env_local(finish_result_ty),                   // 4 cancel result
+            env_local(Type::primitive(Primitive::String)), // 5 executable
+            env_local(Type::Arguments),                    // 6 args
+            env_local(Type::primitive(Primitive::Buffer)), // 7 input
+            env_local(Type::int()),                        // 8 offset
+            env_local(Type::int()),                        // 9 timeout
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 10];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        set_string_local(&mut runner, &mut locals, 5, &exe_text);
+        let sleep_args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "sleep".to_owned(),
+        ];
+        locals[6] = Some(runner.allocate_arguments(sleep_args));
+        let input: &[u8] = b"abc";
+        let capacity = Runner::buffer_clone_capacity(input.len()).expect("capacity");
+        runner.allocations += u64::from(capacity > 0);
+        let input_id = runner.allocate(HeapObject::Buffer {
+            bytes: input.to_vec(),
+            capacity,
+        });
+        locals[7] = Some(Value::Buffer(input_id));
+        locals[8] = Some(Value::Int(0));
+        locals[9] = Some(Value::Int(0));
+
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::ProcessSpawn,
+            vec![local(5), local(6)],
+        )
+        .expect("spawn sleeping child");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("spawn result"));
+        assert_eq!(variant, 0, "Ok");
+        assert!(matches!(fields.as_slice(), [Value::Child(_)]));
+        locals[1] = fields.first().cloned();
+        assert_eq!(runner.allocations, a0 + 4, "child storage 3 + result shell");
+        assert_eq!(runner.deallocations, d0);
+
+        // Both latest chunks start empty.
+        for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
+            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
+                .expect("initial chunk copy");
+            assert!(buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).is_empty());
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+
+        // Invalid pump (offset past the end): only the error and
+        // result shells move the counters, no chunk replacement.
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        locals[8] = Some(Value::Int(input.len() as i64 + 1));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessPump,
+            vec![local(1), local(7), local(8), local(9)],
+        )
+        .expect("typed invalid pump");
+        let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+        assert_eq!(variant, 1, "Err");
+        assert_eq!(heap_enum(&runner, &fields[0]).0, 1, "InvalidArgument tag");
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        assert_eq!(runner.allocations, a0 + 2, "error + result shells only");
+        assert_eq!(runner.deallocations, d0 + 2, "shells freed, chunks untouched");
+
+        // Valid pump: fresh headers (+ a capacity per nonempty
+        // new chunk) allocated, old empty storage (2) freed.
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        locals[8] = Some(Value::Int(0));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessPump,
+            vec![local(1), local(7), local(8), local(9)],
+        )
+        .expect("valid pump");
+        let (variant, _) = heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+        assert_eq!(variant, 0, "Ok pump");
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        let mut new_lens = [0usize; 2];
+        for (slot, op) in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk]
+            .into_iter()
+            .enumerate()
+        {
+            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
+                .expect("chunk copy after pump");
+            new_lens[slot] = buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).len();
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+        let new_nonempty = new_lens.iter().filter(|len| **len > 0).count() as u64;
+        let copy_allocations: u64 = new_lens
+            .iter()
+            .map(|len| if *len > 0 { 2 } else { 1 })
+            .sum();
+        assert_eq!(
+            runner.allocations,
+            a0 + 1 + 2 + new_nonempty + copy_allocations,
+            "result shell + fresh headers + new capacities + copies"
+        );
+        assert_eq!(
+            runner.deallocations,
+            d0 + 1 + 2 + copy_allocations,
+            "result shell + old empty chunk storage + copies"
+        );
+
+        // Cancel replaces no chunks: only termination + result
+        // shells move, and the latest chunk lengths survive.
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(4),
+            EnvOp::ProcessCancel,
+            vec![local(1)],
+        )
+        .expect("cancel sleeping child");
+        let (variant, _) = heap_enum(&runner, locals[4].as_ref().expect("cancel result"));
+        assert_eq!(variant, 0, "Ok cancel");
+        assert_eq!(runner.allocations, a0 + 2, "termination + result shells");
+        assert_eq!(runner.deallocations, d0, "nothing freed by cancel itself");
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        assert_eq!(runner.deallocations, d0 + 2);
+        for (slot, op) in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk]
+            .into_iter()
+            .enumerate()
+        {
+            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
+                .expect("chunk copy after cancel");
+            assert_eq!(
+                buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).len(),
+                new_lens[slot],
+                "cancel does not replace chunks"
+            );
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+
+        // A pump after finalization is InvalidArgument and, again,
+        // replaces nothing.
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessPump,
+            vec![local(1), local(7), local(8), local(9)],
+        )
+        .expect("typed finalized pump");
+        let (variant, _) = heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+        assert_eq!(variant, 1, "Err");
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        assert_eq!(runner.allocations, a0 + 2, "error + result shells only");
+        assert_eq!(runner.deallocations, d0 + 2);
+
+        // Drop frees the result shell, the container, and the
+        // chunk storage (2 headers + new capacities) exactly.
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        let _alias = locals[1].take();
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+        assert_eq!(runner.allocations, a0, "drop allocates nothing");
+        assert_eq!(
+            runner.deallocations,
+            d0 + 4 + new_nonempty,
+            "result shell + container + 2 headers + capacities"
+        );
+        for index in [5usize, 6, 7] {
+            runner.drop_value(take_local(&mut locals, index)).unwrap();
+        }
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty() && runner.children.is_empty());
     }
 
     #[test]
@@ -7628,6 +7958,7 @@ mod tests {
         }
         let mut stderr_total: Vec<u8> = Vec::new();
         let mut last_stdout_chunk: Vec<u8> = Vec::new();
+        let mut last_stderr_chunk: Vec<u8> = Vec::new();
         for _ in 0..1_000 {
             locals[12] = Some(Value::Int(offset));
             env_call(
@@ -7660,8 +7991,8 @@ mod tests {
                 vec![local(1)],
             )
             .expect("stderr chunk");
-            stderr_total
-                .extend_from_slice(&buffer_bytes(&runner, locals[3].as_ref().expect("chunk")));
+            last_stderr_chunk = buffer_bytes(&runner, locals[3].as_ref().expect("chunk"));
+            stderr_total.extend_from_slice(&last_stderr_chunk);
             runner.drop_value(take_local(&mut locals, 3)).unwrap();
             env_call(
                 &mut runner,
@@ -7688,6 +8019,49 @@ mod tests {
                 .windows(b"stdin-eof".len())
                 .any(|window| window == b"stdin-eof")
         );
+
+        // A valid pump on the already-drained child still
+        // replaces both chunk buffers, exactly like native
+        // `yom_child_replace_chunks` before its done check: two
+        // fresh headers are allocated, the previous storage
+        // (headers + capacities) is freed, and the new chunks
+        // are empty. The two empty chunk copies below each count
+        // their one buffer allocation.
+        let old_nonempty =
+            u64::from(!last_stdout_chunk.is_empty()) + u64::from(!last_stderr_chunk.is_empty());
+        let (a0, d0) = (runner.allocations, runner.deallocations);
+        locals[12] = Some(Value::Int(offset));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessPump,
+            vec![local(1), local(11), local(12), local(13)],
+        )
+        .expect("drained pump");
+        let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("pump result"));
+        assert_eq!(variant, 0, "Ok drained pump");
+        assert!(matches!(fields.as_slice(), [Value::Int(0)]));
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        for op in [EnvOp::ProcessStdoutChunk, EnvOp::ProcessStderrChunk] {
+            env_call(&mut runner, &function, &mut locals, Some(3), op, vec![local(1)])
+                .expect("chunk after drained pump");
+            assert!(buffer_bytes(&runner, locals[3].as_ref().expect("chunk")).is_empty());
+            runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        }
+        assert_eq!(
+            runner.allocations,
+            a0 + 1 + 2 + 2,
+            "result shell + fresh headers + two empty copies"
+        );
+        assert_eq!(
+            runner.deallocations,
+            d0 + 1 + (2 + old_nonempty) + 2,
+            "result shell + replaced storage + copies"
+        );
+        last_stdout_chunk.clear();
+        last_stderr_chunk.clear();
 
         // Chunk copies survive finalization unchanged.
         env_call(
