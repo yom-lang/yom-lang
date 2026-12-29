@@ -25,11 +25,10 @@ both stale and refreshed PATH, explicit overrides and Restricted Mode.
 Use the [parallel plan](phase-04/parallel.md)
 for file ownership, remote isolation and acceptance dependencies.
 The owner approved the [developer experience plan](../docs/WORKING_PLAN.md) on 2026-12-29.
-Next: [Alpha 3 proposal](phase-04/acceleration.md#alpha-3--code-intelligence-p70103-0508-1215-27)
-for parallel formatting, compiler queries and editor integration. Owner
-approval and Phase 4 work orders are required before dispatch.
+**Active: [Alpha 3](phase-04/acceleration.md)** approved 2026-12-29.
+DX.08 formatter, DX.09 compiler queries and DX.10 editor integration run in parallel.
 
-**Progress:** 115/253 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 115/256 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 

@@ -1,0 +1,11 @@
+{
+  "id":"DX.08","phase":4,"title":"Single-file formatter","status":"in_progress",
+  "dependencies":["DX.07"],"required_phase_gate":"P3","review_required":true,
+  "specifications":["docs/TOOLCHAIN.md","planning/phase-04/acceleration.md"],
+  "allowed_files":["crates/yom-driver/src/{lib,formatter}.rs","crates/yom-cli/src/{lib,fmt}.rs","crates/yom-cli/tests/**","crates/yom-driver/tests/formatter.rs"],
+  "scope":["Format syntactically valid files and support --check"],"out_of_scope":["Project formatting"],
+  "inputs":["UTF-8 file"],"outputs":["Formatted source or refusal"],"deliverables":["format_source and yom fmt"],
+  "fixtures":["Starter add(2,3), CRLF, comments, contracts, invalid @"],
+  "acceptance_criteria":["Preserve tokens, blocks, literals and trivia per acceleration.md; idempotent; no writes on errors or --check"],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver -p yom-cli","Actions Windows and Linux starter"]
+}

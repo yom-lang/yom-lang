@@ -1,0 +1,12 @@
+{
+  "id":"DX.10","phase":4,"title":"Live VS Code intelligence","status":"in_progress",
+  "dependencies":["DX.07"],"acceptance_dependencies":["DX.09","DX.08"],"required_phase_gate":"P3","review_required":true,
+  "parallel_scope":"Implement transport, providers and recorded fixtures before real compiler acceptance.",
+  "specifications":["planning/phase-04/acceleration.md","docs/TOOLCHAIN.md"],
+  "allowed_files":["editors/vscode/**","scripts/release/vsix/**","crates/yom-cli/src/{main,lsp}.rs","crates/yom-cli/tests/lsp.rs",".github/workflows/alpha3.yml"],
+  "scope":["Full-sync server and dependency-free client"],"out_of_scope":["Automated fixes"],
+  "inputs":["Versioned unsaved text"],"outputs":["LSP replies and diagnostics"],"deliverables":["yom lsp and VS Code providers"],
+  "fixtures":["Starter call, incomplete edit, CRLF emoji, correction, close, stale replies, Restricted Mode"],
+  "acceptance_criteria":["Real completion, hover, definition, signature help, formatting and live diagnostics; no save, execution of user code or stale results"],
+  "validation_commands":["rbuild --profile editor","rbuild cargo test --locked -p yom-cli --test lsp","Actions alpha3.yml on Windows and Linux"]
+}

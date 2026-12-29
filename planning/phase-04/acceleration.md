@@ -1,7 +1,6 @@
 # Acceleration proposals: Alpha 3–5 dependency review (DX.07 early scope)
 
-**Status: proposals for Lead/owner review. Nothing here dispatches work,
-changes a dependency in the ledger, or moves a gate.** Prepared under
+**Alpha 3 first delivery approved 2026-12-29; later proposals pending.** Prepared under
 DX.07's `parallel_scope` ("future dependency proposals immediately") and
 the accelerated-work section of
 [WORKING_PLAN.md](../../docs/WORKING_PLAN.md#accelerated-work-after-alpha-2).
@@ -46,7 +45,26 @@ acceptance edges inside an approved gate*, never the gate itself.
 Acceptance scenario: format a file, discover an API, navigate to its
 definition, explain an ownership/contract diagnostic.
 
-### Proposed first delivery after DX.07 (Phase 4)
+### Approved first delivery after DX.07 (Phase 4)
+
+DX.08–10 supersede the proposals below for this delivery only. Decisions
+D-A3-1–4: independent formatter; full recomputation; explain diagnostics
+without automated fixes; show available compiler contract facts without
+claiming proof or waiting for performance work. Public inspect, incremental
+analysis and all P7 acceptance remain behind their original gates.
+
+F-A3: Lead owns `yom lsp` stdio JSON-RPC 2.0 (Content-Length, LSP 3.17
+full sync, UTF-16, versioned publishDiagnostics, completion array, plaintext
+hover, single Location, signatureHelp, formatting). VS Code uses Node builtins.
+Replace immutable URI/version/text snapshots on newer full changes; close
+invalidates all facts. Driver `editor::analyze(text: &str, cursor: usize) -> Analysis`
+uses UTF-8 bytes, cursor at EOF for diagnostics. Public fields diagnostics:
+Vec<Diagnostic>, completions: Vec<String> (names), hover: Option<String>,
+definition: Option<std::ops::Range<usize>>, signature: Option<Signature>
+(label: String, parameters: Vec<String>, active: usize). No cross-request
+cache or external snapshot serialization; process fixes compiler/schema.
+Driver `formatter::format_source(text: &str) -> Result<String, String>`.
+Lead integrates the CLI transport, shared runners and both-host validation.
 
 Use the generated `yom new` starter as the shared fixture. Start the
 following bounded work orders together after independent design review
