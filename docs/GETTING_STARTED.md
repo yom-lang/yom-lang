@@ -606,7 +606,8 @@ Important preview limitations:
   values through [std.json](stdlib/json.md). Try
   `yom run examples/restock/main.yom -- 12 "Green tea" 5` from the repository
   root, then `--set-target 12` to persist JSON configuration. Alpha 3 lacks
-  these modules. `std.process` remains unavailable.
+  these modules. See [std.process](stdlib/process.md) for running an
+  executable with explicit arguments in Alpha 4 development builds.
 - Contract failures and runtime safety traps abort the process with a
   diagnostic; recoverable I/O/parsing failures use `Result[...]` and must
   be handled (`?`, `match`, `discard_result`).

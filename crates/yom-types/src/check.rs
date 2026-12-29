@@ -301,8 +301,9 @@ pub struct ExternalFunctionInfo {
 /// One trusted private operation (ADR-029/ADR-030): the six
 /// compiler intrinsics behind the bundled `std.env` wrappers (the
 /// five argument-list operations plus environment lookup), the two
-/// behind the bundled `std.fs` text-file wrappers, and the eight
-/// behind the bundled `std.json` wrappers. This enum is the single
+/// behind the bundled `std.fs` text-file wrappers, the eight
+/// behind the bundled `std.json` wrappers, and the four behind
+/// the bundled `std.process` wrappers. This enum is the single
 /// descriptor source for the operation spellings, parameter modes,
 /// parameter names, canonical parameter types and result shared by
 /// the resolver identities ([`TrustedPrivateOp`]), the catalog
@@ -371,13 +372,44 @@ pub enum EnvOp {
     /// is present JSON null (bound only in the trusted `std.json`
     /// source).
     JsonIsNull,
+    /// `__process_run(executable: string, args: Arguments) ->
+    /// Result[ProcessOutput, ProcessError]`: run one child process
+    /// directly and capture its separated stdout/stderr and
+    /// termination (bound only in the trusted `std.process`
+    /// source, ADR-029 / `process-host.md`).
+    ProcessRun,
+    /// `__process_stdout(output: ProcessOutput) -> buffer`: an
+    /// independent copy of the captured stdout bytes (bound only
+    /// in the trusted `std.process` source).
+    ProcessStdout,
+    /// `__process_stderr(output: ProcessOutput) -> buffer`: an
+    /// independent copy of the captured stderr bytes (bound only
+    /// in the trusted `std.process` source).
+    ProcessStderr,
+    /// `__process_status(output: ProcessOutput) -> Termination`:
+    /// the child's `Exited(int)` / `Signaled(int)` termination
+    /// (bound only in the trusted `std.process` source).
+    ProcessStatus,
+    /// `__process_run_with_limit(executable: string, args:
+    /// Arguments, max_bytes: int) -> Result[ProcessOutput,
+    /// ProcessError]`: like `ProcessRun` with a caller-supplied
+    /// per-stream capture limit (bound only in the trusted
+    /// `std.process` source).
+    ProcessRunWithLimit,
+    /// `__process_run_streamed(executable: string, args:
+    /// Arguments) -> Result[ProcessOutput, ProcessError]`: like
+    /// `ProcessRun` but streaming (empty captured streams; the
+    /// result carries the termination status) (bound only in the
+    /// trusted `std.process` source).
+    ProcessRunStreamed,
 }
 
 impl EnvOp {
-    /// All sixteen trusted operations, in catalog order: the six
-    /// `std.env` operations, the two `std.fs` operations, then the
-    /// eight `std.json` operations.
-    pub const ALL: [EnvOp; 16] = [
+    /// All twenty-two trusted operations, in catalog order: the
+    /// six `std.env` operations, the two `std.fs` operations, the
+    /// eight `std.json` operations, then the six `std.process`
+    /// operations.
+    pub const ALL: [EnvOp; 22] = [
         EnvOp::Args,
         EnvOp::EmptyArgs,
         EnvOp::Append,
@@ -394,6 +426,12 @@ impl EnvOp {
         EnvOp::JsonAsInt,
         EnvOp::JsonAsBool,
         EnvOp::JsonIsNull,
+        EnvOp::ProcessRun,
+        EnvOp::ProcessStdout,
+        EnvOp::ProcessStderr,
+        EnvOp::ProcessStatus,
+        EnvOp::ProcessRunWithLimit,
+        EnvOp::ProcessRunStreamed,
     ];
 
     /// The six trusted `std.env` operations, in catalog order: the
@@ -422,6 +460,16 @@ impl EnvOp {
         EnvOp::JsonIsNull,
     ];
 
+    /// The six trusted `std.process` operations, in catalog order.
+    pub const PROCESS: [EnvOp; 6] = [
+        EnvOp::ProcessRun,
+        EnvOp::ProcessStdout,
+        EnvOp::ProcessStderr,
+        EnvOp::ProcessStatus,
+        EnvOp::ProcessRunWithLimit,
+        EnvOp::ProcessRunStreamed,
+    ];
+
     /// Returns the resolver-side trusted identity of this operation.
     pub const fn trusted(self) -> TrustedPrivateOp {
         match self {
@@ -441,12 +489,18 @@ impl EnvOp {
             EnvOp::JsonAsInt => TrustedPrivateOp::JsonAsInt,
             EnvOp::JsonAsBool => TrustedPrivateOp::JsonAsBool,
             EnvOp::JsonIsNull => TrustedPrivateOp::JsonIsNull,
+            EnvOp::ProcessRun => TrustedPrivateOp::ProcessRun,
+            EnvOp::ProcessStdout => TrustedPrivateOp::ProcessStdout,
+            EnvOp::ProcessStderr => TrustedPrivateOp::ProcessStderr,
+            EnvOp::ProcessStatus => TrustedPrivateOp::ProcessStatus,
+            EnvOp::ProcessRunWithLimit => TrustedPrivateOp::ProcessRunWithLimit,
+            EnvOp::ProcessRunStreamed => TrustedPrivateOp::ProcessRunStreamed,
         }
     }
 
     /// Public wrapper name within its `std.env` / `std.fs` /
-    /// `std.json` module. Private spellings come from
-    /// `trusted().name()`.
+    /// `std.json` / `std.process` module. Private spellings come
+    /// from `trusted().name()`.
     pub const fn name(self) -> &'static str {
         match self {
             EnvOp::Args => "args",
@@ -465,13 +519,20 @@ impl EnvOp {
             EnvOp::JsonAsInt => "as_int",
             EnvOp::JsonAsBool => "as_bool",
             EnvOp::JsonIsNull => "is_null",
+            EnvOp::ProcessRun => "run",
+            EnvOp::ProcessStdout => "stdout",
+            EnvOp::ProcessStderr => "stderr",
+            EnvOp::ProcessStatus => "status",
+            EnvOp::ProcessRunWithLimit => "run_with_limit",
+            EnvOp::ProcessRunStreamed => "run_streamed",
         }
     }
 
     /// Returns the parameter ownership modes in declaration order:
     /// none for `Args`/`EmptyArgs`, `[Mut, Take]` for `Append`, and
     /// all-read parameters for every other operation, including all
-    /// eight JSON operations (ADR-030).
+    /// eight JSON operations (ADR-030) and all six process
+    /// operations.
     pub const fn modes(self) -> &'static [ParamMode] {
         match self {
             EnvOp::Args | EnvOp::EmptyArgs => &[],
@@ -484,10 +545,17 @@ impl EnvOp {
             | EnvOp::JsonAsString
             | EnvOp::JsonAsInt
             | EnvOp::JsonAsBool
-            | EnvOp::JsonIsNull => &[ParamMode::Read],
-            EnvOp::At | EnvOp::WriteText | EnvOp::JsonField | EnvOp::JsonAt => {
-                &[ParamMode::Read, ParamMode::Read]
-            }
+            | EnvOp::JsonIsNull
+            | EnvOp::ProcessStdout
+            | EnvOp::ProcessStderr
+            | EnvOp::ProcessStatus => &[ParamMode::Read],
+            EnvOp::At
+            | EnvOp::WriteText
+            | EnvOp::JsonField
+            | EnvOp::JsonAt
+            | EnvOp::ProcessRun
+            | EnvOp::ProcessRunStreamed => &[ParamMode::Read, ParamMode::Read],
+            EnvOp::ProcessRunWithLimit => &[ParamMode::Read, ParamMode::Read, ParamMode::Read],
         }
     }
 
@@ -509,15 +577,18 @@ impl EnvOp {
             EnvOp::JsonAsString | EnvOp::JsonAsInt | EnvOp::JsonAsBool | EnvOp::JsonIsNull => {
                 &["value"]
             }
+            EnvOp::ProcessRun | EnvOp::ProcessRunStreamed => &["executable", "args"],
+            EnvOp::ProcessRunWithLimit => &["executable", "args", "max_bytes"],
+            EnvOp::ProcessStdout | EnvOp::ProcessStderr | EnvOp::ProcessStatus => &["output"],
         }
     }
 
     /// Returns this operation's complete signature in canonical form,
     /// keyed at `span`: the same parameters (types, modes and names)
-    /// and result the trusted `std.env`/`std.fs`/`std.json` wrapper
-    /// declarations must declare exactly, and the signature the
-    /// checker projects into the ordinary function-call path for
-    /// direct trusted calls.
+    /// and result the trusted `std.env`/`std.fs`/`std.json`/
+    /// `std.process` wrapper declarations must declare exactly, and
+    /// the signature the checker projects into the ordinary
+    /// function-call path for direct trusted calls.
     pub fn signature(self, span: SourceSpan) -> ExternalFunctionInfo {
         let (params, return_type): (Vec<CanonicalType>, CanonicalType) = match self {
             EnvOp::Args => (
@@ -627,6 +698,49 @@ impl EnvOp {
             EnvOp::JsonIsNull => (
                 vec![CanonicalType::JsonValue],
                 CanonicalType::Primitive(Primitive::Bool),
+            ),
+            EnvOp::ProcessRun => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::ProcessOutput),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessStdout => (
+                vec![CanonicalType::ProcessOutput],
+                CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            EnvOp::ProcessStderr => (
+                vec![CanonicalType::ProcessOutput],
+                CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            EnvOp::ProcessStatus => (
+                vec![CanonicalType::ProcessOutput],
+                CanonicalType::Os(OsEnum::Termination),
+            ),
+            EnvOp::ProcessRunWithLimit => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                    CanonicalType::Primitive(Primitive::Int),
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::ProcessOutput),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
+            ),
+            EnvOp::ProcessRunStreamed => (
+                vec![
+                    CanonicalType::Primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                CanonicalType::Result(
+                    Box::new(CanonicalType::ProcessOutput),
+                    Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+                ),
             ),
         };
         ExternalFunctionInfo {

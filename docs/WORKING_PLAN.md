@@ -10,6 +10,15 @@ added the VS Code editor experience, and
 [Alpha 3](../planning/releases/v0.1.0-alpha.3.md) adds formatting and live
 compiler-backed intelligence.
 
+## Feature decisions
+
+Design for the complete developer workflow first. Prefer one reusable
+implementation across platforms, tools and ordinary applications. Give a
+concrete reason for each restriction. Where resource use is a caller choice,
+provide a sensible default and an explicit way to change it rather than a
+fixed ceiling. Preserve ownership, contracts, trust boundaries and platform
+correctness. Record genuine platform limits separately from policy defaults.
+
 ## Windows-first delivery
 
 Start each milestone with the Windows x64 user journey: ordinary PowerShell,

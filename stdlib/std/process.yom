@@ -1,0 +1,18 @@
+# Direct execution with separate binary streams.
+pub fn run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:
+    return __process_run(executable, args)
+
+pub fn run_with_limit(executable: string, args: Arguments, max_bytes: int) -> Result[ProcessOutput, ProcessError]:
+    return __process_run_with_limit(executable, args, max_bytes)
+
+pub fn run_streamed(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:
+    return __process_run_streamed(executable, args)
+
+pub fn stdout(output: ProcessOutput) -> buffer:
+    return __process_stdout(output)
+
+pub fn stderr(output: ProcessOutput) -> buffer:
+    return __process_stderr(output)
+
+pub fn status(output: ProcessOutput) -> Termination:
+    return __process_status(output)

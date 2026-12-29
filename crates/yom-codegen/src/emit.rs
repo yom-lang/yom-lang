@@ -20,7 +20,7 @@ use yom_types::{ArrayElement, EnvOp, Layout, Primitive, Type, array_slot_layout,
 
 use crate::abi::{
     RuntimeSymbols, declare_runtime_init, declare_startup_capture, declare_startup_release,
-    machine_type_for_target, validate_env_call,
+    env_runtime_symbol, machine_type_for_target, validate_env_call,
 };
 use crate::{
     CodegenError, EntryPoint, Target, contract_clause_code, declare_entry, entry_signature,
@@ -2102,6 +2102,26 @@ impl<'a> CodegenContext<'a> {
     /// absence, `as_bool` reduces its `i64` output to the `bool`
     /// payload width, and `is_null` compares its `i64` result
     /// with zero.
+    ///
+    /// The production process operations (P5.14) are likewise
+    /// all-read with operands borrowed for the call only and
+    /// never moved or cleared, but they follow the `i32` C ABI:
+    /// the run family (`run`, `run_with_limit`, `run_streamed`)
+    /// shares `emit_process_run_call` and carries no `L, C`
+    /// pair (`run_with_limit` inserts the caller's `i64`
+    /// per-stream budget before the out slot, with no ceiling
+    /// imposed here), storing the fresh sealed handle from its
+    /// pre-zeroed out slot in the `Ok` shell on the `-1` status
+    /// and the exact nonnegative `ProcessError` tag in the
+    /// `Err` shell otherwise (the `i32` status is sign-extended
+    /// to the `i64` shape the shared error-shell helper
+    /// consumes), the stream reads carry `(output, L, C)` and
+    /// store the fresh independent buffer returned directly, and
+    /// `status` branches on the `i32` termination tag — `0`
+    /// builds `Exited(detail)` and `1` builds `Signaled(detail)`
+    /// at the checked payload offsets of the verified
+    /// `Termination` shell, any other tag trapping as
+    /// unreachable rather than materializing a wrong variant.
     #[allow(
         clippy::too_many_arguments,
         reason = "mirrors emit_call's threaded emission context"
@@ -3030,7 +3050,298 @@ impl<'a> CodegenContext<'a> {
                 let is_null = builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
                 store_local(builder, dest_local, slots, is_null)
             }
+            EnvOp::ProcessRun | EnvOp::ProcessRunWithLimit | EnvOp::ProcessRunStreamed => {
+                self.emit_process_run_call(builder, function, op, dest, args, span, slots)
+            }
+            EnvOp::ProcessStdout => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__process_stdout` call has no destination".to_owned(),
+                    )
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::primitive(Primitive::Buffer) {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__process_stdout` destination `{dest_ty}` is not `buffer`"
+                    )));
+                }
+                check_operand(0, Type::ProcessOutput)?;
+                // The output is borrowed for the call only; its
+                // slot stays live for its normal drop. The runtime
+                // returns one fresh independent buffer (it can fail
+                // only by allocation trap), stored directly.
+                let output =
+                    self.emit_operand(builder, env_arg(0)?, Type::ProcessOutput, function, slots)?;
+                let stdout_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.process_stdout, builder.func);
+                let (line, column) = env_call_location(builder, self.sources, span);
+                let call = builder.ins().call(stdout_fn, &[output, line, column]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_process_stdout returned no value".to_owned())
+                })?;
+                store_local(builder, dest_local, slots, handle)
+            }
+            EnvOp::ProcessStderr => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__process_stderr` call has no destination".to_owned(),
+                    )
+                })?;
+                let dest_ty = local_type(function, dest_local)?;
+                if dest_ty != Type::primitive(Primitive::Buffer) {
+                    return Err(CodegenError::Unsupported(format!(
+                        "`__process_stderr` destination `{dest_ty}` is not `buffer`"
+                    )));
+                }
+                check_operand(0, Type::ProcessOutput)?;
+                // The output is borrowed for the call only; its
+                // slot stays live for its normal drop. The runtime
+                // returns one fresh independent buffer (it can fail
+                // only by allocation trap), stored directly.
+                let output =
+                    self.emit_operand(builder, env_arg(0)?, Type::ProcessOutput, function, slots)?;
+                let stderr_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.process_stderr, builder.func);
+                let (line, column) = env_call_location(builder, self.sources, span);
+                let call = builder.ins().call(stderr_fn, &[output, line, column]);
+                let handle = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_process_stderr returned no value".to_owned())
+                })?;
+                store_local(builder, dest_local, slots, handle)
+            }
+            EnvOp::ProcessStatus => {
+                let dest_local = dest.ok_or_else(|| {
+                    CodegenError::Unsupported(
+                        "`__process_status` call has no destination".to_owned(),
+                    )
+                })?;
+                let shell =
+                    resolve_process_status_shell(self.mir, local_type(function, dest_local)?)?;
+                check_operand(0, Type::ProcessOutput)?;
+                // The output is borrowed for the call only; its
+                // slot stays live for its normal drop. The
+                // pre-zeroed detail slot receives the termination
+                // payload; the C `int32_t` result is the
+                // termination tag in `Termination` variant order.
+                // No `L, C` pair crosses this ABI.
+                let output =
+                    self.emit_operand(builder, env_arg(0)?, Type::ProcessOutput, function, slots)?;
+                let (detail_slot, detail_addr) = env_out_slot(builder);
+                let status_fn = self
+                    .module
+                    .declare_func_in_func(self.runtime.process_status, builder.func);
+                let call = builder.ins().call(status_fn, &[output, detail_addr]);
+                let tag = *builder.inst_results(call).first().ok_or_else(|| {
+                    CodegenError::Unsupported("yom_process_status returned no value".to_owned())
+                })?;
+                // Tag 0 is `Exited(detail)` and tag 1 is
+                // `Signaled(detail)`, stored at the checked
+                // payload offsets of the verified shell (the
+                // resolver has verified both discriminants equal
+                // those canonical tags). Any other tag violates
+                // the runtime contract for a sealed output this
+                // call read, so it traps as unreachable instead
+                // of materializing a wrong variant; the detail
+                // slot is loaded only on the two handled paths.
+                let exited_block = builder.create_block();
+                let signaled_check_block = builder.create_block();
+                let signaled_block = builder.create_block();
+                let unknown_block = builder.create_block();
+                let continuation = builder.create_block();
+                let is_exited = builder.ins().icmp_imm_s(IntCC::Equal, tag, 0);
+                builder
+                    .ins()
+                    .brif(is_exited, exited_block, &[], signaled_check_block, &[]);
+                builder.switch_to_block(signaled_check_block);
+                let is_signaled = builder.ins().icmp_imm_s(IntCC::Equal, tag, 1);
+                builder
+                    .ins()
+                    .brif(is_signaled, signaled_block, &[], unknown_block, &[]);
+                builder.switch_to_block(exited_block);
+                let detail = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, detail_slot, 0);
+                let shell_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.exited_discriminant,
+                    shell.exited_offset,
+                    detail,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, shell_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(signaled_block);
+                let detail = builder
+                    .ins()
+                    .stack_load(types::I64, types::I64, detail_slot, 0);
+                let shell_ptr = self.emit_result_with_payload(
+                    builder,
+                    shell.layout,
+                    shell.signaled_discriminant,
+                    shell.signaled_offset,
+                    detail,
+                    span,
+                )?;
+                store_local(builder, dest_local, slots, shell_ptr)?;
+                builder.ins().jump(continuation, &[]);
+                builder.switch_to_block(unknown_block);
+                self.emit_runtime_trap(builder, span, TrapKind::Unreachable)?;
+                builder.switch_to_block(continuation);
+                Ok(())
+            }
         }
+    }
+
+    /// Emits the shared run family (P5.14): `ProcessRun`,
+    /// `ProcessRunWithLimit` and `ProcessRunStreamed` differ
+    /// only in the runtime symbol and, for the limit twin, one
+    /// extra borrowed `int` operand. All operands are evaluated
+    /// in order and borrowed for the call only; neither slot is
+    /// moved or cleared, so all stay live for their normal
+    /// drop. The run ABI carries no `L, C` pair `(executable,
+    /// args, out)`, with `run_with_limit` inserting the plain
+    /// `i64` budget before `out`: codegen imposes no ceiling
+    /// and passes negatives through for the runtime to reject
+    /// as `InvalidArgument` before launch (ADR-029 as amended;
+    /// zero is the runtime's empty-output budget). `run`
+    /// keeps the runtime's two-argument default capture and
+    /// `run_streamed` uses the identical ABI/signature, with
+    /// the runtime streaming instead so the handle it writes
+    /// carries empty streams and the termination status.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors emit_call's threaded emission context"
+    )]
+    fn emit_process_run_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        function: &MirFunction,
+        op: EnvOp,
+        dest: Option<LocalId>,
+        args: &[Operand],
+        span: SourceSpan,
+        slots: &[StackSlot],
+    ) -> Result<(), CodegenError> {
+        let (private, run_id) = match op {
+            EnvOp::ProcessRun => ("`__process_run`", self.runtime.process_run),
+            EnvOp::ProcessRunWithLimit => (
+                "`__process_run_with_limit`",
+                self.runtime.process_run_with_limit,
+            ),
+            EnvOp::ProcessRunStreamed => (
+                "`__process_run_streamed`",
+                self.runtime.process_run_streamed,
+            ),
+            other => {
+                return Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` is not a process run operation",
+                    env_runtime_symbol(other)
+                )));
+            }
+        };
+        let dest_local = dest.ok_or_else(|| {
+            CodegenError::Unsupported(format!("{private} call has no destination"))
+        })?;
+        let shell =
+            resolve_process_run_shell(self.mir, local_type(function, dest_local)?, private)?;
+        let arg = |index: usize| -> Result<&Operand, CodegenError> {
+            args.get(index).ok_or_else(|| {
+                CodegenError::Unsupported(format!(
+                    "env operation `{}` is missing argument {index}",
+                    env_runtime_symbol(op)
+                ))
+            })
+        };
+        let check_operand = |index: usize, expected: Type| -> Result<(), CodegenError> {
+            let actual = operand_type(function, arg(index)?)?;
+            if actual == expected {
+                Ok(())
+            } else {
+                Err(CodegenError::Unsupported(format!(
+                    "env operation `{}` argument {index} has type `{actual}`, expected `{expected}`",
+                    env_runtime_symbol(op)
+                )))
+            }
+        };
+        check_operand(0, Type::primitive(Primitive::String))?;
+        check_operand(1, Type::Arguments)?;
+        let with_limit = matches!(op, EnvOp::ProcessRunWithLimit);
+        if with_limit {
+            check_operand(2, Type::int())?;
+        }
+        let executable = self.emit_operand(
+            builder,
+            arg(0)?,
+            Type::primitive(Primitive::String),
+            function,
+            slots,
+        )?;
+        let arguments = self.emit_operand(builder, arg(1)?, Type::Arguments, function, slots)?;
+        let max_bytes = if with_limit {
+            Some(self.emit_operand(builder, arg(2)?, Type::int(), function, slots)?)
+        } else {
+            None
+        };
+        let (out_slot, out_addr) = env_out_slot(builder);
+        let run_fn = self.module.declare_func_in_func(run_id, builder.func);
+        let call = match max_bytes {
+            Some(max_bytes) => builder
+                .ins()
+                .call(run_fn, &[executable, arguments, max_bytes, out_addr]),
+            None => builder
+                .ins()
+                .call(run_fn, &[executable, arguments, out_addr]),
+        };
+        let raw_status = *builder.inst_results(call).first().ok_or_else(|| {
+            CodegenError::Unsupported(format!("{} returned no value", env_runtime_symbol(op)))
+        })?;
+        // Private status: the C `int32_t` result is `-1` success
+        // (the out slot holds the fresh sealed `ProcessOutput`
+        // handle), otherwise the exact nonnegative
+        // `ProcessError` tag with the out slot cleared by the
+        // runtime. Sign-extend once to the `i64` shape the
+        // branching and the shared error-shell helper already
+        // consume; no cleared NULL handle ever becomes a Yom
+        // value.
+        let status = builder.ins().sextend(types::I64, raw_status);
+        let success_block = builder.create_block();
+        let failure_block = builder.create_block();
+        let continuation = builder.create_block();
+        let is_success = builder.ins().icmp_imm_s(IntCC::Equal, status, -1);
+        builder
+            .ins()
+            .brif(is_success, success_block, &[], failure_block, &[]);
+        builder.switch_to_block(success_block);
+        let handle = builder
+            .ins()
+            .stack_load(types::I64, types::I64, out_slot, 0);
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.ok_discriminant,
+            shell.ok_offset,
+            handle,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(failure_block);
+        let error_ptr = self.emit_error_shell(builder, shell.process_error_layout, status, span)?;
+        let result_ptr = self.emit_result_with_payload(
+            builder,
+            shell.result_layout,
+            shell.err_discriminant,
+            shell.err_offset,
+            error_ptr,
+            span,
+        )?;
+        store_local(builder, dest_local, slots, result_ptr)?;
+        builder.ins().jump(continuation, &[]);
+        builder.switch_to_block(continuation);
+        Ok(())
     }
 
     /// Allocates one enum shell of `layout` and stores the static
@@ -3576,7 +3887,9 @@ fn env_call_location(
 /// on success and clears on absence or error, and for the ADR-030
 /// JSON helpers a `JsonValue **`, `char **` or `i64 *` slot with
 /// the same clear-on-error contract, so pre-zeroing makes the
-/// cleared state explicit on every path.
+/// cleared state explicit on every path. The P5.14 process
+/// helpers reuse the same slot for the `YomProcessOutput **`
+/// run result and the `i64 *` termination detail.
 fn env_out_slot(builder: &mut FunctionBuilder) -> (StackSlot, CraneliftValue) {
     let out_slot = builder
         .func
@@ -3691,6 +4004,42 @@ struct FsWriteTextShell {
     err_offset: usize,
 }
 
+/// Resolved `Result[ProcessOutput, ProcessError]` shell facts for
+/// `__process_run` emission (ADR-029, P5.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessRunShell {
+    /// `Result` enum allocation layout.
+    result_layout: Layout,
+    /// `ProcessError` enum allocation layout.
+    process_error_layout: Layout,
+    /// `Ok` variant discriminant stored at offset 0.
+    ok_discriminant: u32,
+    /// `Ok` payload offset carrying the `ProcessOutput` handle.
+    ok_offset: usize,
+    /// `Err` variant discriminant stored at offset 0.
+    err_discriminant: u32,
+    /// `Err` payload offset carrying the `ProcessError` shell.
+    err_offset: usize,
+}
+
+/// Resolved `Termination` shell facts for `__process_status`
+/// emission (ADR-029, P5.14): the allocation layout and, for
+/// each payload-carrying variant, its discriminant (verified
+/// equal to the runtime termination tag) and payload offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProcessStatusShell {
+    /// `Termination` enum allocation layout.
+    layout: Layout,
+    /// `Exited` variant discriminant stored at offset 0.
+    exited_discriminant: u32,
+    /// `Exited` payload offset carrying the exit detail `int`.
+    exited_offset: usize,
+    /// `Signaled` variant discriminant stored at offset 0.
+    signaled_discriminant: u32,
+    /// `Signaled` payload offset carrying the signal detail `int`.
+    signaled_offset: usize,
+}
+
 /// Resolved `Result[T, JsonError]` shell facts shared by the
 /// single-payload JSON results (ADR-030, P5.15): `Ok` carries
 /// exactly the operation's payload type, `Err` carries the
@@ -3793,6 +4142,23 @@ const FILE_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 6] = [
     "TooLarge",
     "Io",
 ];
+
+/// Canonical `ProcessError` variant names in tag order
+/// (ADR-029, P5.14): the runtime `i32` status tag of an error
+/// is the index in this list.
+const PROCESS_ERROR_VARIANTS_IN_TAG_ORDER: [&str; 5] = [
+    "InvalidPath",
+    "InvalidArgument",
+    "Launch",
+    "Capture",
+    "Wait",
+];
+
+/// Canonical `Termination` variant names in tag order
+/// (ADR-029, P5.14): the runtime `i32` termination tag is the
+/// index in this list, and each variant carries one `int`
+/// payload (the exit code or signal number).
+const TERMINATION_VARIANTS_IN_TAG_ORDER: [&str; 2] = ["Exited", "Signaled"];
 
 /// Finds the variant named `name` in a verified enum shell, or an
 /// internal unsupported error naming the missing variant.
@@ -4087,6 +4453,105 @@ fn resolve_fs_write_text_shell(
         ok_discriminant: ok_variant.discriminant,
         err_discriminant: err_variant.discriminant,
         err_offset: err_field.offset,
+    })
+}
+
+/// Resolves the `Result[ProcessOutput, ProcessError]` shell
+/// shared by the whole run family (`__process_run`,
+/// `__process_run_with_limit`, `__process_run_streamed`) for a
+/// destination from verified MIR metadata: `Ok` must carry
+/// exactly one `ProcessOutput` payload, `Err` exactly one
+/// `ProcessError` enum payload, and that enum's canonical
+/// variants must be unit with discriminants equal to their
+/// runtime `i32` status tags. `op` is the operation's private
+/// spelling (backticked) for diagnostics.
+fn resolve_process_run_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+    op: &str,
+) -> Result<ProcessRunShell, CodegenError> {
+    let result_owner = format!("{op} result");
+    let result = mir_enum_for_type(mir, dest_ty, &result_owner)?;
+    let ok_variant = env_variant(result, "Ok", &result_owner)?;
+    let ok_field = env_single_payload(ok_variant, &result_owner)?;
+    if ok_field.ty != Type::ProcessOutput {
+        return Err(CodegenError::Unsupported(format!(
+            "{op} `Ok` payload type `{}` is not `ProcessOutput`",
+            ok_field.ty
+        )));
+    }
+    let err_variant = env_variant(result, "Err", &result_owner)?;
+    let err_field = env_single_payload(err_variant, &result_owner)?;
+    let process_error = mir_enum_for_type(mir, err_field.ty, &format!("{op} `Err` payload"))?;
+    check_tagged_unit_variants(
+        process_error,
+        &PROCESS_ERROR_VARIANTS_IN_TAG_ORDER,
+        &format!("{op} error"),
+    )?;
+    Ok(ProcessRunShell {
+        result_layout: result.layout,
+        process_error_layout: process_error.layout,
+        ok_discriminant: ok_variant.discriminant,
+        ok_offset: ok_field.offset,
+        err_discriminant: err_variant.discriminant,
+        err_offset: err_field.offset,
+    })
+}
+
+/// Resolves the `Termination` shell for a `__process_status`
+/// destination from verified MIR metadata: `Exited` and
+/// `Signaled` must each be present, carry exactly one `int`
+/// payload, and have discriminants equal to their canonical
+/// runtime tag indices (0 and 1). That equality is what
+/// licenses emission to branch on the runtime `i32` tag and
+/// store the detail at the checked payload offset of the
+/// matched variant: a lookalike enum with a renamed, missing,
+/// unit/wrong-typed/multi-field payload or re-tagged variant
+/// is rejected here, before any host call is emitted.
+fn resolve_process_status_shell(
+    mir: &MirModule,
+    dest_ty: Type,
+) -> Result<ProcessStatusShell, CodegenError> {
+    let owner = "`__process_status` result";
+    let enumeration = mir_enum_for_type(mir, dest_ty, owner)?;
+    let mut exited: Option<(u32, usize)> = None;
+    let mut signaled: Option<(u32, usize)> = None;
+    for (tag, name) in TERMINATION_VARIANTS_IN_TAG_ORDER.iter().enumerate() {
+        let variant = env_variant(enumeration, name, owner)?;
+        let field = env_single_payload(variant, owner)?;
+        if field.ty != Type::int() {
+            return Err(CodegenError::Unsupported(format!(
+                "{owner} variant `{name}` payload type `{}` is not `int`",
+                field.ty
+            )));
+        }
+        let expected = u32::try_from(tag).map_err(|_| {
+            CodegenError::Unsupported(format!(
+                "{owner} has more variants than fit in a discriminant"
+            ))
+        })?;
+        if variant.discriminant != expected {
+            return Err(CodegenError::Unsupported(format!(
+                "{owner} variant `{name}` discriminant {} is not its canonical tag {expected}",
+                variant.discriminant
+            )));
+        }
+        if *name == "Exited" {
+            exited = Some((variant.discriminant, field.offset));
+        } else {
+            signaled = Some((variant.discriminant, field.offset));
+        }
+    }
+    let (exited_discriminant, exited_offset) = exited
+        .ok_or_else(|| CodegenError::Unsupported(format!("{owner} has no `Exited` variant")))?;
+    let (signaled_discriminant, signaled_offset) = signaled
+        .ok_or_else(|| CodegenError::Unsupported(format!("{owner} has no `Signaled` variant")))?;
+    Ok(ProcessStatusShell {
+        layout: enumeration.layout,
+        exited_discriminant,
+        exited_offset,
+        signaled_discriminant,
+        signaled_offset,
     })
 }
 
@@ -4759,7 +5224,8 @@ mod tests {
         resolve_env_at_shell, resolve_env_get_shell, resolve_fs_read_text_shell,
         resolve_fs_write_text_shell, resolve_json_as_bool_shell, resolve_json_as_int_shell,
         resolve_json_as_string_shell, resolve_json_at_shell, resolve_json_error_shell,
-        resolve_json_field_shell, resolve_json_parse_shell,
+        resolve_json_field_shell, resolve_json_parse_shell, resolve_process_run_shell,
+        resolve_process_status_shell,
     };
     use crate::CodegenError;
     use yom_mir::{MirEnum, MirEnumField, MirField, MirModule, MirStruct, MirVariant};
@@ -6042,5 +6508,227 @@ mod tests {
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(error.to_string().contains("layout"), "{error}");
         }
+    }
+
+    fn process_error_enum(symbol: SymbolId) -> MirEnum {
+        enum_shell(
+            symbol,
+            "ProcessError",
+            [
+                ("InvalidPath", 0),
+                ("InvalidArgument", 1),
+                ("Launch", 2),
+                ("Capture", 3),
+                ("Wait", 4),
+            ]
+            .iter()
+            .map(|(name, discriminant)| unit_variant(name, *discriminant))
+            .collect(),
+            true,
+            Layout { size: 8, align: 4 },
+        )
+    }
+
+    fn termination_enum(symbol: SymbolId) -> MirEnum {
+        // Canonical ADR-029 shell: `Exited` tag 0 and `Signaled`
+        // tag 1, each carrying one `int` payload at offset 8,
+        // layout 16/8.
+        enum_shell(
+            symbol,
+            "Termination",
+            vec![
+                payload_variant("Exited", 0, Type::int()),
+                payload_variant("Signaled", 1, Type::int()),
+            ],
+            true,
+            Layout { size: 16, align: 8 },
+        )
+    }
+
+    fn process_result_module(
+        ok_payload: Vec<MirEnumField>,
+        err_ty: Type,
+        process_error: Option<MirEnum>,
+    ) -> (MirModule, Type) {
+        let result = SymbolId::from_index(80);
+        let process = SymbolId::from_index(81);
+        let module = module_with_enums(vec![
+            result_enum_with(result, ok_payload, err_ty),
+            process_error.unwrap_or_else(|| process_error_enum(process)),
+        ]);
+        (module, Type::Enum(result))
+    }
+
+    fn termination_module(termination: Option<MirEnum>) -> (MirModule, Type) {
+        let symbol = SymbolId::from_index(82);
+        let module = module_with_enums(vec![
+            termination.unwrap_or_else(|| termination_enum(symbol)),
+        ]);
+        (module, Type::Enum(symbol))
+    }
+
+    #[test]
+    fn process_run_shell_reads_process_output_result_from_metadata() {
+        // Positive (ADR-029, P5.14): Ok 0 carries the sealed
+        // `ProcessOutput` @8, Err 1 carries `ProcessError` @8,
+        // and every `ProcessError` discriminant equals its
+        // runtime `i32` tag.
+        let process = SymbolId::from_index(81);
+        let (module, dest_ty) = process_result_module(
+            vec![payload_field(Type::ProcessOutput)],
+            Type::Enum(process),
+            None,
+        );
+        let shell = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+            .expect("run shell resolves");
+        assert_eq!(shell.result_layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.process_error_layout, Layout { size: 8, align: 4 });
+        assert_eq!(shell.ok_discriminant, 0);
+        assert_eq!(shell.ok_offset, 8);
+        assert_eq!(shell.err_discriminant, 1);
+        assert_eq!(shell.err_offset, 8);
+        // The limit/streamed twins share this exact shell; only
+        // the diagnostic label and runtime symbol differ.
+        for label in ["`__process_run_with_limit`", "`__process_run_streamed`"] {
+            let twin = resolve_process_run_shell(&module, dest_ty, label)
+                .expect("run-family shell resolves");
+            assert_eq!(twin, shell, "{label}");
+        }
+    }
+
+    #[test]
+    fn process_run_shell_rejects_forged_result_shapes() {
+        // Negative: a non-enum destination, an `Ok` payload that
+        // is not `ProcessOutput` (the unit-`Ok` and `Arguments`
+        // swaps included), a non-enum `Err` payload, and a
+        // `ProcessError` that is missing a variant, carries a
+        // payload variant, or re-tags a variant away from its
+        // runtime tag all fail before emission.
+        let process = SymbolId::from_index(81);
+        let output = vec![payload_field(Type::ProcessOutput)];
+        let (module, _) = process_result_module(output.clone(), Type::Enum(process), None);
+        for bad_dest in [Type::ProcessOutput, Type::int()] {
+            let error = resolve_process_run_shell(&module, bad_dest, "__process_run")
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        for ok_payload in [
+            Vec::new(),
+            vec![payload_field(Type::Arguments)],
+            vec![payload_field(Type::int())],
+            vec![payload_field(Type::primitive(Primitive::String))],
+        ] {
+            let (module, dest_ty) = process_result_module(ok_payload, Type::Enum(process), None);
+            let error = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+                .expect_err("wrong Ok payload must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+        let (module, dest_ty) = process_result_module(output.clone(), Type::int(), None);
+        let error = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+            .expect_err("non-enum Err payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`Err` payload"), "{error}");
+
+        let mut missing_launch = process_error_enum(process);
+        missing_launch
+            .variants
+            .retain(|variant| variant.name != "Launch");
+        let (module, dest_ty) =
+            process_result_module(output.clone(), Type::Enum(process), Some(missing_launch));
+        let error = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+            .expect_err("missing Launch must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("Launch"), "{error}");
+
+        let mut retagged = process_error_enum(process);
+        retagged.variants[4].discriminant = 9;
+        let (module, dest_ty) =
+            process_result_module(output.clone(), Type::Enum(process), Some(retagged));
+        let error = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+            .expect_err("re-tagged Wait must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let mut payload_capture = process_error_enum(process);
+        payload_capture.variants[3].payload = vec![payload_field(Type::int())];
+        let (module, dest_ty) =
+            process_result_module(output, Type::Enum(process), Some(payload_capture));
+        let error = resolve_process_run_shell(&module, dest_ty, "`__process_run`")
+            .expect_err("payload-carrying Capture must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("unit"), "{error}");
+    }
+
+    #[test]
+    fn process_status_shell_reads_termination_from_metadata() {
+        // Positive (ADR-029, P5.14): `Exited` 0 and `Signaled` 1
+        // each carry one `int` payload at offset 8 over the
+        // canonical 16/8 layout, and each discriminant equals
+        // its runtime `i32` termination tag.
+        let (module, dest_ty) = termination_module(None);
+        let shell = resolve_process_status_shell(&module, dest_ty).expect("status shell resolves");
+        assert_eq!(shell.layout, Layout { size: 16, align: 8 });
+        assert_eq!(shell.exited_discriminant, 0);
+        assert_eq!(shell.exited_offset, 8);
+        assert_eq!(shell.signaled_discriminant, 1);
+        assert_eq!(shell.signaled_offset, 8);
+    }
+
+    #[test]
+    fn process_status_shell_rejects_forged_termination_shapes() {
+        // Negative: a non-enum destination, a missing variant, a
+        // re-tagged variant, a unit variant, a wrong payload
+        // type and a multi-field payload all fail before
+        // emission.
+        let termination = SymbolId::from_index(82);
+        let (module, _) = termination_module(None);
+        for bad_dest in [Type::ProcessOutput, Type::int()] {
+            let error = resolve_process_status_shell(&module, bad_dest)
+                .expect_err("non-enum destination must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        }
+
+        let mut missing = termination_enum(termination);
+        missing
+            .variants
+            .retain(|variant| variant.name != "Signaled");
+        let (module, dest_ty) = termination_module(Some(missing));
+        let error = resolve_process_status_shell(&module, dest_ty)
+            .expect_err("missing Signaled must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("Signaled"), "{error}");
+
+        let mut retagged = termination_enum(termination);
+        retagged.variants[1].discriminant = 7;
+        let (module, dest_ty) = termination_module(Some(retagged));
+        let error = resolve_process_status_shell(&module, dest_ty)
+            .expect_err("re-tagged Signaled must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("discriminant"), "{error}");
+
+        let mut unit_exited = termination_enum(termination);
+        unit_exited.variants[0].payload = Vec::new();
+        let (module, dest_ty) = termination_module(Some(unit_exited));
+        let error = resolve_process_status_shell(&module, dest_ty)
+            .expect_err("unit Exited must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+
+        let mut wrong_ty = termination_enum(termination);
+        wrong_ty.variants[0].payload[0].ty = Type::primitive(Primitive::String);
+        let (module, dest_ty) = termination_module(Some(wrong_ty));
+        let error = resolve_process_status_shell(&module, dest_ty)
+            .expect_err("string Exited payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+        assert!(error.to_string().contains("`int`"), "{error}");
+
+        let mut wide = termination_enum(termination);
+        wide.variants[1].payload.push(MirEnumField {
+            ty: Type::int(),
+            offset: 16,
+        });
+        let (module, dest_ty) = termination_module(Some(wide));
+        let error = resolve_process_status_shell(&module, dest_ty)
+            .expect_err("two-field Signaled payload must be rejected");
+        assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
     }
 }

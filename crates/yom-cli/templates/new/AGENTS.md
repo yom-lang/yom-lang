@@ -80,7 +80,8 @@ above.
   `yom.toml` `[dependencies]` path entries and never search the current
   directory. Use `std.env` for arguments after `yom run FILE --` and
   environment lookup, `std.fs` for bounded UTF-8 text files, and `std.json`
-  for owned JSON values. `std.process` is not available yet.
+  for owned JSON values. Use `std.process` with an absolute executable
+  path and an `Arguments` list. Handle launch errors and exit status separately.
 - Diagnostics use stable codes such as `E2001` (use after move), `E2005`
   (type mismatch), `E2010` (invalid call), `E2025` (unhandled Result) and
   `E2024` (unknown module/export). Read the full diagnostic and the referenced
@@ -96,7 +97,7 @@ above.
    changed, `yom run src/main.yom` after edits. Fix every error; do not silence
    tests, delete `requires`/`ensures` checks or use `discard_result` to hide a
    real failure.
-4. If a feature is missing (for example `std.process`, generics or async),
+4. If a feature is missing (for example generics or async),
    report that limitation and ask the owner instead of inventing syntax or
    bypassing the compiler.
 5. Do not edit installed Yom documentation; treat it as read-only reference.

@@ -4,6 +4,7 @@
   "title": "Process execution",
   "status": "in_progress",
   "evidence": [
+    "Linux native probes 20261229T153203Z-bf64cca676f9 passed nine cases. In 20261229T153953Z-d4c574394a2b the driver parity test passed uncapped capture and live pre-exit forwarding of 9 MiB per stream on both backends. The same job identified a pipe fixture reading libtest stdout and a mismatched verifier diagnostic expectation; full gate and dual-host checks pending.",
     "Independent re-review accepted child fixtures and cancellation design through 81c9e64. Both hosts passed per alpha4-adapters.md. Dispatch remains blocked on cancellable reader approval.",
     "Process host fixtures passed on both hosts at c6f2076 (alpha4-adapters.md). Dispatch and descendant-held pipe cancellation remain pending.",
     "bac244acab6958e81e11374168a47e3682670c3b passed rbuild 20261229T101238Z-72252a42d8ef and https://github.com/yom-lang/yom-lang/actions/runs/52498575963 (Windows 162414355413, Linux 162414354706).",
@@ -11,7 +12,7 @@
     "Termination and ProcessError checkpoint 4b4a5cc9a45c44de92c9d1d5869eac7984b841c9 passed independent review, rbuild 20261229T093404Z-851f30fc436c and https://github.com/yom-lang/yom-lang/actions/runs/52492347525 (Windows 162393384117, Linux 162393384652).",
     "ProcessOutput storage e5a851e605b824b7ec0b22d3b24bf8d1d63cce02 passed independent review, rbuild 20261229T095759Z-5bfa828b2ec9 and https://github.com/yom-lang/yom-lang/actions/runs/52496187178 (Windows 162406357145, Linux 162406356772)."
   ],
-  "parallel_scope": "Owner approved early implementation per alpha4-adapters.md. Begin with process_host.rs and planning/phase-05/process-host.md; review cancellation before adapter dispatch.",
+  "parallel_scope": "Proceed alongside project editor integration using process-host.md Option B. Isolate FFI in yom-pipe; independent safety review required before acceptance.",
   "acceptance_dependencies": ["P5.13"],
   "dependencies": [
     "P5.13"
@@ -24,10 +25,10 @@
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
-  "allowed_files": ["crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-driver/tests/fixtures/os_types/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**"],
-  "inputs": ["Termination.Exited(2147483648), Termination.Signaled(9), ProcessError.Launch"],
-  "outputs": ["Copyable canonical status with int payload, exact ProcessError tags"],
-  "fixtures": ["os_types/app/main.yom: 2147483648, -9, 2147483648 and launch; wrong constructor payload rejected"],
+  "allowed_files": ["Cargo.toml", "Cargo.lock", "crates/yom-pipe/**", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/pipeline/os_process.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**", "stdlib/std/process.yom", "docs/stdlib/process.md", "docs/ADR-029.md", "docs/STDLIB.md", "docs/TOOLCHAIN.md"],
+  "inputs": ["Absolute native executable, validated Arguments; no shell or PATH search"],
+  "outputs": ["Result[ProcessOutput, ProcessError], stdout and stderr buffer copies, Termination per process-host.md"],
+  "fixtures": ["process_host and os_process: process-host.md checklist, inherited pipe cancellation, injected wait errors, opt-in budget boundaries and both 9 MiB streams delivered before child exit"],
   "unresolved_semantics": ["Review cancellable reader implementation and descendant-held pipes separately at adapter dispatch."],
   "scope": [
     "Process execution",
@@ -49,6 +50,7 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
+    "rbuild cargo test --locked -p yom-mir --test process_host",
     "rbuild --profile check",
     "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"
   ],

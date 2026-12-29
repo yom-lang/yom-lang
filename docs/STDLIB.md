@@ -3,8 +3,8 @@
 [std.env](stdlib/env.md) provides command-line arguments and environment lookup in Alpha 4 development builds. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes. [std.json](stdlib/json.md) provides owned parsed JSON values alongside its scalar serialization helpers.
 
 [ADR-029](ADR-029.md) specifies the OS foundation and [ADR-030](ADR-030.md)
-the JSON value representation. `std.path` remains lexical. `std.process`
-remains a target, not yet an import.
+the JSON value representation. `std.path` remains lexical.
+[std.process](stdlib/process.md) runs an absolute executable with explicit arguments.
 
 ## Required for Core v0.1
 
@@ -78,8 +78,8 @@ is ASCII-only. Search offsets are UTF-8 bytes. See the [runnable
 fixture](../fixtures/phase-3/library/score.yom).
 
 `std.env`, `std.fs` and `std.json` now expose the reviewed operations and
-typed failures, including owned JSON values. `std.process` still needs owned
-argument lists, captured output and distinct launch and child-exit outcomes.
+typed failures, including owned JSON values. `std.process` borrows an
+argument list and separates launch failure from child exit status.
 General lists/maps, list-based split and join, arbitrary record sorting and
 generic outcome helpers need richer exported types or collection storage.
 

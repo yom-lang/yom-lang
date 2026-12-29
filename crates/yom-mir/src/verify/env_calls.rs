@@ -1,10 +1,12 @@
-//! Trusted `std.env`/`std.fs`/`std.json` operation descriptors and
-//! canonical-shape tables for the MIR verifier (ADR-029,
-//! argument-bindings checkpoint, the P5.11/P5.13 production
-//! integration — `get`, `read_text` and `write_text` join the five
-//! argument operations — and the P5.15 production JSON integration
-//! of ADR-030/D-A4-3, whose eight read-only JSON operations join
-//! them, sixteen in all).
+//! Trusted `std.env`/`std.fs`/`std.json`/`std.process` operation
+//! descriptors and canonical-shape tables for the MIR verifier
+//! (ADR-029, argument-bindings checkpoint, the P5.11/P5.13
+//! production integration — `get`, `read_text` and `write_text`
+//! join the five argument operations — the P5.15 production JSON
+//! integration of ADR-030/D-A4-3, whose eight read-only JSON
+//! operations join them, and the production process integration
+//! of ADR-029 / `process-host.md`, whose six read-only process
+//! operations join them, twenty-two in all).
 //!
 //! The parameter modes and canonical signature come from the one
 //! descriptor table in `yom-types` ([`EnvOp::modes`] and
@@ -28,9 +30,10 @@ use yom_types::{
 use crate::ir::{MirEnum, ParamMode};
 
 /// Trusted verifier context for the private `std.env`/`std.fs`/
-/// `std.json` operations (ADR-029/ADR-030): the validated wrapper
-/// functions that may call them, and the canonical enum symbols the
-/// operations produce and consume. The driver builds this from the
+/// `std.json`/`std.process` operations (ADR-029/ADR-030): the
+/// validated wrapper functions that may call them, and the
+/// canonical enum symbols the operations produce and consume.
+/// The driver builds this from the
 /// validated catalog after symbol remapping and supplies every
 /// canonical enum entry the operations use; default verification
 /// ([`super::verify_module`]) carries no grants at all, so every
@@ -55,10 +58,13 @@ pub struct EnvGrants {
     /// `JsonError`, `Result[JsonValue, JsonError]`,
     /// `Option[JsonValue]`,
     /// `Result[Option[JsonValue], JsonError]`,
-    /// `Result[string, JsonError]`, `Result[int, JsonError]` and
-    /// `Result[bool, JsonError]`. The sealed `JsonValue` owner is
-    /// not an enum and has no entry here: it materializes directly
-    /// as [`Type::JsonValue`], like `Arguments`. The verifier
+    /// `Result[string, JsonError]`, `Result[int, JsonError]`,
+    /// `Result[bool, JsonError]`, `ProcessError`, `Termination`
+    /// and `Result[ProcessOutput, ProcessError]`. The sealed
+    /// `JsonValue` owner is not an enum and has no entry here: it
+    /// materializes directly as [`Type::JsonValue`], like
+    /// `Arguments` (and the sealed `ProcessOutput` owner likewise
+    /// materializes as [`Type::ProcessOutput`]). The verifier
     /// validates each granted enum's exact shape against its
     /// canonical key and requires every entry the operations in
     /// use need to be present here.
@@ -210,6 +216,56 @@ pub(super) fn expected_canonical(op: EnvOp) -> (Vec<CanonicalType>, CanonicalTyp
         EnvOp::JsonIsNull => (
             vec![CanonicalType::JsonValue],
             CanonicalType::Primitive(Primitive::Bool),
+        ),
+        // The six process operations (ADR-029 / `process-host.md`),
+        // all with read-only parameters (`EnvOp::modes` in
+        // `yom-types`): `stdout`/`stderr` return independent
+        // `buffer` copies, `status` returns the Copy `Termination`
+        // enum (`Exited(int)` / `Signaled(int)`), `run_streamed`
+        // shares `run`'s signature, and `run_with_limit` adds a
+        // read `int` third argument.
+        EnvOp::ProcessRun => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Arguments,
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::ProcessOutput),
+                Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+            ),
+        ),
+        EnvOp::ProcessRunWithLimit => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Arguments,
+                CanonicalType::Primitive(Primitive::Int),
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::ProcessOutput),
+                Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+            ),
+        ),
+        EnvOp::ProcessRunStreamed => (
+            vec![
+                CanonicalType::Primitive(Primitive::String),
+                CanonicalType::Arguments,
+            ],
+            CanonicalType::Result(
+                Box::new(CanonicalType::ProcessOutput),
+                Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+            ),
+        ),
+        EnvOp::ProcessStdout => (
+            vec![CanonicalType::ProcessOutput],
+            CanonicalType::Primitive(Primitive::Buffer),
+        ),
+        EnvOp::ProcessStderr => (
+            vec![CanonicalType::ProcessOutput],
+            CanonicalType::Primitive(Primitive::Buffer),
+        ),
+        EnvOp::ProcessStatus => (
+            vec![CanonicalType::ProcessOutput],
+            CanonicalType::Os(OsEnum::Termination),
         ),
     }
 }

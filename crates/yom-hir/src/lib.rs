@@ -500,11 +500,14 @@ pub enum CallTarget {
     /// owned `string` on scalar boundaries.
     StringSlice,
     /// Trusted private operation (ADR-029/ADR-030): one of the
-    /// sixteen intrinsics (the six `__env_*` operations bound by
-    /// resolved identity only inside the bundled `std.env` source,
-    /// `__fs_read_text`/`__fs_write_text` bound only inside the
-    /// bundled `std.fs` source, and the eight `__json_*` operations
-    /// bound only inside the bundled `std.json` source), keyed by
+    /// twenty-two intrinsics (the six `__env_*` operations bound
+    /// by resolved identity only inside the bundled `std.env`
+    /// source, `__fs_read_text`/`__fs_write_text` bound only
+    /// inside the bundled `std.fs` source, the eight `__json_*`
+    /// operations bound only inside the bundled `std.json`
+    /// source, and the six `__process_*` operations bound only
+    /// inside the bundled
+    /// `std.process` source), keyed by
     /// the single [`EnvOp`](yom_types::EnvOp) descriptor (spelling,
     /// modes, canonical signature) in `yom-types`. Arguments keep
     /// their written `mut`/`move` wrappers, exactly as for an

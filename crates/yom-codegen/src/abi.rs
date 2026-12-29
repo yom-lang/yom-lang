@@ -116,6 +116,23 @@ pub(crate) struct RuntimeSymbols {
     pub(crate) json_as_int: FuncId,
     pub(crate) json_as_bool: FuncId,
     pub(crate) json_is_null: FuncId,
+    // Production process adapters (P5.14): the six trusted process
+    // runtime helpers, declared through the same table so generated
+    // code can reach them only through a verified `CallTarget::Env`.
+    // The run family shares one C ABI shape with no `L, C` pair:
+    // `int32_t yom_process_run(const char *, const YomArguments *,
+    // YomProcessOutput **)`, its explicit-budget twin
+    // `yom_process_run_with_limit(..., int64_t, ...)` and its
+    // streamed twin `yom_process_run_streamed` (same signature as
+    // `run`); the stream copies return fresh buffers, and
+    // `int32_t yom_process_status(const YomProcessOutput *, int64_t *)`
+    // returns the termination tag.
+    pub(crate) process_run: FuncId,
+    pub(crate) process_run_with_limit: FuncId,
+    pub(crate) process_run_streamed: FuncId,
+    pub(crate) process_stdout: FuncId,
+    pub(crate) process_stderr: FuncId,
+    pub(crate) process_status: FuncId,
 }
 
 fn declare_import(
@@ -251,6 +268,31 @@ pub(crate) fn declare_startup_release(
 ///   other status is the exact nonnegative `JsonError` tag.
 /// * `JsonIsNull` → `yom_json_is_null(JsonValue*) -> i64`: the
 ///   value is borrowed and a nonzero result is JSON null.
+/// * `ProcessRun` → `yom_process_run(const char*,
+///   const YomArguments*, YomProcessOutput**) -> i32`: the
+///   executable and the argument list are both borrowed, `*out`
+///   receives one newly owned sealed handle on success (cleared
+///   on error), and the status is `-1` success or otherwise the
+///   exact nonnegative `ProcessError` tag.
+/// * `ProcessRunWithLimit` → `yom_process_run_with_limit(const
+///   char*, const YomArguments*, i64, YomProcessOutput**) -> i32`:
+///   as `ProcessRun`, plus the caller's inclusive per-stream
+///   byte budget `max_bytes` (no policy ceiling in codegen; the
+///   runtime rejects negatives as `InvalidArgument`).
+/// * `ProcessRunStreamed` → `yom_process_run_streamed(const char*,
+///   const YomArguments*, YomProcessOutput**) -> i32`: exactly
+///   the `ProcessRun` ABI and result; the runtime streams instead
+///   of capturing, so the handle carries empty streams and the
+///   child's termination status.
+/// * `ProcessStdout`/`ProcessStderr` →
+///   `yom_process_stdout(const YomProcessOutput*, L, C) -> YomBuffer*`
+///   (and the `stderr` twin): the output is borrowed and a fresh
+///   independent buffer owner is returned directly.
+/// * `ProcessStatus` → `yom_process_status(const
+///   YomProcessOutput*, i64*) -> i32`: the output is borrowed,
+///   `*detail` receives the termination payload, and the result
+///   is the termination tag (`0` exited, `1` signaled, in
+///   `Termination` variant order).
 pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
     match op {
         EnvOp::Args => "yom_arguments_from_startup",
@@ -269,6 +311,12 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
         EnvOp::JsonAsInt => "yom_json_as_int",
         EnvOp::JsonAsBool => "yom_json_as_bool",
         EnvOp::JsonIsNull => "yom_json_is_null",
+        EnvOp::ProcessRun => "yom_process_run",
+        EnvOp::ProcessRunWithLimit => "yom_process_run_with_limit",
+        EnvOp::ProcessRunStreamed => "yom_process_run_streamed",
+        EnvOp::ProcessStdout => "yom_process_stdout",
+        EnvOp::ProcessStderr => "yom_process_stderr",
+        EnvOp::ProcessStatus => "yom_process_status",
     }
 }
 
@@ -280,7 +328,13 @@ pub(crate) const fn env_runtime_symbol(op: EnvOp) -> &'static str {
 /// `Get`/`ReadText` take `(borrowed, out, L, C)` and `WriteText`
 /// takes `(borrowed path, borrowed text, L, C)`: the same machine
 /// shape with different pointer meanings, distinguished only by
-/// the symbol table above.
+/// the symbol table above. The process operations (P5.14)
+/// split the `L, C` pattern: `ProcessRun`/`ProcessRunStreamed`
+/// take `(borrowed executable, borrowed args, out)`,
+/// `ProcessRunWithLimit` inserts the plain-`i64` budget before
+/// the out slot, `ProcessStatus` takes `(borrowed output,
+/// detail)`, and only the two stream copies carry an `L, C`
+/// pair after the borrowed output.
 pub(crate) fn env_runtime_params(
     target: Target,
     op: EnvOp,
@@ -322,17 +376,28 @@ pub(crate) fn env_runtime_params(
             vec![pointer, pointer, types::I64, types::I64]
         }
         EnvOp::JsonIsNull => vec![pointer],
+        // P5.14: borrowed executable/args/output, the
+        // `YomProcessOutput **` out slot and the `i64 *` detail
+        // slot are all the target pointer type. Stream copies take L, C.
+        EnvOp::ProcessRun | EnvOp::ProcessRunStreamed => vec![pointer, pointer, pointer],
+        EnvOp::ProcessRunWithLimit => vec![pointer, pointer, types::I64, pointer],
+        EnvOp::ProcessStdout | EnvOp::ProcessStderr => vec![pointer, types::I64, types::I64],
+        EnvOp::ProcessStatus => vec![pointer, pointer],
     })
 }
 
 /// Returns the machine return type of [`env_runtime_symbol`] on
-/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At` and the
-/// fresh serialized string for `JsonSerialize`, the `i64` entry
-/// count for `Count`, the `i64` private status
+/// `target`: a pointer handle for `Args`/`EmptyArgs`/`At`, the
+/// fresh serialized string for `JsonSerialize` and the fresh
+/// captured buffers for `ProcessStdout`/`ProcessStderr`, the
+/// `i64` entry count for `Count`, the `i64` private status
 /// (`-1`/`-2`/nonnegative error tag) for `Get`/`ReadText`/
 /// `WriteText` and the fallible JSON operations, an `i64`
-/// null truth value for `JsonIsNull`, and no result for the
-/// in-place `Append`.
+/// null truth value for `JsonIsNull`, the `i32` private status
+/// (`-1` success, otherwise the nonnegative `ProcessError` tag)
+/// for `ProcessRun`/`ProcessRunWithLimit`/`ProcessRunStreamed`
+/// and the `i32` termination tag for `ProcessStatus`, and no
+/// result for the in-place `Append`.
 pub(crate) fn env_runtime_return(
     target: Target,
     op: EnvOp,
@@ -357,6 +422,14 @@ pub(crate) fn env_runtime_return(
         | EnvOp::JsonAsInt
         | EnvOp::JsonAsBool
         | EnvOp::JsonIsNull => Some(types::I64),
+        // P5.14: the fresh captured buffers cross as pointer handles.
+        EnvOp::ProcessStdout | EnvOp::ProcessStderr => Some(pointer),
+        // P5.14: C `int32_t` status/termination tag, not the `i64`
+        // private status of the other OS/JSON adapters.
+        EnvOp::ProcessRun
+        | EnvOp::ProcessRunWithLimit
+        | EnvOp::ProcessRunStreamed
+        | EnvOp::ProcessStatus => Some(types::I32),
         EnvOp::Append => None,
     })
 }
@@ -647,6 +720,17 @@ impl RuntimeSymbols {
             json_as_int: declare_env_import(module, target, EnvOp::JsonAsInt)?,
             json_as_bool: declare_env_import(module, target, EnvOp::JsonAsBool)?,
             json_is_null: declare_env_import(module, target, EnvOp::JsonIsNull)?,
+            // P5.14: declared through the one `EnvOp` ABI table
+            // above (`i32` status/tag returns, pointer buffer
+            // returns; only the stream copies carry an `L, C`
+            // pair), under the selected target's C calling
+            // convention like every other runtime import.
+            process_run: declare_env_import(module, target, EnvOp::ProcessRun)?,
+            process_run_with_limit: declare_env_import(module, target, EnvOp::ProcessRunWithLimit)?,
+            process_run_streamed: declare_env_import(module, target, EnvOp::ProcessRunStreamed)?,
+            process_stdout: declare_env_import(module, target, EnvOp::ProcessStdout)?,
+            process_stderr: declare_env_import(module, target, EnvOp::ProcessStderr)?,
+            process_status: declare_env_import(module, target, EnvOp::ProcessStatus)?,
         })
     }
 }
@@ -672,9 +756,10 @@ mod tests {
         // argument operations are the sealed-storage helpers, and
         // `Get`/`ReadText`/`WriteText` are the production OS
         // adapters (P5.11/P5.13). ADR-030 adds the eight production
-        // JSON operations (P5.15). `EnvOp::ALL` holds exactly these
-        // sixteen operations, no two share a symbol, and no symbol
-        // is a pre-existing unrelated helper.
+        // JSON operations (P5.15), and P5.14 adds the four
+        // production process operations. `EnvOp::ALL` holds exactly
+        // these twenty-two operations, no two share a symbol, and no
+        // symbol is a pre-existing unrelated helper.
         let cases = [
             (EnvOp::Args, "yom_arguments_from_startup"),
             (EnvOp::EmptyArgs, "yom_arguments_new"),
@@ -692,6 +777,12 @@ mod tests {
             (EnvOp::JsonAsInt, "yom_json_as_int"),
             (EnvOp::JsonAsBool, "yom_json_as_bool"),
             (EnvOp::JsonIsNull, "yom_json_is_null"),
+            (EnvOp::ProcessRun, "yom_process_run"),
+            (EnvOp::ProcessRunWithLimit, "yom_process_run_with_limit"),
+            (EnvOp::ProcessRunStreamed, "yom_process_run_streamed"),
+            (EnvOp::ProcessStdout, "yom_process_stdout"),
+            (EnvOp::ProcessStderr, "yom_process_stderr"),
+            (EnvOp::ProcessStatus, "yom_process_status"),
         ];
         assert_eq!(EnvOp::ALL.len(), cases.len());
         let mut symbols = std::collections::HashSet::new();
@@ -711,10 +802,13 @@ mod tests {
         // status respectively); and `Append` returns nothing. `Get`
         // and `ReadText` take `(borrowed, out, L, C)`; `WriteText`
         // takes `(borrowed path, borrowed text, L, C)` — the same
-        // machine shape with different pointer meanings.
+        // machine shape with different pointer meanings. The
+        // process operations (below in the table) return `i32`
+        // (`run`/`status`) or a fresh buffer pointer (the stream
+        // reads) and carry no `L, C` pair.
         for target in Target::ALL {
             let pointer = pointer_machine_type(target).expect("pointer type");
-            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 16] = [
+            let cases: [(EnvOp, &[cranelift_codegen::ir::Type], Option<_>); 22] = [
                 (EnvOp::Args, &[types::I64, types::I64], Some(pointer)),
                 (EnvOp::EmptyArgs, &[types::I64, types::I64], Some(pointer)),
                 (
@@ -795,6 +889,39 @@ mod tests {
                     Some(types::I64),
                 ),
                 (EnvOp::JsonIsNull, &[pointer], Some(types::I64)),
+                // P5.14: `run`/`run_streamed` take `(executable,
+                // args, out)` and return the `i32` status;
+                // `run_with_limit` inserts the plain-`i64` budget
+                // before `out`; the stream reads take `(output,
+                // L, C)` and return the fresh buffer pointer;
+                // `status` takes `(output, detail)` and returns
+                // the `i32` termination tag.
+                (
+                    EnvOp::ProcessRun,
+                    &[pointer, pointer, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessRunWithLimit,
+                    &[pointer, pointer, types::I64, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessRunStreamed,
+                    &[pointer, pointer, pointer],
+                    Some(types::I32),
+                ),
+                (
+                    EnvOp::ProcessStdout,
+                    &[pointer, types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (
+                    EnvOp::ProcessStderr,
+                    &[pointer, types::I64, types::I64],
+                    Some(pointer),
+                ),
+                (EnvOp::ProcessStatus, &[pointer, pointer], Some(types::I32)),
             ];
             for (op, params, returns) in cases {
                 assert_eq!(
@@ -895,6 +1022,86 @@ mod tests {
             // Negative: no JSON operation is destination-less.
             let error = validate_env_call(op, span(), arity, false)
                 .expect_err("destination-less json call must be rejected");
+            assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
+            assert!(
+                error.to_string().contains(env_runtime_symbol(op)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn process_call_validation_uses_all_read_descriptors() {
+        // Positive (P5.14): every process operation is all-read
+        // (the `run` family reads the executable string, the
+        // argument list and, for `run_with_limit`, the `int`
+        // budget; the three observations read one
+        // `ProcessOutput`) and every one takes a destination (a
+        // `Result[ProcessOutput, ProcessError]` for the whole
+        // run family, a fresh `buffer` for the stream reads, a
+        // `Termination` for `status`). Negative: no process
+        // operation is destination-less.
+        let string = yom_types::CanonicalType::Primitive(Primitive::String);
+        let run_result = yom_types::CanonicalType::Result(
+            Box::new(yom_types::CanonicalType::ProcessOutput),
+            Box::new(yom_types::CanonicalType::Os(
+                yom_types::OsEnum::ProcessError,
+            )),
+        );
+        let cases: [(EnvOp, Vec<_>, yom_types::CanonicalType); 6] = [
+            (
+                EnvOp::ProcessRun,
+                vec![string.clone(), yom_types::CanonicalType::Arguments],
+                run_result.clone(),
+            ),
+            (
+                EnvOp::ProcessRunWithLimit,
+                vec![
+                    string.clone(),
+                    yom_types::CanonicalType::Arguments,
+                    yom_types::CanonicalType::Primitive(Primitive::Int),
+                ],
+                run_result.clone(),
+            ),
+            (
+                EnvOp::ProcessRunStreamed,
+                vec![string, yom_types::CanonicalType::Arguments],
+                run_result,
+            ),
+            (
+                EnvOp::ProcessStdout,
+                vec![yom_types::CanonicalType::ProcessOutput],
+                yom_types::CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            (
+                EnvOp::ProcessStderr,
+                vec![yom_types::CanonicalType::ProcessOutput],
+                yom_types::CanonicalType::Primitive(Primitive::Buffer),
+            ),
+            (
+                EnvOp::ProcessStatus,
+                vec![yom_types::CanonicalType::ProcessOutput],
+                yom_types::CanonicalType::Os(yom_types::OsEnum::Termination),
+            ),
+        ];
+        for (op, params, returns) in cases {
+            // `Read` is the only mode with an empty source
+            // modifier that is not exclusive (`Mut`/`MutReceiver`
+            // spell `mut `, `Take` spells `take `).
+            assert!(
+                op.modes()
+                    .iter()
+                    .all(|mode| mode.modifier().is_empty() && !mode.is_exclusive()),
+                "{op:?} is all-read"
+            );
+            assert_eq!(op.modes().len(), params.len(), "{op:?}");
+            let signature =
+                validate_env_call(op, span(), params.len(), true).expect("process shape");
+            assert_eq!(signature.params, params, "{op:?}");
+            assert_eq!(signature.return_type, returns, "{op:?}");
+            assert_eq!(signature.param_modes.as_slice(), op.modes(), "{op:?}");
+            let error = validate_env_call(op, span(), params.len(), false)
+                .expect_err("destination-less process call must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
             assert!(
                 error.to_string().contains(env_runtime_symbol(op)),

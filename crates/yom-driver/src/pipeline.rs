@@ -154,6 +154,8 @@ mod argument_inputs;
 mod os_host;
 #[cfg(test)]
 mod os_json;
+#[cfg(test)]
+mod os_process;
 
 #[cfg(test)]
 #[test]
@@ -246,6 +248,7 @@ fn host_grants(
         ("std:std.env", EnvOp::ENV.as_slice()),
         ("std:std.fs", EnvOp::FS.as_slice()),
         ("std:std.json", EnvOp::JSON.as_slice()),
+        ("std:std.process", EnvOp::PROCESS.as_slice()),
     ] {
         let identity = ModuleIdentity::Bundled(name.into());
         let Some(module) = prepared.iter().find(|m| m.loaded.identity == identity) else {

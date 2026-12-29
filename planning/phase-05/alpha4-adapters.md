@@ -49,8 +49,19 @@ Independent re-review **ACCEPT** through `81c9e64`: production arguments,
 Restock, private file/lookup/JSON engines, child fixtures and cancellation
 design, editor snapshots and integration design. At native integration,
 compare Windows injected name matching with OS Unicode case tables.
-Process dispatch remains blocked on cancellable reader approval.
+Process dispatch at that checkpoint awaited cancellable reader approval.
 Full task acceptance dependencies still apply.
+
+## Parallel process and project editor integration
+
+Owner directed implementation of both tracks in parallel. Use
+[Option B](process-host.md) with the narrow polling boundary documented
+in ADR-029. In addition to P5.14 files, synchronize the CLI starter
+`AGENTS.md`, `docs/{AI_AGENTS,GETTING_STARTED,RELEASE_README}.md` and
+the [project editor work order](editor-project.md). Validate Windows and
+Linux before acceptance. Before: `import std.process` failed with E2024.
+After: `process.run(path, args)` uses existing `Result` matching. Beginners
+need to distinguish launch failure from nonzero exit, not learn new syntax.
 
 ## P5.11/P5.13 production integration
 

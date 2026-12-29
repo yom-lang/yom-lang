@@ -104,6 +104,29 @@
  *     per owned JsonValue. See the production JSON section below for
  *     error precedence, defensive NULL handling and allocation
  *     accounting.
+ *   - Production process adapter (P5.14, ADR-029, process-host.md
+ *     Option B): `yom_process_run(executable, args, out)` delegates
+ *     to the common core with an uncapped INT64_MAX budget, and
+ *     `yom_process_run_streamed(executable, args, out)` (identical
+ *     signature) shares that core but inherits the parent's
+ *     stdout/stderr instead of capturing. All three return -1 on
+ *     success (one
+ *     fresh owned `ProcessOutput` in `*out`) and otherwise the exact
+ *     nonnegative ProcessError tag (InvalidPath 0, InvalidArgument
+ *     1, Launch 2, Capture 3, Wait 4) with `*out` cleared and no
+ *     output exposed. `max_bytes` is the per-stream capture cap:
+ *     zero allows only empty streams, a negative value is
+ *     InvalidArgument after path validation, and there is no other
+ *     ceiling. `yom_process_stdout` and
+ *     `yom_process_stderr` return one fresh independent `YomBuffer`
+ *     clone (NULL only for a NULL output, like the existing
+ *     `yom_process_output_stdout`/`stderr` storage helpers they wrap),
+ *     and `yom_process_status(output, detail)` returns the
+ *     termination tag (Exited 0, Signaled 1, -1 for a NULL output)
+ *     while storing the exit code or signal number in `*detail` when
+ *     `detail` is non-NULL. See the production process section below
+ *     for validation precedence, the poll/Peek reader loop, direct-
+ *     child cancellation, wait retry and the test-only wait scripts.
  */
 
 #if !defined(_MSC_VER) && !defined(_POSIX_C_SOURCE)
@@ -4211,4 +4234,1143 @@ int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
     }
     return yom_os_write_bytes(path, (const unsigned char *)text,
                               (uint64_t)strlen(text), line, column);
+}
+
+/*
+ * Production process adapter (P5.14, ADR-029; process-host.md Option
+ * B). Internal C ABI for the future reviewed `process.run`,
+ * `process.stdout`, `process.stderr` and `process.status`
+ * operations:
+ *
+ *   int32_t yom_process_run(const char *executable,
+ *                           const YomArguments *args,
+ *                           YomProcessOutput **out);
+ *   int32_t yom_process_run_with_limit(const char *executable,
+ *                                      const YomArguments *args,
+ *                                      int64_t max_bytes,
+ *                                      YomProcessOutput **out);
+ *   int32_t yom_process_run_streamed(const char *executable,
+ *                                    const YomArguments *args,
+ *                                    YomProcessOutput **out);
+ *   YomBuffer *yom_process_stdout(const YomProcessOutput *output,
+ *                                 int64_t line, int64_t column);
+ *   YomBuffer *yom_process_stderr(const YomProcessOutput *output,
+ *                                 int64_t line, int64_t column);
+ *   int32_t yom_process_status(const YomProcessOutput *output,
+ *                              int64_t *detail);
+ *
+ * `yom_process_run` takes borrowed strings from the sealed
+ * `YomArguments` container (read only; ownership stays with the
+ * caller). `yom_process_run` delegates to the common core with an
+ * INT64_MAX per-stream budget (uncapped in practice; only the
+ * int64_t range bounds it), `yom_process_run_with_limit` takes the
+ * caller's per-stream cap, and `yom_process_run_streamed` shares
+ * validation and waiting with `yom_process_run` but streams the
+ * child's stdout/stderr live to the parent's inherited stdout/stderr
+ * (Rust `Stdio::inherit` matching), retains nothing, and returns an
+ * output with empty buffers and the normal termination status; the
+ * limited/streamed forms return -1 on success with one fresh owned
+ * `YomProcessOutput` in `*out`, otherwise the exact nonnegative
+ * ProcessError tag (InvalidPath 0, InvalidArgument 1, Launch 2,
+ * Capture 3, Wait 4) with `*out` cleared whenever `out` itself is
+ * non-NULL and no partial output exposed. The stdout/stderr wrappers
+ * delegate to the sealed-storage accessors, so each call returns one
+ * fresh independent `YomBuffer` clone (NULL only for a NULL output)
+ * that the caller drops like any buffer.
+ * `yom_process_status` returns the Termination tag stored in the
+ * output (Exited 0, Signaled 1; -1 for a NULL output, mirroring
+ * `yom_process_output_termination_kind`) and stores the exit code or
+ * signal number in `*detail` when `detail` is non-NULL (0 for a NULL
+ * output), replacing the separate kind/value reads with one call.
+ * The existing `yom_process_output_*` helpers are unchanged.
+ *
+ * Validation precedence (process-host.md): a NULL, empty, malformed
+ * UTF-8 or non-absolute executable is InvalidPath (Linux: leading
+ * `/`; Windows: a drive root such as `C:\` or `C:/`, or a UNC root
+ * beginning with two separators). On Windows a `.bat`/`.cmd` suffix
+ * (case-insensitive) is then InvalidArgument, so a relative batch
+ * name is InvalidPath while an absolute missing batch file is
+ * InvalidArgument rather than Launch. A negative `max_bytes` is
+ * InvalidArgument checked after that path validation (so an invalid
+ * path still wins), before arguments and spawn; zero is allowed and
+ * admits only empty streams, and no ceiling beyond the int64_t
+ * range is imposed (allowance arithmetic stays in uint64_t, where
+ * `max_bytes + 1` at INT64_MAX cannot overflow). Every argument is then
+ * validated before spawn: a NULL item or malformed UTF-8 is
+ * InvalidArgument and beats any spawn failure. An embedded NUL byte
+ * inside a `char *` is indistinguishable from its terminator at this
+ * ABI (the same documented boundary as the env/fs adapters); Yom
+ * strings never contain one, and the check here covers everything
+ * visible as a C string. A NULL `args` pointer is read as an empty
+ * list, mirroring the sealed accessors. A NULL `out` is a defensive
+ * InvalidArgument (unreachable through validated calls, which always
+ * pass the destination address). No shell and no PATH search are
+ * used on either host: Linux `execv` on the absolute path, Windows
+ * `CreateProcessW` with the exact wide application name. Stdin is
+ * the null device (immediate EOF) and the environment and working
+ * directory are inherited unchanged.
+ *
+ * Capture (Option B, one owner thread): the streamed form skips
+ * capture entirely (no pipes, nothing retained, Capture unreachable)
+ * and the child writes straight to the inherited parent streams.
+ * Otherwise, after a successful spawn the owner multiplexes both
+ * pipes itself instead of running reader
+ * worker threads - `poll` with a 50 ms timeout over nonblocking read
+ * ends on Linux, `PeekNamedPipe` with a 10 ms sleep when idle on
+ * Windows - reading at most 64 KiB per step and appending only while
+ * the running total stays within the caller's per-stream limit:
+ * a chunk that would cross the cap is discarded whole and marks the
+ * stream overflowed, never an exposed partial buffer. Multiplexing
+ * in the owner proves the same deadlock freedom as two reader
+ * threads (a child filling both pipes always drains) with no extra
+ * thread to join and no pthread link requirement for generated
+ * programs. On the normal path the owner waits for EOF on both
+ * pipes before waiting for the child, so a descendant holding an
+ * inherited pipe copy delays return until it closes - the accepted
+ * no-timeout consequence; descendants are never killed or reaped on
+ * any path. On the first overflow or reader I/O error the owner
+ * cancels capture (no poll/read can block the decision: the owner
+ * itself holds the state and stops looping), terminates only the
+ * direct child (SIGKILL / TerminateProcess, ignoring an
+ * already-exited child), closes both read ends - which also ends
+ * the loop promptly even if a descendant still holds the write end,
+ * unlike closing a duplicated fd under a blocked reader - then
+ * waits. A failed wait yields Wait and beats Capture; an otherwise
+ * successful wait after a capture error still yields Capture and
+ * discards the buffers. Success stores the two tracked buffers and
+ * the mapped termination in one container: Unix `Exited(code)` or
+ * `Signaled(signal)`, Windows the full unsigned DWORD exit code as a
+ * nonnegative value (0xFFFFFFFF stays 4294967295); Signaled never
+ * occurs on Windows.
+ *
+ * Waiting goes through one wrapper so tests can script it without
+ * forking a second implementation. The test-only wait API
+ * (`yom_process_test_reset_wait`,
+ * `yom_process_test_set_wait_script`,
+ * `yom_process_test_wait_calls`, `yom_process_test_wait_reaps`) is
+ * compiled only when `YOM_PROCESS_TEST_WAIT_INJECTION` is defined:
+ * test probes compile this file directly with that macro, while the
+ * production archive built by `build.rs` excludes both the symbols
+ * and the script logic, leaving the plain wait wrapper. Script 0
+ * (default) is the real wait.
+ * Script 1 returns one interrupted attempt (no reap) before the
+ * real wait, proving the retry loop: the run then reports 2 wait
+ * calls and 1 reap on success. Script 2 performs the real wait and
+ * reap, then replaces the successful status with a permanent
+ * failure: the run reports Wait after exactly 1 call and 1 reap.
+ * Resetting clears the script, its consumed flag and both counters;
+ * setting a script re-arms its one-shot flag without clearing the
+ * counters. Real waits retry only interrupted attempts (EINTR on
+ * Linux); any other wait failure is permanent. The launch-failure
+ * cleanup reap on Linux is internal and does not go through this
+ * wrapper.
+ *
+ * Allocation accounting mirrors the sealed storage: the captured
+ * streams are ordinary tracked `YomBuffer`s (one container per
+ * buffer plus its data array once nonempty) transferred into the
+ * output container, so a success owns 3 to 5 live allocations (see
+ * the sealed-storage section) and every error frees its buffers and
+ * all scratch `argv`/wide command-line storage, leaving the live
+ * count unchanged. This ABI carries no caller line/column (unlike
+ * the env/fs adapters), so allocation failures inside the adapter
+ * trap through the ordinary allocation path at (0, 0). Linux tells
+ * a failed `execv` apart from a child that really exits 127 with a
+ * close-on-exec error pipe: the child writes its errno there when
+ * setup or exec fails, a successful exec closes it, and the parent
+ * reads that verdict (and reaps the short-lived child) before
+ * capturing. Windows builds one wide command line with standard
+ * quoting (quotes and backslashes before quotes/end doubled),
+ * converts the executable and every argument from strict UTF-8
+ * at the boundary, and passes inheritable standard
+ * handles only; the parent closes its write ends and the null stdin
+ * handle as soon as the process exists.
+ */
+#if !defined(_MSC_VER)
+#include <poll.h>
+#include <sys/wait.h>
+#endif
+
+#define YOM_PROCESS_TAG_INVALID_PATH 0
+#define YOM_PROCESS_TAG_INVALID_ARGUMENT 1
+#define YOM_PROCESS_TAG_LAUNCH 2
+#define YOM_PROCESS_TAG_CAPTURE 3
+#define YOM_PROCESS_TAG_WAIT 4
+#define YOM_PROCESS_READ_CHUNK_BYTES 65536U
+#define YOM_PROCESS_POLL_TIMEOUT_MS 50
+#define YOM_PROCESS_WINDOWS_IDLE_SLEEP_MS 10U
+
+typedef struct {
+#if defined(_MSC_VER)
+    HANDLE process;
+    HANDLE stdout_read;
+    HANDLE stderr_read;
+#else
+    pid_t pid;
+    int stdout_read;
+    int stderr_read;
+#endif
+} YomProcessChild;
+
+#if defined(YOM_PROCESS_TEST_WAIT_INJECTION)
+static int32_t yom_process_test_wait_script = 0;
+static int yom_process_test_wait_script_consumed = 0;
+static int64_t yom_process_test_wait_calls_value = 0;
+static int64_t yom_process_test_wait_reaps_value = 0;
+
+void yom_process_test_reset_wait(void) {
+    yom_process_test_wait_script = 0;
+    yom_process_test_wait_script_consumed = 0;
+    yom_process_test_wait_calls_value = 0;
+    yom_process_test_wait_reaps_value = 0;
+}
+
+void yom_process_test_set_wait_script(int32_t script) {
+    yom_process_test_wait_script =
+        script == 1 || script == 2 ? script : 0;
+    yom_process_test_wait_script_consumed = 0;
+}
+
+int64_t yom_process_test_wait_calls(void) {
+    return yom_process_test_wait_calls_value;
+}
+
+int64_t yom_process_test_wait_reaps(void) {
+    return yom_process_test_wait_reaps_value;
+}
+#endif
+
+#if defined(_MSC_VER)
+static int yom_process_is_separator(char character) {
+    return character == '\\' || character == '/';
+}
+#endif
+
+static int yom_process_executable_absolute(const char *executable) {
+#if defined(_MSC_VER)
+    size_t length = strlen(executable);
+    if (length >= 3 &&
+        ((executable[0] >= 'A' && executable[0] <= 'Z') ||
+         (executable[0] >= 'a' && executable[0] <= 'z')) &&
+        executable[1] == ':' && yom_process_is_separator(executable[2])) {
+        return 1;
+    }
+    return length >= 2 && yom_process_is_separator(executable[0]) &&
+           yom_process_is_separator(executable[1]);
+#else
+    return executable[0] == '/';
+#endif
+}
+
+#if defined(_MSC_VER)
+static char yom_process_ascii_lower(char character) {
+    if (character >= 'A' && character <= 'Z') {
+        return (char)(character - 'A' + 'a');
+    }
+    return character;
+}
+
+static int yom_process_has_batch_suffix(const char *executable) {
+    size_t length = strlen(executable);
+    const char *suffix;
+    while (length > 0 && (executable[length - 1] == ' ' ||
+                          executable[length - 1] == '.')) {
+        length -= 1;
+    }
+    if (length < 4) {
+        return 0;
+    }
+    suffix = executable + length - 4;
+    if (suffix[0] != '.') {
+        return 0;
+    }
+    if (yom_process_ascii_lower(suffix[1]) == 'b' &&
+        yom_process_ascii_lower(suffix[2]) == 'a' &&
+        yom_process_ascii_lower(suffix[3]) == 't') {
+        return 1;
+    }
+    return yom_process_ascii_lower(suffix[1]) == 'c' &&
+           yom_process_ascii_lower(suffix[2]) == 'm' &&
+           yom_process_ascii_lower(suffix[3]) == 'd';
+}
+#endif
+
+static void yom_process_buffer_append(YomBuffer *buffer,
+                                      const unsigned char *data,
+                                      uint64_t length) {
+    if (length == 0) {
+        return;
+    }
+    if (buffer->length > UINT64_MAX - length) {
+        yom_trap(6, 0, 0);
+    }
+    yom_buffer_reserve(buffer, buffer->length + length, 0, 0);
+    memcpy(buffer->data + buffer->length, data, (size_t)length);
+    buffer->length += length;
+}
+
+/* One real wait attempt: 0 reaped (kind/value stored), 1 interrupted
+ * (retryable), 2 permanent failure. */
+static int32_t yom_process_os_wait(const YomProcessChild *child,
+                                   int64_t *kind, int64_t *value) {
+#if defined(_MSC_VER)
+    DWORD waited = WaitForSingleObject(child->process, INFINITE);
+    DWORD exit_code = 0;
+    if (waited != WAIT_OBJECT_0) {
+        return 2;
+    }
+    if (!GetExitCodeProcess(child->process, &exit_code)) {
+        return 2;
+    }
+    *kind = 0;
+    *value = (int64_t)(uint64_t)exit_code;
+    return 0;
+#else
+    int status = 0;
+    pid_t waited = waitpid(child->pid, &status, 0);
+    if (waited < 0) {
+        return errno == EINTR ? 1 : 2;
+    }
+    if (waited != child->pid) {
+        return 2;
+    }
+    if (WIFEXITED(status)) {
+        *kind = 0;
+        *value = (int64_t)WEXITSTATUS(status);
+        return 0;
+    }
+    if (WIFSIGNALED(status)) {
+        *kind = 1;
+        *value = (int64_t)WTERMSIG(status);
+        return 0;
+    }
+    return 2;
+#endif
+}
+
+#if defined(YOM_PROCESS_TEST_WAIT_INJECTION)
+static int32_t yom_process_wait_child(const YomProcessChild *child,
+                                      int64_t *kind, int64_t *value) {
+    int32_t result;
+    yom_process_test_wait_calls_value += 1;
+    if (yom_process_test_wait_script == 1 &&
+        !yom_process_test_wait_script_consumed) {
+        yom_process_test_wait_script_consumed = 1;
+        return 1;
+    }
+    result = yom_process_os_wait(child, kind, value);
+    if (result == 0) {
+        yom_process_test_wait_reaps_value += 1;
+        if (yom_process_test_wait_script == 2 &&
+            !yom_process_test_wait_script_consumed) {
+            yom_process_test_wait_script_consumed = 1;
+            return 2;
+        }
+    }
+    return result;
+}
+#else
+static int32_t yom_process_wait_child(const YomProcessChild *child,
+                                      int64_t *kind, int64_t *value) {
+    return yom_process_os_wait(child, kind, value);
+}
+#endif
+
+static int32_t yom_process_wait_loop(const YomProcessChild *child,
+                                     int64_t *kind, int64_t *value) {
+    for (;;) {
+        int32_t result = yom_process_wait_child(child, kind, value);
+        if (result != 1) {
+            return result;
+        }
+    }
+}
+
+static void yom_process_kill_child(const YomProcessChild *child) {
+#if defined(_MSC_VER)
+    if (child->process != NULL) {
+        (void)TerminateProcess(child->process, 1);
+    }
+#else
+    if (child->pid > 0) {
+        (void)kill(child->pid, SIGKILL);
+    }
+#endif
+}
+
+static void yom_process_close_reads(YomProcessChild *child) {
+#if defined(_MSC_VER)
+    if (child->stdout_read != NULL) {
+        CloseHandle(child->stdout_read);
+        child->stdout_read = NULL;
+    }
+    if (child->stderr_read != NULL) {
+        CloseHandle(child->stderr_read);
+        child->stderr_read = NULL;
+    }
+#else
+    if (child->stdout_read >= 0) {
+        close(child->stdout_read);
+        child->stdout_read = -1;
+    }
+    if (child->stderr_read >= 0) {
+        close(child->stderr_read);
+        child->stderr_read = -1;
+    }
+#endif
+}
+
+static void yom_process_close_process(const YomProcessChild *child) {
+#if defined(_MSC_VER)
+    if (child->process != NULL) {
+        CloseHandle(child->process);
+    }
+#else
+    (void)child;
+#endif
+}
+
+#if !defined(_MSC_VER)
+static int yom_process_prepare_fd(int *descriptor) {
+    /* A caller may have closed stdin/out/err. Keep all temporary
+     * descriptors above those slots so dup2 never aliases a source. */
+    if (*descriptor <= STDERR_FILENO) {
+        int copy = fcntl(*descriptor, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (copy < 0) {
+            return -1;
+        }
+        close(*descriptor);
+        *descriptor = copy;
+        return 0;
+    }
+    int flags = fcntl(*descriptor, F_GETFD, 0);
+    if (flags < 0) {
+        return -1;
+    }
+    return fcntl(*descriptor, F_SETFD, flags | FD_CLOEXEC);
+}
+
+static int yom_process_set_nonblocking(int descriptor) {
+    int flags = fcntl(descriptor, F_GETFL, 0);
+    if (flags < 0) {
+        return -1;
+    }
+    return fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
+}
+
+/* Launch-failure cleanup only; bypasses the scripted wait wrapper. */
+static void yom_process_reap_raw(pid_t pid) {
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            break;
+        }
+    }
+}
+
+static int32_t yom_process_spawn(const char *executable,
+                                 const YomArguments *args,
+                                 int inherit_stdio,
+                                 YomProcessChild *child) {
+    char **argv = NULL;
+    int stdout_pipe[2] = {-1, -1};
+    int stderr_pipe[2] = {-1, -1};
+    int error_pipe[2] = {-1, -1};
+    int null_descriptor = -1;
+    uint64_t count = args == NULL ? 0 : args->length;
+    uint64_t index;
+    pid_t pid;
+    child->pid = 0;
+    child->stdout_read = -1;
+    child->stderr_read = -1;
+    if (count > (uint64_t)(SIZE_MAX / sizeof(char *)) - 2) {
+        yom_trap(6, 0, 0);
+    }
+    argv = (char **)yom_alloc((count + 2) * (uint64_t)sizeof(char *),
+                              _Alignof(char *), 0, 0);
+    argv[0] = (char *)executable;
+    for (index = 0; index < count; index += 1) {
+        argv[index + 1] = args->items[index];
+    }
+    argv[count + 1] = NULL;
+    if (pipe(error_pipe) != 0) {
+        goto failure;
+    }
+    if (!inherit_stdio &&
+        (pipe(stdout_pipe) != 0 || pipe(stderr_pipe) != 0)) {
+        goto failure;
+    }
+    if (yom_process_prepare_fd(&error_pipe[0]) != 0 ||
+        yom_process_prepare_fd(&error_pipe[1]) != 0) {
+        goto failure;
+    }
+    if (!inherit_stdio &&
+        (yom_process_prepare_fd(&stdout_pipe[0]) != 0 ||
+         yom_process_prepare_fd(&stdout_pipe[1]) != 0 ||
+         yom_process_prepare_fd(&stderr_pipe[0]) != 0 ||
+         yom_process_prepare_fd(&stderr_pipe[1]) != 0)) {
+        goto failure;
+    }
+    null_descriptor = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (null_descriptor < 0 || yom_process_prepare_fd(&null_descriptor) != 0) {
+        goto failure;
+    }
+    pid = fork();
+    if (pid < 0) {
+        goto failure;
+    }
+    if (pid == 0) {
+        int saved_errno = 0;
+        if (dup2(null_descriptor, STDIN_FILENO) < 0) {
+            saved_errno = errno;
+        } else if (!inherit_stdio &&
+                   dup2(stdout_pipe[1], STDOUT_FILENO) < 0) {
+            saved_errno = errno;
+        } else if (!inherit_stdio &&
+                   dup2(stderr_pipe[1], STDERR_FILENO) < 0) {
+            saved_errno = errno;
+        }
+        if (saved_errno == 0) {
+            if (!inherit_stdio) {
+                close(stdout_pipe[0]);
+                close(stdout_pipe[1]);
+                close(stderr_pipe[0]);
+                close(stderr_pipe[1]);
+            }
+            close(error_pipe[0]);
+            close(null_descriptor);
+            execv(executable, argv);
+            saved_errno = errno;
+        }
+        {
+            ssize_t sent;
+            do {
+                sent = write(error_pipe[1], &saved_errno, sizeof(saved_errno));
+            } while (sent < 0 && errno == EINTR);
+        }
+        _exit(127);
+    }
+    child->pid = pid;
+    if (!inherit_stdio) {
+        child->stdout_read = stdout_pipe[0];
+        child->stderr_read = stderr_pipe[0];
+        close(stdout_pipe[1]);
+        stdout_pipe[1] = -1;
+        close(stderr_pipe[1]);
+        stderr_pipe[1] = -1;
+    }
+    close(null_descriptor);
+    null_descriptor = -1;
+    /* Only the child's CLOEXEC writer may keep the launch handshake open. */
+    close(error_pipe[1]);
+    error_pipe[1] = -1;
+    {
+        int launch_errno = 0;
+        unsigned char *destination = (unsigned char *)&launch_errno;
+        uint64_t total = 0;
+        while (total < (uint64_t)sizeof(launch_errno)) {
+            ssize_t got = read(error_pipe[0], destination + total,
+                               sizeof(launch_errno) - total);
+            if (got < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                kill(pid, SIGKILL);
+                total = sizeof(launch_errno);
+                break;
+            }
+            if (got == 0) {
+                break;
+            }
+            total += (uint64_t)got;
+        }
+        close(error_pipe[0]);
+        error_pipe[0] = -1;
+        if (total != 0) {
+            /* A written errno (or a torn fragment of one): the child
+             * is exiting 127 without execing. Reap it here so Launch
+             * leaves neither a zombie nor the pipes behind. */
+            close(stdout_pipe[0]);
+            stdout_pipe[0] = -1;
+            close(stderr_pipe[0]);
+            stderr_pipe[0] = -1;
+            child->stdout_read = -1;
+            child->stderr_read = -1;
+            yom_process_reap_raw(pid);
+            child->pid = 0;
+            goto failure;
+        }
+    }
+    /* Capture only reads after `poll` reports data, so a failed
+     * nonblocking flag (unreachable for a fresh pipe) cannot turn a
+     * read into an unbounded wait for more than the available bytes;
+     * the flag is still requested on every path. */
+    (void)yom_process_set_nonblocking(child->stdout_read);
+    (void)yom_process_set_nonblocking(child->stderr_read);
+    yom_free(argv);
+    return 0;
+failure:
+    if (stdout_pipe[0] >= 0) {
+        close(stdout_pipe[0]);
+    }
+    if (stdout_pipe[1] >= 0) {
+        close(stdout_pipe[1]);
+    }
+    if (stderr_pipe[0] >= 0) {
+        close(stderr_pipe[0]);
+    }
+    if (stderr_pipe[1] >= 0) {
+        close(stderr_pipe[1]);
+    }
+    if (error_pipe[0] >= 0) {
+        close(error_pipe[0]);
+    }
+    if (error_pipe[1] >= 0) {
+        close(error_pipe[1]);
+    }
+    if (null_descriptor >= 0) {
+        close(null_descriptor);
+    }
+    yom_free(argv);
+    return YOM_PROCESS_TAG_LAUNCH;
+}
+#else
+typedef struct {
+    wchar_t *data;
+    uint64_t length;
+    uint64_t capacity;
+} YomProcessWideBuffer;
+
+static void yom_process_wide_free(YomProcessWideBuffer *buffer) {
+    yom_free(buffer->data);
+    buffer->data = NULL;
+    buffer->length = 0;
+    buffer->capacity = 0;
+}
+
+static void yom_process_wide_reserve(YomProcessWideBuffer *buffer,
+                                     uint64_t needed) {
+    uint64_t capacity;
+    wchar_t *data;
+    if (needed <= buffer->capacity) {
+        return;
+    }
+    capacity = buffer->capacity == 0 ? 32 : buffer->capacity;
+    while (capacity < needed) {
+        if (capacity > UINT64_MAX / 2) {
+            yom_trap(6, 0, 0);
+        }
+        capacity *= 2;
+    }
+    if (capacity > (uint64_t)SIZE_MAX / (uint64_t)sizeof(wchar_t)) {
+        yom_trap(6, 0, 0);
+    }
+    data = (wchar_t *)yom_alloc(capacity * (uint64_t)sizeof(wchar_t),
+                                _Alignof(wchar_t), 0, 0);
+    if (buffer->length > 0 && buffer->data != NULL) {
+        memcpy(data, buffer->data,
+               (size_t)(buffer->length * (uint64_t)sizeof(wchar_t)));
+    }
+    yom_free(buffer->data);
+    buffer->data = data;
+    buffer->capacity = capacity;
+}
+
+static void yom_process_wide_push(YomProcessWideBuffer *buffer,
+                                  wchar_t unit) {
+    if (buffer->length == UINT64_MAX) {
+        yom_trap(6, 0, 0);
+    }
+    yom_process_wide_reserve(buffer, buffer->length + 1);
+    buffer->data[buffer->length] = unit;
+    buffer->length += 1;
+}
+
+static void yom_process_wide_push_repeated(YomProcessWideBuffer *buffer,
+                                           wchar_t unit, uint64_t count) {
+    uint64_t index;
+    for (index = 0; index < count; index += 1) {
+        yom_process_wide_push(buffer, unit);
+    }
+}
+
+/* Standard command-line quoting, the inverse of the CRT's argv
+ * split: quote when empty or containing whitespace or a quote, and
+ * double any backslashes that precede a quote or the closing quote. */
+static void yom_process_wide_push_quoted(YomProcessWideBuffer *buffer,
+                                         const wchar_t *text) {
+    uint64_t index;
+    uint64_t backslashes = 0;
+    int needs_quote = text[0] == 0;
+    for (index = 0; text[index] != 0; index += 1) {
+        wchar_t unit = text[index];
+        if (unit == L' ' || unit == L'\t' || unit == L'\n' ||
+            unit == L'\v' || unit == L'\f' || unit == L'"') {
+            needs_quote = 1;
+            break;
+        }
+    }
+    if (!needs_quote) {
+        for (index = 0; text[index] != 0; index += 1) {
+            yom_process_wide_push(buffer, text[index]);
+        }
+        return;
+    }
+    yom_process_wide_push(buffer, L'"');
+    for (index = 0; text[index] != 0; index += 1) {
+        wchar_t unit = text[index];
+        if (unit == L'\\') {
+            backslashes += 1;
+            continue;
+        }
+        if (unit == L'"') {
+            yom_process_wide_push_repeated(buffer, L'\\',
+                                           backslashes * 2 + 1);
+            backslashes = 0;
+            yom_process_wide_push(buffer, L'"');
+            continue;
+        }
+        yom_process_wide_push_repeated(buffer, L'\\', backslashes);
+        backslashes = 0;
+        yom_process_wide_push(buffer, unit);
+    }
+    yom_process_wide_push_repeated(buffer, L'\\', backslashes * 2);
+    yom_process_wide_push(buffer, L'"');
+}
+
+static int yom_process_append_token(YomProcessWideBuffer *line,
+                                    const char *text) {
+    wchar_t *wide = yom_os_utf8_to_wide(text, 0, 0);
+    if (wide == NULL) {
+        return -1;
+    }
+    yom_process_wide_push_quoted(line, wide);
+    yom_free(wide);
+    return 0;
+}
+
+/* A valid inheritable duplicate of one parent standard handle, for
+ * streamed inheritance: the caller's own handle may be
+ * non-inheritable, which CreateProcess would silently drop. */
+static int yom_process_duplicate_std_handle(DWORD standard_handle,
+                                            HANDLE *out_handle) {
+    HANDLE source = GetStdHandle(standard_handle);
+    HANDLE duplicate = NULL;
+    if (source == NULL || source == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    if (!DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(),
+                         &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        return -1;
+    }
+    if (!SetHandleInformation(duplicate, HANDLE_FLAG_INHERIT,
+                               HANDLE_FLAG_INHERIT)) {
+        CloseHandle(duplicate);
+        return -1;
+    }
+    *out_handle = duplicate;
+    return 0;
+}
+
+static int32_t yom_process_spawn(const char *executable,
+                                 const YomArguments *args,
+                                 int inherit_stdio,
+                                 YomProcessChild *child) {
+    wchar_t *wide_executable = NULL;
+    YomProcessWideBuffer line;
+    HANDLE stdout_read = NULL;
+    HANDLE stdout_write = NULL;
+    HANDLE stderr_read = NULL;
+    HANDLE stderr_write = NULL;
+    HANDLE stdin_handle = NULL;
+    STARTUPINFOEXW startup;
+    SIZE_T list_bytes = 0;
+    HANDLE inherited[3];
+    PROCESS_INFORMATION process_info;
+    SECURITY_ATTRIBUTES attributes;
+    int32_t failure = YOM_PROCESS_TAG_LAUNCH;
+    uint64_t count = args == NULL ? 0 : args->length;
+    uint64_t index;
+    memset(&line, 0, sizeof(line));
+    memset(&startup, 0, sizeof(startup));
+    memset(&process_info, 0, sizeof(process_info));
+    memset(&attributes, 0, sizeof(attributes));
+    attributes.nLength = (DWORD)sizeof(attributes);
+    attributes.bInheritHandle = TRUE;
+    child->process = NULL;
+    child->stdout_read = NULL;
+    child->stderr_read = NULL;
+    wide_executable = yom_os_utf8_to_wide(executable, 0, 0);
+    if (wide_executable == NULL) {
+        return YOM_PROCESS_TAG_INVALID_PATH;
+    }
+    if (inherit_stdio) {
+        if (yom_process_duplicate_std_handle(STD_OUTPUT_HANDLE,
+                                             &stdout_write) != 0 ||
+            yom_process_duplicate_std_handle(STD_ERROR_HANDLE,
+                                             &stderr_write) != 0) {
+            goto failure;
+        }
+    } else {
+        if (!CreatePipe(&stdout_read, &stdout_write, &attributes, 0) ||
+            !CreatePipe(&stderr_read, &stderr_write, &attributes, 0)) {
+            goto failure;
+        }
+        if (!SetHandleInformation(stdout_read, HANDLE_FLAG_INHERIT, 0) ||
+            !SetHandleInformation(stderr_read, HANDLE_FLAG_INHERIT, 0)) {
+            goto failure;
+        }
+    }
+    stdin_handle = CreateFileW(L"NUL", GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, &attributes,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (stdin_handle == INVALID_HANDLE_VALUE) {
+        stdin_handle = NULL;
+        goto failure;
+    }
+    if (yom_process_append_token(&line, executable) != 0) {
+        failure = YOM_PROCESS_TAG_INVALID_PATH;
+        goto failure;
+    }
+    for (index = 0; index < count; index += 1) {
+        yom_process_wide_push(&line, L' ');
+        if (yom_process_append_token(&line, args->items[index]) != 0) {
+            failure = YOM_PROCESS_TAG_INVALID_ARGUMENT;
+            goto failure;
+        }
+    }
+    yom_process_wide_push(&line, 0);
+    startup.StartupInfo.cb = (DWORD)sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = inherited[0] = stdin_handle;
+    startup.StartupInfo.hStdOutput = inherited[1] = stdout_write;
+    startup.StartupInfo.hStdError = inherited[2] = stderr_write;
+    /* Do not transfer unrelated inheritable handles from the host. */
+    InitializeProcThreadAttributeList(NULL, 1, 0, &list_bytes);
+    if (list_bytes == 0) {
+        goto failure;
+    }
+    startup.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)yom_alloc(
+        list_bytes, _Alignof(void *), 0, 0);
+    if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0,
+                                           &list_bytes)) {
+        yom_free(startup.lpAttributeList);
+        startup.lpAttributeList = NULL;
+        goto failure;
+    }
+    if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherited, sizeof(inherited), NULL, NULL) ||
+        !CreateProcessW(wide_executable, line.data, NULL, NULL, TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
+                        &startup.StartupInfo, &process_info)) {
+        goto failure;
+    }
+    DeleteProcThreadAttributeList(startup.lpAttributeList);
+    yom_free(startup.lpAttributeList);
+    CloseHandle(process_info.hThread);
+    CloseHandle(stdout_write);
+    stdout_write = NULL;
+    CloseHandle(stderr_write);
+    stderr_write = NULL;
+    CloseHandle(stdin_handle);
+    stdin_handle = NULL;
+    child->process = process_info.hProcess;
+    child->stdout_read = stdout_read;
+    child->stderr_read = stderr_read;
+    yom_free(wide_executable);
+    yom_process_wide_free(&line);
+    return 0;
+failure:
+    if (startup.lpAttributeList != NULL) {
+        DeleteProcThreadAttributeList(startup.lpAttributeList);
+        yom_free(startup.lpAttributeList);
+    }
+    if (stdout_read != NULL) {
+        CloseHandle(stdout_read);
+    }
+    if (stdout_write != NULL) {
+        CloseHandle(stdout_write);
+    }
+    if (stderr_read != NULL) {
+        CloseHandle(stderr_read);
+    }
+    if (stderr_write != NULL) {
+        CloseHandle(stderr_write);
+    }
+    if (stdin_handle != NULL) {
+        CloseHandle(stdin_handle);
+    }
+    yom_free(wide_executable);
+    yom_process_wide_free(&line);
+    return failure;
+}
+#endif
+
+/* 0 when both streams reached EOF within the cap, otherwise the
+ * Capture tag (overflow or reader I/O error). Buffers are only ever
+ * appended to within the cap; a crossing chunk is discarded. */
+#if !defined(_MSC_VER)
+static int32_t yom_process_capture(YomProcessChild *child,
+                                   YomBuffer *stdout_buffer,
+                                   YomBuffer *stderr_buffer,
+                                   uint64_t max_bytes) {
+    int done[2] = {0, 0};
+    unsigned char chunk[YOM_PROCESS_READ_CHUNK_BYTES];
+    while (!done[0] || !done[1]) {
+        struct pollfd descriptors[2];
+        int ready;
+        int stream;
+        descriptors[0].fd = done[0] ? -1 : child->stdout_read;
+        descriptors[0].events = POLLIN;
+        descriptors[0].revents = 0;
+        descriptors[1].fd = done[1] ? -1 : child->stderr_read;
+        descriptors[1].events = POLLIN;
+        descriptors[1].revents = 0;
+        do {
+            ready = poll(descriptors, 2, YOM_PROCESS_POLL_TIMEOUT_MS);
+        } while (ready < 0 && errno == EINTR);
+        if (ready < 0) {
+            return YOM_PROCESS_TAG_CAPTURE;
+        }
+        if (ready == 0) {
+            continue;
+        }
+        for (stream = 0; stream < 2; stream += 1) {
+            YomBuffer *buffer =
+                stream == 0 ? stdout_buffer : stderr_buffer;
+            int descriptor =
+                stream == 0 ? child->stdout_read : child->stderr_read;
+            short events = descriptors[stream].revents;
+            uint64_t allowance;
+            size_t wanted;
+            ssize_t got;
+            if (done[stream] || descriptor < 0) {
+                continue;
+            }
+            if ((events & POLLNVAL) != 0) {
+                return YOM_PROCESS_TAG_CAPTURE;
+            }
+            if ((events & (POLLIN | POLLHUP)) == 0) {
+                if ((events & POLLERR) != 0) {
+                    return YOM_PROCESS_TAG_CAPTURE;
+                }
+                continue;
+            }
+            allowance = buffer->length >= max_bytes
+                            ? 1
+                            : max_bytes - buffer->length + 1;
+            wanted = (uint64_t)YOM_PROCESS_READ_CHUNK_BYTES > allowance
+                         ? (size_t)allowance
+                         : (size_t)YOM_PROCESS_READ_CHUNK_BYTES;
+            got = read(descriptor, chunk, wanted);
+            if (got < 0) {
+                if (errno == EINTR || errno == EAGAIN) {
+                    continue;
+                }
+                return YOM_PROCESS_TAG_CAPTURE;
+            }
+            if (got == 0) {
+                done[stream] = 1;
+                continue;
+            }
+            if (buffer->length + (uint64_t)got > max_bytes) {
+                return YOM_PROCESS_TAG_CAPTURE;
+            }
+            yom_process_buffer_append(buffer, chunk, (uint64_t)got);
+        }
+    }
+    return 0;
+}
+#else
+static int32_t yom_process_capture(YomProcessChild *child,
+                                   YomBuffer *stdout_buffer,
+                                   YomBuffer *stderr_buffer,
+                                   uint64_t max_bytes) {
+    int done[2] = {0, 0};
+    HANDLE reads[2];
+    YomBuffer *buffers[2];
+    unsigned char chunk[YOM_PROCESS_READ_CHUNK_BYTES];
+    reads[0] = child->stdout_read;
+    reads[1] = child->stderr_read;
+    buffers[0] = stdout_buffer;
+    buffers[1] = stderr_buffer;
+    while (!done[0] || !done[1]) {
+        int progressed = 0;
+        int stream;
+        for (stream = 0; stream < 2; stream += 1) {
+            DWORD available = 0;
+            DWORD got = 0;
+            DWORD error;
+            DWORD wanted;
+            uint64_t allowance;
+            BOOL read_ok;
+            if (done[stream]) {
+                continue;
+            }
+            if (!PeekNamedPipe(reads[stream], NULL, 0, NULL, &available,
+                               NULL)) {
+                error = GetLastError();
+                if (error == ERROR_BROKEN_PIPE) {
+                    done[stream] = 1;
+                    continue;
+                }
+                return YOM_PROCESS_TAG_CAPTURE;
+            }
+            if (available == 0) {
+                continue;
+            }
+            allowance = buffers[stream]->length >= max_bytes
+                            ? 1
+                            : max_bytes - buffers[stream]->length + 1;
+            wanted = available > (DWORD)YOM_PROCESS_READ_CHUNK_BYTES
+                         ? (DWORD)YOM_PROCESS_READ_CHUNK_BYTES
+                         : available;
+            if ((uint64_t)wanted > allowance) {
+                wanted = (DWORD)allowance;
+            }
+            read_ok = ReadFile(reads[stream], chunk, wanted, &got, NULL);
+            error = read_ok ? ERROR_SUCCESS : GetLastError();
+            if (got > 0) {
+                progressed = 1;
+                if (buffers[stream]->length + (uint64_t)got > max_bytes) {
+                    return YOM_PROCESS_TAG_CAPTURE;
+                }
+                yom_process_buffer_append(buffers[stream], chunk,
+                                          (uint64_t)got);
+            }
+            if (!read_ok) {
+                if (got > 0) {
+                    continue;
+                }
+                if (error == ERROR_BROKEN_PIPE) {
+                    done[stream] = 1;
+                    continue;
+                }
+                return YOM_PROCESS_TAG_CAPTURE;
+            }
+            if (got == 0) {
+                done[stream] = 1;
+            }
+        }
+        if (!progressed && !(done[0] && done[1])) {
+            Sleep(YOM_PROCESS_WINDOWS_IDLE_SLEEP_MS);
+        }
+    }
+    return 0;
+}
+#endif
+
+static int32_t yom_process_run_common(const char *executable,
+                                      const YomArguments *args,
+                                      int64_t max_bytes,
+                                      int inherit_stdio,
+                                      YomProcessOutput **out) {
+    YomProcessChild child;
+    YomBuffer *stdout_buffer;
+    YomBuffer *stderr_buffer;
+    int64_t termination_kind = 0;
+    int64_t termination_value = 0;
+    int32_t capture_status;
+    int32_t wait_status;
+    uint64_t index;
+    uint64_t count;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (out == NULL) {
+        return YOM_PROCESS_TAG_INVALID_ARGUMENT;
+    }
+    if (executable == NULL || executable[0] == '\0' ||
+        !yom_os_valid_borrowed(executable) ||
+        !yom_process_executable_absolute(executable)) {
+        return YOM_PROCESS_TAG_INVALID_PATH;
+    }
+#if defined(_MSC_VER)
+    if (yom_process_has_batch_suffix(executable)) {
+        return YOM_PROCESS_TAG_INVALID_ARGUMENT;
+    }
+#endif
+    if (max_bytes < 0) {
+        return YOM_PROCESS_TAG_INVALID_ARGUMENT;
+    }
+    count = args == NULL ? 0 : args->length;
+    for (index = 0; index < count; index += 1) {
+        const char *item = args->items[index];
+        if (item == NULL || !yom_os_valid_borrowed(item)) {
+            return YOM_PROCESS_TAG_INVALID_ARGUMENT;
+        }
+    }
+    capture_status =
+        yom_process_spawn(executable, args, inherit_stdio, &child);
+    if (capture_status != 0) {
+        return capture_status;
+    }
+    stdout_buffer = yom_buffer_new(0, 0);
+    stderr_buffer = yom_buffer_new(0, 0);
+    capture_status = inherit_stdio
+                         ? 0
+                         : yom_process_capture(&child, stdout_buffer,
+                                               stderr_buffer,
+                                               (uint64_t)max_bytes);
+    if (capture_status == 0) {
+        yom_process_close_reads(&child);
+        wait_status =
+            yom_process_wait_loop(&child, &termination_kind,
+                                  &termination_value);
+        yom_process_close_process(&child);
+        if (wait_status != 0) {
+            yom_buffer_drop(stdout_buffer);
+            yom_buffer_drop(stderr_buffer);
+            return YOM_PROCESS_TAG_WAIT;
+        }
+        *out = yom_process_output_new(stdout_buffer, stderr_buffer,
+                                      termination_kind, termination_value,
+                                      0, 0);
+        return -1;
+    }
+    yom_process_kill_child(&child);
+    yom_process_close_reads(&child);
+    wait_status =
+        yom_process_wait_loop(&child, &termination_kind, &termination_value);
+    yom_process_close_process(&child);
+    yom_buffer_drop(stdout_buffer);
+    yom_buffer_drop(stderr_buffer);
+    return wait_status != 0 ? YOM_PROCESS_TAG_WAIT
+                            : YOM_PROCESS_TAG_CAPTURE;
+}
+
+int32_t yom_process_run(const char *executable, const YomArguments *args,
+                        YomProcessOutput **out) {
+    return yom_process_run_common(executable, args, INT64_MAX, 0, out);
+}
+
+int32_t yom_process_run_with_limit(const char *executable,
+                                   const YomArguments *args,
+                                   int64_t max_bytes,
+                                   YomProcessOutput **out) {
+    return yom_process_run_common(executable, args, max_bytes, 0, out);
+}
+
+int32_t yom_process_run_streamed(const char *executable,
+                                 const YomArguments *args,
+                                 YomProcessOutput **out) {
+    return yom_process_run_common(executable, args, INT64_MAX, 1, out);
+}
+
+YomBuffer *yom_process_stdout(const YomProcessOutput *output, int64_t line,
+                              int64_t column) {
+    return yom_process_output_stdout(output, line, column);
+}
+
+YomBuffer *yom_process_stderr(const YomProcessOutput *output, int64_t line,
+                              int64_t column) {
+    return yom_process_output_stderr(output, line, column);
+}
+
+int32_t yom_process_status(const YomProcessOutput *output,
+                           int64_t *detail) {
+    if (detail != NULL) {
+        *detail = output == NULL ? 0 : output->termination_value;
+    }
+    return output == NULL ? -1 : (int32_t)output->termination_kind;
 }

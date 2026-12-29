@@ -1,0 +1,19 @@
+[package]
+name = "yom-pipe"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_IO"] }
+
+# Only documented pipe polling functions may opt in to FFI.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"

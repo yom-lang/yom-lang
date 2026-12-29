@@ -89,13 +89,13 @@ fn canonical_option(payload: CanonicalType) -> CanonicalType {
 fn env_op_descriptor_table_matches_adr_029() {
     let span = test_span();
     let names: HashSet<&str> = EnvOp::ALL.into_iter().map(|op| op.name()).collect();
-    assert_eq!(EnvOp::ALL.len(), 16);
+    assert_eq!(EnvOp::ALL.len(), 22);
     // `at` is shared by std.env and std.json as a public wrapper name.
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 21);
     assert!(names.contains("parse") && names.contains("is_null"));
     let trusted: HashSet<TrustedPrivateOp> =
         EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-    assert_eq!(trusted.len(), 16);
+    assert_eq!(trusted.len(), 22);
 
     for op in EnvOp::ALL {
         let (
@@ -289,6 +289,79 @@ fn env_op_descriptor_table_matches_adr_029() {
                 ),
                 vec!["value"],
             ),
+            EnvOp::ProcessRun => (
+                TrustedPrivateOp::ProcessRun,
+                "run",
+                "__process_run",
+                vec![
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                vec![ParamMode::Read, ParamMode::Read],
+                canonical_result(
+                    CanonicalType::ProcessOutput,
+                    CanonicalType::Os(OsEnum::ProcessError),
+                ),
+                vec!["executable", "args"],
+            ),
+            EnvOp::ProcessRunWithLimit => (
+                TrustedPrivateOp::ProcessRunWithLimit,
+                "run_with_limit",
+                "__process_run_with_limit",
+                vec![
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                    canonical_primitive(Primitive::Int),
+                ],
+                vec![ParamMode::Read; 3],
+                canonical_result(
+                    CanonicalType::ProcessOutput,
+                    CanonicalType::Os(OsEnum::ProcessError),
+                ),
+                vec!["executable", "args", "max_bytes"],
+            ),
+            EnvOp::ProcessRunStreamed => (
+                TrustedPrivateOp::ProcessRunStreamed,
+                "run_streamed",
+                "__process_run_streamed",
+                vec![
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                vec![ParamMode::Read; 2],
+                canonical_result(
+                    CanonicalType::ProcessOutput,
+                    CanonicalType::Os(OsEnum::ProcessError),
+                ),
+                vec!["executable", "args"],
+            ),
+            EnvOp::ProcessStdout => (
+                TrustedPrivateOp::ProcessStdout,
+                "stdout",
+                "__process_stdout",
+                vec![CanonicalType::ProcessOutput],
+                vec![ParamMode::Read],
+                canonical_primitive(Primitive::Buffer),
+                vec!["output"],
+            ),
+            EnvOp::ProcessStderr => (
+                TrustedPrivateOp::ProcessStderr,
+                "stderr",
+                "__process_stderr",
+                vec![CanonicalType::ProcessOutput],
+                vec![ParamMode::Read],
+                canonical_primitive(Primitive::Buffer),
+                vec!["output"],
+            ),
+            EnvOp::ProcessStatus => (
+                TrustedPrivateOp::ProcessStatus,
+                "status",
+                "__process_status",
+                vec![CanonicalType::ProcessOutput],
+                vec![ParamMode::Read],
+                CanonicalType::Os(OsEnum::Termination),
+                vec!["output"],
+            ),
             EnvOp::JsonIsNull => (
                 TrustedPrivateOp::JsonIsNull,
                 "is_null",
@@ -337,7 +410,7 @@ fn env_op_descriptor_table_matches_adr_029() {
     }
 
     let targets: Vec<CallTarget> = EnvOp::ALL.into_iter().map(CallTarget::Env).collect();
-    assert_eq!(targets.len(), 16);
+    assert_eq!(targets.len(), 22);
     assert!(targets.contains(&CallTarget::Env(EnvOp::Count)));
     assert!(targets.contains(&CallTarget::Env(EnvOp::Args)));
 }
@@ -362,7 +435,14 @@ fn host_catalog_grants_are_disjoint_and_signatures_are_exact() {
         .find(|m| m.path == ["std", "json"])
         .unwrap();
     assert_eq!(json.trusted_ops, JSON_TRUSTED_OPS);
+    let process = BUNDLED_MODULES
+        .iter()
+        .find(|m| m.path == ["std", "process"])
+        .unwrap();
+    assert_eq!(process.trusted_ops, EnvOp::PROCESS.map(EnvOp::trusted));
     for (name, wrong) in [
+        ("std.process", fs.trusted_ops),
+        ("std.io", process.trusted_ops),
         ("std.env", fs.trusted_ops),
         ("std.fs", env.trusted_ops),
         ("std.io", fs.trusted_ops),
@@ -372,6 +452,8 @@ fn host_catalog_grants_are_disjoint_and_signatures_are_exact() {
         assert!(!validate_env_trusted_grant(name, wrong, test_span()).is_empty());
     }
     for (module, source) in [
+        ("std.process", process.source.replace("Termination", "int")),
+        ("std.process", process.source.replace("buffer", "string")),
         (
             "std.env",
             env.source

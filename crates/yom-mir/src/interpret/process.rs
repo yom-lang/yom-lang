@@ -1,0 +1,1350 @@
+//! Private `std.process` adapter for the MIR interpreter (P5.14
+//! row, ADR-029; contract in
+//! `planning/phase-05/process-host.md` and
+//! `planning/phase-05/alpha4-interfaces.md`).
+//!
+//! `process.run(executable, args)` returns
+//! `Result[ProcessOutput, ProcessError]`: the sealed output owns
+//! two independent byte streams and the child's termination, and
+//! no partial output is ever exposed. Retention is uncapped by
+//! default (an `i64::MAX` budget); `run_with_limit` retains at
+//! most the caller's `max_bytes` per stream with no additional
+//! ceiling, and `run_streamed` retains nothing at all — the
+//! child inherits this process's stdout/stderr and streams live,
+//! so its result carries empty buffers and the normal status.
+//! The interpreter dispatches the verified `EnvOp::ProcessRun`,
+//! `EnvOp::ProcessRunWithLimit` and `EnvOp::ProcessRunStreamed`
+//! calls here; `ProcessStdout`/`ProcessStderr`/`ProcessStatus`
+//! are pure copies out of that sealed record (in
+//! `interpret.rs`). Validation precedes spawn in the reviewed
+//! order: executable empty/NUL/non-absolute is `InvalidPath`, a
+//! Windows `.bat`/`.cmd` executable is `InvalidArgument`, any NUL
+//! argument is `InvalidArgument`, spawn failure is `Launch`, a
+//! wait failure is `Wait` (taking precedence over `Capture`), and
+//! capture overflow or a reader I/O error is `Capture`. A nonzero
+//! exit is success. There is no shell, no `PATH` search, stdin is
+//! closed (immediate EOF), cwd/environment are inherited, there
+//! is no timeout, and only the direct child is ever killed.
+//!
+//! For the retaining modes, one owner thread spawns and waits;
+//! two reader threads drain the pipes through the cancellable
+//! poll loop in `yom-pipe`
+//! (process-host Option B), so a child filling both pipes cannot
+//! deadlock and — the descendant clause — a reader blocked while
+//! a grandchild holds the inherited write end still wakes within
+//! one poll slice once cancellation is signalled. On the first
+//! capture failure the main thread sets the shared cancel flag,
+//! kills the direct child, drains the remaining reader outcome,
+//! joins both readers, and only then waits (retrying
+//! `Interrupted`). Wait failures therefore never leave a reader,
+//! a pipe end, or an unreaped child behind.
+//!
+//! Waiting is behind the [`WaitProvider`] seam so tests can script
+//! interrupted and permanently failing waits without any host
+//! effect leaking into Yom programs: the provider is a
+//! host-side Rust value handed to the adapter by the interpreter
+//! entry point, never a Yom-visible operation. Production uses
+//! [`RealWaitProvider`], one `Child::wait` per attempt.
+
+use std::io;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+
+use yom_pipe::{PipeReader, ReadChunk};
+
+/// Typed recoverable failures of one process launch, mirroring
+/// the canonical `ProcessError` enum variant-for-variant. Tags
+/// are the exact `ProcessError` discriminants in reviewed order:
+/// `InvalidPath` 0, `InvalidArgument` 1, `Launch` 2, `Capture` 3,
+/// `Wait` 4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ProcessError {
+    /// Empty, NUL-containing, or non-absolute executable path.
+    InvalidPath,
+    /// Windows batch executable, or an argument containing NUL.
+    InvalidArgument,
+    /// The spawn itself failed.
+    Launch,
+    /// A stream overflowed its cap or a reader failed.
+    Capture,
+    /// Waiting for the (already reaped or running) child failed.
+    Wait,
+}
+
+impl ProcessError {
+    /// Every variant, in tag order.
+    #[allow(dead_code)]
+    pub(super) const ALL: [Self; 5] = [
+        Self::InvalidPath,
+        Self::InvalidArgument,
+        Self::Launch,
+        Self::Capture,
+        Self::Wait,
+    ];
+
+    /// The exact canonical `ProcessError` discriminant.
+    pub(super) const fn tag(self) -> u32 {
+        match self {
+            Self::InvalidPath => 0,
+            Self::InvalidArgument => 1,
+            Self::Launch => 2,
+            Self::Capture => 3,
+            Self::Wait => 4,
+        }
+    }
+
+    /// The canonical `ProcessError` variant spelling.
+    pub(super) const fn variant_name(self) -> &'static str {
+        match self {
+            Self::InvalidPath => "InvalidPath",
+            Self::InvalidArgument => "InvalidArgument",
+            Self::Launch => "Launch",
+            Self::Capture => "Capture",
+            Self::Wait => "Wait",
+        }
+    }
+}
+
+/// How the direct child terminated, mirroring the canonical
+/// `Termination` enum: `Exited` tag 0 or `Signaled` tag 1, each
+/// carrying one `int` payload. On Windows the full unsigned exit
+/// code is preserved losslessly as a non-negative `int` and
+/// `Signaled` never occurs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Termination {
+    /// The child exited with this code (nonzero is success here).
+    Exited(i64),
+    /// The child was killed by this signal (Unix only).
+    Signaled(i64),
+}
+
+impl Termination {
+    /// Both variants, in tag order.
+    #[allow(dead_code)]
+    pub(super) const ALL: [Self; 2] = [Self::Exited(0), Self::Signaled(0)];
+
+    /// The exact canonical `Termination` discriminant.
+    #[allow(dead_code)]
+    pub(super) const fn tag(self) -> u32 {
+        match self {
+            Self::Exited(_) => 0,
+            Self::Signaled(_) => 1,
+        }
+    }
+
+    /// The canonical `Termination` variant spelling.
+    #[allow(dead_code)]
+    pub(super) const fn variant_name(self) -> &'static str {
+        match self {
+            Self::Exited(_) => "Exited",
+            Self::Signaled(_) => "Signaled",
+        }
+    }
+
+    /// The exact exit code or signal number payload.
+    #[allow(dead_code)]
+    pub(super) const fn code(self) -> i64 {
+        match self {
+            Self::Exited(code) | Self::Signaled(code) => code,
+        }
+    }
+}
+
+/// The captured result of one successful launch: the two stream
+/// byte vectors and the termination record. Constructed only
+/// after both readers reached EOF, were joined, and the child was
+/// reaped without a wait failure; dropped whole on any error.
+pub(super) struct CapturedOutput {
+    /// Everything the child wrote to stdout, undecoded.
+    pub(super) stdout: Vec<u8>,
+    /// Everything the child wrote to stderr, undecoded.
+    pub(super) stderr: Vec<u8>,
+    /// How the direct child terminated.
+    pub(super) termination: Termination,
+}
+
+/// One attempt at reaping a spawned child. Implementations make
+/// exactly one wait attempt per call and report the termination
+/// or the raw I/O error; the adapter owns the retry policy
+/// (retry `Interrupted`, surface anything else as
+/// [`ProcessError::Wait`]). Test implementations script failures
+/// around a real child; Yom code can never supply one.
+pub(super) trait WaitProvider {
+    fn wait(&mut self, child: &mut Child) -> io::Result<Termination>;
+}
+
+/// The production provider: one real `Child::wait` per attempt,
+/// with the raw platform status mapped to [`Termination`].
+pub(super) struct RealWaitProvider;
+
+impl WaitProvider for RealWaitProvider {
+    fn wait(&mut self, child: &mut Child) -> io::Result<Termination> {
+        Ok(termination_from_status(child.wait()?))
+    }
+}
+
+/// Maps one raw host status to the lossless [`Termination`]
+/// record. Unix signal death is `Signaled(signal)`; everything
+/// else is `Exited(code)`.
+#[cfg(unix)]
+fn termination_from_status(status: ExitStatus) -> Termination {
+    use std::os::unix::process::ExitStatusExt;
+
+    match status.signal() {
+        Some(signal) => Termination::Signaled(i64::from(signal)),
+        None => Termination::Exited(i64::from(status.code().unwrap_or(-1))),
+    }
+}
+
+/// Windows status mapping: the stable `ExitStatus::code()` (an
+/// `i32` reinterpretation of the raw DWORD) cast through `u32`
+/// back to the full unsigned value, then widened losslessly to
+/// `i64` — so `0xFFFFFFFF` is `4294967295` and `2147483648`
+/// stays positive. `Signaled` never occurs on Windows.
+#[cfg(windows)]
+fn termination_from_status(status: ExitStatus) -> Termination {
+    Termination::Exited(status.code().map_or(-1, |code| i64::from(code as u32)))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn termination_from_status(status: ExitStatus) -> Termination {
+    Termination::Exited(i64::from(status.code().unwrap_or(-1)))
+}
+
+#[cfg(windows)]
+fn has_batch_suffix(executable: &str) -> bool {
+    executable
+        .trim_end_matches([' ', '.'])
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("bat") || extension.eq_ignore_ascii_case("cmd")
+        })
+}
+
+/// Validates the executable spelling before anything else:
+/// empty, NUL-containing, or non-absolute is `InvalidPath`; on
+/// Windows a `.bat`/`.cmd` suffix (case-insensitive) is
+/// `InvalidArgument`, checked only after path validity so a
+/// relative batch name still yields `InvalidPath`.
+fn validate_executable(executable: &str) -> Result<(), ProcessError> {
+    if executable.is_empty() || executable.contains('\0') || !Path::new(executable).is_absolute() {
+        return Err(ProcessError::InvalidPath);
+    }
+    #[cfg(windows)]
+    if has_batch_suffix(executable) {
+        return Err(ProcessError::InvalidArgument);
+    }
+    Ok(())
+}
+
+/// Validates every argument before spawn, so a NUL argument beats
+/// a `Launch` failure. Yom strings already exclude NUL; the check
+/// is defensive for forged/test inputs, exactly as documented.
+fn validate_arguments(args: &[String]) -> Result<(), ProcessError> {
+    if args.iter().any(|arg| arg.contains('\0')) {
+        Err(ProcessError::InvalidArgument)
+    } else {
+        Ok(())
+    }
+}
+
+/// Waits through `provider`, retrying `Interrupted` attempts and
+/// reporting any other failure as [`ProcessError::Wait`] without
+/// further attempts (the child may already be reaped by a failing
+/// test provider; a second wait is never issued).
+fn wait_with_retry(
+    child: &mut Child,
+    provider: &mut dyn WaitProvider,
+) -> Result<Termination, ProcessError> {
+    loop {
+        match provider.wait(child) {
+            Ok(termination) => return Ok(termination),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ProcessError::Wait),
+        }
+    }
+}
+
+/// Runs one absolute executable with `args`, retaining both
+/// streams with an `i64::MAX` budget (no hard ceiling) under the
+/// real wait provider. This is the entry the interpreter
+/// dispatch calls for `process.run`.
+pub(super) fn run(executable: &str, args: &[String]) -> Result<CapturedOutput, ProcessError> {
+    run_with_limit(executable, args, i64::MAX)
+}
+
+/// Runs one absolute executable retaining at most `max_bytes`
+/// per stream — exactly the caller's budget, with no additional
+/// ceiling. Zero is a valid budget (only a completely silent
+/// child fits it). A negative budget is
+/// [`ProcessError::InvalidArgument`], checked after executable
+/// validation so path errors keep their precedence.
+pub(super) fn run_with_limit(
+    executable: &str,
+    args: &[String],
+    max_bytes: i64,
+) -> Result<CapturedOutput, ProcessError> {
+    let mut provider = RealWaitProvider;
+    run_with_limit_with_provider(executable, args, max_bytes, &mut provider)
+}
+
+/// [`run_with_limit`] with a caller-supplied wait provider
+/// (host-side tests only).
+#[allow(dead_code)]
+pub(super) fn run_with_limit_with_provider(
+    executable: &str,
+    args: &[String],
+    max_bytes: i64,
+    provider: &mut dyn WaitProvider,
+) -> Result<CapturedOutput, ProcessError> {
+    validate_executable(executable)?;
+    if max_bytes < 0 {
+        return Err(ProcessError::InvalidArgument);
+    }
+    let cap = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    run_inner(executable, args, cap, provider)
+}
+
+/// Runs one absolute executable with a caller-supplied wait
+/// provider and no retention ceiling. The provider seam is
+/// host-side Rust only (tests); no Yom operation can reach it.
+#[allow(dead_code)]
+pub(super) fn run_with_wait_provider(
+    executable: &str,
+    args: &[String],
+    provider: &mut dyn WaitProvider,
+) -> Result<CapturedOutput, ProcessError> {
+    run_inner(executable, args, usize::MAX, provider)
+}
+
+/// Runs one absolute executable like [`run`], except the child
+/// inherits this process's stdout/stderr (`Stdio::inherit` on
+/// both) and streams there live: nothing is retained, no reader
+/// threads run, and the result carries empty buffers with the
+/// normal termination record. Stdin stays closed and spawn/wait
+/// errors map exactly as for [`run`] (`Launch`/`Wait`; there is
+/// no capture stage, so no `Capture`).
+pub(super) fn run_streamed(
+    executable: &str,
+    args: &[String],
+) -> Result<CapturedOutput, ProcessError> {
+    let mut provider = RealWaitProvider;
+    run_streamed_inner(executable, args, &mut provider)
+}
+
+/// [`run_streamed`] with a caller-supplied wait provider
+/// (host-side tests only).
+#[allow(dead_code)]
+pub(super) fn run_streamed_with_provider(
+    executable: &str,
+    args: &[String],
+    provider: &mut dyn WaitProvider,
+) -> Result<CapturedOutput, ProcessError> {
+    run_streamed_inner(executable, args, provider)
+}
+
+fn run_streamed_inner(
+    executable: &str,
+    args: &[String],
+    provider: &mut dyn WaitProvider,
+) -> Result<CapturedOutput, ProcessError> {
+    validate_executable(executable)?;
+    validate_arguments(args)?;
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    // Working directory and environment inherited, as for `run`.
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return Err(ProcessError::Launch),
+    };
+    let termination = wait_with_retry(&mut child, provider)?;
+    Ok(CapturedOutput {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        termination,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Stdout,
+    Stderr,
+}
+
+impl StreamKind {
+    const fn index(self) -> usize {
+        match self {
+            Self::Stdout => 0,
+            Self::Stderr => 1,
+        }
+    }
+}
+
+/// The one reader failure classification: every reader-side
+/// problem (cap overflow, I/O error, or cancellation after a
+/// failure elsewhere) is [`ProcessError::Capture`] for the run.
+struct ReaderOutcome {
+    stream: StreamKind,
+    result: Result<Vec<u8>, ProcessError>,
+}
+
+/// Drains one pipe into a bounded buffer and sends its outcome.
+/// The buffer grows by chunk and never exceeds `cap` retained
+/// bytes: a chunk that would cross the cap is discarded whole.
+fn read_stream(
+    mut pipe: PipeReader,
+    stream: StreamKind,
+    cap: usize,
+    cancelled: Arc<AtomicBool>,
+    tx: mpsc::Sender<ReaderOutcome>,
+) {
+    let outcome = ReaderOutcome {
+        stream,
+        // Always notify the owner, even if a reader unwinds while the
+        // other pipe is held open by a descendant.
+        result: std::panic::catch_unwind(move || read_stream_inner(&mut pipe, cap, &cancelled))
+            .unwrap_or(Err(ProcessError::Capture)),
+    };
+    let _ = tx.send(outcome);
+}
+
+fn read_stream_inner(
+    pipe: &mut PipeReader,
+    cap: usize,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, ProcessError> {
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read_chunk_or_cancel(&mut chunk, cancelled) {
+            Ok(ReadChunk::Data(count)) => {
+                let over = bytes
+                    .len()
+                    .checked_add(count)
+                    .is_none_or(|total| total > cap);
+                if over {
+                    return Err(ProcessError::Capture);
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+            }
+            Ok(ReadChunk::Eof) => return Ok(bytes),
+            // Cancellation is only signalled after a capture
+            // failure on this or the sibling stream; this outcome
+            // is discarded by the owner either way.
+            Ok(ReadChunk::Cancelled) => return Err(ProcessError::Capture),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ProcessError::Capture),
+        }
+    }
+}
+
+/// Shared capture-failure cleanup for the defensive paths where
+/// the pipe ends cannot be taken or prepared after a successful
+/// spawn: kill the direct child, then reap it exactly through
+/// the provider. A wait failure keeps its precedence (`Wait`
+/// over `Capture`); the pipe ends, if any were taken into
+/// readers not yet started, drop with their owners.
+fn kill_and_reap(
+    child: &mut Child,
+    provider: &mut dyn WaitProvider,
+) -> Result<Termination, ProcessError> {
+    let _ = child.kill();
+    wait_with_retry(child, provider)
+}
+
+fn run_inner(
+    executable: &str,
+    args: &[String],
+    cap: usize,
+    provider: &mut dyn WaitProvider,
+) -> Result<CapturedOutput, ProcessError> {
+    validate_executable(executable)?;
+    validate_arguments(args)?;
+
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Working directory and environment are inherited unchanged:
+    // no `current_dir`/`env` overrides are ever applied.
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(_) => return Err(ProcessError::Launch),
+    };
+
+    let stdout_pipe = match (child.stdout.take(), child.stderr.take()) {
+        (Some(stdout), Some(stderr)) => (stdout, stderr),
+        (stdout, stderr) => {
+            drop((stdout, stderr));
+            return match kill_and_reap(&mut child, provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    let stdout_reader = match PipeReader::from_stdout(stdout_pipe.0) {
+        Ok(reader) => reader,
+        Err(_) => {
+            drop(stdout_pipe.1);
+            return match kill_and_reap(&mut child, provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+    let stderr_reader = match PipeReader::from_stderr(stdout_pipe.1) {
+        Ok(reader) => reader,
+        Err(_) => {
+            drop(stdout_reader);
+            return match kill_and_reap(&mut child, provider) {
+                Ok(_) => Err(ProcessError::Capture),
+                Err(error) => Err(error),
+            };
+        }
+    };
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let mut readers = Vec::with_capacity(2);
+    for (pipe, stream) in [
+        (stdout_reader, StreamKind::Stdout),
+        (stderr_reader, StreamKind::Stderr),
+    ] {
+        let sender = tx.clone();
+        let flag = Arc::clone(&cancelled);
+        match thread::Builder::new().spawn(move || read_stream(pipe, stream, cap, flag, sender)) {
+            Ok(handle) => readers.push(handle),
+            Err(_) => {
+                cancelled.store(true, Ordering::Release);
+                let _ = child.kill();
+                for reader in readers {
+                    let _ = reader.join();
+                }
+                wait_with_retry(&mut child, provider)?;
+                return Err(ProcessError::Capture);
+            }
+        }
+    }
+    drop(tx);
+
+    let mut streams: [Option<Vec<u8>>; 2] = [None, None];
+    let mut capture_failed = false;
+    let mut received = 0usize;
+    while received < 2 {
+        match rx.recv() {
+            Ok(outcome) => {
+                received += 1;
+                match outcome.result {
+                    Ok(bytes) => streams[outcome.stream.index()] = Some(bytes),
+                    Err(_) => {
+                        if !capture_failed {
+                            capture_failed = true;
+                            // Cancel first (polling readers wake
+                            // within one slice even if a descendant
+                            // holds the write end), then kill only
+                            // the direct child; already-exited is
+                            // ignored.
+                            cancelled.store(true, Ordering::Release);
+                            let _ = child.kill();
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                // Both senders are gone without two outcomes: a
+                // reader thread failed before sending. Treat it as
+                // a capture failure and stop receiving; the joins
+                // below still collect the threads.
+                if !capture_failed {
+                    capture_failed = true;
+                    cancelled.store(true, Ordering::Release);
+                    let _ = child.kill();
+                }
+                break;
+            }
+        }
+    }
+    // Both readers are joined on every path past spawn before the
+    // wait, so their pipe ends are closed before reaping and no
+    // thread outlives the call. A panicked reader surfaces as a
+    // capture failure unless one was already recorded.
+    for reader in readers {
+        if reader.join().is_err() {
+            capture_failed = true;
+        }
+    }
+
+    // Wait failure beats a recorded capture failure: the child is
+    // always reaped (through the provider) before any error is
+    // returned from here.
+    let termination = wait_with_retry(&mut child, provider)?;
+    if capture_failed {
+        return Err(ProcessError::Capture);
+    }
+    let stdout = streams[0].take().ok_or(ProcessError::Capture)?;
+    let stderr = streams[1].take().ok_or(ProcessError::Capture)?;
+    Ok(CapturedOutput {
+        stdout,
+        stderr,
+        termination,
+    })
+}
+
+/// Shared child-fixture markers for the adapter tests below and
+/// the interpreter dispatch tests. The child in
+/// `tests::process_child_entry` writes sentinel-framed payloads
+/// because the libtest harness prints its own lines to the
+/// child's stdout; parents extract the framed segment.
+#[cfg(test)]
+pub(super) const CHILD_MAGIC: &str = "yom-mir-process-child-v1";
+#[cfg(test)]
+pub(super) const CHILD_BEGIN: &[u8] = b"\nYOM-MIR-PROCESS-BEGIN\n";
+#[cfg(test)]
+pub(super) const CHILD_END: &[u8] = b"\nYOM-MIR-PROCESS-END\n";
+#[cfg(test)]
+pub(super) const CHILD_STDERR: &[u8] = b"fixed-stderr\x00\xff";
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const STDOUT_SEED: u8 = 0xA5;
+    const STDERR_SEED: u8 = 0x5A;
+
+    fn pattern_byte(seed: u8, offset: usize) -> u8 {
+        (offset.wrapping_mul(31) as u8) ^ seed
+    }
+
+    fn pattern_vec(seed: u8, total: usize) -> Vec<u8> {
+        (0..total)
+            .map(|offset| pattern_byte(seed, offset))
+            .collect()
+    }
+
+    fn write_stdout(bytes: &[u8]) {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(bytes);
+        let _ = out.flush();
+    }
+
+    fn write_stderr(bytes: &[u8]) {
+        let mut out = std::io::stderr().lock();
+        let _ = out.write_all(bytes);
+        let _ = out.flush();
+    }
+
+    fn emit_stdout(payload: &[u8]) {
+        let mut framed = Vec::with_capacity(CHILD_BEGIN.len() + payload.len() + CHILD_END.len());
+        framed.extend_from_slice(CHILD_BEGIN);
+        framed.extend_from_slice(payload);
+        framed.extend_from_slice(CHILD_END);
+        write_stdout(&framed);
+    }
+
+    fn emit_stderr(payload: &[u8]) {
+        let mut framed = Vec::with_capacity(CHILD_BEGIN.len() + payload.len() + CHILD_END.len());
+        framed.extend_from_slice(CHILD_BEGIN);
+        framed.extend_from_slice(payload);
+        framed.extend_from_slice(CHILD_END);
+        write_stderr(&framed);
+    }
+
+    #[cfg(unix)]
+    fn arg_bytes(arg: &OsString) -> Vec<u8> {
+        use std::os::unix::ffi::OsStrExt;
+
+        arg.as_os_str().as_bytes().to_vec()
+    }
+
+    #[cfg(windows)]
+    fn arg_bytes(arg: &OsString) -> Vec<u8> {
+        arg.to_str()
+            .expect("fixture arguments are valid text")
+            .as_bytes()
+            .to_vec()
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn arg_bytes(arg: &OsString) -> Vec<u8> {
+        arg.to_string_lossy().into_owned().into_bytes()
+    }
+
+    /// Spawns a silent grandchild (mode `grandchild`, inheriting
+    /// both pipes) used by the `overflow-hold` and `hold-pipe`
+    /// child modes below.
+    fn spawn_grandchild(seconds: &str) -> Child {
+        Command::new(std::env::current_exe().expect("current exe"))
+            .arg("process_child_entry")
+            .arg("--nocapture")
+            .arg("--")
+            .arg(CHILD_MAGIC)
+            .arg("grandchild")
+            .arg(seconds)
+            .stdin(Stdio::null())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("grandchild spawns")
+    }
+
+    /// Child entry point, re-entered through `current_exe` with
+    /// this single test selected. The magic token after `--` is
+    /// required, so a normal suite run (no magic) returns at once.
+    /// Modes: `echo-argv` (length-prefixed echo, fixed stderr,
+    /// exit 7), `binary-large <n>` (n patterned bytes on both
+    /// streams), `binary-stderr <n>` (exact count on stderr only),
+    /// `read-stdin`, `exit-with <code>`, `sleep`,
+    /// `abort-self`, `overflow-hold`, `hold-pipe <secs>`, and
+    /// `grandchild <secs>` (silent sleep holding inherited pipes).
+    #[test]
+    fn process_child_entry() {
+        let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let Some(separator) = argv.iter().position(|arg| arg.to_str() == Some("--")) else {
+            return;
+        };
+        let payload = &argv[separator + 1..];
+        if payload.first().and_then(|arg| arg.to_str()) != Some(CHILD_MAGIC) {
+            return;
+        }
+        let Some(mode) = payload.get(1).and_then(|arg| arg.to_str()) else {
+            return;
+        };
+        let rest = &payload[2..];
+        match mode {
+            "echo-argv" => {
+                let mut framed = Vec::new();
+                framed.extend_from_slice(&(rest.len() as u32).to_le_bytes());
+                for arg in rest {
+                    let bytes = arg_bytes(arg);
+                    framed.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                    framed.extend_from_slice(&bytes);
+                }
+                emit_stdout(&framed);
+                emit_stderr(CHILD_STDERR);
+                std::process::exit(7);
+            }
+            "binary-large" => {
+                let total: usize = rest[0]
+                    .to_str()
+                    .expect("decimal size")
+                    .parse()
+                    .expect("decimal size");
+                write_stdout(CHILD_BEGIN);
+                write_stderr(CHILD_BEGIN);
+                let mut offset = 0;
+                while offset < total {
+                    let end = (offset + 8192).min(total);
+                    let stdout_chunk: Vec<u8> = (offset..end)
+                        .map(|i| pattern_byte(STDOUT_SEED, i))
+                        .collect();
+                    let stderr_chunk: Vec<u8> = (offset..end)
+                        .map(|i| pattern_byte(STDERR_SEED, i))
+                        .collect();
+                    write_stdout(&stdout_chunk);
+                    write_stderr(&stderr_chunk);
+                    offset = end;
+                }
+                write_stdout(CHILD_END);
+                write_stderr(CHILD_END);
+            }
+            "binary-stderr" => {
+                // One stream carries an exact byte count while the
+                // other stays near-empty: the cap-boundary probe.
+                // (Stdout cannot carry the exact count because the
+                // harness writes its own lines there around ours.)
+                let total: usize = rest[0]
+                    .to_str()
+                    .expect("decimal size")
+                    .parse()
+                    .expect("decimal size");
+                emit_stdout(b"");
+                write_stderr(CHILD_BEGIN);
+                let mut offset = 0;
+                while offset < total {
+                    let end = (offset + 8192).min(total);
+                    let chunk: Vec<u8> = (offset..end)
+                        .map(|i| pattern_byte(STDERR_SEED, i))
+                        .collect();
+                    write_stderr(&chunk);
+                    offset = end;
+                }
+                write_stderr(CHILD_END);
+            }
+            "read-stdin" => {
+                let mut stdin = Vec::new();
+                let _ = std::io::stdin().lock().read_to_end(&mut stdin);
+                emit_stdout(format!("{}\n", stdin.len()).as_bytes());
+            }
+            "exit-with" => {
+                let code: i64 = rest[0]
+                    .to_str()
+                    .expect("decimal code")
+                    .parse()
+                    .expect("decimal code");
+                std::process::exit(code as i32);
+            }
+            "sleep" => {
+                for _ in 0..500 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            "abort-self" => {
+                #[cfg(unix)]
+                std::process::abort();
+                #[cfg(not(unix))]
+                std::process::exit(3);
+            }
+            "overflow-hold" => {
+                // The grandchild holds inherited copies of both
+                // pipes for 10 s. We then flood stdout past any
+                // small harness cap and sleep; the adapter must
+                // cancel the reader blocked on stderr (the
+                // grandchild never writes there) without waiting
+                // for the grandchild to exit.
+                // Intentionally orphaned: it must keep holding
+                // the inherited pipes after this child is killed,
+                // so its handle is forgotten, never waited on.
+                std::mem::forget(spawn_grandchild("10"));
+                let total = 256 * 1024;
+                let chunk: Vec<u8> = pattern_vec(STDOUT_SEED, 8192);
+                let mut written = 0;
+                while written < total {
+                    write_stdout(&chunk);
+                    written += chunk.len();
+                }
+                for _ in 0..300 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            "hold-pipe" => {
+                let seconds = rest[0].to_str().expect("grandchild seconds");
+                emit_stdout(b"direct-child-exited");
+                // Intentionally orphaned (see `overflow-hold`):
+                // forgotten, never waited on by this child.
+                std::mem::forget(spawn_grandchild(seconds));
+                std::process::exit(0);
+            }
+            "grandchild" => {
+                let seconds: u64 = rest
+                    .first()
+                    .and_then(|arg| arg.to_str())
+                    .and_then(|text| text.parse().ok())
+                    .unwrap_or(10);
+                for _ in 0..seconds * 10 {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+            _ => std::process::exit(2),
+        }
+    }
+
+    fn child_executable() -> String {
+        std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned()
+    }
+
+    fn child_args(mode: &str, payload: &[&str]) -> Vec<String> {
+        let mut args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            mode.to_owned(),
+        ];
+        args.extend(payload.iter().map(|item| (*item).to_owned()));
+        args
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("sentinel present in child output")
+    }
+
+    fn segment(bytes: &[u8]) -> &[u8] {
+        let start = find_subslice(bytes, CHILD_BEGIN) + CHILD_BEGIN.len();
+        let end = start + find_subslice(&bytes[start..], CHILD_END);
+        &bytes[start..end]
+    }
+
+    fn decode_echo(payload: &[u8]) -> Vec<Vec<u8>> {
+        let count = u32::from_le_bytes(payload[0..4].try_into().expect("count prefix"));
+        let mut cursor = 4;
+        let mut decoded = Vec::new();
+        for _ in 0..count {
+            let len_bytes: [u8; 4] = payload[cursor..cursor + 4].try_into().expect("len prefix");
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            cursor += 4;
+            decoded.push(payload[cursor..cursor + len].to_vec());
+            cursor += len;
+        }
+        assert_eq!(cursor, payload.len());
+        decoded
+    }
+
+    /// Counts wait attempts and otherwise delegates to the real
+    /// provider, so tests assert exact attempt counts.
+    struct CountingProvider {
+        calls: usize,
+        interrupted_first: usize,
+    }
+
+    impl CountingProvider {
+        fn real() -> Self {
+            Self {
+                calls: 0,
+                interrupted_first: 0,
+            }
+        }
+
+        fn interrupted(signals: usize) -> Self {
+            Self {
+                calls: 0,
+                interrupted_first: signals,
+            }
+        }
+    }
+
+    impl WaitProvider for CountingProvider {
+        fn wait(&mut self, child: &mut Child) -> io::Result<Termination> {
+            self.calls += 1;
+            if self.interrupted_first > 0 {
+                self.interrupted_first -= 1;
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Ok(termination_from_status(child.wait()?))
+        }
+    }
+
+    /// Reaps the real child exactly once, discards its status,
+    /// and reports a non-interrupted failure: the permanent-failure
+    /// injection. The adapter must surface `Wait` and must not
+    /// wait again.
+    struct ReapThenFailProvider {
+        calls: usize,
+        reaps: usize,
+    }
+
+    impl WaitProvider for ReapThenFailProvider {
+        fn wait(&mut self, child: &mut Child) -> io::Result<Termination> {
+            self.calls += 1;
+            self.reaps += 1;
+            let _ = child.wait();
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        }
+    }
+
+    #[test]
+    fn typed_error_and_termination_tags_are_exact() {
+        use yom_types::OsEnum;
+
+        assert_eq!(ProcessError::InvalidPath.tag(), 0);
+        assert_eq!(ProcessError::InvalidArgument.tag(), 1);
+        assert_eq!(ProcessError::Launch.tag(), 2);
+        assert_eq!(ProcessError::Capture.tag(), 3);
+        assert_eq!(ProcessError::Wait.tag(), 4);
+        for error in ProcessError::ALL {
+            assert_eq!(
+                OsEnum::ProcessError.variants()[error.tag() as usize],
+                error.variant_name()
+            );
+        }
+        assert_eq!(Termination::Exited(0).tag(), 0);
+        assert_eq!(Termination::Signaled(0).tag(), 1);
+        for termination in Termination::ALL {
+            assert_eq!(
+                OsEnum::Termination.variants()[termination.tag() as usize],
+                termination.variant_name()
+            );
+        }
+        assert_eq!(Termination::Exited(7).code(), 7);
+        assert_eq!(Termination::Signaled(9).code(), 9);
+    }
+
+    #[test]
+    fn validation_precedence_is_path_then_batch_then_arguments_then_launch() {
+        let nul_absolute = if cfg!(windows) {
+            "C:\\tool\0.exe"
+        } else {
+            "/tool\0.exe"
+        };
+        for executable in ["", "relative/tool", "tool.exe", nul_absolute] {
+            assert_eq!(
+                run(executable, &[]).err(),
+                Some(ProcessError::InvalidPath),
+                "{executable:?}"
+            );
+        }
+        let exe = child_executable();
+        assert_eq!(
+            run(&exe, &["a\0b".to_owned()]).err(),
+            Some(ProcessError::InvalidArgument)
+        );
+        // A missing absolute executable with a NUL argument is
+        // InvalidArgument: arguments are validated before spawn.
+        let missing = missing_absolute();
+        assert_eq!(
+            run(&missing, &["a\0b".to_owned()]).err(),
+            Some(ProcessError::InvalidArgument)
+        );
+        assert_eq!(run(&missing, &[]).err(), Some(ProcessError::Launch));
+        #[cfg(windows)]
+        {
+            for batch in [r"C:\tools\RUN.BAT", r"C:\tools\run.CmD", r"C:\tools\x.bat"] {
+                assert_eq!(
+                    run(batch, &[]).err(),
+                    Some(ProcessError::InvalidArgument),
+                    "{batch:?}"
+                );
+            }
+            // Relative batch names stay InvalidPath on Windows.
+            assert_eq!(run("run.bat", &[]).err(), Some(ProcessError::InvalidPath));
+        }
+    }
+
+    fn missing_absolute() -> String {
+        let mut path = std::env::current_exe().expect("current exe");
+        path.pop();
+        path.push("yom-mir-no-such-executable");
+        assert!(path.is_absolute());
+        path.to_str().expect("path is text").to_owned()
+    }
+
+    #[test]
+    fn echoes_exact_argv_with_fixed_stderr_and_exit_7() {
+        let user_args = [
+            "",
+            "a b",
+            "\"quoted\"",
+            "trailing\\",
+            "雪",
+            "--flag",
+            "--",
+            "-n",
+            "tab\targ",
+        ];
+        let mut args = child_args("echo-argv", &[]);
+        args.extend(user_args.iter().map(|arg| (*arg).to_owned()));
+        let output = run(&child_executable(), &args).expect("exit 7 is success");
+        assert_eq!(output.termination, Termination::Exited(7));
+        assert_eq!(segment(&output.stderr), CHILD_STDERR);
+        let expected: Vec<Vec<u8>> = user_args
+            .iter()
+            .map(|arg| arg.as_bytes().to_vec())
+            .collect();
+        assert_eq!(decode_echo(segment(&output.stdout)), expected);
+    }
+
+    #[test]
+    fn large_simultaneous_output_on_both_pipes_is_exact() {
+        let total = 1usize << 20;
+        let size = total.to_string();
+        let output = run(&child_executable(), &child_args("binary-large", &[&size]))
+            .expect("large output captures");
+        assert_eq!(output.termination, Termination::Exited(0));
+        assert_eq!(
+            segment(&output.stdout),
+            pattern_vec(STDOUT_SEED, total).as_slice()
+        );
+        assert_eq!(
+            segment(&output.stderr),
+            pattern_vec(STDERR_SEED, total).as_slice()
+        );
+    }
+
+    #[test]
+    fn stream_cap_is_inclusive_at_the_limit_and_capture_above_it() {
+        // The exact-boundary stream is stderr (the harness adds
+        // its own lines to stdout, which stays far below the cap
+        // here): a payload of CAP minus framing lands stderr
+        // exactly on the cap. Both streams share the one reader
+        // implementation, so the boundary is proven per stream.
+        const CAP: usize = 1_048_576;
+        let exact_payload = CAP - CHILD_BEGIN.len() - CHILD_END.len();
+        let exact_size = exact_payload.to_string();
+        let mut provider = CountingProvider::real();
+        let output = run_with_limit_with_provider(
+            &child_executable(),
+            &child_args("binary-stderr", &[&exact_size]),
+            CAP as i64,
+            &mut provider,
+        )
+        .expect("exactly at the cap captures");
+        assert_eq!(provider.calls, 1);
+        assert_eq!(segment(&output.stdout), b"");
+        assert_eq!(
+            segment(&output.stderr),
+            pattern_vec(STDERR_SEED, exact_payload).as_slice()
+        );
+
+        let over_size = (exact_payload + 1).to_string();
+        let mut provider = CountingProvider::real();
+        let result = run_with_limit_with_provider(
+            &child_executable(),
+            &child_args("binary-stderr", &[&over_size]),
+            CAP as i64,
+            &mut provider,
+        );
+        assert_eq!(result.err(), Some(ProcessError::Capture));
+        assert_eq!(provider.calls, 1, "overflow still reaps exactly once");
+    }
+
+    #[test]
+    fn closed_stdin_is_immediate_eof() {
+        let output =
+            run(&child_executable(), &child_args("read-stdin", &[])).expect("stdin probe runs");
+        assert_eq!(segment(&output.stdout), b"0\n");
+    }
+
+    #[test]
+    fn exit_codes_are_preserved_per_platform() {
+        for (code, expected) in [
+            ("0", Termination::Exited(0)),
+            ("255", Termination::Exited(255)),
+        ] {
+            let output = run(&child_executable(), &child_args("exit-with", &[code]))
+                .expect("exit code probe runs");
+            assert_eq!(output.termination, expected, "code {code}");
+        }
+        let high_bit = run(&child_executable(), &child_args("exit-with", &["-1"]))
+            .expect("exit -1 probe runs");
+        #[cfg(unix)]
+        assert_eq!(high_bit.termination, Termination::Exited(255));
+        #[cfg(windows)]
+        assert_eq!(high_bit.termination, Termination::Exited(4_294_967_295));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn aborted_child_reports_signal() {
+        let output = run(&child_executable(), &child_args("abort-self", &[]))
+            .expect("abort is a captured termination, not an error");
+        assert_eq!(output.termination, Termination::Signaled(6));
+    }
+
+    #[test]
+    fn interrupted_wait_is_retried_once_before_the_real_wait() {
+        let mut provider = CountingProvider::interrupted(1);
+        let output = run_with_wait_provider(
+            &child_executable(),
+            &child_args("exit-with", &["0"]),
+            &mut provider,
+        )
+        .expect("one interrupted attempt retries to success");
+        assert_eq!(output.termination, Termination::Exited(0));
+        assert_eq!(
+            provider.calls, 2,
+            "scripted interruption plus the real wait"
+        );
+    }
+
+    #[test]
+    fn permanent_wait_failure_after_one_reap_is_wait() {
+        let mut provider = ReapThenFailProvider { calls: 0, reaps: 0 };
+        let result = run_with_wait_provider(
+            &child_executable(),
+            &child_args("exit-with", &["0"]),
+            &mut provider,
+        );
+        assert_eq!(result.err(), Some(ProcessError::Wait));
+        assert_eq!(provider.calls, 1, "non-interrupted failures never retry");
+        assert_eq!(provider.reaps, 1, "exactly one reap happened");
+    }
+
+    #[test]
+    fn overflow_returns_capture_when_the_wait_succeeds_after_retry() {
+        let total = (256 * 1024).to_string();
+        let mut provider = CountingProvider::interrupted(1);
+        let result = run_with_limit_with_provider(
+            &child_executable(),
+            &child_args("binary-large", &[&total]),
+            64 * 1024,
+            &mut provider,
+        );
+        assert_eq!(result.err(), Some(ProcessError::Capture));
+        assert_eq!(
+            provider.calls, 2,
+            "interrupted wait retried on the capture path too"
+        );
+    }
+
+    #[test]
+    fn wait_failure_after_overflow_takes_precedence_over_capture() {
+        let total = (256 * 1024).to_string();
+        let mut provider = ReapThenFailProvider { calls: 0, reaps: 0 };
+        let result = run_with_limit_with_provider(
+            &child_executable(),
+            &child_args("binary-large", &[&total]),
+            64 * 1024,
+            &mut provider,
+        );
+        assert_eq!(
+            result.err(),
+            Some(ProcessError::Wait),
+            "Wait beats the Capture already recorded"
+        );
+        assert_eq!(provider.calls, 1);
+        assert_eq!(provider.reaps, 1, "exactly one reap happened");
+    }
+
+    #[test]
+    fn run_with_limit_negative_is_checked_after_executable_and_zero_is_a_budget() {
+        // Executable validation keeps precedence over the
+        // negative-budget check.
+        assert_eq!(
+            run_with_limit("relative/tool", &[], -1).err(),
+            Some(ProcessError::InvalidPath)
+        );
+        assert_eq!(
+            run_with_limit("", &[], -1).err(),
+            Some(ProcessError::InvalidPath)
+        );
+        let exe = child_executable();
+        assert_eq!(
+            run_with_limit(&exe, &[], -1).err(),
+            Some(ProcessError::InvalidArgument)
+        );
+        // Zero is allowed as a budget: the exit-with child is
+        // spawned and reaped, and its harness lines alone exceed
+        // a zero budget, so the outcome is Capture — never
+        // InvalidArgument.
+        assert_eq!(
+            run_with_limit(&exe, &child_args("exit-with", &["0"]), 0).err(),
+            Some(ProcessError::Capture)
+        );
+    }
+
+    #[test]
+    fn run_with_limit_retains_exactly_the_caller_budget_with_no_ceiling() {
+        // A payload above the former 8 MiB stream cap captures
+        // intact when the caller's budget covers the framed
+        // total (stderr carries the exact count; stdout's harness
+        // lines stay far below the budget).
+        let payload = 8_388_608usize + 1024;
+        let framed = payload + CHILD_BEGIN.len() + CHILD_END.len();
+        let size = payload.to_string();
+        let output = run_with_limit(
+            &child_executable(),
+            &child_args("binary-stderr", &[&size]),
+            (framed + 4096) as i64,
+        )
+        .expect("caller budget above the old cap retains everything");
+        assert_eq!(
+            segment(&output.stderr),
+            pattern_vec(STDERR_SEED, payload).as_slice()
+        );
+        // The same payload under a smaller caller budget is a
+        // capture failure, not a silent truncation.
+        assert_eq!(
+            run_with_limit(
+                &child_executable(),
+                &child_args("binary-stderr", &[&size]),
+                4096,
+            )
+            .err(),
+            Some(ProcessError::Capture)
+        );
+    }
+
+    #[test]
+    fn run_streamed_retains_nothing_and_reports_the_normal_status() {
+        // The echo child's bytes stream to this test process's
+        // own stdout/stderr (inherited); the result must carry
+        // empty buffers, the child's exit 7 status, and a wait
+        // that still retries one scripted interruption.
+        assert_eq!(
+            run_streamed("relative/tool", &[]).err(),
+            Some(ProcessError::InvalidPath)
+        );
+        let mut provider = CountingProvider::interrupted(1);
+        let mut args = child_args("echo-argv", &[]);
+        args.push("streamed".to_owned());
+        let output = run_streamed_with_provider(&child_executable(), &args, &mut provider)
+            .expect("streamed run succeeds");
+        assert_eq!(output.termination, Termination::Exited(7));
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+        assert_eq!(provider.calls, 2, "interrupted streamed wait retried");
+    }
+
+    /// Runs a limited run on a side thread so a cancellation
+    /// regression reports as a timeout panic instead of hanging
+    /// the whole suite.
+    fn run_inner_with_timeout(
+        mode: &str,
+        payload: &[&str],
+        cap: i64,
+        timeout: Duration,
+    ) -> (Result<CapturedOutput, ProcessError>, usize, Duration) {
+        let (tx, rx) = mpsc::channel();
+        let executable = child_executable();
+        let args = child_args(mode, payload);
+        let started = Instant::now();
+        thread::spawn(move || {
+            let mut provider = CountingProvider::real();
+            let result = run_with_limit_with_provider(&executable, &args, cap, &mut provider);
+            let _ = tx.send((result, provider.calls));
+        });
+        let (result, calls) = rx
+            .recv_timeout(timeout)
+            .expect("adapter must return before the descendant-held pipe closes");
+        (result, calls, started.elapsed())
+    }
+
+    #[test]
+    fn overflow_cancels_a_reader_blocked_behind_a_descendant() {
+        // The direct child floods stdout and sleeps; its
+        // grandchild silently holds both inherited pipes for
+        // 10 s. Overflow on stdout must cancel the stderr reader
+        // (blocked in poll, no data ever) and return Capture in
+        // well under the grandchild's lifetime -- only the
+        // poll-slice cancellation in `yom-pipe` can do that; a
+        // blocking-read reader would hang until the grandchild
+        // exits. The 5 s bound separates the two by construction.
+        let (result, calls, elapsed) =
+            run_inner_with_timeout("overflow-hold", &[], 64 * 1024, Duration::from_secs(5));
+        assert_eq!(result.err(), Some(ProcessError::Capture));
+        assert_eq!(calls, 1, "the killed child is reaped exactly once");
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "returned by cancellation, not by the descendant"
+        );
+    }
+
+    #[test]
+    fn descendant_holding_pipes_delays_normal_eof_until_it_exits() {
+        // No overflow: the accepted consequence is that return
+        // waits until the grandchild (2 s) closes its inherited
+        // pipes. The direct child's framed payload still arrives
+        // intact and exactly once.
+        let (result, calls, elapsed) =
+            run_inner_with_timeout("hold-pipe", &["2"], i64::MAX, Duration::from_secs(15));
+        let output = result.expect("normal completion after descendant exits");
+        assert_eq!(output.termination, Termination::Exited(0));
+        assert_eq!(segment(&output.stdout), b"direct-child-exited");
+        assert_eq!(calls, 1);
+        assert!(
+            elapsed >= Duration::from_millis(1500),
+            "EOF waits for the descendant: {elapsed:?}"
+        );
+    }
+}

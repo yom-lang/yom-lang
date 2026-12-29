@@ -42,8 +42,9 @@ const FALLBACK_BUILTINS: [&str; 3] = ["len", "to_string", "discard_result"];
 
 /// One trusted private operation a bundled module may use (ADR-020,
 /// P3.23; `__slice` per ADR-027, P3.40; the `Env*` operations, the
-/// `Fs*` operations per ADR-029, and the `Json*` operations per
-/// ADR-030). These are *not* fallback
+/// `Fs*` operations per ADR-029, the `Json*` operations per
+/// ADR-030, and the `Process*` operations per ADR-029 /
+/// `process-host.md`). These are *not* fallback
 /// builtins: resolution binds one only when the driver passes the
 /// matching capability for that specific trusted bundled module,
 /// after ordinary lexical lookup, so entry code sees an ordinary
@@ -142,6 +143,36 @@ pub enum TrustedPrivateOp {
     /// trusted `std.json` bundled source: whether the value is
     /// present JSON null.
     JsonIsNull,
+    /// `__process_run(executable: string, args: Arguments) ->
+    /// Result[ProcessOutput, ProcessError]`, bound only in the
+    /// trusted `std.process` bundled source (ADR-029): run one
+    /// child process directly (no shell, no `PATH` search) and
+    /// capture its separated stdout/stderr and termination.
+    ProcessRun,
+    /// `__process_stdout(output: ProcessOutput) -> buffer`, bound
+    /// only in the trusted `std.process` bundled source: an
+    /// independent copy of the captured stdout bytes.
+    ProcessStdout,
+    /// `__process_stderr(output: ProcessOutput) -> buffer`, bound
+    /// only in the trusted `std.process` bundled source: an
+    /// independent copy of the captured stderr bytes.
+    ProcessStderr,
+    /// `__process_status(output: ProcessOutput) -> Termination`,
+    /// bound only in the trusted `std.process` bundled source: the
+    /// child's `Exited(int)` / `Signaled(int)` termination.
+    ProcessStatus,
+    /// `__process_run_with_limit(executable: string, args:
+    /// Arguments, max_bytes: int) -> Result[ProcessOutput,
+    /// ProcessError]`, bound only in the trusted `std.process`
+    /// bundled source: like `ProcessRun` with a caller-supplied
+    /// per-stream capture limit (`max_bytes`).
+    ProcessRunWithLimit,
+    /// `__process_run_streamed(executable: string, args:
+    /// Arguments) -> Result[ProcessOutput, ProcessError]`, bound
+    /// only in the trusted `std.process` bundled source: like
+    /// `ProcessRun` but streaming (empty captured streams; the
+    /// result carries the termination status).
+    ProcessRunStreamed,
 }
 
 impl TrustedPrivateOp {
@@ -173,6 +204,12 @@ impl TrustedPrivateOp {
             Self::JsonAsInt => "__json_as_int",
             Self::JsonAsBool => "__json_as_bool",
             Self::JsonIsNull => "__json_is_null",
+            Self::ProcessRun => "__process_run",
+            Self::ProcessStdout => "__process_stdout",
+            Self::ProcessStderr => "__process_stderr",
+            Self::ProcessStatus => "__process_status",
+            Self::ProcessRunWithLimit => "__process_run_with_limit",
+            Self::ProcessRunStreamed => "__process_run_streamed",
         }
     }
 }

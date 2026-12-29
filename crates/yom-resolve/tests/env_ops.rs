@@ -14,7 +14,7 @@ use yom_resolve::{
 };
 use yom_source::{SourceFile, SourceId, SourceSpan};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -31,6 +31,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::JsonAsInt,
     TrustedPrivateOp::JsonAsBool,
     TrustedPrivateOp::JsonIsNull,
+    TrustedPrivateOp::ProcessRun,
+    TrustedPrivateOp::ProcessStdout,
+    TrustedPrivateOp::ProcessStderr,
+    TrustedPrivateOp::ProcessStatus,
+    TrustedPrivateOp::ProcessRunWithLimit,
+    TrustedPrivateOp::ProcessRunStreamed,
 ];
 
 fn parse_source(source: &str) -> Module {
@@ -105,6 +111,18 @@ fn env_trusted_op_spellings_are_exact() {
     assert_eq!(TrustedPrivateOp::JsonAsInt.name(), "__json_as_int");
     assert_eq!(TrustedPrivateOp::JsonAsBool.name(), "__json_as_bool");
     assert_eq!(TrustedPrivateOp::JsonIsNull.name(), "__json_is_null");
+    assert_eq!(TrustedPrivateOp::ProcessRun.name(), "__process_run");
+    assert_eq!(TrustedPrivateOp::ProcessStdout.name(), "__process_stdout");
+    assert_eq!(TrustedPrivateOp::ProcessStderr.name(), "__process_stderr");
+    assert_eq!(TrustedPrivateOp::ProcessStatus.name(), "__process_status");
+    assert_eq!(
+        TrustedPrivateOp::ProcessRunWithLimit.name(),
+        "__process_run_with_limit"
+    );
+    assert_eq!(
+        TrustedPrivateOp::ProcessRunStreamed.name(),
+        "__process_run_streamed"
+    );
 }
 
 #[test]
@@ -522,6 +540,152 @@ fn user_declarations_shadow_json_ops_even_with_capability() {
     let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
     assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
     let spans = spans_of(source, "__json_serialize");
+    assert_eq!(spans.len(), 2);
+    let decl = output
+        .resolution
+        .symbol_at(spans[0])
+        .expect("local declaration");
+    assert_eq!(
+        output.resolution.symbols().get(decl).map(|s| s.kind),
+        Some(SymbolKind::Local)
+    );
+    assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+}
+
+#[test]
+fn process_ops_bind_as_shared_builtins_only_with_capability() {
+    let source = concat!(
+        "fn probe(v: int) -> int:\n",
+        "    let a = __process_run(v, v)\n",
+        "    let b = __process_stdout(v)\n",
+        "    let c = __process_stderr(v)\n",
+        "    let d = __process_status(v)\n",
+        "    let e = __process_run_with_limit(v, v, v)\n",
+        "    let f = __process_run_streamed(v, v)\n",
+        "    let again = __process_run(v, v)\n",
+        "    return v\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "granted process ops resolve cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in [
+        "__process_stdout",
+        "__process_stderr",
+        "__process_status",
+        "__process_run_with_limit",
+        "__process_run_streamed",
+    ] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 1, "{name}");
+        let symbol = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} use must record a symbol"));
+        assert_eq!(
+            output.resolution.symbols().get(symbol).map(|s| s.kind),
+            Some(SymbolKind::Builtin),
+            "{name} binds as a builtin under capability"
+        );
+    }
+    // Repeated uses of one operation share one builtin symbol.
+    let run_spans = spans_of(source, "__process_run");
+    assert_eq!(run_spans.len(), 2);
+    let first_symbol = output
+        .resolution
+        .symbol_at(run_spans[0])
+        .expect("first run use");
+    assert_eq!(
+        output.resolution.symbol_at(run_spans[1]),
+        Some(first_symbol)
+    );
+
+    // Without any capability every process spelling is an ordinary
+    // undefined name.
+    let module = parse_source(source);
+    let ungranted = resolve_module(&module);
+    let undefined = codes(&ungranted)
+        .iter()
+        .filter(|code| code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined,
+        7,
+        "seven ungranted process uses are seven E2002s: {:?}",
+        codes(&ungranted)
+    );
+    assert_eq!(
+        ungranted
+            .resolution
+            .symbol_at(spans_of(source, "__process_run")[0]),
+        None
+    );
+
+    // A partial capability binds only the granted operation.
+    let output = resolve_trusted(source, &[TrustedPrivateOp::ProcessRun]);
+    assert_eq!(
+        codes(&output).len(),
+        5,
+        "only the granted run op binds: {:?}",
+        output.diagnostics
+    );
+    assert!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "__process_run")[0])
+            .is_some()
+    );
+    assert_eq!(
+        output
+            .resolution
+            .symbol_at(spans_of(source, "__process_status")[0]),
+        None
+    );
+}
+
+#[test]
+fn user_declarations_shadow_process_ops_even_with_capability() {
+    let source = concat!(
+        "fn __process_run(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __process_status(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__process_run(41))\n",
+        "    print(__process_status(41))\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(
+        output.diagnostics.is_empty(),
+        "the user declarations shadow cleanly: {:?}",
+        output.diagnostics
+    );
+    for name in ["__process_run", "__process_status"] {
+        let spans = spans_of(source, name);
+        assert_eq!(spans.len(), 2, "{name}");
+        let decl = output
+            .resolution
+            .symbol_at(spans[0])
+            .unwrap_or_else(|| panic!("{name} user declaration"));
+        assert_eq!(
+            output.resolution.symbols().get(decl).map(|s| s.kind),
+            Some(SymbolKind::Function),
+            "{name} is the user's function, not a builtin"
+        );
+        assert_eq!(output.resolution.symbol_at(spans[1]), Some(decl));
+    }
+
+    // A local binding of the same spelling shadows identically.
+    let source = concat!(
+        "fn main():\n",
+        "    let __process_stdout = 3\n",
+        "    print(__process_stdout)\n",
+    );
+    let output = resolve_trusted(source, &ALL_TRUSTED_OPS);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let spans = spans_of(source, "__process_stdout");
     assert_eq!(spans.len(), 2);
     let decl = output
         .resolution

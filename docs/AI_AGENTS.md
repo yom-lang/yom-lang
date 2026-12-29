@@ -194,7 +194,8 @@ backends.
 Use `env.args()`, `env.count()`, `env.at()` and `env.get()` as shown in
 [`examples/restock`](../examples/restock/) and `docs/stdlib/env.md`, and
 `fs.read_text`/`fs.write_text` from `docs/stdlib/fs.md` in Alpha 4 development
-builds. `std.process` and networking remain unavailable.
+builds. Alpha 4 adds direct execution via [std.process](stdlib/process.md).
+Networking remains unavailable.
 Do not invent calls for them; explain the limitation. Read `STDLIB.md` and
 each `stdlib/*.md` page for exact functions, preconditions, return types and
 boundaries.

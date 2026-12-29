@@ -76,6 +76,15 @@ pub(crate) const ENV_TRUSTED_OPS: &[TrustedPrivateOp] = &[
 const FS_TRUSTED_OPS: &[TrustedPrivateOp] =
     &[TrustedPrivateOp::FsReadText, TrustedPrivateOp::FsWriteText];
 
+const PROCESS_TRUSTED_OPS: &[TrustedPrivateOp] = &[
+    TrustedPrivateOp::ProcessRun,
+    TrustedPrivateOp::ProcessStdout,
+    TrustedPrivateOp::ProcessStderr,
+    TrustedPrivateOp::ProcessStatus,
+    TrustedPrivateOp::ProcessRunWithLimit,
+    TrustedPrivateOp::ProcessRunStreamed,
+];
+
 const JSON_ONLY_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::JsonParse,
     TrustedPrivateOp::JsonSerialize,
@@ -129,6 +138,10 @@ pub(crate) const BUNDLED_MODULES: &[BundledModuleSource] = &[
     BundledModuleSource {
         trusted_ops: FS_TRUSTED_OPS,
         ..bundled!("fs")
+    },
+    BundledModuleSource {
+        trusted_ops: PROCESS_TRUSTED_OPS,
+        ..bundled!("process")
     },
 ];
 
@@ -812,6 +825,7 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
         "std.env" => &EnvOp::ENV,
         "std.fs" => &EnvOp::FS,
         "std.json" => &EnvOp::JSON,
+        "std.process" => &EnvOp::PROCESS,
         _ => &[],
     };
     if !operations.is_empty() {
@@ -1289,6 +1303,7 @@ pub(crate) fn validate_env_trusted_grant(
         "std.env" => ENV_TRUSTED_OPS,
         "std.fs" => FS_TRUSTED_OPS,
         "std.json" => JSON_TRUSTED_OPS,
+        "std.process" => PROCESS_TRUSTED_OPS,
         _ => &[],
     };
     if !env_ops.is_empty() {
@@ -1315,6 +1330,7 @@ pub(crate) fn validate_env_trusted_grant(
     } else if trusted_ops.iter().any(|op| {
         ENV_TRUSTED_OPS.contains(op)
             || FS_TRUSTED_OPS.contains(op)
+            || PROCESS_TRUSTED_OPS.contains(op)
             || JSON_ONLY_TRUSTED_OPS.contains(op)
     }) {
         vec![
@@ -2056,7 +2072,7 @@ mod tests {
     fn bundled_catalog_and_function_visibility() {
         let expected_catalog = "std.math, std.testing, std.string, std.io, std.convert, std.bytes, std.sort, \
              std.collections, std.option, std.result, std.fmt, std.decimal, std.random, \
-             std.time, std.path, std.csv, std.json, std.log, std.env, std.fs";
+             std.time, std.path, std.csv, std.json, std.log, std.env, std.fs, std.process";
         assert_eq!(catalog_dotted_paths(BUNDLED_MODULES), expected_catalog);
         let parsed = parse_source(BUNDLED_MODULES[0].source);
         assert!(validate_bundled_module("std.math", &parsed).is_empty());

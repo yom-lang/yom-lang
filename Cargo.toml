@@ -11,6 +11,7 @@ members = [
     "crates/yom-mir",
     "crates/yom-ownership",
     "crates/yom-parser",
+    "crates/yom-pipe",
     "crates/yom-resolve",
     "crates/yom-runtime",
     "crates/yom-source",

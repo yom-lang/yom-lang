@@ -1,18 +1,17 @@
 # P5.14 process host: child fixture and cancellation design
 
-Status: first checkpoint under the owner-approved parallel Alpha 4
-tracks ([alpha4-adapters](alpha4-adapters.md)). This row lands the
-deterministic child fixture and the cancellation design **for review
-before adapter dispatch**. No `std.process` import, trusted catalog
-binding, or interpreter/native dispatch exists yet; `ProcessOutput`
-storage and the `Termination`/`ProcessError` enums from [ADR-029](../../docs/ADR-029.md)
-are unchanged. The governing contract is
+Status: production dispatch in progress under the owner-approved parallel
+Alpha 4 tracks. The owner superseded the fixed capture ceiling with
+unrestricted capture, optional budgets and live streaming. See
+[ADR-029](../../docs/ADR-029.md). The governing contract is
 [alpha4-interfaces](alpha4-interfaces.md#f-a4-os-p51114).
 
 ## Contract the adapter must implement
 
 ```text
 process.run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.run_streamed(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.run_with_limit(executable: string, args: Arguments, max_bytes: int) -> Result[ProcessOutput, ProcessError]
 process.stdout(output: ProcessOutput) -> buffer   (independent copy)
 process.stderr(output: ProcessOutput) -> buffer   (independent copy)
 process.status(output: ProcessOutput) -> Termination
@@ -22,11 +21,36 @@ process.status(output: ProcessOutput) -> Termination
 `Launch`, `Capture`, `Wait`. `Termination` is `Exited(int)` or
 `Signaled(int)`. A nonzero exit, including `Exited(7)`, is success
 here, never `Launch`. Captured stdout and stderr are separate byte
-buffers, each capped at 8 MiB inclusive. There is no shell, no
+buffers without a fixed policy cap. `run_streamed` inherits both parent
+streams for live output and returns empty buffers with status. `run_with_limit`
+uses the supplied inclusive per-stream budget instead (negative values are
+InvalidArgument; zero, exact, over and larger-than-default fixtures).
+Both capture calls use the same cancellation path. Test 9 MiB per stream
+with ordered blocks visible before exit and 8 MiB as an explicit budget.
+There is no shell, no
 `PATH` search, no stdin content (closed stdin: immediate EOF), no
 timeout, and no descendant management; the child's environment and
 working directory are inherited unchanged. Only the direct child is
 ever terminated; descendants are neither killed nor reaped.
+
+### Long-running tools
+
+Use `run_streamed` for forwarding build logs as they arrive. With inherited
+handles, redirection, terminal detection and backpressure are provided by
+the host. A child can buffer its own writes. No output is retained by Yom,
+and the call returns the direct child's status. This meets log forwarding,
+not programmatic chunk consumption.
+
+For an AI client parsing events, or a build client reading a structured
+progress protocol, the next interface needs a scoped live child distinct
+from `ProcessOutput`. A single event reader should return tagged stdout or
+stderr byte chunks as they arrive, preserving per-stream order; chunks may
+split UTF-8 characters and protocol records. Keep only pending chunks, apply
+backpressure, and never cap the total stream. Include stdin write/close,
+explicit cancellation, exit status and deterministic cleanup on early
+return. Require tests with split multibyte text, a slow consumer, concurrent
+stderr, and a child waiting for a response before exiting. This needs an
+ownership decision for live handles before it can be exposed to Yom.
 
 Validation and spawn order (proposed precedence for dispatch review):
 
@@ -83,9 +107,11 @@ tests through both backends, including the 8 MiB boundary at limit
 and limit+1 per stream, relative-path and `.bat`/`.cmd` rejection,
 NUL arguments, and mandatory wait-failure injection.
 
-## Adapter shape proposed for dispatch
+## Capture adapter
 
-One owner thread, two reader threads, channels for completion:
+Rust uses one owner thread and two readers with channels for completion.
+Native C multiplexes both read ends on one thread. Streamed runs inherit
+the parent's output directly and never allocate growing capture buffers.
 
 1. Validate executable and arguments (order above); convert strings
    once at the boundary. Yom strings exclude NUL, but the adapter
@@ -95,7 +121,7 @@ One owner thread, two reader threads, channels for completion:
    cwd/environment. Spawn error -> `Launch`.
 3. Take both pipe read ends into reader threads. Each reader loops:
    check the shared cancel flag, read a chunk, append only if the
-   running total stays within 8 MiB (a chunk that would cross the
+   running total stays within the caller budget, if supplied (a chunk that would cross the
    cap is discarded whole, never exposed), and on EOF or overflow
    or I/O error send its outcome over its channel and return.
    Buffers grow by chunk; do not pre-allocate 8 MiB per stream.
@@ -113,7 +139,7 @@ One owner thread, two reader threads, channels for completion:
    only then is the sealed `ProcessOutput` constructed; on any
    error the buffers are dropped and no owner escapes.
 
-## The open decision: cancelling a blocked reader
+## Cancellation decision: Option B
 
 Step 4's "set cancel, then join" only works if a reader blocked in
 `read` wakes up. Killing the direct child closes its pipe copies,
@@ -147,14 +173,15 @@ descendant clause in `alpha4-interfaces.md`; silently shipping A
 under the current text would leave a hang reachable by any child
 that daemonizes with inherited stdio. The `hold-pipe` and
 `overflow` fixtures above are the regression tests either choice
-must satisfy (the overflow test's small cap becomes the 8 MiB cap
-at dispatch).
+must satisfy (the overflow test uses an explicit budget at dispatch).
 
 ## Dispatch checklist (separate approved row)
 
-- Dispatch blocked pending approval of a cancellable implementation.
-  Option B requires dependency and scoped unsafe approval; A violates
-  the descendant requirement. No exception to `unsafe_code` is granted.
+- Owner directed both tracks to proceed. Use recommended Option B:
+  isolate `libc` and `windows-sys` calls in the private `yom-pipe` crate,
+  deny unsafe by default there and allow only documented polling functions.
+  Keep the workspace forbid lint for all other crates. Require independent
+  safety review before acceptance.
 - Require a test-only wait provider for both backends. Script one
   interrupted attempt before the real wait and assert successful retry.
   For permanent failure, reap the real child once and replace its status

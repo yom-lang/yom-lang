@@ -11,7 +11,7 @@ use yom_resolve::{Resolution, TrustedPrivateOp, resolve_module_with_trusted_ops}
 use yom_source::{SourceFile, SourceId};
 use yom_types::{EnvOp, Primitive, Type, check_module};
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -28,6 +28,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::JsonAsInt,
     TrustedPrivateOp::JsonAsBool,
     TrustedPrivateOp::JsonIsNull,
+    TrustedPrivateOp::ProcessRun,
+    TrustedPrivateOp::ProcessStdout,
+    TrustedPrivateOp::ProcessStderr,
+    TrustedPrivateOp::ProcessStatus,
+    TrustedPrivateOp::ProcessRunWithLimit,
+    TrustedPrivateOp::ProcessRunStreamed,
 ];
 
 struct Lowered {
@@ -500,5 +506,142 @@ fn user_functions_with_json_spellings_stay_ordinary_calls() {
         !targets.contains(&CallTarget::Env(EnvOp::JsonParse))
             && !targets.contains(&CallTarget::Env(EnvOp::JsonSerialize))
             && !targets.contains(&CallTarget::Env(EnvOp::JsonIsNull))
+    );
+}
+
+#[test]
+fn trusted_process_calls_lower_to_env_targets_with_read_arguments() {
+    // No new CallTarget variant: every `__process_*` intrinsic
+    // lowers through the existing `CallTarget::Env(EnvOp)`
+    // descriptor.
+    let source = concat!(
+        "fn run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run(executable, args)\n",
+        "fn stdout(output: ProcessOutput) -> buffer:\n",
+        "    return __process_stdout(output)\n",
+        "fn stderr(output: ProcessOutput) -> buffer:\n",
+        "    return __process_stderr(output)\n",
+        "fn status(output: ProcessOutput) -> Termination:\n",
+        "    return __process_status(output)\n",
+        "fn run_with_limit(executable: string, args: Arguments, max_bytes: int) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run_with_limit(executable, args, max_bytes)\n",
+        "fn run_streamed(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run_streamed(executable, args)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    assert_eq!(
+        targets,
+        [
+            CallTarget::Env(EnvOp::ProcessRun),
+            CallTarget::Env(EnvOp::ProcessStdout),
+            CallTarget::Env(EnvOp::ProcessStderr),
+            CallTarget::Env(EnvOp::ProcessStatus),
+            CallTarget::Env(EnvOp::ProcessRunWithLimit),
+            CallTarget::Env(EnvOp::ProcessRunStreamed),
+            CallTarget::Print,
+        ],
+        "process intrinsics lower only to Env targets"
+    );
+
+    // Every process argument stays a plain read: no wrappers, and
+    // the checked types are the descriptor's.
+    let expected_arg_types: Vec<Vec<Type>> = vec![
+        vec![Type::primitive(Primitive::String), Type::Arguments],
+        vec![Type::ProcessOutput],
+        vec![Type::ProcessOutput],
+        vec![Type::ProcessOutput],
+        vec![
+            Type::primitive(Primitive::String),
+            Type::Arguments,
+            Type::int(),
+        ],
+        vec![Type::primitive(Primitive::String), Type::Arguments],
+        vec![Type::int()],
+    ];
+    assert_eq!(calls.len(), expected_arg_types.len());
+    for (call, expected) in calls.iter().zip(&expected_arg_types) {
+        let arg_types: Vec<Type> = call.args.iter().map(|arg| arg.ty).collect();
+        assert_eq!(&arg_types, expected, "args for {:?}", call.target);
+        for arg in &call.args {
+            assert!(
+                !matches!(arg.kind, HirExprKind::MutArg(_) | HirExprKind::MoveArg(_)),
+                "process call {:?} keeps plain-read arguments",
+                call.target
+            );
+        }
+    }
+}
+
+#[test]
+fn user_functions_with_process_spellings_stay_ordinary_calls() {
+    let source = concat!(
+        "fn __process_run(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __process_status(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __process_stdout(value: int):\n",
+        "    print(value)\n",
+        "fn __process_run_with_limit(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__process_run(41))\n",
+        "    print(__process_status(41))\n",
+        "    print(__process_run_with_limit(41))\n",
+        "    __process_stdout(1)\n",
+    );
+    let lowered = lower_trusted(source);
+    let calls = collect_calls(&lowered);
+    let targets: Vec<CallTarget> = calls.iter().map(|call| call.target).collect();
+    let run_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__process_run")
+        .expect("user __process_run function");
+    let status_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__process_status")
+        .expect("user __process_status function");
+    let stdout_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__process_stdout")
+        .expect("user __process_stdout function");
+    let limit_shadow = lowered
+        .hir
+        .functions
+        .iter()
+        .find(|function| function.name == "__process_run_with_limit")
+        .expect("user __process_run_with_limit function");
+    assert_eq!(
+        targets,
+        [
+            // The user __process_stdout body: print(value).
+            CallTarget::Print,
+            // main: print(__process_run(41)), print(__process_status(41)),
+            // print(__process_run_with_limit(41)), __process_stdout(1).
+            CallTarget::Print,
+            CallTarget::Function(run_shadow.symbol),
+            CallTarget::Print,
+            CallTarget::Function(status_shadow.symbol),
+            CallTarget::Print,
+            CallTarget::Function(limit_shadow.symbol),
+            CallTarget::Function(stdout_shadow.symbol),
+        ],
+        "user process declarations carry no env target"
+    );
+    assert!(
+        !targets.contains(&CallTarget::Env(EnvOp::ProcessRun))
+            && !targets.contains(&CallTarget::Env(EnvOp::ProcessStdout))
+            && !targets.contains(&CallTarget::Env(EnvOp::ProcessStatus))
+            && !targets.contains(&CallTarget::Env(EnvOp::ProcessRunWithLimit))
+            && !targets.contains(&CallTarget::Env(EnvOp::ProcessRunStreamed))
     );
 }

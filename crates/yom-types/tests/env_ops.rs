@@ -19,7 +19,7 @@ use yom_types::{
     check_module_with_external_canonical,
 };
 
-const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
+const ALL_TRUSTED_OPS: [TrustedPrivateOp; 22] = [
     TrustedPrivateOp::EnvArgs,
     TrustedPrivateOp::EnvEmptyArgs,
     TrustedPrivateOp::EnvAppend,
@@ -36,6 +36,12 @@ const ALL_TRUSTED_OPS: [TrustedPrivateOp; 16] = [
     TrustedPrivateOp::JsonAsInt,
     TrustedPrivateOp::JsonAsBool,
     TrustedPrivateOp::JsonIsNull,
+    TrustedPrivateOp::ProcessRun,
+    TrustedPrivateOp::ProcessStdout,
+    TrustedPrivateOp::ProcessStderr,
+    TrustedPrivateOp::ProcessStatus,
+    TrustedPrivateOp::ProcessRunWithLimit,
+    TrustedPrivateOp::ProcessRunStreamed,
 ];
 
 fn parse_and_resolve_trusted(source: &str) -> (yom_ast::Module, ResolveOutput) {
@@ -119,6 +125,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             EnvOp::JsonAsInt,
             EnvOp::JsonAsBool,
             EnvOp::JsonIsNull,
+            EnvOp::ProcessRun,
+            EnvOp::ProcessStdout,
+            EnvOp::ProcessStderr,
+            EnvOp::ProcessStatus,
+            EnvOp::ProcessRunWithLimit,
+            EnvOp::ProcessRunStreamed,
         ]
     );
     assert_eq!(
@@ -152,6 +164,18 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         ],
         "JSON is the eight std.json operations"
     );
+    assert_eq!(
+        EnvOp::PROCESS,
+        [
+            EnvOp::ProcessRun,
+            EnvOp::ProcessStdout,
+            EnvOp::ProcessStderr,
+            EnvOp::ProcessStatus,
+            EnvOp::ProcessRunWithLimit,
+            EnvOp::ProcessRunStreamed,
+        ],
+        "PROCESS is the six std.process operations"
+    );
     let mut seen = HashSet::new();
     for op in EnvOp::ALL {
         assert!(seen.insert(op), "EnvOp is Hash/Eq");
@@ -174,6 +198,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "__json_as_int",
         "__json_as_bool",
         "__json_is_null",
+        "__process_run",
+        "__process_stdout",
+        "__process_stderr",
+        "__process_status",
+        "__process_run_with_limit",
+        "__process_run_streamed",
     ];
     let expected_public_names = [
         "args",
@@ -192,6 +222,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         "as_int",
         "as_bool",
         "is_null",
+        "run",
+        "stdout",
+        "stderr",
+        "status",
+        "run_with_limit",
+        "run_streamed",
     ];
     let expected_trusted = [
         TrustedPrivateOp::EnvArgs,
@@ -210,6 +246,12 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         TrustedPrivateOp::JsonAsInt,
         TrustedPrivateOp::JsonAsBool,
         TrustedPrivateOp::JsonIsNull,
+        TrustedPrivateOp::ProcessRun,
+        TrustedPrivateOp::ProcessStdout,
+        TrustedPrivateOp::ProcessStderr,
+        TrustedPrivateOp::ProcessStatus,
+        TrustedPrivateOp::ProcessRunWithLimit,
+        TrustedPrivateOp::ProcessRunStreamed,
     ];
     for (((op, name), trusted), public) in EnvOp::ALL
         .into_iter()
@@ -224,6 +266,7 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
             name.strip_prefix("__env_")
                 .or_else(|| name.strip_prefix("__fs_"))
                 .or_else(|| name.strip_prefix("__json_"))
+                .or_else(|| name.strip_prefix("__process_"))
                 .unwrap(),
             public,
             "one spelling source for {op:?}"
@@ -253,6 +296,22 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
     assert_eq!(EnvOp::JsonAsInt.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::JsonAsBool.modes(), &[ParamMode::Read]);
     assert_eq!(EnvOp::JsonIsNull.modes(), &[ParamMode::Read]);
+    // Every process operation is all-read.
+    assert_eq!(
+        EnvOp::ProcessRun.modes(),
+        &[ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(EnvOp::ProcessStdout.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessStderr.modes(), &[ParamMode::Read]);
+    assert_eq!(EnvOp::ProcessStatus.modes(), &[ParamMode::Read]);
+    assert_eq!(
+        EnvOp::ProcessRunWithLimit.modes(),
+        &[ParamMode::Read, ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(
+        EnvOp::ProcessRunStreamed.modes(),
+        &[ParamMode::Read, ParamMode::Read]
+    );
 
     let span = descriptor_span();
     for op in EnvOp::ALL {
@@ -450,6 +509,70 @@ fn env_op_descriptor_table_is_exact_and_consistent() {
         is_null.return_type,
         CanonicalType::Primitive(Primitive::Bool)
     );
+
+    // The four process signatures are exact (ADR-029/process-host).
+    let run = EnvOp::ProcessRun.signature(span);
+    assert_eq!(
+        run.params,
+        [
+            CanonicalType::Primitive(Primitive::String),
+            CanonicalType::Arguments,
+        ]
+    );
+    assert_eq!(run.param_names, ["executable", "args"]);
+    assert_eq!(run.param_modes, [ParamMode::Read, ParamMode::Read]);
+    assert_eq!(
+        run.return_type,
+        CanonicalType::Result(
+            Box::new(CanonicalType::ProcessOutput),
+            Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+        ),
+        "ProcessRun returns exactly Result[ProcessOutput, ProcessError]"
+    );
+
+    for op in [EnvOp::ProcessStdout, EnvOp::ProcessStderr] {
+        let signature = op.signature(span);
+        assert_eq!(signature.params, [CanonicalType::ProcessOutput], "{op:?}");
+        assert_eq!(signature.param_names, ["output"], "{op:?}");
+        assert_eq!(signature.param_modes, [ParamMode::Read], "{op:?}");
+        assert_eq!(
+            signature.return_type,
+            CanonicalType::Primitive(Primitive::Buffer),
+            "{op:?} returns an independent buffer copy"
+        );
+    }
+
+    let status = EnvOp::ProcessStatus.signature(span);
+    assert_eq!(status.params, [CanonicalType::ProcessOutput]);
+    assert_eq!(status.param_names, ["output"]);
+    assert_eq!(status.param_modes, [ParamMode::Read]);
+    assert_eq!(
+        status.return_type,
+        CanonicalType::Os(OsEnum::Termination),
+        "ProcessStatus returns exactly Termination"
+    );
+
+    let limited = EnvOp::ProcessRunWithLimit.signature(span);
+    assert_eq!(
+        limited.params,
+        [
+            CanonicalType::Primitive(Primitive::String),
+            CanonicalType::Arguments,
+            CanonicalType::Primitive(Primitive::Int),
+        ]
+    );
+    assert_eq!(limited.param_names, ["executable", "args", "max_bytes"]);
+    assert_eq!(
+        limited.param_modes,
+        [ParamMode::Read, ParamMode::Read, ParamMode::Read]
+    );
+    assert_eq!(limited.return_type, run.return_type.clone());
+
+    let streamed = EnvOp::ProcessRunStreamed.signature(span);
+    assert_eq!(streamed.params, run.params.clone());
+    assert_eq!(streamed.param_names, run.param_names.clone());
+    assert_eq!(streamed.param_modes, run.param_modes.clone());
+    assert_eq!(streamed.return_type, run.return_type);
 }
 
 #[test]
@@ -1429,6 +1552,283 @@ fn without_capability_json_spellings_are_not_granted() {
     assert_eq!(
         undefined, 8,
         "eight ungranted json uses are eight E2002s: {:?}",
+        resolved.diagnostics
+    );
+}
+
+#[test]
+fn trusted_process_calls_check_clean_through_exact_wrapper_shapes() {
+    let checked = expect_clean(concat!(
+        "fn run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run(executable, args)\n",
+        "fn stdout(output: ProcessOutput) -> buffer:\n",
+        "    return __process_stdout(output)\n",
+        "fn stderr(output: ProcessOutput) -> buffer:\n",
+        "    return __process_stderr(output)\n",
+        "fn status(output: ProcessOutput) -> Termination:\n",
+        "    return __process_status(output)\n",
+        "fn run_with_limit(executable: string, args: Arguments, max_bytes: int) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run_with_limit(executable, args, max_bytes)\n",
+        "fn run_streamed(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+        "    return __process_run_streamed(executable, args)\n",
+        "fn main():\n",
+        "    print(1)\n",
+    ));
+    // The materialized specializations share identity with the same
+    // annotations and carry the exact canonical process shapes.
+    let result = checked
+        .info
+        .enum_by_name("Result[ProcessOutput, ProcessError]")
+        .expect("Result[ProcessOutput, ProcessError] specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(result.symbol)),
+        Some(CanonicalType::Result(
+            Box::new(CanonicalType::ProcessOutput),
+            Box::new(CanonicalType::Os(OsEnum::ProcessError)),
+        ))
+    );
+    assert!(
+        !result.copyable,
+        "Result[ProcessOutput, ProcessError] carries the sealed owner"
+    );
+    let termination = checked
+        .info
+        .enum_by_name("Termination")
+        .expect("Termination specialization");
+    assert_eq!(
+        checked
+            .info
+            .canonical_type_of(yom_types::Type::Enum(termination.symbol)),
+        Some(CanonicalType::Os(OsEnum::Termination))
+    );
+    assert!(termination.copyable, "Termination is Copy");
+}
+
+#[test]
+fn process_read_parameter_mode_arity_and_type_errors_are_exact() {
+    // Explicit modifiers on the all-read process parameters are E2010.
+    expect_message(
+        concat!(
+            "fn f(executable: string, args: Arguments) -> int:\n",
+            "    let value = __process_run(mut executable, args)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+        "ordinary read parameter",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> int:\n",
+            "    let bytes = __process_stdout(move output)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(take output: ProcessOutput) -> Termination:\n",
+            "    return __process_status(move output)\n",
+        ),
+        "E2010",
+    );
+    // The `max_bytes` third argument is an ordinary read too.
+    expect_message(
+        concat!(
+            "fn f(executable: string, args: Arguments, max_bytes: int) -> int:\n",
+            "    let value = __process_run_with_limit(executable, args, mut max_bytes)\n",
+            "    return 0\n",
+        ),
+        "E2010",
+        "ordinary read parameter",
+    );
+    // Arity is each descriptor's.
+    expect_any_code(
+        "fn main():\n    let value = __process_run(\"/bin/true\")\n    print(1)\n",
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput, extra: int) -> buffer:\n",
+            "    return __process_stderr(output, extra)\n",
+        ),
+        "E2010",
+    );
+    // Missing the limit, and an extra streamed argument, are arity.
+    expect_any_code(
+        concat!(
+            "fn f(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+            "    return __process_run_with_limit(executable, args)\n",
+        ),
+        "E2010",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(executable: string, args: Arguments, extra: int) -> Result[ProcessOutput, ProcessError]:\n",
+            "    return __process_run_streamed(executable, args, extra)\n",
+        ),
+        "E2010",
+    );
+    // Argument types are the descriptors': swapped sealed owners
+    // and wrong scalar kinds are E2005.
+    expect_any_code(
+        "fn main():\n    let value = __process_run(1, 2)\n    print(1)\n",
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(output: ProcessOutput) -> Result[ProcessOutput, ProcessError]:\n",
+            "    return __process_run(\"x\", output)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(args: Arguments) -> buffer:\n",
+            "    return __process_stdout(args)\n",
+        ),
+        "E2005",
+    );
+    // The limit must be `int`, never a string or a sealed owner.
+    expect_any_code(
+        concat!(
+            "fn f(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:\n",
+            "    return __process_run_with_limit(executable, args, \"lots\")\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn f(executable: string, args: Arguments, output: ProcessOutput) -> Result[ProcessOutput, ProcessError]:\n",
+            "    return __process_run_with_limit(executable, args, output)\n",
+        ),
+        "E2005",
+    );
+    // Return shapes are exact: near misses are E2005.
+    expect_any_code(
+        concat!(
+            "fn run(executable: string, args: Arguments) -> ProcessOutput:\n",
+            "    return __process_run(executable, args)\n",
+            "fn main():\n",
+            "    print(1)\n",
+        ),
+        "E2005",
+    );
+    expect_any_code(
+        concat!(
+            "fn status(output: ProcessOutput) -> int:\n",
+            "    return __process_status(output)\n",
+            "fn main():\n",
+            "    print(1)\n",
+        ),
+        "E2005",
+    );
+}
+
+#[test]
+fn process_calls_are_excluded_from_contract_predicates() {
+    for (params, expr) in [
+        (
+            "executable: string, args: Arguments",
+            "__process_run(executable, args)",
+        ),
+        ("output: ProcessOutput", "__process_stdout(output)"),
+        ("output: ProcessOutput", "__process_stderr(output)"),
+        ("output: ProcessOutput", "__process_status(output)"),
+        (
+            "executable: string, args: Arguments, max_bytes: int",
+            "__process_run_with_limit(executable, args, max_bytes)",
+        ),
+        (
+            "executable: string, args: Arguments",
+            "__process_run_streamed(executable, args)",
+        ),
+    ] {
+        expect_any_code(
+            &format!("fn f({params}):\n    requires {expr}\n    print(1)\n"),
+            "E2013",
+        );
+        expect_any_code(
+            &format!("fn f({params}):\n    ensures old({expr})\n    print(1)\n"),
+            "E2019",
+        );
+    }
+    // Through an ordinary wrapper the call is still not a checked
+    // predicate helper.
+    expect_any_code(
+        concat!(
+            "fn status(output: ProcessOutput) -> Termination:\n",
+            "    return __process_status(output)\n",
+            "fn f(output: ProcessOutput):\n",
+            "    requires status(output)\n",
+            "    print(1)\n",
+        ),
+        "E2013",
+    );
+}
+
+#[test]
+fn user_declarations_shadow_process_spellings() {
+    expect_clean(concat!(
+        "fn __process_run(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __process_stdout(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__process_run(41))\n",
+        "    print(__process_stdout(41))\n",
+    ));
+    expect_clean(concat!(
+        "fn __process_status(value: int):\n",
+        "    print(value)\n",
+        "fn main():\n",
+        "    __process_status(1)\n",
+    ));
+    expect_clean(concat!(
+        "fn __process_run_with_limit(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn __process_run_streamed(value: int) -> int:\n",
+        "    return value + 1\n",
+        "fn main():\n",
+        "    print(__process_run_with_limit(41))\n",
+        "    print(__process_run_streamed(41))\n",
+    ));
+    expect_clean(concat!(
+        "fn main():\n",
+        "    let __process_stderr = 3\n",
+        "    print(__process_stderr)\n",
+    ));
+}
+
+#[test]
+fn without_capability_process_spellings_are_not_granted() {
+    // Resolution alone is what this test measures; plain int
+    // arguments keep the missing grant the only resolution problem.
+    let source = concat!(
+        "fn f(v: int) -> int:\n",
+        "    let a = __process_run(v, v)\n",
+        "    let b = __process_stdout(v)\n",
+        "    let c = __process_stderr(v)\n",
+        "    let d = __process_status(v)\n",
+        "    let e = __process_run_with_limit(v, v, v)\n",
+        "    let f = __process_run_streamed(v, v)\n",
+        "    return v\n",
+    );
+    let file = SourceFile::new(SourceId::from_index(0), "env_ops.yom", source);
+    let lexed = lex(&file);
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let parsed = parse(&lexed.tokens);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let resolved = resolve_module(&parsed.module);
+    let undefined = resolved
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "E2002")
+        .count();
+    assert_eq!(
+        undefined, 6,
+        "six ungranted process uses are six E2002s: {:?}",
         resolved.diagnostics
     );
 }

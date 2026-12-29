@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 yom-diagnostics.workspace = true
 yom-hir.workspace = true
+yom-pipe = { path = "../yom-pipe" }
 yom-resolve.workspace = true
 yom-source.workspace = true
 yom-types.workspace = true

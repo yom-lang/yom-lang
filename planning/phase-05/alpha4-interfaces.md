@@ -40,6 +40,8 @@ env.append(mut args: Arguments, take value: string) -> void
 env.count(args: Arguments) -> int
 env.at(args: Arguments, index: int) -> Option[string]
 process.run(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.run_streamed(executable: string, args: Arguments) -> Result[ProcessOutput, ProcessError]
+process.run_with_limit(executable: string, args: Arguments, max_bytes: int) -> Result[ProcessOutput, ProcessError]
 process.stdout(output: ProcessOutput) -> buffer
 process.stderr(output: ProcessOutput) -> buffer
 process.status(output: ProcessOutput) -> Termination
@@ -105,7 +107,9 @@ are defensive adapter tests only: Yom strings already exclude NUL.
 Reject nonabsolute executable paths as `InvalidPath`, Windows `.bat`/`.cmd`
 case-insensitively as `InvalidArgument`; invoke only native executables on
 Windows with an explicit application path. Spawn failure is `Launch`.
-Capture at most 8 MiB per stream (inclusive). On overflow or pipe failure
+No fixed output ceiling. `run_streamed` inherits live stdout and stderr
+and returns empty buffers; `run` captures both in memory. `run_with_limit`
+applies a caller-selected inclusive per-stream budget. On overflow or pipe failure
 cancel both readers, terminate the direct child if running, close pipes,
 join workers and wait for the child, returning `Capture`. Readers must be
 cancellable even if a descendant retains a pipe. Retry interrupted waits;

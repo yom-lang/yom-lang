@@ -1,9 +1,11 @@
 //! MIR forgery tests for the private `std.env`/`std.fs`/
-//! `std.json` operations (ADR-029, argument-bindings checkpoint,
-//! the P5.11/P5.13 production integration and the P5.15 production
-//! JSON integration of ADR-030/D-A4-3): hand-built modules
-//! exercising `verify_module_with_env` positively for all sixteen
-//! operations inside their granted wrappers, and negatively for
+//! `std.json`/`std.process` operations (ADR-029, argument-bindings
+//! checkpoint, the P5.11/P5.13 production integration, the P5.15
+//! production JSON integration of ADR-030/D-A4-3 and the
+//! production process integration of ADR-029/process-host.md):
+//! hand-built modules exercising `verify_module_with_env`
+//! positively for all twenty-two operations inside their granted
+//! wrappers, and negatively for
 //! ungranted or wrong-wrapper targets, descriptor arity, nonlocal
 //! and wrongly typed operands, mode and alias violations, reused
 //! `take` flow, borrow-marker windows, missing or extra
@@ -11,10 +13,13 @@
 //! (wrong variants, tags, payloads, layouts or copyability),
 //! including the nested `Result[Option[string], EnvError]` shape
 //! of `get`, the unit-`Ok` `Result[void, FileError]` shape of
-//! `write_text`, and the JSON shapes (`JsonError` with its
+//! `write_text`, the JSON shapes (`JsonError` with its
 //! `int`-payload and unit variants, `Option[JsonValue]` nested
 //! inside `Result[Option[JsonValue], JsonError]`, and the sealed
-//! non-Copy `JsonValue` payloads).
+//! non-Copy `JsonValue` payloads), and the process shapes
+//! (`ProcessError` unit tags, `Termination` with its `int`
+//! payloads, and the sealed non-Copy `ProcessOutput` payload of
+//! `Result[ProcessOutput, ProcessError]`).
 
 use std::collections::HashMap;
 
@@ -60,6 +65,15 @@ const WRAPPER_JSON_AS_STRING: usize = 44;
 const WRAPPER_JSON_AS_INT: usize = 45;
 const WRAPPER_JSON_AS_BOOL: usize = 46;
 const WRAPPER_JSON_IS_NULL: usize = 47;
+const PROCESS_ERROR: usize = 50;
+const RUN_RESULT: usize = 51;
+const TERMINATION: usize = 52;
+const WRAPPER_PROCESS_RUN: usize = 60;
+const WRAPPER_PROCESS_STDOUT: usize = 61;
+const WRAPPER_PROCESS_STDERR: usize = 62;
+const WRAPPER_PROCESS_STATUS: usize = 63;
+const WRAPPER_PROCESS_RUN_WITH_LIMIT: usize = 64;
+const WRAPPER_PROCESS_RUN_STREAMED: usize = 65;
 
 fn sym(index: usize) -> SymbolId {
     SymbolId::from_index(index)
@@ -419,11 +433,62 @@ fn as_bool_result_enum() -> MirEnum {
     }
 }
 
+fn process_error_enum() -> MirEnum {
+    // ADR-029/process-host: five unit variants in tag order;
+    // u32 tag at offset 0, size 4, alignment 4, Copy.
+    MirEnum {
+        symbol: sym(PROCESS_ERROR),
+        name: "ProcessError".to_owned(),
+        variants: vec![
+            unit_variant("InvalidPath", 0),
+            unit_variant("InvalidArgument", 1),
+            unit_variant("Launch", 2),
+            unit_variant("Capture", 3),
+            unit_variant("Wait", 4),
+        ],
+        copyable: true,
+        payload_offset: 4,
+        layout: Layout { size: 4, align: 4 },
+    }
+}
+
+fn termination_enum() -> MirEnum {
+    // ADR-029/process-host: both variants carry one `int`
+    // payload at offset 8; size 16, alignment 8, Copy.
+    MirEnum {
+        symbol: sym(TERMINATION),
+        name: "Termination".to_owned(),
+        variants: vec![
+            payload_variant("Exited", 0, Type::int()),
+            payload_variant("Signaled", 1, Type::int()),
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn run_result_enum() -> MirEnum {
+    MirEnum {
+        symbol: sym(RUN_RESULT),
+        name: "Result[ProcessOutput, ProcessError]".to_owned(),
+        variants: vec![
+            payload_variant("Ok", 0, Type::ProcessOutput),
+            payload_variant("Err", 1, Type::Enum(sym(PROCESS_ERROR))),
+        ],
+        copyable: false,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
 /// The canonical enums in fixed order: `EnvError`, the arguments
 /// result, the string option, then `FileError` and the
 /// `get`/`read_text`/`write_text` results, followed by the JSON
 /// enums (`JsonError`, the parse result, the JSON option, the
-/// field/at result and the `as_*` results) at indices 7-13.
+/// field/at result and the `as_*` results) at indices 7-13, then
+/// the process enums (`ProcessError`, `Termination` and the run
+/// result) at indices 14-16.
 fn canonical_enums() -> Vec<MirEnum> {
     vec![
         env_error_enum(),
@@ -440,6 +505,9 @@ fn canonical_enums() -> Vec<MirEnum> {
         as_string_result_enum(),
         as_int_result_enum(),
         as_bool_result_enum(),
+        process_error_enum(),
+        termination_enum(),
+        run_result_enum(),
     ]
 }
 
@@ -517,6 +585,21 @@ fn as_bool_result_key() -> CanonicalType {
     json_result_key(CanonicalType::Primitive(Primitive::Bool))
 }
 
+fn process_error_key() -> CanonicalType {
+    CanonicalType::Os(OsEnum::ProcessError)
+}
+
+fn termination_key() -> CanonicalType {
+    CanonicalType::Os(OsEnum::Termination)
+}
+
+fn run_result_key() -> CanonicalType {
+    CanonicalType::Result(
+        Box::new(CanonicalType::ProcessOutput),
+        Box::new(process_error_key()),
+    )
+}
+
 fn grants() -> EnvGrants {
     EnvGrants {
         wrappers: HashMap::from([
@@ -536,6 +619,15 @@ fn grants() -> EnvGrants {
             (sym(WRAPPER_JSON_AS_INT), EnvOp::JsonAsInt),
             (sym(WRAPPER_JSON_AS_BOOL), EnvOp::JsonAsBool),
             (sym(WRAPPER_JSON_IS_NULL), EnvOp::JsonIsNull),
+            (sym(WRAPPER_PROCESS_RUN), EnvOp::ProcessRun),
+            (sym(WRAPPER_PROCESS_STDOUT), EnvOp::ProcessStdout),
+            (sym(WRAPPER_PROCESS_STDERR), EnvOp::ProcessStderr),
+            (sym(WRAPPER_PROCESS_STATUS), EnvOp::ProcessStatus),
+            (
+                sym(WRAPPER_PROCESS_RUN_WITH_LIMIT),
+                EnvOp::ProcessRunWithLimit,
+            ),
+            (sym(WRAPPER_PROCESS_RUN_STREAMED), EnvOp::ProcessRunStreamed),
         ]),
         enums: HashMap::from([
             (env_error_key(), sym(ENV_ERROR)),
@@ -552,6 +644,9 @@ fn grants() -> EnvGrants {
             (as_string_result_key(), sym(AS_STRING_RESULT)),
             (as_int_result_key(), sym(AS_INT_RESULT)),
             (as_bool_result_key(), sym(AS_BOOL_RESULT)),
+            (process_error_key(), sym(PROCESS_ERROR)),
+            (termination_key(), sym(TERMINATION)),
+            (run_result_key(), sym(RUN_RESULT)),
         ]),
     }
 }
@@ -917,6 +1012,158 @@ fn json_is_null_wrapper() -> MirFunction {
     )
 }
 
+fn process_run_wrapper() -> MirFunction {
+    function(
+        "process_run",
+        WRAPPER_PROCESS_RUN,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::Arguments, ParamMode::Read),
+            local(Type::Enum(sym(RUN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::ProcessRun,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(RUN_RESULT)),
+    )
+}
+
+fn process_stdout_wrapper() -> MirFunction {
+    function(
+        "process_stdout",
+        WRAPPER_PROCESS_STDOUT,
+        vec![lid(0)],
+        vec![
+            param_local(Type::ProcessOutput, ParamMode::Read),
+            local(Type::primitive(Primitive::Buffer)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessStdout, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::primitive(Primitive::Buffer),
+    )
+}
+
+fn process_stderr_wrapper() -> MirFunction {
+    function(
+        "process_stderr",
+        WRAPPER_PROCESS_STDERR,
+        vec![lid(0)],
+        vec![
+            param_local(Type::ProcessOutput, ParamMode::Read),
+            local(Type::primitive(Primitive::Buffer)),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessStderr, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::primitive(Primitive::Buffer),
+    )
+}
+
+fn process_status_wrapper() -> MirFunction {
+    function(
+        "process_status",
+        WRAPPER_PROCESS_STATUS,
+        vec![lid(0)],
+        vec![
+            param_local(Type::ProcessOutput, ParamMode::Read),
+            local(Type::Enum(sym(TERMINATION))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessStatus, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret(1),
+        )],
+        Type::Enum(sym(TERMINATION)),
+    )
+}
+
+fn process_run_with_limit_wrapper() -> MirFunction {
+    function(
+        "process_run_with_limit",
+        WRAPPER_PROCESS_RUN_WITH_LIMIT,
+        vec![lid(0), lid(1), lid(2)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::Arguments, ParamMode::Read),
+            param_local(Type::int(), ParamMode::Read),
+            local(Type::Enum(sym(RUN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::ProcessRunWithLimit,
+                    Some(3),
+                    vec![
+                        Operand::Local(lid(0)),
+                        Operand::Local(lid(1)),
+                        Operand::Local(lid(2)),
+                    ],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(3),
+        )],
+        Type::Enum(sym(RUN_RESULT)),
+    )
+}
+
+fn process_run_streamed_wrapper() -> MirFunction {
+    function(
+        "process_run_streamed",
+        WRAPPER_PROCESS_RUN_STREAMED,
+        vec![lid(0), lid(1)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            param_local(Type::Arguments, ParamMode::Read),
+            local(Type::Enum(sym(RUN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                borrow(1, 1),
+                env_call(
+                    EnvOp::ProcessRunStreamed,
+                    Some(2),
+                    vec![Operand::Local(lid(0)), Operand::Local(lid(1))],
+                ),
+                end_borrow(1, 1),
+                end_borrow(0, 0),
+            ],
+            ret(2),
+        )],
+        Type::Enum(sym(RUN_RESULT)),
+    )
+}
+
 fn all_wrappers_module() -> MirModule {
     module_with(
         canonical_enums(),
@@ -937,6 +1184,12 @@ fn all_wrappers_module() -> MirModule {
             json_as_int_wrapper(),
             json_as_bool_wrapper(),
             json_is_null_wrapper(),
+            process_run_wrapper(),
+            process_stdout_wrapper(),
+            process_stderr_wrapper(),
+            process_status_wrapper(),
+            process_run_with_limit_wrapper(),
+            process_run_streamed_wrapper(),
         ],
     )
 }
@@ -973,7 +1226,7 @@ fn expect_invalid_default(module: &MirModule, needle: &str) {
 }
 
 #[test]
-fn all_sixteen_wrappers_verify_with_grants() {
+fn all_twenty_two_wrappers_verify_with_grants() {
     verify_module_with_env(&all_wrappers_module(), &grants())
         .expect("granted wrappers with canonical shapes should verify");
 }
@@ -2277,4 +2530,268 @@ fn strict_unrelated_json_grant_is_rejected() {
         &extra,
         "is not a grantable enum shape",
     );
+}
+
+#[test]
+fn process_call_without_grants_is_rejected() {
+    // Default verification grants no operations at all.
+    let module = module_with(canonical_enums(), vec![process_run_wrapper()]);
+    expect_invalid_default(&module, "has no grant");
+
+    // A grant context without a run wrapper authorizes nothing.
+    let mut ungranted = grants();
+    ungranted.wrappers.remove(&sym(WRAPPER_PROCESS_RUN));
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_run_wrapper()]),
+        &ungranted,
+        "no granted wrapper for it is present",
+    );
+}
+
+#[test]
+fn process_wrong_wrapper_is_rejected() {
+    // The stdout wrapper's symbol authorizes only stdout; a
+    // status call inside it is a target substitution.
+    let forged = function(
+        "process_stdout",
+        WRAPPER_PROCESS_STDOUT,
+        vec![lid(0)],
+        vec![
+            param_local(Type::ProcessOutput, ParamMode::Read),
+            local(Type::Enum(sym(TERMINATION))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessStatus, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+
+    // A perfectly shaped run call inside the `get` wrapper still
+    // has no authority.
+    let forged = function(
+        "env_get",
+        WRAPPER_GET,
+        vec![lid(0)],
+        vec![
+            param_local(Type::primitive(Primitive::String), ParamMode::Read),
+            local(Type::Enum(sym(RUN_RESULT))),
+        ],
+        vec![block(
+            vec![
+                borrow(0, 0),
+                env_call(EnvOp::ProcessRun, Some(1), vec![Operand::Local(lid(0))]),
+                end_borrow(0, 0),
+            ],
+            ret_none(),
+        )],
+        Type::void(),
+    );
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "is not authorized");
+}
+
+#[test]
+fn process_arity_destination_and_mode_forgeries_are_rejected() {
+    // Arity: too few and too many arguments for `run`.
+    for actual in [1usize, 3] {
+        let mut forged = process_run_wrapper();
+        let (_dest, args) = env_call_parts(&mut forged);
+        args.resize(actual, Operand::Const(ConstValue::Int(0)));
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "expects 2 argument");
+    }
+
+    // Missing destination on the non-void stdout operation.
+    let mut forged = process_stdout_wrapper();
+    let (dest, _args) = env_call_parts(&mut forged);
+    *dest = None;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "requires exactly one destination");
+
+    // Wrong destination type on status.
+    let mut forged = process_status_wrapper();
+    forged.locals[1].ty = Type::primitive(Primitive::String);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "destination type");
+
+    // Mode: the `stdout` parameter is read-only; declaring the
+    // wrapper parameter `mut` breaks the reviewed signature.
+    let mut forged = process_stdout_wrapper();
+    forged.locals[0] = param_local(Type::ProcessOutput, ParamMode::Mut);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+
+    // Marker window: both read arguments of `run` need shared
+    // borrow markers; a bare call has neither.
+    let mut forged = process_run_wrapper();
+    forged.blocks[0]
+        .instructions
+        .retain(|instruction| matches!(instruction.kind, InstructionKind::Call { .. }));
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "missing borrow markers");
+
+    // Marker kind: an exclusive window where the read-only
+    // operation requires a shared borrow.
+    let mut forged = process_stderr_wrapper();
+    forged.blocks[0].instructions[0].kind = InstructionKind::BorrowMut {
+        arg_index: 0,
+        local: lid(0),
+    };
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "do not match the callee signature");
+}
+
+#[test]
+fn process_error_shape_forgeries_are_rejected() {
+    // Wrong variant name at tag 3 (`Capture`).
+    let mut enums = canonical_enums();
+    enums[14].variants[3].name = "Bogus".to_owned();
+    expect_invalid(
+        &module_with(enums, vec![process_run_wrapper()]),
+        "variant 3 is named `Bogus`, expected `Capture`",
+    );
+
+    // Extra variant.
+    let mut enums = canonical_enums();
+    enums[14].variants.push(unit_variant("Bogus", 5));
+    expect_invalid(
+        &module_with(enums, vec![process_run_wrapper()]),
+        "env grant `ProcessError` has 6 variant(s), expected 5",
+    );
+
+    // `ProcessError` is Copy (unit variants only).
+    let mut enums = canonical_enums();
+    enums[14].copyable = false;
+    expect_invalid(
+        &module_with(enums, vec![process_run_wrapper()]),
+        "env grant `ProcessError` copyable false does not match expected true",
+    );
+}
+
+#[test]
+fn termination_shape_forgeries_are_rejected() {
+    // `Exited` loses its `int` payload.
+    let mut enums = canonical_enums();
+    enums[15].variants[0] = unit_variant("Exited", 0);
+    expect_invalid(
+        &module_with(enums, vec![process_status_wrapper()]),
+        "variant `Exited` has 0 payload field(s), expected 1",
+    );
+
+    // `Signaled` payload of the wrong scalar type.
+    let mut enums = canonical_enums();
+    enums[15].variants[1].payload[0].ty = Type::bool();
+    expect_invalid(
+        &module_with(enums, vec![process_status_wrapper()]),
+        "variant `Signaled` field 0 has type",
+    );
+
+    // Wrong discriminant.
+    let mut enums = canonical_enums();
+    enums[15].variants[1].discriminant = 9;
+    expect_invalid(
+        &module_with(enums, vec![process_status_wrapper()]),
+        "variant `Signaled` has discriminant 9, expected 1",
+    );
+
+    // Wrong physical size (expected 16: u32 tag, `int` payload
+    // at offset 8, alignment 8).
+    let mut enums = canonical_enums();
+    enums[15].layout.size = 8;
+    expect_invalid(
+        &module_with(enums, vec![process_status_wrapper()]),
+        "env grant `Termination` layout size 8 does not match expected 16",
+    );
+}
+
+#[test]
+fn process_owner_forgeries_are_rejected() {
+    // The run `Ok` payload swapped with another sealed owner (or
+    // a string handle): only `ProcessOutput` is canonical.
+    for forged_ty in [
+        Type::Arguments,
+        Type::JsonValue,
+        Type::primitive(Primitive::String),
+    ] {
+        let mut enums = canonical_enums();
+        enums[16].variants[0].payload[0].ty = forged_ty;
+        expect_invalid(
+            &module_with(enums, vec![process_run_wrapper()]),
+            "variant `Ok` field 0",
+        );
+    }
+
+    // An `Arguments` parameter in place of the `ProcessOutput`
+    // parameter breaks the wrapper signature.
+    let mut forged = process_stdout_wrapper();
+    forged.locals[0].ty = Type::Arguments;
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+}
+
+#[test]
+fn missing_process_grants_are_rejected() {
+    // The nested `ProcessError` grant is absent, so the run
+    // result cannot be named at its exact shape.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_run_wrapper()]),
+        &grants_without(&process_error_key()),
+        "env grant `ProcessError` canonical type is missing",
+    );
+
+    // The `Termination` grant itself is absent for `status`.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_status_wrapper()]),
+        &grants_without(&termination_key()),
+        "env grant `Termination` canonical type is missing",
+    );
+
+    // The run result grant itself is absent.
+    expect_invalid_with(
+        &module_with(canonical_enums(), vec![process_run_wrapper()]),
+        &grants_without(&run_result_key()),
+        "Result[ProcessOutput, ProcessError]` canonical type is missing",
+    );
+}
+
+#[test]
+fn run_with_limit_third_arg_forgeries_are_rejected() {
+    // Arity: the `int` limit argument is required, and no fourth
+    // argument may be smuggled in.
+    for actual in [2usize, 4] {
+        let mut forged = process_run_with_limit_wrapper();
+        let (_dest, args) = env_call_parts(&mut forged);
+        args.resize(actual, Operand::Const(ConstValue::Int(0)));
+        let module = module_with(canonical_enums(), vec![forged]);
+        expect_invalid(&module, "expects 3 argument");
+    }
+
+    // Forged third argument: the string executable local passed
+    // where the `int` limit belongs.
+    let mut forged = process_run_with_limit_wrapper();
+    let (_dest, args) = env_call_parts(&mut forged);
+    args[2] = Operand::Local(lid(0));
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "env call argument: expected `int`, found `string`");
+
+    // Mode: the limit parameter is read-only; declaring the
+    // wrapper parameter `mut` breaks the reviewed signature.
+    let mut forged = process_run_with_limit_wrapper();
+    forged.locals[2] = param_local(Type::int(), ParamMode::Mut);
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "signature does not match");
+
+    // The streamed run takes no limit argument at all.
+    let mut forged = process_run_streamed_wrapper();
+    let (_dest, args) = env_call_parts(&mut forged);
+    args.push(Operand::Const(ConstValue::Int(8)));
+    let module = module_with(canonical_enums(), vec![forged]);
+    expect_invalid(&module, "expects 2 argument");
 }

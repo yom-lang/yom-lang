@@ -7,6 +7,7 @@
 mod env;
 mod fs;
 mod json;
+mod process;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -873,6 +874,27 @@ struct JsonResultDestination {
     json_info: MirEnum,
 }
 
+/// Which retention mode one process-launch dispatch uses: the
+/// uncapped `run`, `run_with_limit` with its caller budget, or
+/// `run_streamed` inheriting the parent streams and retaining
+/// nothing.
+enum ProcessRunMode {
+    Uncapped,
+    Limited(i64),
+    Streamed,
+}
+
+/// The operands of one `process.stdout`/`process.stderr`
+/// accessor call, bundled so the dispatch helper stays within
+/// the argument budget of its sibling operations.
+struct ProcessStreamArgs<'v> {
+    dest: Option<crate::ir::LocalId>,
+    values: &'v [Value],
+    modes: &'v [ParamMode],
+    name: &'v str,
+    stderr_stream: bool,
+}
+
 impl<'a, 'i> Runner<'a, 'i> {
     fn new(module: &'a MirModule, step_limit: u64, recursion_limit: usize) -> Self {
         Self::with_input(
@@ -1002,6 +1024,24 @@ impl<'a, 'i> Runner<'a, 'i> {
         }))
     }
 
+    /// Capacity of one native buffer clone holding `length` bytes:
+    /// zero while empty, eight for the first byte, then doubled.
+    /// Shared by buffer cloning and the independent stream copies
+    /// returned by `process.stdout`/`process.stderr`, whose native
+    /// counterparts allocate exactly this way.
+    fn buffer_clone_capacity(length: usize) -> Result<usize, RunError> {
+        if length == 0 {
+            return Ok(0);
+        }
+        let mut capacity = 8usize;
+        while capacity < length {
+            capacity = capacity
+                .checked_mul(2)
+                .ok_or_else(|| RunError::Internal("buffer clone capacity overflow".to_owned()))?;
+        }
+        Ok(capacity)
+    }
+
     /// Counts a sealed `JsonValue` owner as its three native tracked
     /// allocations (container, compact bytes and node table),
     /// mirroring native `yom_json_parse` success, `yom_json_clone`
@@ -1047,18 +1087,10 @@ impl<'a, 'i> Runner<'a, 'i> {
                 let bytes = bytes.clone();
                 // Native `yom_buffer_clone` allocates a new buffer handle and,
                 // when non-empty, one rounded-up capacity allocation.
-                let capacity = if bytes.is_empty() {
-                    0
-                } else {
-                    let mut capacity = 8usize;
-                    while capacity < bytes.len() {
-                        capacity = capacity.checked_mul(2).ok_or_else(|| {
-                            RunError::Internal("buffer clone capacity overflow".to_owned())
-                        })?;
-                    }
+                let capacity = Self::buffer_clone_capacity(bytes.len())?;
+                if capacity > 0 {
                     self.allocations += 1;
-                    capacity
-                };
+                }
                 let new_id = self.allocate(HeapObject::Buffer { bytes, capacity });
                 Ok(Value::Buffer(new_id))
             }
@@ -2923,9 +2955,13 @@ impl<'a, 'i> Runner<'a, 'i> {
         // arguments or process environment are read: `Args`
         // materializes only the explicitly injected startup
         // snapshot, and `Get` consults only the injected child
-        // environment. The lookup/filesystem/JSON helpers are
-        // separate `#[inline(never)]` functions (below) so their
-        // frames stay off the recursive instruction path.
+        // environment. `ProcessRun` is the one dispatch that
+        // spawns a host child (through the private adapter in
+        // `process.rs`, never a Yom-supplied wait provider); the
+        // three process accessors are pure copies out of the
+        // sealed output record. The lookup/filesystem/JSON/process
+        // helpers are separate `#[inline(never)]` functions (below)
+        // so their frames stay off the recursive instruction path.
         let name = op.trusted().name();
         let modes = op.modes();
         if args.len() != modes.len() || values.len() != modes.len() {
@@ -3070,6 +3106,38 @@ impl<'a, 'i> Runner<'a, 'i> {
             }
             EnvOp::JsonIsNull => {
                 self.exec_json_is_null(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessRun => self.exec_process_run(function, locals, dest, values, modes, name),
+            EnvOp::ProcessRunWithLimit => {
+                self.exec_process_run_with_limit(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessRunStreamed => {
+                self.exec_process_run_streamed(function, locals, dest, values, modes, name)
+            }
+            EnvOp::ProcessStdout => self.exec_process_stream(
+                function,
+                locals,
+                ProcessStreamArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    stderr_stream: false,
+                },
+            ),
+            EnvOp::ProcessStderr => self.exec_process_stream(
+                function,
+                locals,
+                ProcessStreamArgs {
+                    dest,
+                    values,
+                    modes,
+                    name,
+                    stderr_stream: true,
+                },
+            ),
+            EnvOp::ProcessStatus => {
+                self.exec_process_status(function, locals, dest, values, modes, name)
             }
         }
     }
@@ -3507,6 +3575,347 @@ impl<'a, 'i> Runner<'a, 'i> {
             }
         };
         Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    /// Returns the heap id of a process operand value, or an
+    /// internal error when the operand is not a sealed
+    /// `ProcessOutput` handle.
+    fn process_output_id(value: &Value, name: &str) -> Result<u64, RunError> {
+        match value {
+            Value::ProcessOutput(id) => Ok(*id),
+            _ => Err(RunError::Internal(format!(
+                "`{name}` needs a process output"
+            ))),
+        }
+    }
+
+    #[inline(never)]
+    fn exec_process_run(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        self.exec_process_run_inner(
+            function,
+            locals,
+            dest,
+            values,
+            name,
+            ProcessRunMode::Uncapped,
+        )
+    }
+
+    #[inline(never)]
+    fn exec_process_run_with_limit(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // `process.run_with_limit(executable, args, max_bytes)`:
+        // all three operands read-only; the integer budget is
+        // extracted here and validated (negative after
+        // executable validation) by the adapter.
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        let Some(Value::Int(limit)) = values.get(2) else {
+            return Err(RunError::Internal(format!("`{name}` needs an int limit")));
+        };
+        let limit = *limit;
+        self.exec_process_run_inner(
+            function,
+            locals,
+            dest,
+            values,
+            name,
+            ProcessRunMode::Limited(limit),
+        )
+    }
+
+    #[inline(never)]
+    fn exec_process_run_streamed(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        if !matches!(modes, [ParamMode::Read, ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its operands"
+            )));
+        }
+        self.exec_process_run_inner(
+            function,
+            locals,
+            dest,
+            values,
+            name,
+            ProcessRunMode::Streamed,
+        )
+    }
+
+    #[inline(never)]
+    fn exec_process_run_inner(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        name: &str,
+        run_mode: ProcessRunMode,
+    ) -> Result<(), RunError> {
+        // Trusted private operations (ADR-029, process-host):
+        // `process.run` / `run_with_limit` / `run_streamed` ->
+        // `Result[ProcessOutput, ProcessError]` through the
+        // private adapter in `process.rs`. The launch operands
+        // are read-only and stay live; the result destination,
+        // its `ProcessOutput` Ok payload and the canonical
+        // `ProcessError` identity are resolved before any spawn,
+        // so a forged call has no host effect. Success allocates
+        // the sealed owner (counted by `allocate_process_output`;
+        // empty buffers for a streamed run) plus the result
+        // shell; failure allocates only the error and result
+        // shells and exposes no partial output. The wait
+        // provider is the production one: no Yom value can
+        // supply or reach an injection seam here.
+        let (dest_local, result_symbol, result_info, ok_index, err_index, error_symbol) =
+            self.os_result_destination(function, dest, name)?;
+        let ok_payload_ty = result_info
+            .variants
+            .get(ok_index)
+            .and_then(|variant| variant.payload.first())
+            .map(|field| field.ty);
+        if ok_payload_ty != Some(Type::ProcessOutput) {
+            return Err(RunError::Internal(format!(
+                "`{name}` result Ok payload is not ProcessOutput"
+            )));
+        }
+        let error_info = self.os_error_info(error_symbol)?;
+        let Some(Value::String(executable_id)) = values.first() else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs a string executable"
+            )));
+        };
+        let Some(Value::Arguments(arguments_id)) = values.get(1) else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs an arguments list"
+            )));
+        };
+        let arguments_id = *arguments_id;
+        let executable = self.text_of(*executable_id)?;
+        let arg_entries = match self.heap.get(&arguments_id) {
+            Some(HeapObject::Arguments { entries }) => entries.clone(),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid arguments handle {arguments_id}"
+                )));
+            }
+        };
+        let outcome = match run_mode {
+            ProcessRunMode::Uncapped => process::run(&executable, &arg_entries),
+            ProcessRunMode::Limited(limit) => {
+                process::run_with_limit(&executable, &arg_entries, limit)
+            }
+            ProcessRunMode::Streamed => process::run_streamed(&executable, &arg_entries),
+        };
+        let result_value = match outcome {
+            Ok(captured) => {
+                let (signaled, code) = match captured.termination {
+                    process::Termination::Exited(code) => (false, code),
+                    process::Termination::Signaled(code) => (true, code),
+                };
+                let payload =
+                    self.allocate_process_output(captured.stdout, captured.stderr, signaled, code);
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: ok_index,
+                    fields: vec![payload],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+            Err(error) => {
+                let error_index =
+                    Self::checked_os_error_variant(&error_info, error.variant_name(), error.tag())?;
+                let error_id = self.allocate(HeapObject::Enum {
+                    variant_index: error_index,
+                    fields: Vec::new(),
+                });
+                let id = self.allocate(HeapObject::Enum {
+                    variant_index: err_index,
+                    fields: vec![Value::Enum {
+                        id: error_id,
+                        ty: error_symbol,
+                    }],
+                });
+                Value::Enum {
+                    id,
+                    ty: result_symbol,
+                }
+            }
+        };
+        Self::write_local(locals, dest_local, result_value)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_stream(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        args: ProcessStreamArgs<'_>,
+    ) -> Result<(), RunError> {
+        let ProcessStreamArgs {
+            dest,
+            values,
+            modes,
+            name,
+            stderr_stream,
+        } = args;
+        // Trusted private operations (ADR-029): `process.stdout`
+        // / `process.stderr` `(output)` -> `buffer`, an
+        // independent copy of one captured stream. The
+        // destination must be exactly `buffer` before the output
+        // is read; the copy counts its ordinary buffer handle
+        // plus one capacity allocation when non-empty, exactly
+        // like a native buffer clone.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its process output operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        if dest_ty != Type::primitive(Primitive::Buffer) {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not buffer"
+            )));
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs a process output"
+            )));
+        };
+        let id = Self::process_output_id(value, name)?;
+        let bytes = match self.heap.get(&id) {
+            Some(HeapObject::ProcessOutput { stdout, stderr, .. }) => {
+                if stderr_stream {
+                    stderr.clone()
+                } else {
+                    stdout.clone()
+                }
+            }
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid process output handle {id}"
+                )));
+            }
+        };
+        let capacity = Self::buffer_clone_capacity(bytes.len())?;
+        if capacity > 0 {
+            self.allocations += 1;
+        }
+        let buffer_id = self.allocate(HeapObject::Buffer { bytes, capacity });
+        Self::write_local(locals, dest_local, Value::Buffer(buffer_id))?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn exec_process_status(
+        &mut self,
+        function: &MirFunction,
+        locals: &mut [Option<Value>],
+        dest: Option<crate::ir::LocalId>,
+        values: &[Value],
+        modes: &[ParamMode],
+        name: &str,
+    ) -> Result<(), RunError> {
+        // Trusted private operation (ADR-029): `process.status`
+        // `(output)` -> `Termination`, the Copy record stored in
+        // the sealed output. The destination enum is validated
+        // as the canonical `Termination` (Copy, exactly
+        // `Exited(int)` tag 0 then `Signaled(int)` tag 1) before
+        // the output is read; the operation allocates only the
+        // enum shell.
+        if !matches!(modes, [ParamMode::Read]) {
+            return Err(RunError::Internal(format!(
+                "`{name}` descriptor does not read its process output operand"
+            )));
+        }
+        let (dest_local, dest_ty) = Self::env_destination(function, dest, name)?;
+        let Type::Enum(termination_symbol) = dest_ty else {
+            return Err(RunError::Internal(format!(
+                "`{name}` destination type `{dest_ty}` is not a Termination"
+            )));
+        };
+        let termination_info = self.os_error_info(termination_symbol)?;
+        if termination_info.name != "Termination"
+            || !termination_info.copyable
+            || termination_info.variants.len() != 2
+        {
+            return Err(RunError::Internal(format!(
+                "`{name}` termination enum `{}` is not the canonical Termination",
+                termination_info.name
+            )));
+        }
+        let mut variant_indices = [0usize; 2];
+        for (slot, (variant_name, tag)) in [("Exited", 0u32), ("Signaled", 1u32)].iter().enumerate()
+        {
+            let index = Self::checked_os_error_variant(&termination_info, variant_name, *tag)?;
+            let payload = &termination_info.variants[index].payload;
+            if payload.len() != 1 || payload[0].ty != Type::int() {
+                return Err(RunError::Internal(format!(
+                    "`{name}` Termination `{variant_name}` variant does not carry one int payload"
+                )));
+            }
+            variant_indices[slot] = index;
+        }
+        let Some(value) = values.first() else {
+            return Err(RunError::Internal(format!(
+                "`{name}` needs a process output"
+            )));
+        };
+        let id = Self::process_output_id(value, name)?;
+        let (signaled, code) = match self.heap.get(&id) {
+            Some(HeapObject::ProcessOutput { signaled, code, .. }) => (*signaled, *code),
+            _ => {
+                return Err(RunError::Internal(format!(
+                    "invalid process output handle {id}"
+                )));
+            }
+        };
+        let variant_index = variant_indices[usize::from(signaled)];
+        let result_id = self.allocate(HeapObject::Enum {
+            variant_index,
+            fields: vec![Value::Int(code)],
+        });
+        Self::write_local(
+            locals,
+            dest_local,
+            Value::Enum {
+                id: result_id,
+                ty: termination_symbol,
+            },
+        )?;
         Ok(())
     }
 
@@ -4378,6 +4787,9 @@ mod tests {
     const READ_RESULT_SYMBOL: usize = 94;
     const WRITE_RESULT_SYMBOL: usize = 95;
     const GET_RESULT_SYMBOL: usize = 96;
+    const PROCESS_ERROR_SYMBOL: usize = 97;
+    const TERMINATION_SYMBOL: usize = 98;
+    const PROCESS_RUN_RESULT_SYMBOL: usize = 99;
 
     fn env_variant(name: &str, discriminant: u32, payload: &[Type]) -> MirVariant {
         MirVariant {
@@ -4399,7 +4811,9 @@ mod tests {
     /// at tag 1), `Option[string]` (None 0 / Some 1), and the
     /// lookup/filesystem shapes `Result[Option[string], EnvError]`,
     /// `Result[string, FileError]` (unit error tags 0-5) and
-    /// `Result[void, FileError]` (unit `Ok`).
+    /// `Result[void, FileError]` (unit `Ok`), plus the process
+    /// shapes `Result[ProcessOutput, ProcessError]` (unit error
+    /// tags 0-4) and `Termination` (`Exited`/`Signaled` int).
     fn env_module() -> MirModule {
         MirModule {
             structs: Vec::new(),
@@ -4506,6 +4920,46 @@ mod tests {
                     payload_offset: 8,
                     layout: Layout { size: 16, align: 8 },
                 },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_ERROR_SYMBOL),
+                    name: "ProcessError".to_owned(),
+                    variants: vec![
+                        env_variant("InvalidPath", 0, &[]),
+                        env_variant("InvalidArgument", 1, &[]),
+                        env_variant("Launch", 2, &[]),
+                        env_variant("Capture", 3, &[]),
+                        env_variant("Wait", 4, &[]),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 8, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(TERMINATION_SYMBOL),
+                    name: "Termination".to_owned(),
+                    variants: vec![
+                        env_variant("Exited", 0, &[Type::int()]),
+                        env_variant("Signaled", 1, &[Type::int()]),
+                    ],
+                    copyable: true,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
+                MirEnum {
+                    symbol: SymbolId::from_index(PROCESS_RUN_RESULT_SYMBOL),
+                    name: "Result[ProcessOutput, ProcessError]".to_owned(),
+                    variants: vec![
+                        env_variant("Ok", 0, &[Type::ProcessOutput]),
+                        env_variant(
+                            "Err",
+                            1,
+                            &[Type::Enum(SymbolId::from_index(PROCESS_ERROR_SYMBOL))],
+                        ),
+                    ],
+                    copyable: false,
+                    payload_offset: 8,
+                    layout: Layout { size: 16, align: 8 },
+                },
             ],
             functions: Vec::new(),
             tests: Vec::new(),
@@ -4584,6 +5038,50 @@ mod tests {
         match runner.heap.get(id) {
             Some(HeapObject::Arguments { entries }) => entries.clone(),
             _ => panic!("arguments handle {id} is missing"),
+        }
+    }
+
+    /// Extracts the sentinel-framed segment a `process.rs` test
+    /// child wrote to one stream (the harness adds its own lines
+    /// around the frame on stdout).
+    fn framed_segment(bytes: &[u8]) -> &[u8] {
+        use super::process::{CHILD_BEGIN, CHILD_END};
+
+        let start = bytes
+            .windows(CHILD_BEGIN.len())
+            .position(|window| window == CHILD_BEGIN)
+            .expect("begin sentinel present")
+            + CHILD_BEGIN.len();
+        let end = start
+            + bytes[start..]
+                .windows(CHILD_END.len())
+                .position(|window| window == CHILD_END)
+                .expect("end sentinel present");
+        &bytes[start..end]
+    }
+
+    fn decode_echo_segment(payload: &[u8]) -> Vec<Vec<u8>> {
+        let count = u32::from_le_bytes(payload[0..4].try_into().expect("count prefix"));
+        let mut cursor = 4;
+        let mut decoded = Vec::new();
+        for _ in 0..count {
+            let len_bytes: [u8; 4] = payload[cursor..cursor + 4].try_into().expect("len prefix");
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            cursor += 4;
+            decoded.push(payload[cursor..cursor + len].to_vec());
+            cursor += len;
+        }
+        assert_eq!(cursor, payload.len());
+        decoded
+    }
+
+    fn buffer_bytes(runner: &Runner<'_, '_>, value: &Value) -> Vec<u8> {
+        let Value::Buffer(id) = value else {
+            panic!("expected a buffer value, got {value:?}");
+        };
+        match runner.heap.get(id) {
+            Some(HeapObject::Buffer { bytes, .. }) => bytes.clone(),
+            _ => panic!("buffer handle {id} is missing"),
         }
     }
 
@@ -5322,7 +5820,7 @@ mod tests {
 
     #[test]
     fn env_get_present_empty_absent_invalid_name_and_invalid_text() {
-        assert_eq!(EnvOp::ALL.len(), 16);
+        assert_eq!(EnvOp::ALL.len(), 22);
         for op in [
             EnvOp::Get,
             EnvOp::ReadText,
@@ -5335,6 +5833,12 @@ mod tests {
             EnvOp::JsonAsInt,
             EnvOp::JsonAsBool,
             EnvOp::JsonIsNull,
+            EnvOp::ProcessRun,
+            EnvOp::ProcessRunWithLimit,
+            EnvOp::ProcessRunStreamed,
+            EnvOp::ProcessStdout,
+            EnvOp::ProcessStderr,
+            EnvOp::ProcessStatus,
         ] {
             assert!(EnvOp::ALL.contains(&op), "EnvOp::ALL contains {op:?}");
         }
@@ -5698,6 +6202,435 @@ mod tests {
         assert_eq!(runner.allocations, runner.deallocations);
         assert!(runner.heap.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_run_dispatch_captures_streams_status_and_typed_errors() {
+        use super::process::{CHILD_MAGIC, CHILD_STDERR};
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let function = env_function(vec![
+            env_local(Type::Enum(SymbolId::from_index(PROCESS_RUN_RESULT_SYMBOL))),
+            env_local(Type::primitive(Primitive::Buffer)),
+            env_local(Type::Enum(SymbolId::from_index(TERMINATION_SYMBOL))),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::Arguments),
+            env_local(Type::ProcessOutput),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 6];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        set_string_local(&mut runner, &mut locals, 3, &exe_text);
+        let mut child_args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "echo-argv".to_owned(),
+        ];
+        child_args.extend(["a b", "雪"].iter().map(|arg| (*arg).to_owned()));
+        locals[4] = Some(runner.allocate_arguments(child_args));
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::ProcessRun,
+            vec![local(3), local(4)],
+        )
+        .expect("process run succeeds (exit 7 is success)");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("run result"));
+        assert_eq!(variant, 0, "Ok");
+        let output_value = fields[0].clone();
+        let Value::ProcessOutput(output_id) = output_value else {
+            panic!("Ok payload must be a process output");
+        };
+        match runner.heap.get(&output_id) {
+            Some(HeapObject::ProcessOutput { signaled, code, .. }) => {
+                assert!(!signaled);
+                assert_eq!(*code, 7);
+            }
+            _ => panic!("process output handle {output_id} is missing"),
+        }
+        assert!(
+            locals[3].is_some() && locals[4].is_some(),
+            "read operands stay live"
+        );
+        locals[5] = Some(output_value.clone());
+
+        // `process.stdout` returns an independent copy: mutating
+        // it leaves the sealed stream untouched.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(1),
+            EnvOp::ProcessStdout,
+            vec![local(5)],
+        )
+        .expect("stdout copy");
+        let stdout_bytes = buffer_bytes(&runner, locals[1].as_ref().expect("buffer"));
+        let expected_echo: Vec<Vec<u8>> = vec![b"a b".to_vec(), "雪".as_bytes().to_vec()];
+        assert_eq!(
+            decode_echo_segment(framed_segment(&stdout_bytes)),
+            expected_echo
+        );
+        let Value::Buffer(buffer_id) = locals[1].as_ref().expect("buffer") else {
+            panic!("stdout copy must be a buffer");
+        };
+        let buffer_id = *buffer_id;
+        match runner.heap.get_mut(&buffer_id) {
+            Some(HeapObject::Buffer { bytes, .. }) => bytes.push(99),
+            _ => panic!("buffer handle {buffer_id} is missing"),
+        }
+        match runner.heap.get(&output_id) {
+            Some(HeapObject::ProcessOutput { stdout, .. }) => {
+                assert_eq!(
+                    decode_echo_segment(framed_segment(stdout)),
+                    expected_echo,
+                    "the sealed stream is unchanged by copy mutation"
+                );
+            }
+            _ => panic!("process output handle {output_id} is missing"),
+        }
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(1),
+            EnvOp::ProcessStderr,
+            vec![local(5)],
+        )
+        .expect("stderr copy");
+        let stderr_bytes = buffer_bytes(&runner, locals[1].as_ref().expect("buffer"));
+        assert_eq!(framed_segment(&stderr_bytes), CHILD_STDERR);
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessStatus,
+            vec![local(5)],
+        )
+        .expect("status copy");
+        let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("termination"));
+        assert_eq!(variant, 0, "Exited");
+        assert!(matches!(fields.as_slice(), [Value::Int(7)]));
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+
+        // The borrowed output alias in local 5 must not be dropped
+        // separately: the result in local 0 owns that allocation.
+        let _alias = locals[5].take();
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        // Typed failures allocate only the two shells: relative
+        // executable, NUL argument, then missing absolute path.
+        fn check_typed_error(
+            runner: &mut Runner<'_, '_>,
+            function: &MirFunction,
+            locals: &mut [Option<Value>],
+            expected_tag: usize,
+        ) {
+            let local = |index: usize| Operand::Local(LocalId::from_index(index));
+            env_call(
+                runner,
+                function,
+                locals,
+                Some(0),
+                EnvOp::ProcessRun,
+                vec![local(3), local(4)],
+            )
+            .expect("typed process failure is not a trap");
+            let (variant, fields) = heap_enum(runner, locals[0].as_ref().expect("run result"));
+            assert_eq!(variant, 1, "Err");
+            assert_eq!(heap_enum(runner, &fields[0]).0, expected_tag);
+            runner.drop_value(take_local(locals, 0)).unwrap();
+        }
+
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        set_string_local(&mut runner, &mut locals, 3, "relative/tool");
+        check_typed_error(&mut runner, &function, &mut locals, 0);
+
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        set_string_local(&mut runner, &mut locals, 3, &exe_text);
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        locals[4] = Some(runner.allocate_arguments(vec!["a\0b".to_owned()]));
+        check_typed_error(&mut runner, &function, &mut locals, 1);
+
+        let mut missing = std::env::current_exe().expect("current exe");
+        missing.pop();
+        missing.push("yom-mir-no-such-executable");
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        set_string_local(
+            &mut runner,
+            &mut locals,
+            3,
+            missing.to_str().expect("missing path is text"),
+        );
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        locals[4] = Some(runner.allocate_arguments(Vec::new()));
+        check_typed_error(&mut runner, &function, &mut locals, 2);
+
+        runner.drop_value(take_local(&mut locals, 3)).unwrap();
+        runner.drop_value(take_local(&mut locals, 4)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn process_ops_reject_forged_calls_without_allocations_or_spawns() {
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let function = env_function(vec![
+            env_local(Type::Enum(SymbolId::from_index(PROCESS_RUN_RESULT_SYMBOL))),
+            env_local(Type::primitive(Primitive::Buffer)),
+            env_local(Type::Enum(SymbolId::from_index(TERMINATION_SYMBOL))),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::Arguments),
+            env_local(Type::ProcessOutput),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 6];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        set_string_local(&mut runner, &mut locals, 3, &exe_text);
+        locals[4] = Some(runner.allocate_arguments(Vec::new()));
+        locals[5] = Some(runner.allocate_process_output(vec![1], vec![2], true, 9));
+        let baseline = runner.allocations;
+
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessRun,
+                vec![local(3), local(4)],
+            ),
+            "is not a Result",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::ProcessStdout,
+                vec![local(5)],
+            ),
+            "is not buffer",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessStdout,
+                vec![local(4)],
+            ),
+            "needs a process output",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(1),
+                EnvOp::ProcessStatus,
+                vec![local(5)],
+            ),
+            "is not a Termination",
+        );
+        assert_internal(
+            env_call(
+                &mut runner,
+                &function,
+                &mut locals,
+                Some(0),
+                EnvOp::ProcessRun,
+                vec![local(5), local(4)],
+            ),
+            "needs a string executable",
+        );
+        assert_eq!(
+            runner.allocations, baseline,
+            "forged calls allocate nothing"
+        );
+        assert_eq!(runner.deallocations, 0);
+
+        // A well-formed status call over the same record reports
+        // the stored signaled termination.
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(2),
+            EnvOp::ProcessStatus,
+            vec![local(5)],
+        )
+        .expect("status of a stored record");
+        let (variant, fields) = heap_enum(&runner, locals[2].as_ref().expect("termination"));
+        assert_eq!(variant, 1, "Signaled");
+        assert!(matches!(fields.as_slice(), [Value::Int(9)]));
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+
+        for index in [3usize, 4, 5] {
+            runner.drop_value(take_local(&mut locals, index)).unwrap();
+        }
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
+    }
+
+    #[test]
+    fn process_run_with_limit_and_streamed_dispatch() {
+        use super::process::CHILD_MAGIC;
+
+        fn check_error(
+            runner: &mut Runner<'_, '_>,
+            function: &MirFunction,
+            locals: &mut [Option<Value>],
+            op: EnvOp,
+            with_limit: bool,
+            expected_tag: usize,
+        ) {
+            let local = |index: usize| Operand::Local(LocalId::from_index(index));
+            let mut operands = vec![local(1), local(2)];
+            if with_limit {
+                operands.push(local(3));
+            }
+            env_call(runner, function, locals, Some(0), op, operands)
+                .expect("typed process failure is not a trap");
+            let (variant, fields) = heap_enum(runner, locals[0].as_ref().expect("run result"));
+            assert_eq!(variant, 1, "Err");
+            assert_eq!(heap_enum(runner, &fields[0]).0, expected_tag);
+            runner.drop_value(take_local(locals, 0)).unwrap();
+        }
+
+        let module = env_module();
+        let mut runner = make_runner(&module, &[]);
+        let function = env_function(vec![
+            env_local(Type::Enum(SymbolId::from_index(PROCESS_RUN_RESULT_SYMBOL))),
+            env_local(Type::primitive(Primitive::String)),
+            env_local(Type::Arguments),
+            env_local(Type::int()),
+        ]);
+        let mut locals: Vec<Option<Value>> = vec![None; 4];
+        let local = |index: usize| Operand::Local(LocalId::from_index(index));
+        let exe_text = std::env::current_exe()
+            .expect("current exe")
+            .to_str()
+            .expect("current exe path is text")
+            .to_owned();
+        locals[2] = Some(runner.allocate_arguments(Vec::new()));
+
+        // Negative budget after a relative executable stays
+        // InvalidPath; with a valid executable it is
+        // InvalidArgument. Zero is a budget: the echo child's
+        // output exceeds it and the outcome is Capture.
+        set_string_local(&mut runner, &mut locals, 1, "relative/tool");
+        locals[3] = Some(Value::Int(-1));
+        check_error(
+            &mut runner,
+            &function,
+            &mut locals,
+            EnvOp::ProcessRunWithLimit,
+            true,
+            0,
+        );
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        set_string_local(&mut runner, &mut locals, 1, &exe_text);
+        check_error(
+            &mut runner,
+            &function,
+            &mut locals,
+            EnvOp::ProcessRunWithLimit,
+            true,
+            1,
+        );
+
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        let mut child_args = vec![
+            "process_child_entry".to_owned(),
+            "--nocapture".to_owned(),
+            "--".to_owned(),
+            CHILD_MAGIC.to_owned(),
+            "echo-argv".to_owned(),
+        ];
+        child_args.push("budgeted".to_owned());
+        locals[2] = Some(runner.allocate_arguments(child_args));
+        locals[3] = Some(Value::Int(0));
+        check_error(
+            &mut runner,
+            &function,
+            &mut locals,
+            EnvOp::ProcessRunWithLimit,
+            true,
+            3,
+        );
+
+        // A sufficient caller budget captures success, and a
+        // streamed run over the same operands retains nothing.
+        locals[3] = Some(Value::Int(1_048_576));
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::ProcessRunWithLimit,
+            vec![local(1), local(2), local(3)],
+        )
+        .expect("budgeted run succeeds");
+        let (variant, _) = heap_enum(&runner, locals[0].as_ref().expect("run result"));
+        assert_eq!(variant, 0, "Ok");
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        env_call(
+            &mut runner,
+            &function,
+            &mut locals,
+            Some(0),
+            EnvOp::ProcessRunStreamed,
+            vec![local(1), local(2)],
+        )
+        .expect("streamed run succeeds");
+        let (variant, fields) = heap_enum(&runner, locals[0].as_ref().expect("run result"));
+        assert_eq!(variant, 0, "Ok");
+        let Value::ProcessOutput(output_id) = fields[0] else {
+            panic!("Ok payload must be a process output");
+        };
+        match runner.heap.get(&output_id) {
+            Some(HeapObject::ProcessOutput {
+                stdout,
+                stderr,
+                signaled,
+                code,
+            }) => {
+                assert!(stdout.is_empty() && stderr.is_empty());
+                assert!(!signaled);
+                assert_eq!(*code, 7);
+            }
+            _ => panic!("process output handle {output_id} is missing"),
+        }
+        runner.drop_value(take_local(&mut locals, 0)).unwrap();
+
+        runner.drop_value(take_local(&mut locals, 1)).unwrap();
+        runner.drop_value(take_local(&mut locals, 2)).unwrap();
+        assert_eq!(runner.allocations, runner.deallocations);
+        assert!(runner.heap.is_empty());
     }
 
     const JSON_ERROR_SYMBOL: usize = 100;

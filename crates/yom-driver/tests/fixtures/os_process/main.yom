@@ -1,0 +1,71 @@
+import std.env
+import std.process
+
+fn report(take output: ProcessOutput):
+    let copy = clone(output)
+    let out = process.stdout(output)
+    let err = process.stderr(copy)
+    print(buffer_len(out))
+    print(buffer_len(err))
+    if buffer_len(err) > 0:
+        let expected: u8 = 255
+        assert buffer_get(err, 0) == expected
+    match process.status(copy):
+        case Termination.Exited(code):
+            print(code)
+        case Termination.Signaled(signal):
+            print(0 - signal)
+
+fn launch(mode: string, path: string, args: Arguments) -> Result[ProcessOutput, ProcessError]:
+    if mode == "stream":
+        return process.run_streamed(path, args)
+    if mode == "limit":
+        return process.run_with_limit(path, args, 8388608)
+    if mode == "negative":
+        return process.run_with_limit(path, args, -1)
+    return process.run(path, args)
+
+fn run(input: Arguments):
+    var args = env.empty_args()
+    var index = 2
+    while index < env.count(input):
+        match env.at(input, index):
+            case Option.Some(value):
+                env.append(mut args, move value)
+            case Option.None:
+                assert false
+        index += 1
+    let mode = argument(input, 0)
+    match env.at(input, 1):
+        case Option.Some(path):
+            match launch(mode, path, args):
+                case Result.Ok(output):
+                    report(move output)
+                case Result.Err(error):
+                    match error:
+                        case ProcessError.InvalidPath:
+                            print("path")
+                        case ProcessError.InvalidArgument:
+                            print("argument")
+                        case ProcessError.Launch:
+                            print("launch")
+                        case ProcessError.Capture:
+                            print("capture")
+                        case ProcessError.Wait:
+                            print("wait")
+        case Option.None:
+            assert false
+
+fn argument(input: Arguments, index: int) -> string:
+    match env.at(input, index):
+        case Option.Some(value):
+            return value
+        case Option.None:
+            return ""
+
+fn main():
+    match env.args():
+        case Result.Ok(input):
+            run(input)
+        case Result.Err(error):
+            assert false

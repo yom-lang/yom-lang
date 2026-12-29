@@ -73,7 +73,7 @@ pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>>
     verify_module_with_grants(module, None)
 }
 
-/// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`
+/// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`/`std.process`
 /// grant context (ADR-029, argument-bindings checkpoint, the
 /// P5.11/P5.13 production integration and the P5.15 production
 /// JSON integration of ADR-030) and returns the same
@@ -3231,7 +3231,7 @@ impl Verifier {
                     }
                 }
                 CallTarget::Env(op) => {
-                    // Private `std.env`/`std.fs`/`std.json` operation
+                    // Private `std.env`/`std.fs`/`std.json`/`std.process` operation
                     // (ADR-029/ADR-030):
                     // authorized only inside its granted wrapper,
                     // with the ordinary call window projected from
@@ -3253,7 +3253,7 @@ impl Verifier {
         }
     }
 
-    /// Validates the granted `std.env`/`std.fs`/`std.json` context
+    /// Validates the granted `std.env`/`std.fs`/`std.json`/`std.process` context
     /// against this module (ADR-029/ADR-030): every granted wrapper
     /// present in the module must carry exactly the reviewed
     /// operation signature, and the canonical enums the present
@@ -3325,7 +3325,7 @@ impl Verifier {
         }
     }
 
-    /// Verifies one private `std.env`/`std.fs`/`std.json` operation
+    /// Verifies one private `std.env`/`std.fs`/`std.json`/`std.process` operation
     /// call (ADR-029/ADR-030)
     /// through the ordinary function-call rules: the shared
     /// descriptor supplies arity, parameter types and modes; the
@@ -3664,7 +3664,7 @@ impl Verifier {
     /// Expected start markers for a call instruction: `None` only for
     /// a user call whose signature is unknown (its dedicated
     /// unknown-symbol diagnostic stands alone); builtin calls expect
-    /// no markers at all. Private `std.env`/`std.fs`/`std.json`
+    /// no markers at all. Private `std.env`/`std.fs`/`std.json`/`std.process`
     /// operations are not builtins for this purpose: ADR-029/
     /// ADR-030 project the ordinary function-call window from the
     /// shared descriptor, so an append takes `BorrowMut` on
@@ -4821,7 +4821,7 @@ fn apply_flow_transition(
             args,
             ..
         } => {
-            // Private `std.env`/`std.fs`/`std.json` operations
+            // Private `std.env`/`std.fs`/`std.json`/`std.process` operations
             // project the ordinary call window (ADR-029/ADR-030):
             // a `take` argument (append's
             // string) transfers ownership and is consumed here, an
