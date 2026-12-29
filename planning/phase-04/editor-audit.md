@@ -1,6 +1,6 @@
 # DX.01 — opening a Yom file after installing Alpha 1
 
-**Audit in progress.** The first failure is distribution: installing the
+**Windows and Linux observations collected.** The first failure is distribution: installing the
 compiler does not register `.yom` with VS Code. A second failure remains
 possible even with the extension: a running editor can inherit an older PATH.
 Neither needs new compiler syntax or a language server.
@@ -28,10 +28,33 @@ Neither needs new compiler syntax or a language server.
   present. All seven Core examples opened, Check/Run/Build/Test worked,
   three snippets inserted, and negative diagnostics passed. The host
   auto-trusted the temporary folder; trust refusal was unit-tested only.
-- Windows audit pending DX.05 `windows-audit`: record run URL, job ID, source
-  SHA, archive digest, host/editor versions, language ID and CLI result for
-  each profile. Compare a plain profile with a development host using the
-  same saved file, before and after PATH refresh. Do not infer from Linux.
+- Linux installed preview `yom-language.yom@0.1.0`, SHA-256
+  `d16ed55a7ba12d8103976c9b96676b1e5ad6c1656103d45dc6780b047a9b2e71`,
+  passed `editor_test_runner.js` in a fresh profile with a neutral test
+  extension and the remote debug CLI (`20261229T031827Z-9e9d831fb897`).
+  This covered commands, snippets, indentation and diagnostic recovery,
+  not visible colors or a clean install of the packaged CLI.
+
+### Windows reproduction
+
+[Windows audit run 52439648883, job 162219243921](https://github.com/yom-lang/yom-lang/actions/runs/52439648883/job/162219243921)
+at `5dae7e0e1edb45383b884d7cec13804414ec6b9d`, `windows-2025` image
+`win25-vs2026` / `20261213.340.1`. The ZIP matched the release digest above.
+All four in-host `facts.vscodeVersion` values were `1.151.1`; the separate
+`Code.exe --version` probe timed out and left the outer version null.
+The installed compiler ran `hello.yom` directly without `cl.exe` on PATH
+or `INCLUDE`/`LIB` set. The editor used no explicit CLI override.
+
+| Fresh profile | Inherited Yom bin | Observed |
+|---|---|---|
+| No Yom extension | Absent | `plaintext`, no Yom commands |
+| No Yom extension | Present | `plaintext`, no Yom commands |
+| Development extension | Absent | `yom`, Check cancelled despite updated user PATH |
+| Development extension | Present | `yom`, clean Check; Unicode `E1001` at zero-based line 1 UTF-16 `[17,18)`; Run printed `Yom` three times |
+
+Restarting the editor helps discovery but cannot add language support.
+The two gaps are reproducible independently. Windows VSIX installation and
+rendered colors remain DX.05 work; the audit did not establish either.
 
 ## Source findings and regression cases
 
