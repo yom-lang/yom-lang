@@ -625,6 +625,11 @@ def classify_discovery(scenario: dict, launch: dict) -> None:
         return
     kind = scenario.get("kind") or "unknown"
     scenario["expectedCurrent"] = DISCOVERY_EXPECTED.get(kind, "unknown discovery scenario")
+    if (facts.get("processPathHasYomBin") is not (scenario["pathMode"] == "refreshed")
+            or facts.get("isTrusted") is not (kind != "untrusted")):
+        scenario["classification"] = "unexpected-failure"
+        scenario["observedSummary"] = "Editor PATH or workspace trust differs from the requested scenario"
+        return
     commands = facts.get("yomCommands") or []
     if not (
         facts.get("languageId") == "yom"
@@ -641,13 +646,15 @@ def classify_discovery(scenario: dict, launch: dict) -> None:
     hello = facts.get("helloCheck") or {}
     hello_ok = (
         hello.get("attempted") is True
-        and hello.get("cancelled") is not True
-        and not hello.get("diagnostics")
+        and hello.get("cancelled") is False
+        and hello.get("parseError") is False
+        and hello.get("resultDiagnostics") == 0
+        and hello.get("diagnostics") == []
     )
     cancelled_clean = (
         hello.get("attempted") is True
         and hello.get("cancelled") is True
-        and not hello.get("diagnostics")
+        and hello.get("diagnostics") == []
     )
     cli_ok = True
     if scenario.get("expectedCliPath"):
@@ -657,7 +664,7 @@ def classify_discovery(scenario: dict, launch: dict) -> None:
     if kind in ("stale", "valid-override"):
         ok = hello_ok and cli_ok
     elif kind == "refreshed":
-        ok = _full_exercise_ok(facts)
+        ok = hello_ok and _full_exercise_ok(facts)
     elif kind in ("invalid-override", "missing-cli"):
         ok = cancelled_clean and cli_ok
     elif kind == "untrusted":

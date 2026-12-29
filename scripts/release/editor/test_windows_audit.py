@@ -21,7 +21,9 @@ def _facts(**overrides):
         "languageId": "yom",
         "yomExtensionPresent": True,
         "yomCommands": ["yom.check", "yom.run"],
-        "helloCheck": {"attempted": True, "cancelled": False, "diagnostics": []},
+        "processPathHasYomBin": False,
+        "helloCheck": {"attempted": True, "cancelled": False, "diagnostics": [],
+                       "parseError": False, "resultDiagnostics": 0},
         "helloRun": {"attempted": False, "cancelled": False, "stdout": None},
         "isTrusted": True,
         "cliPath": {"globalValue": None, "machineValue": None},
@@ -67,6 +69,9 @@ class DiscoveryClassifyTests(unittest.TestCase):
 
     def test_stale_must_succeed(self):
         self.assertEqual(self.classify("stale", _facts()), "pass")
+        self.assertEqual(self.classify("stale", _facts(processPathHasYomBin=True)), "unexpected-failure")
+        incomplete = _facts(helloCheck={"attempted": True, "diagnostics": []})
+        self.assertEqual(self.classify("stale", incomplete), "unexpected-failure")
         cancelled = _facts(
             helloCheck={"attempted": True, "cancelled": True, "diagnostics": []}
         )
