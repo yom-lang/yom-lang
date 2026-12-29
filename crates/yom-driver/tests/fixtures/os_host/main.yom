@@ -54,7 +54,10 @@ fn main():
     inspect("YOM_HOST_EMPTY")
     inspect("YOM_HOST_MISSING")
     inspect("YOM_HOST_VALUE")
+    inspect("YOM_HOST_INVALID")
     inspect("bad=name")
+    inspect("CAFÉ")
+    inspect("café")
     match env.get("YOM_HOST_PATH"):
         case Result.Ok(setting):
             match setting:

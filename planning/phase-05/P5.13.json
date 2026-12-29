@@ -50,7 +50,7 @@
   "inputs": ["Native argv units, post-source -- delimiter, trusted fixture and malformed catalog/MIR variants per ADR-029"],
   "outputs": ["Exact child arguments; startup snapshot excluding executable; no test arguments; merged EnvError", "Production args, empty_args, append, count and at per ADR-029; no access to private operations outside the trusted module"],
   "fixtures": ["ADR-029 CLI and startup cases, including non-Unicode units, Windows wide startup, and os_types/app/main.yom enabled", "ADR-029 acceptance matrix: stdlib/std/env.yom, show.yom, owners.yom, invalid.yom; CLI/driver os_env.rs; catalog and verifier negatives", "examples/restock/main.yom imports a local stock library. Target quantity, item name and current quantity produce the nonnegative restock count. Test spaces, Unicode, invalid input and missing arguments via yom run. Persistence follows P5.11."],
-  "unresolved_semantics": ["Review env.get native parity and nested result grants separately before exposing lookup."],
+  "unresolved_semantics": ["Integration review corrections are being verified; Windows Unicode case and invalid native text parity are exercised at the Yom boundary."],
   "scope": [
     "Environment and arguments",
     "Read args and environment safely"

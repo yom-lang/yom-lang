@@ -74,7 +74,7 @@ above.
   sentinels. See `ADR-018.md` and `ADR-019.md`.
 - Standard library imports come only from the bundled explicit catalog, for
   example `import std.math`, `import std.string`, `import std.io`,
-  `import std.convert` or `import std.testing`. The preview exposes 18
+  `import std.convert` or `import std.testing`. The preview exposes 20
   modules; check `STDLIB.md`, `stdlib/*.md` and `DIAGNOSTICS.md` for exact
   signatures and failure behavior. Project-local imports use the nearest
   `yom.toml` `[dependencies]` path entries and never search the current
@@ -96,7 +96,7 @@ above.
    changed, `yom run src/main.yom` after edits. Fix every error; do not silence
    tests, delete `requires`/`ensures` checks or use `discard_result` to hide a
    real failure.
-4. If a feature is missing (for example file I/O, environment lookup, `std.process`,
-   generics or async), report that limitation and ask the owner instead of
-   inventing syntax or bypassing the compiler.
+4. If a feature is missing (for example `std.process`, generics or async),
+   report that limitation and ask the owner instead of inventing syntax or
+   bypassing the compiler.
 5. Do not edit installed Yom documentation; treat it as read-only reference.

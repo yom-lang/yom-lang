@@ -38,6 +38,63 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn check_editor_and_failed_build_have_no_host_effects() {
+    let scratch = Scratch::new("no-effects");
+    let target = scratch.0.join("must-not-exist.txt");
+    let target_text = target.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        "import std.env\nimport std.fs\n\nfn main():\n\
+         \x20   match env.get(\"YOM_NO_EFFECT\"):\n\
+         \x20       case Result.Ok(setting):\n\
+         \x20           match setting:\n\
+         \x20               case Option.Some(value):\n\
+         \x20                   print(value)\n\
+         \x20               case Option.None:\n\
+         \x20                   print(\"absent\")\n\
+         \x20       case Result.Err(error):\n\
+         \x20           print(\"error\")\n\
+         \x20   match fs.write_text(\"{target_text}\", \"should not write\"):\n\
+         \x20       case Result.Ok():\n\
+         \x20           print(\"wrote\")\n\
+         \x20       case Result.Err(error):\n\
+         \x20           print(\"failed\")\n"
+    );
+    let path = scratch.0.join("no_effects.yom");
+    fs::write(&path, &source).unwrap();
+    let checked = check_file(&path);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    assert!(!target.exists(), "check must not create the target file");
+    let analyzed = yom_driver::editor::analyze(&source, source.len());
+    assert!(
+        analyzed.diagnostics.is_empty(),
+        "{:?}",
+        analyzed.diagnostics
+    );
+    assert!(
+        !target.exists(),
+        "editor analysis must not create the target file"
+    );
+
+    let failed_source =
+        format!("import std.fs\n\nfn main():\n    fs.write_text(\"{target_text}\", \"x\")\n");
+    let failed_path = scratch.0.join("failed.yom");
+    fs::write(&failed_path, failed_source).unwrap();
+    let output = scratch.0.join("failed-artifact.exe");
+    let failed = build_file(&failed_path, &output);
+    assert!(
+        failed
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_str() == "E2025"),
+        "{:?}",
+        failed.diagnostics
+    );
+    assert!(failed.artifact.is_none());
+    assert!(!output.exists(), "failed build must not create an artifact");
+    assert!(!target.exists(), "failed build must not run fs.write_text");
+}
+
+#[test]
 fn private_names_never_grant_access_and_user_declarations_stay_ordinary() {
     let scratch = Scratch::new("private");
     for name in ["args", "empty_args", "append", "count", "at"] {

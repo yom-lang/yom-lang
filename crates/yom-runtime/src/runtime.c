@@ -2031,15 +2031,6 @@ static int64_t yom_os_directory_tag_windows(const wchar_t *path) {
 }
 
 /*
- * Encode one already-validated borrowed UTF-8 string as a tracked
- * NUL-terminated wide string. At most one wide unit is produced
- * per input byte, so the scratch allocation is input length plus
- * terminator; the decode rechecks continuation bytes and scalar
- * ranges defensively and returns NULL (never a lossy substitute)
- * for anything malformed. Callers validate first, so a NULL here
- * is reported as the operation's Io tag.
- */
-/*
  * Checks the wide path's Win32 shape before host probing: NTFS
  * components are limited to 255 UTF-16 units and the extended path
  * limit is 32,767 units. A path violating either is InvalidPath,
@@ -2072,6 +2063,15 @@ static int yom_os_wide_path_shape_valid(const wchar_t *path) {
     }
 }
 
+/*
+ * Encode one already-validated borrowed UTF-8 string as a tracked
+ * NUL-terminated wide string. At most one wide unit is produced
+ * per input byte, so the scratch allocation is input length plus
+ * terminator; the decode rechecks continuation bytes and scalar
+ * ranges defensively and returns NULL (never a lossy substitute)
+ * for anything malformed. Callers validate first, so a NULL here
+ * is reported as the operation's Io tag.
+ */
 static wchar_t *yom_os_utf8_to_wide(const char *text, int64_t line,
                                     int64_t column) {
     uint64_t length = (uint64_t)strlen(text);
