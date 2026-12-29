@@ -8,10 +8,9 @@ guide governs writing and running Yom programs with the installed toolchain.
 
 All documentation files named in this guide live inside the installed `docs/`
 directory (for example `docs/LANGUAGE.md` and `docs/stdlib/math.md`); the
-archive-root `AGENTS.md` is a copy of `docs/AI_AGENTS.md`, and only
-`GETTING_STARTED.md`, `RELEASE_NOTES.md` and `AGENTS.md` are duplicated at the
-archive root. New projects reference the absolute path of that installed
-`docs/` directory.
+archive root also carries `GETTING_STARTED.md`, `RELEASE_NOTES.md`,
+`AGENTS.md` (a copy of `docs/AI_AGENTS.md`) and `README.md`. New projects
+reference the absolute path of that installed `docs/` directory.
 
 ## Working alongside VS Code
 
@@ -34,8 +33,8 @@ New projects created with `yom new <directory>` include an `AGENTS.md` that
 points to the installed documentation directory. Read the relevant files
 (under the installed `docs/` directory) before editing:
 
-- `GETTING_STARTED.md` — installation, linker prerequisites, first commands
-  and clean-install checks.
+- `GETTING_STARTED.md` — Windows-first and Linux installation, linker
+  prerequisites, VS Code setup, first commands and troubleshooting.
 - `STDLIB.md` and `stdlib/*.md` — the 18 bundled modules, exact public
   signatures, failure behavior and limits.
 - `LANGUAGE.md`, `GRAMMAR.md` and `TYPE_SYSTEM.md` — syntax, types,
@@ -210,10 +209,12 @@ boundaries.
 
 ## Preview limits
 
-This is the `v0.1.0-alpha.1` developer preview. `yom new` creates a starter
+This is the `v0.1.0-alpha.2` developer preview. `yom new` creates a starter
 project; `fmt` and `inspect` are recognized but still return `E0001` (exit
-2). There is no manifest/package loader, user-module graph, traits,
-generics, async/concurrency, networking or foreign-function interface in
-this preview. Native Linux x86-64 GNU and Windows x86-64 MSVC are the
-supported build hosts; generated programs require a compatible host linker
-toolchain as described in `GETTING_STARTED.md`.
+2). The VS Code extension is a separate manual VSIX (`yom-0.1.1.vsix`) and
+has no Marketplace listing or language server. There is no manifest/package
+loader, user-module graph, traits, generics, async/concurrency, networking
+or foreign-function interface in this preview. Native Linux x86-64 GNU and
+Windows x86-64 MSVC are the supported build hosts; generated programs
+require a compatible host linker toolchain as described in
+`GETTING_STARTED.md`.

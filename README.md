@@ -9,18 +9,19 @@ Contract.
 
 ## Developer preview
 
-The **Yom v0.1.0-alpha.1** developer preview supports native Linux x86-64 GNU
-and Windows x86-64 MSVC. See [Getting started](docs/GETTING_STARTED.md) for
-installation, linker prerequisites, archive contents and clean-install
-commands; [release notes](docs/releases/v0.1.0-alpha.1.md) for what is
-included and known limitations; and [AI agent guide](docs/AI_AGENTS.md)
-(bundled as `AGENTS.md` in the release archive) for rules and documentation
-references used by coding agents. `yom new <DIRECTORY>` creates a starter
-project with its own `AGENTS.md` referencing the installed documentation.
-Alpha 1 included no editor package — the [VS Code extension
-README](editors/vscode/README.md) describes the development extension
-and the provisional Alpha 2 manual-install procedure (no published
-VSIX or Marketplace listing yet).
+The **Yom v0.1.0-alpha.2** developer preview supports native Linux x86-64 GNU
+and Windows x86-64 MSVC and adds a manually installable VS Code extension
+(`yom-0.1.1.vsix`), supplied separately from the compiler archive. See
+[Getting started](docs/GETTING_STARTED.md) for installation, linker
+prerequisites, the VSIX install and clean-install checks; [release
+notes](docs/releases/v0.1.0-alpha.2.md) for what is included and known
+limitations; the [VS Code extension README](editors/vscode/README.md) for
+editor commands, settings and troubleshooting; and the [AI agent
+guide](docs/AI_AGENTS.md) (bundled as `AGENTS.md` in the release archive) for
+rules and documentation references used by coding agents. `yom new
+<DIRECTORY>` creates a starter project with its own `AGENTS.md` referencing
+the installed documentation. The extension is not distributed through the
+Marketplace; install it from the release VSIX after verifying its checksum.
 
 ## Start here
 

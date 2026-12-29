@@ -10,30 +10,19 @@ compiler: every command runs the separate installed `yom` CLI
 running, building, or testing a program happens only when you invoke
 `Yom: Run File`, `Yom: Build File`, or `Yom: Test File` explicitly.
 
-> **Status: published CLI, provisional editor package.**
+> **Yom v0.1.0-alpha.2 editor preview**
 >
-> - **Published:** the Yom v0.1.0-alpha.1 CLI archives for Windows
->   x86-64 MSVC and Linux x86-64 GNU. Alpha 1 contains **no VSIX and
->   no Marketplace listing**, so with Alpha 1 alone this extension is
->   not installed for you and `.yom` files are plain text in VS Code
->   until a package is supplied (the terminal workflow in the
->   compiler archive's `GETTING_STARTED.md` works regardless).
-> - **Provisional:** an Alpha 2 VSIX is planned but, at this copy
->   freeze, **no VSIX has been published**. The manual VSIX install
->   steps below apply only when a candidate release supplies the
->   file; use only the file name and checksum given in its release
->   notes. Do not treat a Marketplace search result or a future
->   listing as available until that release says so.
-> - **Validated so far:** the development extension (P3.24) passed
->   its full isolated editor profile on the provisioned Linux host
->   (Node.js 26.7 / VS Code 1.151.1), including tokenization of the
->   seven Core examples, contributed-snippet insertions, and all
->   four CLI commands. That validates that Linux host only. The
->   installed-package journey on Windows (and a fresh-profile pass
->   on Linux) is Alpha 2 acceptance work still to be done, so the
->   Windows steps below are the candidate procedure to be verified,
->   not a claim that they have passed. Rendered colours remain
->   unverified on any host (see Limitations).
+> This extension is supplied as `yom-0.1.1.vsix` for manual installation
+> in VS Code. It is **not listed in the Marketplace**, and the VSIX
+> contains no compiler or linker. The compiler CLI is a separate download:
+> `yom-v0.1.0-alpha.2-windows-x86_64.zip` for Windows x86-64 MSVC or
+> `yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` for Linux x86-64 GNU. Verify
+> every download against `SHA256SUMS.txt`. Alpha 1 archives remain
+> published separately and include no VS Code extension.
+>
+> The extension declares VS Code 1.85 or newer; release qualification uses
+> VS Code 1.151.1. Supported hosts are native Windows x86-64 and Linux
+> x86-64 GNU. See Limitations for what this preview does not provide.
 
 ## What you get
 
@@ -65,18 +54,17 @@ running, building, or testing a program happens only when you invoke
 ## Install the Yom CLI first
 
 Highlighting and snippets work without the compiler. For diagnostics
-and commands, install a separate published CLI archive first
-(full steps, checksum checks, and recovery guidance are in the
-archive's `GETTING_STARTED.md`), then install the extension. On
-Windows, the reference layout is a manual, per-user install — no
-installer and no administrator rights:
+and commands, install the separate CLI archive first (full steps,
+checksum checks, and recovery guidance are in `GETTING_STARTED.md`),
+then install the extension. On Windows, the reference layout is a
+manual, per-user install — no installer and no administrator rights:
 
-1. Download `yom-v0.1.0-alpha.1-windows-x86_64.zip` and
-   `SHA256SUMS.txt` from the v0.1.0-alpha.1 release, and verify the
-   zip hash in PowerShell:
+1. Download `yom-v0.1.0-alpha.2-windows-x86_64.zip` and
+   `SHA256SUMS.txt` from the release, and verify the zip hash in
+   PowerShell:
 
    ```powershell
-   Get-FileHash .\yom-v0.1.0-alpha.1-windows-x86_64.zip -Algorithm SHA256
+   Get-FileHash .\yom-v0.1.0-alpha.2-windows-x86_64.zip -Algorithm SHA256
    Select-String -Path .\SHA256SUMS.txt -Pattern 'windows-x86_64.zip$'
    ```
 
@@ -97,10 +85,10 @@ installer and no administrator rights:
    ```
 
    `Get-Command` should show the `...\Programs\Yom\bin\yom.exe`
-   path. The Alpha 1 preview reports `yom 0.1.0`.
+   path. `yom --version` reports `yom 0.1.0` for this preview.
 
 On Linux x86-64 GNU the equivalent manual install is to verify
-`yom-v0.1.0-alpha.1-linux-x86_64.tar.gz` with
+`yom-v0.1.0-alpha.2-linux-x86_64.tar.gz` with
 `sha256sum -c --ignore-missing SHA256SUMS.txt`, extract it into
 `~/.local/opt/yom` (`mkdir -p ~/.local/opt/yom` then
 `tar -xzf <archive> -C ~/.local/opt/yom --strip-components=1`),
@@ -119,28 +107,23 @@ passes cleanly; see Troubleshooting.
 
 ## Install this extension
 
-### From a supplied VSIX (the Alpha 2 candidate route, when published)
+### From the supplied VSIX
 
-No VSIX was included in Alpha 1 and none is published yet (see the
-status note at the top). When a candidate release supplies one:
-
-1. Download the `.vsix` file named in that candidate's release
-   notes and verify its SHA-256 against the checksum supplied with
-   the candidate.
+1. Verify `yom-0.1.1.vsix` against the `SHA256SUMS.txt` supplied with
+   the release (see `GETTING_STARTED.md` section 1.1 for the PowerShell
+   command).
 2. In VS Code, open the Extensions view (`Ctrl+Shift+X`), choose
    **Views and More Actions…** (the `...` menu), select
    **Install from VSIX…**, and pick the file. Or, from a terminal:
-   `code --install-extension <path-to-file>.vsix` using the exact
-   file name from the release notes.
-3. Open a project containing a `.yom` file and confirm VS Code
-   selects the Yom language for it. If it still shows plain text,
-   fully restart VS Code and confirm the extension is enabled in
-   the Extensions view. No workspace setting or project file is
-   needed: commands act on the active `.yom` file.
+   `code --install-extension .\yom-0.1.1.vsix`.
+3. Fully restart VS Code (next section). Open a project containing a
+   `.yom` file and confirm VS Code selects the Yom language for it. If
+   it still shows plain text, confirm the extension is enabled in the
+   Extensions view. No workspace setting or project file is needed:
+   commands act on the active `.yom` file.
 
-Do not rely on the Marketplace for this package until a release
-announces a listing; the manual VSIX route above is
-store-independent.
+This manual VSIX route is store-independent; the extension is not
+distributed through the Marketplace in this preview.
 
 ### Fully restart VS Code after PATH or extension changes
 
@@ -193,11 +176,13 @@ editor launched are invisible to that running editor.
 ### Explicit override with `yom.cliPath`
 
 Leave `yom.cliPath` empty in the normal case: the extension looks
-up `yom` on the editor's `PATH`. Starting with preview 0.1.1, if
-Windows VS Code cannot find it there, it also checks
-`%LOCALAPPDATA%\Programs\Yom\bin\yom.exe`. This helps when VS Code
-was already open during installation. An explicit setting takes
-priority; clear a broken override to restore automatic discovery.
+up `yom` on the editor's `PATH`. The 0.1.1 extension also checks
+`%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` on Windows if that lookup
+fails, provided no override is set. This helps when VS Code was
+already open during installation. An explicit setting takes priority;
+an invalid explicit override is reported and is never silently
+replaced by the standard install. Clear a broken override to restore
+automatic discovery.
 Set it explicitly only when you keep several installs, cannot rely
 on PATH (for example a desktop session that has not picked up a
 new login-shell PATH on Linux), or the editor still reports the
@@ -388,11 +373,11 @@ at the removed binary, delete `~/.local/opt/yom`, and restart the
 editor and shell. Step-by-step removal commands are in
 `GETTING_STARTED.md` (Windows section 7, Linux section 8).
 
-**Reinstall:** repeat "Install the Yom CLI first" and, for a
-supplied VSIX, "From a supplied VSIX" above — verify the new
-archive's checksum, confirm `yom --version` from a new terminal,
-fully restart VS Code, and re-run **Yom: Check File** on a starter
-project before debugging anything else.
+**Reinstall:** repeat "Install the Yom CLI first" and "From the
+supplied VSIX" above — verify the new files' checksums, confirm
+`yom --version` from a new terminal, fully restart VS Code, and re-run
+**Yom: Check File** on a starter project before debugging anything
+else.
 
 ## Development and tests
 
@@ -442,11 +427,12 @@ rbuild client flags, not profile settings).
   unsafe workspace values and untrusted workspaces), the four argv
   shapes, stale-response gating, and cross-file consistency. It
   needs no editor host.
-- `tests/cli_smoke.py` — needs a built `yom` binary. Copies
-  `examples/hello.yom` into a temporary path with spaces and
-  verifies check (empty diagnostics), run (prints `Yom` three
-  times), build to a separate output (built program runs), test
-  (the addition test passes), and the LF/CRLF Unicode fixtures.
+- `tests/cli_smoke.py` — needs a built `yom` binary. Checks the
+  completed editor language fixtures, then copies `examples/hello.yom`
+  into a temporary path with spaces and verifies check (empty
+  diagnostics), run (prints `Yom` three times), build to a separate
+  output (built program runs), test (the addition test passes), and the
+  LF/CRLF Unicode fixtures.
 - `tests/editor_smoke.sh` — needs the VS Code Electron binary
   (`YOM_CODE_BIN`, default `/usr/share/code/code`), `xvfb-run`,
   `xauth`, and the CLI binary (argument, `YOM_CLI`, or the
@@ -494,13 +480,12 @@ rbuild client flags, not profile settings).
   dependencies; this script is not part of the extension
   runtime). `--synthetic` asserts actual token scopes for
   `fn`/`struct`/`pub`, `else if`, `len`, `to_string`, strings,
-  comments, and integer/float literals on a fixed fixture
-  (63/63 checks passed on the provisioned VS Code 1.151.1).
-  `--examples` tokenizes all seven Core programs asserting
-  `source.yom`-rooted scopes and content-derived scope checks;
-  it runs as part of the final profile pipeline (109/109 checks
-  passed with P3.22 accepted). Missing or changed
-  bundled internals fail loudly (exit 2) instead of skipping.
+  comments, integer/float literals and the language fixtures against a
+  fixed synthetic fixture. `--examples` tokenizes all seven Core
+  programs asserting `source.yom`-rooted scopes and content-derived
+  scope checks. Both run as part of the final profile pipeline. Missing
+  or changed bundled internals fail loudly (exit 2) instead of
+  skipping.
   Run the synthetic fixture alone with:
   `rbuild --profile editor env ELECTRON_RUN_AS_NODE=1 /usr/share/code/code editors/vscode/tests/textmate_smoke.js --synthetic`.
 
@@ -600,14 +585,11 @@ stale check results.
 
 - TextMate **scopes** are verified by `tests/textmate_smoke.js`
   using VS Code’s bundled textmate/oniguruma modules (synthetic
-  fixture and all seven Core examples, in the final profile).
-  Rendered **colours are not**
-  verified: themes map scopes to colours in the UI layer, and
-  no public extension API exposes token scopes or colours to
-  the in-host runner (`inspectTmScopes` is an interactive UI
-  command; the semantic-tokens provider API is for LSP tokens,
-  which this extension does not provide). Colour appearance
-  must be confirmed by a human looking at the editor.
+  fixture, language fixtures and all seven Core examples). Rendered
+  **colours** depend on the active VS Code theme; the release
+  qualification records light- and dark-theme editor evidence
+  separately from token-scope tests, since no public extension API
+  exposes rendered colours to the in-host probe.
 - No language server, hover, go-to-definition, semantic
   completion, formatter, code actions, or debugger (later
   phases). Snippet suggestions are VS Code's built-in snippet
@@ -619,17 +601,11 @@ stale check results.
   child is terminated (no Job Objects), so a spawned program
   may survive; a descendant that creates its own session can
   also escape the group on POSIX.
-- No published VSIX or Marketplace listing exists yet; the
-  install routes are the development-host load above today, or a
-  supplied candidate VSIX when one is published (see the status
-  note at the top).
+- Distribution is manual VSIX installation; this preview has no
+  Marketplace listing. The compiler archive does not bundle the VSIX.
 - Only `file:` documents are supported.
-- The only validated host is the Linux remote builder running
-  `rbuild --profile editor` to its completion marker.
-  `package.json` declares `engines.vscode: ^1.85.0` as the
-  minimum supported VS Code, but only VS Code **1.151.1** on
-  Linux has actually been tested; other versions in the
-  declared range are unproven. Windows installed-package use is
-  the Alpha 2 candidate procedure in this README and still needs
-  its native Windows validation pass before it can be claimed as
-  tested; there is no published macOS CLI archive.
+- Supported hosts are native Windows x86-64 and Linux x86-64 GNU.
+  `package.json` declares `engines.vscode: ^1.85.0`; release
+  qualification runs VS Code **1.151.1**, and other versions in the
+  declared range are not individually tested. There is no macOS CLI
+  archive.
