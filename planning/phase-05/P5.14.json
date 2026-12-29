@@ -4,6 +4,8 @@
   "title": "Process execution",
   "status": "in_progress",
   "evidence": [
+    "Seven Linux native groups passed 20261229T172711Z-6832f3cbf238 including simultaneous read/status fault and descendant-held cancellation after 0cb541b. Application and packaging code independently accepted through 77d3c57.",
+    "At 615fd5c53a0bb9f7931dd21156ea9b46a084ef39 https://github.com/yom-lang/yom-lang/actions/runs/52572212462 passed Linux 162666988105. Windows 162666988684 passed SQLite in interpreter, CLI run and built executable, full-pipe pressure, and native runtime; one pipe test misclassified a closed reader as WouldBlock. Mapping corrected in 77d3c57.",
     "615fd5c53a0bb9f7931dd21156ea9b46a084ef39 passed focused Linux driver os_process, CLI interactive_child_inventory, MIR interpret::tests and seven Core variant checks in 20261229T171229Z-56d234a44399. SQLite ran via MIR, yom run and built executable. Windows-sys feature enabled; lockfile regeneration 20261229T170821Z-5bd569aae8d1 changed only unrelated syn/proc-macro2 patch versions, so existing pins retained.",
     "ADR-031 interface independently accepted. Interactive implementation under review. At 729e9891fa5f2b2c0be0797aeff21ef4e0aceb37, https://github.com/yom-lang/yom-lang/actions/runs/52570120473 failed Windows 162659695159 (pipe bindings) and Linux 162659695914. Workspace 20261229T165849Z-7a9effb05373 found fixture, accounting and codegen failures. Corrections in 615fd5c.",
     "Native Linux 20261229T165011Z-3d0ab70d6173 exposed broken-stdin SIGPIPE and InvalidPath collision. All 16 interactive and production probes passed 20261229T165215Z-5d2b48fbc36a after corrections in 0a17847. Independent native review requested further failure-path and deadline coverage.",

@@ -3060,6 +3060,8 @@ mod tests {
         for name in [
             "Result[Arguments, EnvError]",
             "Result[ProcessOutput, ProcessError]",
+            "Result[Child, ProcessError]",
+            "Option[Child]",
         ] {
             let mut matching = verified.module().enums.iter().filter(|e| e.name == name);
             assert!(!matching.next().expect(name).copyable);
@@ -3067,7 +3069,7 @@ mod tests {
         }
         let result = Interpreter::new().run_main(&verified);
         assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
-        assert_eq!(result.stdout, "invalid arguments\nno output\n");
+        assert_eq!(result.stdout, "invalid arguments\nno output\nno child\n");
     }
 
     #[test]

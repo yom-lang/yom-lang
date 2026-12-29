@@ -32,3 +32,9 @@ pub fn bad_args() -> Result[Arguments, EnvError]:
 
 pub fn bad_output() -> Result[ProcessOutput, ProcessError]:
     return Result.Err(ProcessError.Wait)
+
+pub fn bad_child() -> Result[Child, ProcessError]:
+    return Result.Err(ProcessError.Launch)
+
+pub fn optional_child(take child: Child) -> Option[Child]:
+    return Option.Some(child)

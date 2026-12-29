@@ -85,7 +85,12 @@ fn transfer(mut child: Child):
     reject(mut child, input, 0, 0)
 
 fn session(path: string, args: Arguments, mode: int):
-    match process.spawn(path, args):
+    let before = live_allocations()
+    let spawned = process.spawn(path, args)
+    let active = live_allocations()
+    # Result shell, child and its two empty chunk buffers.
+    assert active == before + 4
+    match spawned:
         case Result.Ok(handle):
             var child = handle
             let observed = process.exited(child) or process.done(child)
@@ -123,9 +128,12 @@ fn main():
                 index += 1
             match env.at(input, 0):
                 case Option.Some(path):
+                    let before = live_allocations()
                     session(path, args, 0)
                     session(path, args, 1)
                     session(path, args, 2)
+                    let after = live_allocations()
+                    assert before == after
                 case Option.None:
                     assert false
         case Result.Err(error):

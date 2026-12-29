@@ -16,3 +16,9 @@ fn main():
             print("unexpected output")
         case Result.Err(error):
             print("no output")
+    match sample.bad_child():
+        case Result.Ok(child):
+            let owner = sample.optional_child(move child)
+            print("unexpected child")
+        case Result.Err(error):
+            print("no child")
