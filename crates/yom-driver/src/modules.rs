@@ -85,6 +85,16 @@ const PROCESS_TRUSTED_OPS: &[TrustedPrivateOp] = &[
     TrustedPrivateOp::ProcessStatus,
     TrustedPrivateOp::ProcessRunWithLimit,
     TrustedPrivateOp::ProcessRunStreamed,
+    TrustedPrivateOp::ProcessSpawn,
+    TrustedPrivateOp::ProcessPump,
+    TrustedPrivateOp::ProcessStdoutChunk,
+    TrustedPrivateOp::ProcessStderrChunk,
+    TrustedPrivateOp::ProcessCloseStdin,
+    TrustedPrivateOp::ProcessExited,
+    TrustedPrivateOp::ProcessDone,
+    TrustedPrivateOp::ProcessFinish,
+    TrustedPrivateOp::ProcessCancel,
+    TrustedPrivateOp::ProcessStdinClosed,
 ];
 
 const JSON_ONLY_TRUSTED_OPS: &[TrustedPrivateOp] = &[
@@ -2357,6 +2367,7 @@ fn canonical_of_local_type(
         Type::Primitive(primitive) => Some(CanonicalType::Primitive(primitive)),
         Type::Arguments => Some(CanonicalType::Arguments),
         Type::ProcessOutput => Some(CanonicalType::ProcessOutput),
+        Type::Child => Some(CanonicalType::Child),
         Type::JsonValue => Some(CanonicalType::JsonValue),
         Type::Enum(symbol) => enum_keys.get(&symbol).cloned(),
         Type::Array { element, length } => match element {
@@ -2380,7 +2391,10 @@ fn canonical_copyable(canonical: &CanonicalType) -> bool {
             Primitive::String | Primitive::Buffer | Primitive::Void
         ),
         CanonicalType::InputError | CanonicalType::Os(_) | CanonicalType::JsonError => true,
-        CanonicalType::Arguments | CanonicalType::ProcessOutput | CanonicalType::JsonValue => false,
+        CanonicalType::Arguments
+        | CanonicalType::Child
+        | CanonicalType::ProcessOutput
+        | CanonicalType::JsonValue => false,
         CanonicalType::Option(payload) => canonical_copyable(payload),
         CanonicalType::Result(success, error) => {
             (matches!(**success, CanonicalType::Primitive(Primitive::Void))
@@ -2413,6 +2427,7 @@ fn merged_type_for_canonical(
         CanonicalType::Primitive(primitive) => Type::Primitive(*primitive),
         CanonicalType::Arguments => Type::Arguments,
         CanonicalType::ProcessOutput => Type::ProcessOutput,
+        CanonicalType::Child => Type::Child,
         CanonicalType::JsonValue => Type::JsonValue,
         CanonicalType::InputError
         | CanonicalType::Os(_)
@@ -2688,6 +2703,7 @@ fn remap_type(ty: &mut Type, map: &dyn Fn(SymbolId) -> SymbolId) {
         Type::Primitive(_)
         | Type::Arguments
         | Type::ProcessOutput
+        | Type::Child
         | Type::JsonValue
         | Type::Error => {}
     }

@@ -6,6 +6,7 @@ on:
     paths:
       - crates/**
       - examples/restock/**
+      - examples/sqlite_inventory/**
       - stdlib/std/**
       - editors/vscode/**
       - .github/workflows/alpha3.yml

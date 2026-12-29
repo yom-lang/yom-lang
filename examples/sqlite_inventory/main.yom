@@ -83,56 +83,48 @@ fn print_bye(line: string):
         case Option.None:
             print("Worker farewell: " + line)
 
-fn append_chunk(target: buffer, chunk: buffer):
-    var i = 0
-    while i < buffer_len(chunk):
-        buffer_push(target, buffer_get(chunk, i))
-        i += 1
-
 fn await_answer(mut child: Child, input: buffer) -> Option[string]:
     var offset = 0
     var stdout_pending = buffer_new()
     var stderr_pending = buffer_new()
     var quiet_rounds = 0
     var answer: Option[string] = Option.None
+    var noted = false
     var finished = false
     while not finished:
         match process.pump(mut child, input, offset, 5000):
             case Result.Ok(accepted):
                 offset += accepted
                 let err_chunk = process.stderr_chunk(child)
-                append_chunk(stderr_pending, err_chunk)
-                var draining = true
-                while draining:
+                if not noted:
+                    stderr_pending = bytes.concat(stderr_pending, err_chunk)
                     match bytes.find(stderr_pending, 10):
                         case Option.Some(at):
+                            noted = true
                             match bytes.decode_utf8(bytes.slice(stderr_pending, 0, at)):
                                 case Option.Some(text):
                                     print("worker: " + text)
                                 case Option.None:
                                     print("worker: <invalid UTF-8>")
-                            stderr_pending = bytes.slice(stderr_pending, at + 1, buffer_len(stderr_pending))
                         case Option.None:
-                            draining = false
+                            noted = false
                 let out_chunk = process.stdout_chunk(child)
-                append_chunk(stdout_pending, out_chunk)
-                match bytes.find(stdout_pending, 10):
-                    case Option.Some(at):
-                        match bytes.decode_utf8(bytes.slice(stdout_pending, 0, at)):
-                            case Option.Some(text):
-                                answer = Option.Some(text)
-                            case Option.None:
-                                answer = Option.None
-                        finished = true
-                    case Option.None:
-                        if process.done(child):
+                stdout_pending = bytes.concat(stdout_pending, out_chunk)
+                # Pipes can become readable in either order.
+                finished = process.done(child)
+                if noted:
+                    match bytes.find(stdout_pending, 10):
+                        case Option.Some(at):
+                            answer = bytes.decode_utf8(bytes.slice(stdout_pending, 0, at))
                             finished = true
-                        else if accepted == 0 and buffer_len(out_chunk) == 0 and buffer_len(err_chunk) == 0:
-                            quiet_rounds += 1
-                            if quiet_rounds >= 3:
-                                finished = true
-                        else:
-                            quiet_rounds = 0
+                        case Option.None:
+                            answer = Option.None
+                if accepted == 0 and buffer_len(out_chunk) == 0 and buffer_len(err_chunk) == 0:
+                    quiet_rounds += 1
+                    if quiet_rounds >= 3:
+                        finished = true
+                else:
+                    quiet_rounds = 0
             case Result.Err(error):
                 print_process_error(error)
                 finished = true
@@ -184,7 +176,8 @@ fn run_session(take spawned: Child):
             return
     match process.close_stdin(mut child):
         case Result.Ok():
-            assert process.stdin_closed(child)
+            let closed = process.stdin_closed(child)
+            assert closed
         case Result.Err(error):
             print_process_error(error)
             return

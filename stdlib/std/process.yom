@@ -16,3 +16,33 @@ pub fn stderr(output: ProcessOutput) -> buffer:
 
 pub fn status(output: ProcessOutput) -> Termination:
     return __process_status(output)
+
+pub fn spawn(executable: string, args: Arguments) -> Result[Child, ProcessError]:
+    return __process_spawn(executable, args)
+
+pub fn pump(mut child: Child, input: buffer, offset: int, timeout_ms: int) -> Result[int, ProcessError]:
+    return __process_pump(mut child, input, offset, timeout_ms)
+
+pub fn stdout_chunk(child: Child) -> buffer:
+    return __process_stdout_chunk(child)
+
+pub fn stderr_chunk(child: Child) -> buffer:
+    return __process_stderr_chunk(child)
+
+pub fn close_stdin(mut child: Child) -> Result[void, ProcessError]:
+    return __process_close_stdin(mut child)
+
+pub fn exited(child: Child) -> bool:
+    return __process_exited(child)
+
+pub fn done(child: Child) -> bool:
+    return __process_done(child)
+
+pub fn finish(mut child: Child) -> Result[Termination, ProcessError]:
+    return __process_finish(mut child)
+
+pub fn cancel(mut child: Child) -> Result[Termination, ProcessError]:
+    return __process_cancel(mut child)
+
+pub fn stdin_closed(child: Child) -> bool:
+    return __process_stdin_closed(child)

@@ -22,18 +22,20 @@
   ],
   "required_phase_gate": "P4",
   "specifications": [
+    "docs/ADR-031.md",
     "docs/ADR-029.md",
     "planning/phase-05/alpha4-interfaces.md",
     "docs/INTEROP.md",
     "docs/STDLIB.md",
     "docs/TOOLCHAIN.md"
   ],
-  "allowed_files": ["Cargo.toml", "Cargo.lock", "crates/yom-pipe/**", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/pipeline/os_process.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**", "stdlib/std/process.yom", "docs/stdlib/process.md", "docs/ADR-029.md", "docs/STDLIB.md", "docs/TOOLCHAIN.md"],
+  "allowed_files": ["docs/ADR-031.md", "crates/yom-ownership/**", "crates/yom-driver/src/editor.rs", "examples/sqlite_inventory/**", "crates/yom-cli/tests/interactive_child_inventory.rs", "Cargo.toml", "Cargo.lock", "crates/yom-pipe/**", "crates/yom-types/**", "crates/yom-resolve/**", "crates/yom-runtime/**", "crates/yom-codegen/**", "crates/yom-mir/**", "crates/yom-driver/src/modules.rs", "crates/yom-driver/src/modules/**", "crates/yom-driver/src/pipeline.rs", "crates/yom-driver/src/pipeline/os_process.rs", "crates/yom-driver/tests/**", "crates/yom-hir/**", "stdlib/std/process.yom", "docs/stdlib/process.md", "docs/ADR-029.md", "docs/STDLIB.md", "docs/TOOLCHAIN.md"],
   "inputs": ["Absolute native executable, validated Arguments; no shell or PATH search"],
-  "outputs": ["Result[ProcessOutput, ProcessError], stdout and stderr buffer copies, Termination per process-host.md"],
+  "outputs": ["Result[ProcessOutput, ProcessError], stdout and stderr buffer copies, Termination per process-host.md", "ADR-031 Child, pump acceptance counts, independent chunks and lifecycle flags"],
   "fixtures": ["process_host, process_production, yom-pipe, interpreter and os_process: process-host.md checklist, inherited pipe cancellation, injected wait and reader failures, Windows handle isolation and UNC paths, native string invariant, opt-in budget boundaries and both 9 MiB streams delivered before child exit"],
   "unresolved_semantics": [],
   "scope": [
+    "Owner-directed Alpha 4 interactive slice: duplex pressure, offsets, EOF, cancellation, ownership and SQLite inventory parity per ADR-031",
     "Process execution",
     "Capture output and exit status"
   ],
@@ -53,6 +55,8 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
+    "rbuild cargo test --locked -p yom-driver os_process",
+    "rbuild cargo test --locked -p yom-cli --test interactive_child_inventory",
     "rbuild cargo test --locked -p yom-mir --test process_host",
     "rbuild --profile check",
     "Actions alpha3.yml (windows-2025 and ubuntu-24.04)"

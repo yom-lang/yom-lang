@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+import sqlite3
 import sys
 import tarfile
 import tempfile
@@ -232,6 +233,8 @@ def main(argv: list[str] | None = None) -> int:
         "examples/hello.yom",
         "examples/restock/main.yom",
         "examples/restock/stock/lib.yom",
+        "examples/sqlite_inventory/main.yom",
+        "examples/sqlite_inventory/worker.py",
         "stdlib/std/math.yom",
         "stdlib/std/string.yom",
         "stdlib/std/time.yom",
@@ -448,6 +451,29 @@ def main(argv: list[str] | None = None) -> int:
         env=restock_env,
         expected=b"Green tea: order 7\n",
         label="restock saved-target run",
+    )
+
+    inventory = examples / "sqlite_inventory"
+    database = restock_dir / "tea inventory.db"
+    db = sqlite3.connect(database)
+    try:
+        with db:
+            db.execute("CREATE TABLE items(name TEXT, quantity INTEGER, price_cents INTEGER)")
+            db.execute("INSERT INTO items VALUES ('Green tea', 3, 125)")
+    finally:
+        db.close()
+    run(
+        [str(yom_bin), "run", str(inventory / "main.yom"), "--",
+         sys.executable, str(inventory / "worker.py"), str(database)],
+        cwd=restock_dir,
+        env=env,
+        expected=(
+            b"worker: total query ok\nItems: 1, units: 3\n"
+            b"worker: low query ok\nLow stock: LOW 5 Green tea=3\n"
+            b"worker: value query ok\nStock value: 3 dollars 75 cents\n"
+            b"worker: stdin closed\nWorker answered 3 requests\nWorker exited: 0\n"
+        ),
+        label="interactive SQLite inventory",
     )
 
     project_parent = Path(tempfile.mkdtemp(prefix="project-", dir=work_root))

@@ -1549,13 +1549,18 @@ fn canonical_external_signature(
             | CanonicalType::Os(_)
             | CanonicalType::Arguments
             | CanonicalType::ProcessOutput
+            | CanonicalType::Child
             | CanonicalType::JsonValue
             | CanonicalType::JsonError => true,
-            CanonicalType::Option(_) => is_option_int_or_string(canonical),
+            CanonicalType::Option(inner) => {
+                is_option_int_or_string(canonical) || matches!(**inner, CanonicalType::Child)
+            }
             CanonicalType::Result(success, error) => {
                 (matches!(**success, CanonicalType::Primitive(Primitive::Int))
                     && matches!(**error, CanonicalType::InputError))
                     || is_json_result_shape(success, error)
+                    || (matches!(**success, CanonicalType::Child)
+                        && matches!(**error, CanonicalType::Os(yom_types::OsEnum::ProcessError)))
             }
             _ => false,
         }
@@ -1574,9 +1579,12 @@ fn canonical_external_signature(
         | CanonicalType::Os(_)
         | CanonicalType::Arguments
         | CanonicalType::ProcessOutput
+        | CanonicalType::Child
         | CanonicalType::JsonValue
         | CanonicalType::JsonError => true,
-        CanonicalType::Option(_) => is_option_int_or_string(&return_type),
+        CanonicalType::Option(inner) => {
+            is_option_int_or_string(&return_type) || matches!(**inner, CanonicalType::Child)
+        }
         CanonicalType::Result(success, error) => match &**error {
             CanonicalType::InputError => matches!(**success, CanonicalType::Primitive(_)),
             CanonicalType::Os(yom_types::OsEnum::FileError) => matches!(
@@ -1592,7 +1600,13 @@ fn canonical_external_signature(
                     )
             }
             CanonicalType::Os(yom_types::OsEnum::ProcessError) => {
-                matches!(**success, CanonicalType::ProcessOutput)
+                matches!(
+                    **success,
+                    CanonicalType::ProcessOutput
+                        | CanonicalType::Child
+                        | CanonicalType::Primitive(Primitive::Int | Primitive::Void)
+                        | CanonicalType::Os(yom_types::OsEnum::Termination)
+                )
             }
             CanonicalType::JsonError => is_json_result_shape(success, error),
             _ => false,

@@ -89,15 +89,30 @@ fn canonical_option(payload: CanonicalType) -> CanonicalType {
 fn env_op_descriptor_table_matches_adr_029() {
     let span = test_span();
     let names: HashSet<&str> = EnvOp::ALL.into_iter().map(|op| op.name()).collect();
-    assert_eq!(EnvOp::ALL.len(), 22);
+    assert_eq!(EnvOp::ALL.len(), 32);
     // `at` is shared by std.env and std.json as a public wrapper name.
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 31);
     assert!(names.contains("parse") && names.contains("is_null"));
     let trusted: HashSet<TrustedPrivateOp> =
         EnvOp::ALL.into_iter().map(|op| op.trusted()).collect();
-    assert_eq!(trusted.len(), 22);
+    assert_eq!(trusted.len(), 32);
 
     for op in EnvOp::ALL {
+        let process_result =
+            |value| canonical_result(value, CanonicalType::Os(OsEnum::ProcessError));
+        macro_rules! child_op {
+            ($variant:ident, $name:literal, $mode:ident, $result:expr) => {
+                (
+                    TrustedPrivateOp::$variant,
+                    $name,
+                    concat!("__process_", $name),
+                    vec![CanonicalType::Child],
+                    vec![ParamMode::$mode],
+                    $result,
+                    vec!["child"],
+                )
+            };
+        }
         let (
             expected_trusted,
             expected_name,
@@ -362,6 +377,85 @@ fn env_op_descriptor_table_matches_adr_029() {
                 CanonicalType::Os(OsEnum::Termination),
                 vec!["output"],
             ),
+            EnvOp::ProcessSpawn => (
+                TrustedPrivateOp::ProcessSpawn,
+                "spawn",
+                "__process_spawn",
+                vec![
+                    canonical_primitive(Primitive::String),
+                    CanonicalType::Arguments,
+                ],
+                vec![ParamMode::Read; 2],
+                process_result(CanonicalType::Child),
+                vec!["executable", "args"],
+            ),
+            EnvOp::ProcessPump => (
+                TrustedPrivateOp::ProcessPump,
+                "pump",
+                "__process_pump",
+                vec![
+                    CanonicalType::Child,
+                    canonical_primitive(Primitive::Buffer),
+                    canonical_primitive(Primitive::Int),
+                    canonical_primitive(Primitive::Int),
+                ],
+                vec![
+                    ParamMode::Mut,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                    ParamMode::Read,
+                ],
+                process_result(canonical_primitive(Primitive::Int)),
+                vec!["child", "input", "offset", "timeout_ms"],
+            ),
+            EnvOp::ProcessStdoutChunk => child_op!(
+                ProcessStdoutChunk,
+                "stdout_chunk",
+                Read,
+                canonical_primitive(Primitive::Buffer)
+            ),
+            EnvOp::ProcessStderrChunk => child_op!(
+                ProcessStderrChunk,
+                "stderr_chunk",
+                Read,
+                canonical_primitive(Primitive::Buffer)
+            ),
+            EnvOp::ProcessCloseStdin => child_op!(
+                ProcessCloseStdin,
+                "close_stdin",
+                Mut,
+                process_result(canonical_primitive(Primitive::Void))
+            ),
+            EnvOp::ProcessExited => child_op!(
+                ProcessExited,
+                "exited",
+                Read,
+                canonical_primitive(Primitive::Bool)
+            ),
+            EnvOp::ProcessDone => child_op!(
+                ProcessDone,
+                "done",
+                Read,
+                canonical_primitive(Primitive::Bool)
+            ),
+            EnvOp::ProcessFinish => child_op!(
+                ProcessFinish,
+                "finish",
+                Mut,
+                process_result(CanonicalType::Os(OsEnum::Termination))
+            ),
+            EnvOp::ProcessCancel => child_op!(
+                ProcessCancel,
+                "cancel",
+                Mut,
+                process_result(CanonicalType::Os(OsEnum::Termination))
+            ),
+            EnvOp::ProcessStdinClosed => child_op!(
+                ProcessStdinClosed,
+                "stdin_closed",
+                Read,
+                canonical_primitive(Primitive::Bool)
+            ),
             EnvOp::JsonIsNull => (
                 TrustedPrivateOp::JsonIsNull,
                 "is_null",
@@ -410,7 +504,7 @@ fn env_op_descriptor_table_matches_adr_029() {
     }
 
     let targets: Vec<CallTarget> = EnvOp::ALL.into_iter().map(CallTarget::Env).collect();
-    assert_eq!(targets.len(), 22);
+    assert_eq!(targets.len(), 32);
     assert!(targets.contains(&CallTarget::Env(EnvOp::Count)));
     assert!(targets.contains(&CallTarget::Env(EnvOp::Args)));
 }

@@ -4,6 +4,65 @@ use std::process::Command;
 use yom_mir::{ExecutionOutcome, Interpreter};
 
 #[test]
+fn interactive_workers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("yom duplex {}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let database = dir.join("inventory.db");
+    let python = std::env::var_os("YOM_PYTHON3")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    let setup = Command::new(python)
+        .args(["-c", concat!(
+            "import sqlite3, sys\n",
+            "with sqlite3.connect(sys.argv[1]) as db:\n",
+            " db.execute('CREATE TABLE items(name, quantity, price_cents)')\n",
+            " db.execute(\"INSERT INTO items VALUES ('Tea', 3, 125)\")\n",
+            "sys.stdout.buffer.write(sys.executable.encode('utf-8'))",
+        )])
+        .arg(&database)
+        .output()
+        .unwrap();
+    assert!(setup.status.success(), "{setup:?}");
+    let python = OsString::from(String::from_utf8(setup.stdout).unwrap());
+    let app = root.join("../../examples/sqlite_inventory");
+    let interpret = |source: &Path, args: &[OsString], expected: &str| {
+        let analysis = analyze_path(source);
+        let verified = analysis
+            .verified
+            .unwrap_or_else(|| panic!("{:?}", analysis.diagnostics));
+        let result = Interpreter::new().run_main_with_arguments(&verified, args);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(result.stdout, expected);
+    };
+    interpret(
+        &app.join("main.yom"),
+        &[python.clone(), app.join("worker.py").into(), database.into()],
+        concat!(
+            "worker: total query ok\nItems: 1, units: 3\n",
+            "worker: low query ok\nLow stock: LOW 5 Tea=3\n",
+            "worker: value query ok\nStock value: 3 dollars 75 cents\n",
+            "worker: stdin closed\nWorker answered 3 requests\nWorker exited: 0\n",
+        ),
+    );
+    let source = root.join("tests/fixtures/os_process/duplex.yom");
+    let args = [python, "-c".into(), concat!(
+        "import sys\n",
+        "sys.stdout.buffer.write(b'\\0' * 262144)\n",
+        "sys.stderr.buffer.write(b'\\xff' * 262144)\n",
+        "sys.exit(7 if sys.stdin.buffer.read() == b'ab' * 131072 else 8)",
+    ).into()];
+    let expected = "262144\n262144\n7\ncancelled\n";
+    interpret(&source, &args, expected);
+    let exe = dir.join(format!("duplex{}", std::env::consts::EXE_SUFFIX));
+    let built = crate::build_file(&source, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(exe).args(args).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, expected.as_bytes());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn capture_child() {
     let args: Vec<_> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
     if args.first().map(String::as_str) != Some("yom-child") {

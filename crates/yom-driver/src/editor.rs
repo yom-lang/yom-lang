@@ -665,6 +665,7 @@ fn render_type(ty: Type, resolution: &Resolution, info: &TypeInfo) -> String {
         Type::Primitive(_)
         | Type::Arguments
         | Type::ProcessOutput
+        | Type::Child
         | Type::JsonValue
         | Type::Error => ty.name(),
         Type::Struct(symbol) | Type::Enum(symbol) => resolution

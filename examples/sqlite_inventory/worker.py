@@ -21,11 +21,13 @@ from pathlib import Path
 
 
 def note(text):
-    print(text, file=sys.stderr, flush=True)
+    sys.stderr.buffer.write((text + "\n").encode("utf-8"))
+    sys.stderr.buffer.flush()
 
 
 def answer(text):
-    print(text, flush=True)
+    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
 
 
 def handle(conn, line):
@@ -46,7 +48,8 @@ def handle(conn, line):
             "ORDER BY quantity ASC, name ASC",
             (threshold,),
         ).fetchall()
-        detail = ",".join(f"{name}={quantity}" for name, quantity in rows)
+        detail = ",".join(f"{name.replace(chr(10), ' ').replace(chr(13), ' ')}={quantity}"
+                          for name, quantity in rows)
         note("low query ok")
         return f"LOW {threshold} {detail if detail else '-'}"
     if command == "VALUE":

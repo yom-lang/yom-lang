@@ -1,0 +1,130 @@
+import std.bytes
+import std.env
+import std.process
+
+fn invalid(error: ProcessError):
+    match error:
+        case ProcessError.InvalidArgument:
+            return
+        case ProcessError.InvalidPath:
+            assert false
+        case ProcessError.Launch:
+            assert false
+        case ProcessError.Capture:
+            assert false
+        case ProcessError.Wait:
+            assert false
+
+fn reject(mut child: Child, input: buffer, offset: int, timeout: int):
+    match process.pump(mut child, input, offset, timeout):
+        case Result.Ok(n):
+            assert false
+        case Result.Err(error):
+            invalid(error)
+
+fn close(mut child: Child):
+    match process.close_stdin(mut child):
+        case Result.Ok():
+            return
+        case Result.Err(error):
+            assert false
+
+fn transfer(mut child: Child):
+    var text = "ab"
+    while string_len(text) < 262144:
+        text = text + text
+    let input = bytes.encode_utf8(text)
+    reject(mut child, input, -1, 0)
+    reject(mut child, input, 262145, 0)
+    reject(mut child, input, 0, -2)
+    match process.finish(mut child):
+        case Result.Ok(status):
+            assert false
+        case Result.Err(error):
+            invalid(error)
+    var offset = 0
+    var out = 0
+    var err = 0
+    var writes = 0
+    var timeout = 0
+    while not process.done(child):
+        match process.pump(mut child, input, offset, timeout):
+            case Result.Ok(n):
+                timeout = -1
+                if n > 0:
+                    writes += 1
+                    offset += n
+                    if offset == buffer_len(input):
+                        close(mut child)
+                        close(mut child)
+                let stdout = process.stdout_chunk(child)
+                let stderr = process.stderr_chunk(child)
+                if buffer_len(stdout) > 0:
+                    let zero: u8 = 0
+                    assert buffer_get(stdout, 0) == zero
+                if buffer_len(stderr) > 0:
+                    let high: u8 = 255
+                    assert buffer_get(stderr, 0) == high
+                out += buffer_len(stdout)
+                err += buffer_len(stderr)
+            case Result.Err(error):
+                assert false
+    assert writes > 1
+    assert offset == 262144
+    print(out)
+    print(err)
+    match process.finish(mut child):
+        case Result.Ok(status):
+            match status:
+                case Termination.Exited(code):
+                    print(code)
+                case Termination.Signaled(signal):
+                    assert false
+        case Result.Err(error):
+            assert false
+    reject(mut child, input, 0, 0)
+
+fn session(path: string, args: Arguments, mode: int):
+    match process.spawn(path, args):
+        case Result.Ok(handle):
+            var child = handle
+            if mode == 0:
+                transfer(mut child)
+            if mode == 1:
+                match process.cancel(mut child):
+                    case Result.Ok(status):
+                        let stopped = process.done(child) and process.exited(child) and process.stdin_closed(child)
+                        assert stopped
+                        print("cancelled")
+                    case Result.Err(error):
+                        assert false
+                match process.close_stdin(mut child):
+                    case Result.Ok():
+                        assert false
+                    case Result.Err(error):
+                        invalid(error)
+            # Mode 2 leaves a child blocked on its pipes for normal drop.
+        case Result.Err(error):
+            assert false
+
+fn main():
+    match env.args():
+        case Result.Ok(input):
+            var args = env.empty_args()
+            var index = 1
+            while index < env.count(input):
+                match env.at(input, index):
+                    case Option.Some(value):
+                        env.append(mut args, move value)
+                    case Option.None:
+                        assert false
+                index += 1
+            match env.at(input, 0):
+                case Option.Some(path):
+                    session(path, args, 0)
+                    session(path, args, 1)
+                    session(path, args, 2)
+                case Option.None:
+                    assert false
+        case Result.Err(error):
+            assert false
