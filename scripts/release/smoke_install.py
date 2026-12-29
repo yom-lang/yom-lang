@@ -6,8 +6,10 @@ temporary directory below ``--work-dir``, puts the extracted ``bin`` directory
 on ``PATH``, and exercises the installed ``yom`` executable only: ``new``,
 ``check``, ``test``, ``run``, ``build``, direct execution, the seven Core
 examples, scripted interactive input (CRLF, EOF, invalid integers, recoverable
-errors, overflow), the bundled standard-library catalog, and generated project
-guidance. It never invokes Cargo or uses checkout examples.
+errors, overflow), the bundled standard-library catalog, the multi-file
+Restock application (arguments, local imports, environment lookup and JSON
+settings persistence) and generated project guidance. It never invokes Cargo
+or uses checkout examples.
 """
 
 from __future__ import annotations
@@ -228,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
         "RELEASE_NOTES.md",
         "VERSION",
         "examples/hello.yom",
+        "examples/restock/main.yom",
+        "examples/restock/stock/lib.yom",
         "stdlib/std/math.yom",
         "stdlib/std/string.yom",
         "stdlib/std/time.yom",
@@ -412,6 +416,38 @@ def main(argv: list[str] | None = None) -> int:
         input_bytes=b" 120 \r\n",
         expected=b"score:100\n",
         label="library direct",
+    )
+
+    # Alpha 4 multi-file application: Restock combines a local project
+    # import (stock), command-line arguments (std.env), environment
+    # lookup (RESTOCK_SETTINGS) and a JSON settings file (std.fs/std.json).
+    restock_dir = Path(tempfile.mkdtemp(prefix="restock-", dir=work_root))
+    restock_source = examples / "restock" / "main.yom"
+    run(
+        [str(yom_bin), "run", str(restock_source), "--", "12", "Green tea", "5"],
+        cwd=restock_dir,
+        env=env,
+        expected=b"Green tea: order 7\n",
+        label="restock three-argument run",
+    )
+    restock_settings = restock_dir / "tea target.txt"
+    restock_env = dict(env)
+    restock_env["RESTOCK_SETTINGS"] = str(restock_settings)
+    run(
+        [str(yom_bin), "run", str(restock_source), "--", "--set-target", "12"],
+        cwd=restock_dir,
+        env=restock_env,
+        expected=b"Saved target: 12\n",
+        label="restock set-target run",
+    )
+    if restock_settings.read_bytes() != b'{"target":12}':
+        fail("restock settings file does not contain the compact JSON target")
+    run(
+        [str(yom_bin), "run", str(restock_source), "--", "Green tea", "5"],
+        cwd=restock_dir,
+        env=restock_env,
+        expected=b"Green tea: order 7\n",
+        label="restock saved-target run",
     )
 
     project_parent = Path(tempfile.mkdtemp(prefix="project-", dir=work_root))

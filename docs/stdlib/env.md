@@ -1,6 +1,6 @@
 # std.env — arguments and environment lookup
 
-Alpha 4 development builds include [argument access and environment lookup](../ADR-029.md#production-host-operations).
+This preview includes [argument access and environment lookup](../ADR-029.md#production-host-operations).
 Save this as `count.yom` and run `yom run count.yom -- "a b" --flag` to print `2`.
 
 ```yom

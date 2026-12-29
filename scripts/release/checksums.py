@@ -27,7 +27,7 @@ def digest(path: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", required=True, type=Path, help="directory holding release archives")
-    parser.add_argument("--version", required=True, help="release version, for example 0.1.0-alpha.1")
+    parser.add_argument("--version", required=True, help="release version, for example 0.1.0-alpha.4")
     parser.add_argument("--output", required=True, type=Path, help="path of SHA256SUMS.txt")
     args = parser.parse_args(argv)
     if not VERSION_RE.fullmatch(args.version):

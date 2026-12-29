@@ -14,13 +14,13 @@ buffer text without saving, and running, building, or testing a
 program happens only when you invoke `Yom: Run File`,
 `Yom: Build File`, or `Yom: Test File` explicitly.
 
-> **Yom extension 0.2.0 (Alpha 3 development preview, DX.10)**
+> **Yom extension 0.3.0 (Alpha 4 preview)**
 >
-> This extension is supplied as `yom-0.2.0.vsix` for manual installation
+> This extension is supplied as `yom-0.3.0.vsix` for manual installation
 > in VS Code. It is **not listed in the Marketplace**, and the VSIX
 > contains no compiler, language server, or linker. The compiler CLI is
 > a separate download. The live `yom lsp` features require a CLI build
-> that provides the `lsp` subcommand; with an Alpha 2 CLI the server
+> that provides the `lsp` subcommand; with an older CLI the server
 > simply stays unavailable and highlighting, snippets, explicit
 > commands, and check-on-save diagnostics keep working as before.
 >
@@ -71,12 +71,12 @@ checksum checks, and recovery guidance are in `GETTING_STARTED.md`),
 then install the extension. On Windows, the reference layout is a
 manual, per-user install — no installer and no administrator rights:
 
-1. Download `yom-v0.1.0-alpha.3-windows-x86_64.zip` and
+1. Download `yom-v0.1.0-alpha.4-windows-x86_64.zip` and
    `SHA256SUMS.txt` from the release, and verify the zip hash in
    PowerShell:
 
    ```powershell
-   Get-FileHash .\yom-v0.1.0-alpha.3-windows-x86_64.zip -Algorithm SHA256
+   Get-FileHash .\yom-v0.1.0-alpha.4-windows-x86_64.zip -Algorithm SHA256
    Select-String -Path .\SHA256SUMS.txt -Pattern 'windows-x86_64.zip$'
    ```
 
@@ -100,7 +100,7 @@ manual, per-user install — no installer and no administrator rights:
    path. `yom --version` reports `yom 0.1.0` for this preview.
 
 On Linux x86-64 GNU the equivalent manual install is to verify
-`yom-v0.1.0-alpha.3-linux-x86_64.tar.gz` with
+`yom-v0.1.0-alpha.4-linux-x86_64.tar.gz` with
 `sha256sum -c --ignore-missing SHA256SUMS.txt`, extract it into
 `~/.local/opt/yom` (`mkdir -p ~/.local/opt/yom` then
 `tar -xzf <archive> -C ~/.local/opt/yom --strip-components=1`),
@@ -121,13 +121,13 @@ passes cleanly; see Troubleshooting.
 
 ### From the supplied VSIX
 
-1. Verify `yom-0.2.0.vsix` against the `SHA256SUMS.txt` supplied with
+1. Verify `yom-0.3.0.vsix` against the `SHA256SUMS.txt` supplied with
    the release (see `GETTING_STARTED.md` section 1.1 for the PowerShell
    command).
 2. In VS Code, open the Extensions view (`Ctrl+Shift+X`), choose
    **Views and More Actions…** (the `...` menu), select
    **Install from VSIX…**, and pick the file. Or, from a terminal:
-   `code --install-extension .\yom-0.2.0.vsix`.
+   `code --install-extension .\yom-0.3.0.vsix`.
 3. Fully restart VS Code (next section). Open a project containing a
    `.yom` file and confirm VS Code selects the Yom language for it. If
    it still shows plain text, confirm the extension is enabled in the

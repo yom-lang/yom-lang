@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version without a leading v (for example 0.1.0-alpha.1)
+        description: Release version without a leading v (for example 0.1.0-alpha.4)
         required: true
-        default: 0.1.0-alpha.1
+        default: 0.1.0-alpha.4
         type: string
   pull_request:
     paths:
@@ -27,7 +27,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE_VERSION: ${{ github.event.inputs.version || '0.1.0-alpha.1' }}
+  RELEASE_VERSION: ${{ github.event.inputs.version || '0.1.0-alpha.4' }}
 
 jobs:
   package:

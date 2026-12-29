@@ -211,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, type=Path, help="checkout root")
     parser.add_argument("--binary", required=True, type=Path, help="built release yom binary")
     parser.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
-    parser.add_argument("--version", required=True, help="release version, for example 0.1.0-alpha.1")
+    parser.add_argument("--version", required=True, help="release version, for example 0.1.0-alpha.4")
     parser.add_argument("--output", required=True, type=Path, help="output directory for the archive")
     args = parser.parse_args(argv)
     package(args.repo.resolve(), args.binary.resolve(), args.platform, args.version, args.output.resolve())

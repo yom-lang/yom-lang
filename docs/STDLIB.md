@@ -1,6 +1,6 @@
 # Stdlib
 
-[std.env](stdlib/env.md) provides command-line arguments and environment lookup in Alpha 4 development builds. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes. [std.json](stdlib/json.md) provides owned parsed JSON values alongside its scalar serialization helpers.
+[std.env](stdlib/env.md) provides command-line arguments and environment lookup. [std.fs](stdlib/fs.md) provides bounded UTF-8 text-file reads and writes. [std.json](stdlib/json.md) provides owned parsed JSON values alongside its scalar serialization helpers.
 
 [ADR-029](ADR-029.md) specifies the OS foundation and [ADR-030](ADR-030.md)
 the JSON value representation. `std.path` remains lexical.
@@ -46,7 +46,7 @@ or a second test runner. See the [early delivery plan](../planning/milestone-2/L
 
 ## Pre-release catalog (P3.40, accepted at `ea2b833`)
 
-Use `import std.NAME` and call `NAME.function(...)`. All 20 modules
+Use `import std.NAME` and call `NAME.function(...)`. All 21 modules
 below are embedded in the compiler. The links document the current
 subsets, not completion of the entire Core target.
 
@@ -56,7 +56,7 @@ subsets, not completion of the entire Core target.
 | Computation | [math](stdlib/math.md), [decimal](stdlib/decimal.md), [random](stdlib/random.md), [time](stdlib/time.md) |
 | Outcomes and tests | [option](stdlib/option.md), [result](stdlib/result.md), [testing](stdlib/testing.md) |
 | Byte collections | [collections](stdlib/collections.md), [sort](stdlib/sort.md) |
-| Streams, paths and arguments | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md), [env](stdlib/env.md), [fs](stdlib/fs.md) |
+| Streams, paths and arguments | [io](stdlib/io.md), [log](stdlib/log.md), [path](stdlib/path.md), [env](stdlib/env.md), [fs](stdlib/fs.md), [process](stdlib/process.md) |
 
 Before, a space-padded score failed strict integer parsing:
 `let n = convert.parse_int(text)?`. Now choose trimming explicitly:

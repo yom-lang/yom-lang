@@ -35,7 +35,7 @@ points to the installed documentation directory. Read the relevant files
 
 - `GETTING_STARTED.md` — Windows-first and Linux installation, linker
   prerequisites, VS Code setup, first commands and troubleshooting.
-- `STDLIB.md` and `stdlib/*.md` — the 18 bundled modules, exact public
+- `STDLIB.md` and `stdlib/*.md` — the 21 bundled modules, exact public
   signatures, failure behavior and limits.
 - `LANGUAGE.md`, `GRAMMAR.md` and `TYPE_SYSTEM.md` — syntax, types,
   `Option`/`Result`, resources, `match`, loops, functions and contracts.
@@ -111,11 +111,12 @@ or schema-v1 JSON on stdout with `--json`; stdout/stderr routing is stable.
 - Bundled imports are direct: `import std.math` and then
   `math.min(a, b)`. Project-local modules use `yom.toml` `[dependencies]`
   path entries and `import name` (see `TOOLCHAIN.md` and `ADR-010.md`); there
-  is no general package manager or registry, and editor/LSP queries remain
-  single-file in this preview. Alpha 4 development builds support command-line
+  is no general package manager or registry. In trusted VS Code workspaces
+  the language server resolves the same project graph; otherwise editor/LSP
+  queries remain single-file. This preview also supports command-line
   arguments and environment lookup through `std.env`, bounded UTF-8 text
-  files through `std.fs`, and owned JSON values through `std.json`. Alpha 3
-  does not include these modules.
+  files through `std.fs`, owned JSON values through `std.json`, and direct
+  and interactive child processes through `std.process`.
 
 ## Ownership and cleanup
 
@@ -171,7 +172,7 @@ mutable/read borrows and escapes.
 
 ## Bundled standard library
 
-Imports resolve only from the compiler's embedded catalog. The 18 public
+Imports resolve only from the compiler's embedded catalog. The 21 public
 modules are:
 
 - Text/data: `std.string`, `std.bytes`, `std.convert`, `std.fmt`, `std.csv`,
@@ -180,6 +181,7 @@ modules are:
 - Outcomes/tests: `std.option`, `std.result`, `std.testing`.
 - Byte collections: `std.collections`, `std.sort`.
 - Streams/paths: `std.io`, `std.log`, `std.path`.
+- Host services: `std.env`, `std.fs`, `std.process`.
 
 `std.string` offsets are UTF-8 bytes; `std.string.split_at` selects a field
 without allocating a list; trimming is ASCII-only. `std.io.write` and
@@ -193,8 +195,8 @@ backends.
 
 Use `env.args()`, `env.count()`, `env.at()` and `env.get()` as shown in
 [`examples/restock`](../examples/restock/) and `docs/stdlib/env.md`, and
-`fs.read_text`/`fs.write_text` from `docs/stdlib/fs.md` in Alpha 4 development
-builds. Alpha 4 adds direct execution via [std.process](stdlib/process.md).
+`fs.read_text`/`fs.write_text` from `docs/stdlib/fs.md`. Use direct or
+interactive child execution via [std.process](stdlib/process.md).
 Networking remains unavailable.
 Do not invent calls for them; explain the limitation. Read `STDLIB.md` and
 each `stdlib/*.md` page for exact functions, preconditions, return types and
@@ -218,15 +220,15 @@ boundaries.
 
 ## Preview limits
 
-The latest published preview is `v0.1.0-alpha.3`. `yom new` creates a starter
+This preview is `v0.1.0-alpha.4`. `yom new` creates a starter
 project; `yom fmt` formats a single file (`--check` reports differences
 without writing), and `yom lsp` serves completion, hover, definitions,
-signature help, formatting and live diagnostics over stdio. The Alpha 4
-development tree also supports local project modules through `yom.toml` and
+signature help, formatting and live diagnostics over stdio. Alpha 4 also
+supports local project modules through `yom.toml` and
 `[dependencies]` path entries (see `TOOLCHAIN.md` and `ADR-010.md`); there is
 no general package manager or registry. `inspect` is still recognized but
 returns `E0001` (exit 2). The VS Code extension is a separate manual VSIX
-(`yom-0.2.0.vsix`) that speaks LSP to the installed CLI and has no Marketplace
+(`yom-0.3.0.vsix`) that speaks LSP to the installed CLI and has no Marketplace
 listing. There are no traits, generics, async/concurrency, networking or
 foreign-function interface in this preview. Native Linux x86-64 GNU and
 Windows x86-64 MSVC are the supported build hosts; generated programs

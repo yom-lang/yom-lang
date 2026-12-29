@@ -153,11 +153,11 @@ exact SHA, version and publisher all cross-checked):
 
 ```bash
 python3 -B scripts/release/vsix/package_vsix.py verify \
-  --vsix dist/vsix/yom-0.2.0.vsix \
-  --contents dist/vsix/yom-0.2.0.contents.json \
+  --vsix dist/vsix/yom-0.3.0.vsix \
+  --contents dist/vsix/yom-0.3.0.contents.json \
   --checksum dist/vsix/SHA256SUMS.txt \
   --source-sha "$(git rev-parse HEAD)" \
-  --expected-version 0.2.0 \
+  --expected-version 0.3.0 \
   --expected-publisher yom-language
 ```
 
@@ -166,7 +166,7 @@ be installed separately and found via `PATH` or the user setting
 `yom.cliPath`, exactly as in `editors/vscode/README.md`):
 
 ```text
-code --install-extension dist/vsix/yom-0.2.0.vsix
+code --install-extension dist/vsix/yom-0.3.0.vsix
 ```
 
 Structural verification here is necessary but not sufficient evidence
@@ -221,10 +221,10 @@ rbuild --profile editor python3 scripts/release/vsix/test_package_vsix.py
 rbuild --profile editor python3 scripts/release/vsix/package_vsix.py build \
   --repo . --output-dir dist/vsix --source-sha <exact-commit-sha>
 rbuild --profile editor python3 scripts/release/vsix/package_vsix.py verify \
-  --vsix dist/vsix/yom-0.2.0.vsix \
-  --contents dist/vsix/yom-0.2.0.contents.json \
+  --vsix dist/vsix/yom-0.3.0.vsix \
+  --contents dist/vsix/yom-0.3.0.contents.json \
   --checksum dist/vsix/SHA256SUMS.txt \
-  --source-sha <exact-commit-sha> --expected-version 0.2.0 \
+  --source-sha <exact-commit-sha> --expected-version 0.3.0 \
   --expected-publisher yom-language
 ```
 
@@ -237,14 +237,12 @@ if the produced files themselves are needed locally.
 
 ## Open decisions (not made here)
 
-- Final Alpha 2 version number, publisher identity, license, icon,
-  Marketplace listing copy, and any publication step: owner/Lead
-  decisions, gated on DX.06 copy freeze. `package.json` is
-  intentionally unchanged in this provisional scope because the P3.24
-  manifest already declares id/publisher/version/engines; a version
-  bump would be a deliberate candidate change, after which
-  `--expected-version` values and this document's examples update
-  together.
+- Publisher identity, license, icon, Marketplace listing copy, and
+  any Marketplace publication step: owner/Lead decisions. The shipped
+  preview version is declared in `editors/vscode/package.json`
+  (currently `0.3.0` for Alpha 4); a version bump is a deliberate
+  candidate change, after which `--expected-version` values and this
+  document's examples update together.
 - New runtime assets added by DX.02/DX.03 must be reachable from
   `package.json` contributions, the entry-point `require` graph, or
   `src/**/*.js`; otherwise the DX.04 owner extends the allowlist in

@@ -9,13 +9,18 @@ Contract.
 
 ## Developer preview
 
-The **Yom v0.1.0-alpha.3** developer preview supports native Linux x86-64 GNU
-and Windows x86-64 MSVC and adds single-file formatting (`yom fmt`) plus a
-live language server (`yom lsp`) for the manually installable VS Code
-extension (`yom-0.2.0.vsix`), supplied separately from the compiler archive.
+The **Yom v0.1.0-alpha.4** developer preview supports native Linux x86-64 GNU
+and Windows x86-64 MSVC. It adds practical applications on top of Alpha 3:
+multi-file local projects (`yom.toml` path dependencies), command-line
+arguments and environment lookup (`std.env`), bounded UTF-8 text files
+(`std.fs`), owned JSON values (`std.json`), direct and interactive child
+processes (`std.process`), and trusted project-aware editor diagnostics.
+Alpha 3's single-file formatting (`yom fmt`) and live language server
+(`yom lsp`) are retained for the manually installable VS Code extension
+(`yom-0.3.0.vsix`), supplied separately from the compiler archive.
 See [Getting started](docs/GETTING_STARTED.md) for installation, linker
 prerequisites, the VSIX install and clean-install checks; [release
-notes](docs/releases/v0.1.0-alpha.3.md) for what is included and known
+notes](docs/releases/v0.1.0-alpha.4.md) for what is included and known
 limitations; the [VS Code extension README](editors/vscode/README.md) for
 editor commands, live features, settings and troubleshooting; and the [AI
 agent guide](docs/AI_AGENTS.md) (bundled as `AGENTS.md` in the release
@@ -28,7 +33,7 @@ its checksum.
 ## Start here
 
 - [Yom Core v0.1](docs/CORE.md) — the language and its memory rules.
-- [Working plan](docs/WORKING_PLAN.md) — Alpha 3 code intelligence, parallel work and later milestones.
+- [Working plan](docs/WORKING_PLAN.md) — Alpha 4 practical applications, parallel work and later milestones.
 - [Current work](planning/CURRENT.md) — active tasks, blockers and gates.
 
 For historical context, P1.01-P1.30 are

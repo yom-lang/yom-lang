@@ -1,6 +1,6 @@
 # std.fs — bounded UTF-8 text files
 
-Alpha 4 development builds expose two text-file operations backed by
+This preview exposes two text-file operations backed by
 native host I/O on Windows and Linux ([ADR-029](../ADR-029.md#production-host-operations)):
 
 ```yom

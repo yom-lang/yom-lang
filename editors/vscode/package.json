@@ -2,7 +2,7 @@
   "name": "yom",
   "displayName": "Yom",
   "description": "Yom language support: highlighting, indentation, snippets, live diagnostics, completion, hover, go-to-definition, signature help and formatting from the installed `yom lsp` server (project-aware under explicitly trusted workspace folders, with dependency file watching), plus explicit CLI commands and check diagnostics on save.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "yom-language",
   "engines": {
     "vscode": "^1.85.0"
