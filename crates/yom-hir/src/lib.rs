@@ -27,11 +27,20 @@ pub struct HirImport {
     pub span: SourceSpan,
 }
 
+/// A specialization request with its checked, instance-local predicates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HirInstance {
+    /// Checked substitution and body.
+    pub request: yom_types::GenericInstance,
+    /// Clauses in declaration order, with original source spans.
+    pub contracts: Vec<HirContractClause>,
+}
+
 /// A module in typed HIR form.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HirModule {
     /// Checked symbolic bodies and their reserved direct targets, pending merge.
-    pub instances: Vec<yom_types::GenericInstance>,
+    pub instances: Vec<HirInstance>,
     /// Imports in source order.
     pub imports: Vec<HirImport>,
     /// Struct definitions in source order.

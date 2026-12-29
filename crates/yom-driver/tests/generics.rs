@@ -122,9 +122,25 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_contracts_use_concrete_parameters_across_instances() {
+    let source = concat!(
+        "fn guarded[T](x: T, n: int) -> T:\n",
+        "    requires positive(n)\n    ensures n == old(n)\n    return x\n",
+        "fn positive(n: int) -> bool:\n    return n > 0\n",
+        "fn main():\n    print(guarded(1, 2))\n    print(guarded(true, 3))\n",
+        "    print(guarded(4, 5))\n",
+    );
+    parity("contracts", source, 2, "1\ntrue\n4\n");
+}
+
+#[test]
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[T](x: T, n: int) -> T:\n    requires n\n    return x\nfn main():\n    print(1)\n",
+            "E2012",
+        ),
         (
             "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](a: A) -> B:\n    return id(a)\nfn main():\n    print(1)\n",
             "E2005",
@@ -134,7 +150,7 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
             "E2005",
         ),
         (
-            "fn guarded[T](x: T) -> T:\n    requires false\n    return x\nfn main():\n    print(guarded(1))\n",
+            "fn guarded[T](x: T) -> T:\n    requires x > 0\n    return x\nfn main():\n    print(guarded(1))\n",
             "E2032",
         ),
         (
@@ -177,9 +193,9 @@ fn merged_limit_rejects_excess_before_emitting_any_function() {
     let before = module.functions.len();
     for i in 1..=yom_types::MAX_GENERIC_INSTANCES {
         let mut instance = seed.clone();
-        instance.template = yom_resolve::SymbolId::from_index(100 + 3 * i);
-        instance.target = yom_resolve::SymbolId::from_index(101 + 3 * i);
-        instance.params[0].symbol = yom_resolve::SymbolId::from_index(102 + 3 * i);
+        instance.request.template = yom_resolve::SymbolId::from_index(100 + 3 * i);
+        instance.request.target = yom_resolve::SymbolId::from_index(101 + 3 * i);
+        instance.request.params[0].symbol = yom_resolve::SymbolId::from_index(102 + 3 * i);
         module.instances.push(instance);
     }
     let error = monomorphize(&mut module).unwrap_err();

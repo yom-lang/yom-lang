@@ -19,8 +19,8 @@ The completed type still goes through ordinary resource storage checks.
 
 ### First executable specializations (P4.03, in progress)
 
-Private module functions can return one parameter directly. Each parameter
-and the return type must name a declared type parameter. For example:
+Private module functions can return one parameter directly. Parameters
+and results can use declared type parameters and concrete primitives. For example:
 
 ```yom
 fn identity[T](x: T) -> T:
@@ -61,9 +61,26 @@ also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.
 
-Other generic bodies, contracts, public templates and generic `main` still
-produce `E2032` even if unused. Generic struct and enum declarations stop
-at resolution.
+Generic functions can use ordinary `requires` and `ensures` on values of
+known primitive type. For example, instead of duplicating the same check
+for every type of item, keep the check on its concrete quantity:
+
+```yom
+fn checked_quantity[T](item: T, quantity: int) -> int:
+    requires quantity >= 0
+    ensures result == old(quantity)
+    return quantity
+```
+
+No extra call syntax is needed: `checked_quantity(true, 3)` infers `T`.
+The usual purity and `bool` rules apply, including checked predicate helpers.
+Failures point to the original clause and function. A predicate using
+`item > 0` cannot assume that every `T` supports ordering, even when the
+only caller passes an integer. Predicates using symbolic values and guarded
+outcome clauses remain gated in this slice.
+
+Other generic bodies, public templates and generic `main` still produce
+`E2032` even if unused. Generic struct and enum declarations stop at resolution.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

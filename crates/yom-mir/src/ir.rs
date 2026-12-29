@@ -644,6 +644,20 @@ pub struct MirFunction {
     pub destruction_hook_for: Option<SymbolId>,
 }
 
+impl MirFunction {
+    /// Diagnostics use the declaration name, not the specialization's
+    /// `$<symbol>` suffix needed for distinct verifier and linker identities.
+    pub fn diagnostic_name(&self) -> &str {
+        if let Some(symbol) = self.symbol
+            && let Some((name, suffix)) = self.name.rsplit_once('$')
+            && suffix.parse::<usize>() == Ok(symbol.index())
+        {
+            return name;
+        }
+        &self.name
+    }
+}
+
 /// A discovered test declaration and its lowered body function.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MirTest {

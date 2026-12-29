@@ -11,7 +11,13 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52628235832 at 9982e42197d159a29eca4e622e6254ed066e3dde passed Linux 162859712476, Windows 162859712609 and comparison 162874974359. Windows release MIR unit suite took 867.72s with the echo test last. rbuild 20261229T230206Z-3be776bab682 reproduced extra libtest filter selection via --list.",
     "Exact helper filter and --list regression: rbuild Linux MIR unit tests passed 109/109 debug 20261229T230304Z-bd17a5faf8a6 (3.01s) and release 20261229T230333Z-c13052eb4a5f (2.60s).",
     "Forwarding slice: 20261229T230912Z-536dcfb4d6f7 passed six driver tests; four inference assertions failed on changed execution-gate wording. Restored wording and applied remote fmt findings from 20261229T230907Z-9973a7fa7c48. Full rbuild --profile check passed 20261229T231045Z-ebd7204b8694. Covers forward declarations, reordered slots, invalid unused return types, same-key and mutual recursion through verified MIR, terminating depth 64 interpreter/native parity and depth 65 rejection.",
-    "Remaining: general template bodies and type-growing recursion, contracts, structs/enums and layouts, dual-platform evidence and independent review."
+    "Forwarding release validation 20261229T231428Z-9d8056a5db3e passed all six driver cases and nine inference cases. The manual specialization_cost measurement was excluded.",
+    "Concrete contract slice: rbuild driver check 20261229T232527Z-79f646e8eb83 and initial focused debug tests 20261229T232543Z-5fd3864cb6bb passed (16 driver contract, 7 generic, 15 type contract and 9 inference tests). Applied format findings from 20261229T232646Z-a3b55108610f and shared ordinary HIR contract lowering.",
+    "Shared contract lowering: release 20261229T232824Z-77c44743b1a9 passed all 47 focused tests; applied final line wrapping requested by 20261229T232818Z-9851457a7035.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52633249965 at cf4b644d148b600f3fff18cd273a4d386b56049e: Windows 162876625388 passed in 14m09s (108 MIR unit tests in 7.32s debug, 2.27s release versus 867.72s prior release). Linux 162876625701 and comparison 162889476393 cancelled.",
+    "Forwarding https://github.com/yom-lang/yom-lang/actions/runs/52635156279 at 537d4d0005779aa95640b4926a377da81c120e80 passed Linux 162882999117 (10m22s), Windows 162882999655 (13m58s) and observation comparison 162890148523.",
+    "Concrete contract workspace gate passed 20261229T232855Z-57504b501992. Added qualified dependency name and cross-module regression. First queued debug job 20261229T233022Z-75d45da2a15a selected zero tests; confirmed one relocation test passed in debug 20261229T233556Z-6161c3264d88 and release 20261229T233107Z-b821da1600e3.",
+    "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
     "P4.02"
@@ -33,6 +39,8 @@
     "Concrete HIR and layout identities with direct targets, bounded expansion diagnostics and instance counters; ordinary verified MIR only"
   ],
   "allowed_files": [
+    "crates/yom-mir/src/ir.rs", "crates/yom-mir/src/interpret.rs",
+    "crates/yom-codegen/src/emit.rs", "crates/yom-driver/tests/contracts.rs",
     "crates/yom-parser/tests/common/mod.rs", "crates/yom-parser/tests/expressions.rs",
     "crates/yom-parser/tests/generics.rs", "crates/yom-resolve/src/query.rs",
     "crates/yom-pipe/src/lib.rs",
@@ -52,6 +60,9 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Control-flow slice: check nested if/else, early returns and assert over primitive expressions with ordinary bool and all-path return rules. Each branch returns a matching symbolic parameter or a checked primitive expression. Test selection and move-only ownership, invalid unused branches, concrete arithmetic, missing returns and postconditions on early returns.",
+    "Relocation control: a dependency's concrete public function forwards to private generic functions with a predicate helper, old and result; the entry owns a same-named specialization. Require the dependency postcondition to fire with its original line after merge.",
+    "Contract slice: ordinary predicate checker and MIR checks for unguarded requires/ensures on concrete primitive parameters and concrete results alongside symbolic slots. Test old, result, repeated instances, helper forwarding, failing pre/post names and original clause locations, unused invalid predicates and unsupported symbolic operations. Keep unique internal symbols; hide specialization suffixes in trap reports.",
     "Forwarding slice: private return callee(x, y) over bare symbolic slots and read formals. Check inferred and explicit permutations before use, reject invalid unused calls, verify direct/mutual recursion without executing nonterminating programs, run terminating chains at depth 64 and reject 65. Reserve keys iteratively before following call edges.",
     "Windows gate recovery: verify via libtest --list that empty and partial-name argv select only the MIR process helper; retain byte-exact echo, fixed stderr and exit 7.",
     "Native gate recovery: preserve the 128-level expression budget on Windows debug, exercise explicit calls and indexing; serialize only test child spawning in yom-pipe to isolate inherited handles during concurrent process creation. No pipe runtime changes.",
@@ -84,6 +95,7 @@
     "Independent reviewer accepts changes"
   ],
   "validation_commands": [
+    "rbuild cargo test --locked -p yom-driver --test contracts --test generics -p yom-types --test generic_inference",
     "rbuild cargo test --locked -p yom-mir --lib",
     "rbuild cargo test --locked -p yom-types --test generic_inference",
     "rbuild cargo test --locked -p yom-driver --test generics",

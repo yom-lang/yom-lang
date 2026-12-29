@@ -6,6 +6,35 @@ use super::*;
 pub const MAX_GENERIC_INSTANCES: usize = 4096;
 const MAX_EXPANSION_DEPTH: usize = 64;
 
+/// A type that can be substituted without constructing a new layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GenericSlot {
+    /// Ordered type argument.
+    Parameter(usize),
+    /// A concrete primitive independent of the substitution.
+    Fixed(Primitive),
+}
+
+impl GenericSlot {
+    fn from_pattern(pattern: &Pattern) -> Option<Self> {
+        match pattern {
+            Pattern::Parameter(i) => Some(Self::Parameter(*i)),
+            Pattern::Known(Type::Primitive(p)) if !Type::Primitive(*p).is_void() => {
+                Some(Self::Fixed(*p))
+            }
+            _ => None,
+        }
+    }
+
+    /// Substitute a checked slot in the instance's ordered argument list.
+    pub fn resolve(self, arguments: &[Type]) -> Option<Type> {
+        match self {
+            Self::Parameter(i) => arguments.get(i).copied(),
+            Self::Fixed(p) => Some(Type::Primitive(p)),
+        }
+    }
+}
+
 /// Checked return expression with instance-local parameter indices.
 #[derive(Clone, Debug, PartialEq)]
 pub enum GenericReturn {
@@ -29,8 +58,8 @@ pub struct GenericParameter {
     pub name: String,
     /// Original read, mut or take mode.
     pub mode: ParamMode,
-    /// Index into the instance's ordered type arguments.
-    pub type_index: usize,
+    /// Declared parameter type before substitution.
+    pub slot: GenericSlot,
     /// Original parameter span.
     pub span: SourceSpan,
 }
@@ -48,8 +77,10 @@ pub struct GenericInstance {
     pub arguments: Vec<Type>,
     /// Formal parameters in declaration order.
     pub params: Vec<GenericParameter>,
-    /// Index of the result in the ordered type arguments.
-    pub result_index: usize,
+    /// Declared result type before substitution.
+    pub result: GenericSlot,
+    /// Fresh result binding reserved for postconditions.
+    pub result_symbol: Option<SymbolId>,
     /// Checked body with concrete call targets.
     pub returned: GenericReturn,
     /// Original declaration span.
@@ -68,9 +99,9 @@ pub struct GenericInstance {
 pub(super) struct Projection {
     returned: GenericReturn,
     // Callee type arguments as indices into the caller's symbolic slots.
-    substitution: Vec<usize>,
-    result_index: usize,
-    inputs: Vec<usize>,
+    substitution: Vec<GenericSlot>,
+    result: GenericSlot,
+    inputs: Vec<GenericSlot>,
     return_span: SourceSpan,
     value_span: SourceSpan,
 }
@@ -159,6 +190,67 @@ impl<'m> TypeChecker<'_, 'm> {
         self.generics.get_mut(&symbol).unwrap().checked_body = body;
     }
 
+    pub(super) fn check_generic_contracts(&mut self, f: &Function) {
+        let Some(body) = self
+            .resolution
+            .symbol_at(f.name.span)
+            .and_then(|id| self.generics.get(&id))
+            .and_then(|sig| sig.checked_body.clone())
+        else {
+            return;
+        };
+        let result = body.result.resolve(&[]);
+        self.begin_context(result.unwrap_or(Type::Error), None);
+        for (param, slot) in f.params.iter().zip(body.inputs) {
+            if let Some(id) = self.resolution.symbol_at(param.name.span) {
+                self.current_param_modes.insert(id, param.mode);
+                if let Some(ty) = slot.resolve(&[]) {
+                    self.info.record_symbol(id, ty);
+                }
+            }
+        }
+        for clause in &f.contracts {
+            if clause.selector.is_some() || !self.fixed_predicate(&clause.expr, result.is_some()) {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "use a concrete scalar parameter or result in this generic contract",
+                    clause.span,
+                );
+                continue;
+            }
+            self.check_contract_clause(clause);
+        }
+    }
+
+    // Only operations independent of the substitution are available before
+    // bounds. The ordinary checker still enforces purity, old and bool rules.
+    fn fixed_predicate(&self, expr: &Expr, fixed_result: bool) -> bool {
+        let fixed = |expr| self.fixed_predicate(expr, fixed_result);
+        match &expr.kind {
+            ExprKind::BoolLit(_)
+            | ExprKind::IntLit(_)
+            | ExprKind::FloatLit(_)
+            | ExprKind::StringLit(_) => true,
+            ExprKind::Name(name) => {
+                self.resolution.symbol_at(name.span).is_some_and(|id| {
+                    match self.resolution.symbols().get(id).map(|s| s.kind) {
+                        Some(SymbolKind::Parameter) => self.info.symbol_type(id).is_some(),
+                        Some(SymbolKind::Result) => fixed_result,
+                        _ => false,
+                    }
+                })
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Old(operand) => fixed(operand),
+            ExprKind::Binary { left, right, .. } => fixed(left) && fixed(right),
+            ExprKind::Call {
+                callee,
+                args,
+                type_args: None,
+            } => self.is_checked_predicate_helper_call(callee) && args.iter().all(fixed),
+            _ => false,
+        }
+    }
+
     // Compare symbolic slots before any calls are considered: a bad template
     // cannot become valid just because a caller uses equal concrete types.
     fn check_projection(
@@ -167,7 +259,7 @@ impl<'m> TypeChecker<'_, 'm> {
         inputs: &[Pattern],
         output: &Pattern,
     ) -> Option<Projection> {
-        if f.is_pub || f.name.name == "main" || !f.contracts.is_empty() {
+        if f.is_pub || f.name.name == "main" {
             return None;
         }
         let [statement] = f.body.statements.as_slice() else {
@@ -185,15 +277,14 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .position(|p| self.resolution.symbol_at(p.name.span) == Some(symbol))
         };
-        let indices: Vec<_> = inputs
+        let indices = inputs
             .iter()
-            .map(|p| match p {
-                Pattern::Parameter(i) => Some(*i),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
-        let Pattern::Parameter(result) = output else {
-            return None;
+            .map(GenericSlot::from_pattern)
+            .collect::<Option<Vec<_>>>()?;
+        let result = GenericSlot::from_pattern(output)?;
+        let describe = |slot| match slot {
+            GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
+            GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
         };
         let mut substitution = Vec::new();
         let (returned, actual) = match &value.kind {
@@ -207,9 +298,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 };
                 let target = self.resolution.symbol_at(name.span)?;
                 let sig = self.generics.get(&target)?;
-                let Pattern::Parameter(out) = sig.output else {
-                    return None;
-                };
+                let out = GenericSlot::from_pattern(&sig.output)?;
                 if sig.inputs.len() != args.len()
                     || sig
                         .declaration
@@ -228,28 +317,33 @@ impl<'m> TypeChecker<'_, 'm> {
                         if ty.array.is_some() || ty.type_args.is_some() {
                             return None;
                         }
-                        *slot = Some(f.type_params.iter().position(|p| p.name == ty.name.name)?);
+                        let i = f.type_params.iter().position(|p| p.name == ty.name.name)?;
+                        *slot = Some(GenericSlot::Parameter(i));
                     }
                 }
                 let mut operands = Vec::new();
                 for (pattern, arg) in sig.inputs.iter().zip(args) {
-                    let Pattern::Parameter(i) = pattern else {
-                        return None;
-                    };
                     let index = formal(arg)?;
                     operands.push((index, arg.span));
-                    if let Some(previous) = slots[*i].replace(indices[index])
+                    let expected = match GenericSlot::from_pattern(pattern)? {
+                        GenericSlot::Parameter(i) => slots[i].replace(indices[index]),
+                        fixed => Some(fixed),
+                    };
+                    if let Some(previous) = expected
                         && previous != indices[index]
                     {
                         self.error(
                             DiagnosticCode::TYPE_MISMATCH,
-                            format!("expected `{}`", f.type_params[previous].name),
+                            format!("expected `{}`", describe(previous)),
                             arg.span,
                         );
                         return None;
                     }
                 }
-                let actual = *slots[out].get_or_insert(*result);
+                let actual = match out {
+                    GenericSlot::Parameter(i) => *slots[i].get_or_insert(result),
+                    fixed => fixed,
+                };
                 substitution = slots.into_iter().collect::<Option<_>>()?;
                 (
                     GenericReturn::Call {
@@ -264,12 +358,13 @@ impl<'m> TypeChecker<'_, 'm> {
                 (GenericReturn::Parameter(index), indices[index])
             }
         };
-        if actual != *result {
+        if actual != result {
             self.error(
                 DiagnosticCode::TYPE_MISMATCH,
                 format!(
                     "expected `{}`, found `{}`",
-                    f.type_params[*result].name, f.type_params[actual].name
+                    describe(result),
+                    describe(actual)
                 ),
                 value.span,
             );
@@ -278,7 +373,7 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(Projection {
             returned,
             substitution,
-            result_index: *result,
+            result,
             inputs: indices,
             return_span: statement.span,
             value_span: value.span,
@@ -317,7 +412,10 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             key = (
                 target,
-                body.substitution.iter().map(|&i| key.1[i]).collect(),
+                body.substitution
+                    .iter()
+                    .map(|slot| slot.resolve(&key.1).expect("checked substitution"))
+                    .collect(),
             );
             call_span = body.value_span;
         }
@@ -349,25 +447,35 @@ impl<'m> TypeChecker<'_, 'm> {
             .params
             .iter()
             .zip(&body.inputs)
-            .map(|(p, &type_index)| {
+            .map(|(p, &slot)| {
                 let symbol = SymbolId::from_index(self.next_synthetic);
                 self.next_synthetic += 1;
                 GenericParameter {
                     symbol,
                     name: p.name.name.clone(),
                     mode: p.mode,
-                    type_index,
+                    slot,
                     span: p.span,
                 }
             })
             .collect();
+        let result_symbol = f
+            .contracts
+            .iter()
+            .any(|c| c.kind == ContractKind::Ensures)
+            .then(|| {
+                let symbol = SymbolId::from_index(self.next_synthetic);
+                self.next_synthetic += 1;
+                symbol
+            });
         self.info.instances.push(GenericInstance {
             template: sig.symbol,
             target,
             name: f.name.name.clone(),
             arguments: types.to_vec(),
             params,
-            result_index: body.result_index,
+            result: body.result,
+            result_symbol,
             returned: body.returned.clone(),
             span: f.span,
             block_span: f.body.span,

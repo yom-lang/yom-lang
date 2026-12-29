@@ -16,12 +16,13 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
                 DiagnosticCode::INVALID_GENERIC,
                 "merged generic instance limit exceeded; reduce distinct type arguments",
             )
-            .with_span(excess.call_span),
+            .with_span(excess.request.call_span),
         ));
     }
     let count = module.instances.len();
     let mut emitted = Vec::with_capacity(count);
-    for instance in &module.instances {
+    for pending in &module.instances {
+        let instance = &pending.request;
         let malformed = || {
             Box::new(
                 Diagnostic::error(
@@ -33,7 +34,7 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         };
         let mut params = Vec::with_capacity(instance.params.len());
         for p in &instance.params {
-            let ty = *instance.arguments.get(p.type_index).ok_or_else(malformed)?;
+            let ty = p.slot.resolve(&instance.arguments).ok_or_else(malformed)?;
             if ty.is_error() || ty.is_void() {
                 return Err(malformed());
             }
@@ -53,9 +54,9 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
                 span,
             })
         };
-        let ty = *instance
-            .arguments
-            .get(instance.result_index)
+        let ty = instance
+            .result
+            .resolve(&instance.arguments)
             .ok_or_else(malformed)?;
         let kind = match &instance.returned {
             GenericReturn::Parameter(index) => {
@@ -87,8 +88,8 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
             destruction_hook_for: None,
             return_type: value.ty,
             params,
-            contracts: Vec::new(),
-            result_symbol: None,
+            contracts: pending.contracts.clone(),
+            result_symbol: instance.result_symbol,
             body: HirBlock {
                 span: instance.block_span,
                 statements: vec![HirStmt {

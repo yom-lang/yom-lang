@@ -31,6 +31,7 @@ pub fn lower_module(
         module,
         resolution,
         type_info,
+        instance_locals: Default::default(),
         propagation_return: None,
     };
     let imports = module
@@ -116,8 +117,36 @@ pub fn lower_module(
     for test in &module.tests {
         tests.push(lowerer.lower_test(test)?);
     }
+    let mut instances = Vec::new();
+    let mut templates = std::collections::HashMap::new();
+    for function in &module.functions {
+        if !function.type_params.is_empty() {
+            templates.insert(lowerer.symbol_at(&function.name, "template")?, function);
+        }
+    }
+    for request in type_info.generic_instances() {
+        let function = templates
+            .get(&request.template)
+            .ok_or_else(|| lowerer.internal(request.span, "missing generic declaration"))?;
+        lowerer.instance_locals.clear();
+        for (param, fresh) in function.params.iter().zip(&request.params) {
+            let id = lowerer.symbol_at(&param.name, "parameter")?;
+            lowerer.instance_locals.insert(id, fresh.symbol);
+        }
+        if let Some(id) = lowerer.result_symbol(function) {
+            let fresh = request
+                .result_symbol
+                .ok_or_else(|| lowerer.internal(request.span, "missing generic result binding"))?;
+            lowerer.instance_locals.insert(id, fresh);
+        }
+        let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        instances.push(crate::HirInstance {
+            request: request.clone(),
+            contracts,
+        });
+    }
     Ok(HirModule {
-        instances: type_info.generic_instances().to_vec(),
+        instances,
         imports,
         structs,
         enums,
@@ -167,6 +196,7 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
 }
 
 struct Lowerer<'a> {
+    instance_locals: std::collections::HashMap<SymbolId, SymbolId>,
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
@@ -573,12 +603,56 @@ impl Lowerer<'_> {
                 span: param.span,
             });
         }
+        let result_symbol = self.result_symbol(function);
+        let contracts = self.lower_contracts(function, symbol, Some(return_type))?;
+        let previous_return = self.propagation_return.replace(return_type);
+        let body_result = self.lower_block(&function.body);
+        self.propagation_return = previous_return;
+        let body = body_result?;
+        let name = if let Some(struct_name) = struct_name {
+            format!("{struct_name}.{}", function.name.name)
+        } else {
+            function.name.name.clone()
+        };
+        // ADR-021: a function is a destruction hook exactly when it is
+        // the checked close hook of its owner resource (identity from
+        // the checker, never the `close` spelling).
+        let destruction_hook_for = self_struct.filter(|owner| {
+            self.type_info
+                .struct_by_symbol(*owner)
+                .is_some_and(|info| info.is_resource && info.close_symbol == Some(symbol))
+        });
+        Ok(HirFunction {
+            symbol,
+            name,
+            is_pub: function.is_pub,
+            receiver: function.receiver.map(|receiver| receiver.mode),
+            owner_struct: self_struct,
+            destruction_hook_for,
+            params,
+            return_type,
+            contracts,
+            result_symbol,
+            body,
+            span: function.span,
+        })
+    }
+
+    fn result_symbol(&self, function: &Function) -> Option<SymbolId> {
+        function
+            .contracts
+            .iter()
+            .find_map(|clause| collect_result_symbol(&clause.expr, self.resolution))
+    }
+
+    fn lower_contracts(
+        &mut self,
+        function: &Function,
+        symbol: SymbolId,
+        return_type: Option<Type>,
+    ) -> Result<Vec<HirContractClause>, Box<Diagnostic>> {
         let mut contracts = Vec::with_capacity(function.contracts.len());
-        let mut result_symbol = None;
         for (ordinal, clause) in function.contracts.iter().enumerate() {
-            if result_symbol.is_none() {
-                result_symbol = collect_result_symbol(&clause.expr, self.resolution);
-            }
             let expr = self.lower_expr(&clause.expr)?;
             // Guarded `ensures` selector (P3.32, ADR-025): the checker
             // has already rejected unknown tags and non-`Result`
@@ -589,6 +663,9 @@ impl Lowerer<'_> {
             let selector = match &clause.selector {
                 None => None,
                 Some(selector) => {
+                    let return_type = return_type.ok_or_else(|| {
+                        self.internal(selector.span, "unsupported generic selector")
+                    })?;
                     if clause.kind != ContractKind::Ensures {
                         return Err(self.internal(
                             selector.span,
@@ -626,37 +703,7 @@ impl Lowerer<'_> {
                 span: clause.span,
             });
         }
-        let previous_return = self.propagation_return.replace(return_type);
-        let body_result = self.lower_block(&function.body);
-        self.propagation_return = previous_return;
-        let body = body_result?;
-        let name = if let Some(struct_name) = struct_name {
-            format!("{struct_name}.{}", function.name.name)
-        } else {
-            function.name.name.clone()
-        };
-        // ADR-021: a function is a destruction hook exactly when it is
-        // the checked close hook of its owner resource (identity from
-        // the checker, never the `close` spelling).
-        let destruction_hook_for = self_struct.filter(|owner| {
-            self.type_info
-                .struct_by_symbol(*owner)
-                .is_some_and(|info| info.is_resource && info.close_symbol == Some(symbol))
-        });
-        Ok(HirFunction {
-            symbol,
-            name,
-            is_pub: function.is_pub,
-            receiver: function.receiver.map(|receiver| receiver.mode),
-            owner_struct: self_struct,
-            destruction_hook_for,
-            params,
-            return_type,
-            contracts,
-            result_symbol,
-            body,
-            span: function.span,
-        })
+        Ok(contracts)
     }
 
     fn lower_test(&mut self, test: &Test) -> Result<HirTest, Box<Diagnostic>> {
@@ -902,7 +949,7 @@ impl Lowerer<'_> {
                     .map(|symbol| symbol.kind)
                 {
                     Some(SymbolKind::Local | SymbolKind::Parameter | SymbolKind::Result) => {
-                        HirExprKind::Local(symbol)
+                        HirExprKind::Local(*self.instance_locals.get(&symbol).unwrap_or(&symbol))
                     }
                     Some(SymbolKind::Function | SymbolKind::Builtin) => {
                         HirExprKind::FunctionRef(symbol)

@@ -1609,7 +1609,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         }
         Some(ContractDetail {
             kind: detail_kind,
-            function: function.name.clone(),
+            function: function.diagnostic_name().to_owned(),
             span,
             left: format_operand(left, operand_ty)?,
             right: format_operand(right, operand_ty)?,

@@ -2324,6 +2324,9 @@ pub(crate) fn merge_hir_modules(
         for function in &mut imported.hir.functions {
             function.name = format!("{prefix}.{}", function.name);
         }
+        for pending in &mut imported.hir.instances {
+            pending.request.name = format!("{prefix}.{}", pending.request.name);
+        }
         structs.append(&mut imported.hir.structs);
         functions.append(&mut imported.hir.functions);
         instances.append(&mut imported.hir.instances);
@@ -2629,7 +2632,15 @@ fn build_canonical_enum(
 }
 
 fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) {
-    for instance in &mut module.instances {
+    for pending in &mut module.instances {
+        let instance = &mut pending.request;
+        if let Some(result) = &mut instance.result_symbol {
+            *result = map(*result);
+        }
+        for clause in &mut pending.contracts {
+            clause.owner = map(clause.owner);
+            remap_expr(&mut clause.expr, map);
+        }
         instance.template = map(instance.template);
         instance.target = map(instance.target);
         if let yom_types::GenericReturn::Call { target, .. } = &mut instance.returned {

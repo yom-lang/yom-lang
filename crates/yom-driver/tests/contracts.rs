@@ -90,8 +90,11 @@ fn verified_module(source: &str) -> (SourceMap, VerifiedMir) {
     );
     let checked = check_module(&parsed.module, &resolved.resolution);
     assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-    let hir = lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    let mut hir =
+        lower_hir(&parsed.module, &resolved.resolution, &checked.info).expect("HIR lowers");
+    yom_hir::monomorphize(&mut hir).expect("specializations lower");
     let mir = lower_module(&hir).expect("MIR lowers");
+    assert!(yom_ownership::validate_module(&mir).is_empty());
     let verified = verify_module(&mir).expect("MIR verifies");
     (sources, verified)
 }
@@ -372,6 +375,85 @@ fn postcondition_failure_matches_interpreter_and_exact_native_line() {
         4,
         5,
     );
+}
+
+#[test]
+fn private_generic_contracts_relocate_with_their_module() {
+    let temp = TempDir::new("generic-relocation");
+    fs::create_dir_all(temp.join("lib/src")).unwrap();
+    fs::create_dir_all(temp.join("src")).unwrap();
+    let manifest = "schema_version = 1\n[package]\nversion = \"0.1.0\"\n";
+    fs::write(
+        temp.join("lib/yom.toml"),
+        format!("{manifest}name = \"counts\"\nentry = \"src/lib.yom\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        temp.join("yom.toml"),
+        format!(
+            "{manifest}name = \"app\"\nentry = \"src/main.yom\"\n[dependencies]\ncounts = {{ path = \"lib\" }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        temp.join("lib/src/lib.yom"),
+        concat!(
+            "fn positive(n: int) -> bool:\n    return n > 0\n",
+            "fn checked[T](x: T, n: int) -> int:\n",
+            "    requires positive(n)\n    ensures result == old(n)\n",
+            "    ensures result < 10\n    return n\n",
+            "fn forward[T](x: T, n: int) -> int:\n    return checked(x, n)\n",
+            "pub fn count(n: int) -> int:\n    return forward(true, n)\n",
+        ),
+    )
+    .unwrap();
+    let main = temp.join("src/main.yom");
+    fs::write(
+        &main,
+        concat!(
+            "import counts\n",
+            "fn checked[T](x: T, n: int) -> int:\n    return n\n",
+            "fn main():\n    print(checked(true, 12))\n    print(counts.count(10))\n",
+        ),
+    )
+    .unwrap();
+    let exe = temp.join(&executable_name("relocation"));
+    let built = build_file(&main, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(exe).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"12\n");
+    assert_eq!(
+        first_line(&output.stderr),
+        "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
+    );
+}
+
+#[test]
+fn generic_contract_failures_keep_declaration_names_and_spans() {
+    let header = concat!(
+        "fn forward[T](x: T, n: int) -> int:\n    return checked(x, n)\n",
+        "fn checked[T](x: T, n: int) -> int:\n",
+        "    requires n >= 0\n",
+        "    ensures result == old(n)\n",
+        "    ensures result < 10\n",
+        "    return n\n",
+        "fn main():\n    print(checked(true, 2))\n",
+    );
+    for (call, category, line) in [
+        ("checked(7, -1)", "precondition", 4),
+        ("forward(7, 10)", "postcondition", 6),
+    ] {
+        assert_native_contract_failure(
+            &format!("{header}    print({call})\n"),
+            category,
+            "2\n",
+            category,
+            "checked",
+            line,
+            5,
+        );
+    }
 }
 
 #[test]

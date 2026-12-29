@@ -116,7 +116,7 @@ impl<'a> CodegenContext<'a> {
                 )
                 .map_err(|error| CodegenError::Module(error.to_string()))?;
             let mut description = DataDescription::new();
-            let mut bytes = function.name.as_bytes().to_vec();
+            let mut bytes = function.diagnostic_name().as_bytes().to_vec();
             bytes.push(0);
             description.define(bytes.into_boxed_slice());
             description.set_align(1);

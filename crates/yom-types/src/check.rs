@@ -1,7 +1,9 @@
 //! Type inference and checking for the Phase 1 foundation.
 
 mod generics;
-pub use generics::{GenericInstance, GenericParameter, GenericReturn, MAX_GENERIC_INSTANCES};
+pub use generics::{
+    GenericInstance, GenericParameter, GenericReturn, GenericSlot, MAX_GENERIC_INSTANCES,
+};
 
 use std::collections::{HashMap, HashSet};
 
@@ -2248,6 +2250,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.compute_predicate_helpers(module);
 
         self.validate_default_expansion(module);
+
+        for function in &module.functions {
+            if !function.type_params.is_empty() && !function.contracts.is_empty() {
+                self.check_generic_contracts(function);
+            }
+        }
 
         for structure in &module.structs {
             let Some(struct_symbol) = self.resolution.symbol_at(structure.name.span) else {
