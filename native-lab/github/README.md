@@ -4,6 +4,44 @@ Standalone Python 3.11+ experiment. See the [schematic and work orders](ROADMAP.
 The commands below run on a remote qualification host. The repository's
 remote-only build and test policy still applies.
 
+## Two public packages to try
+
+The [`arithmetic`](https://github.com/yom-lang/fixture-arithmetic/tree/v1.0.0)
+and [`stock`](https://github.com/yom-lang/fixture-stock/tree/v1.0.0) source
+fixtures each have a root `yom.toml`. From a fresh application directory,
+use the path to this branch's `native-lab/github/yompm.py`:
+
+```powershell
+py -3.11 $tool add github.com/yom-lang/fixture-arithmetic@v1.0.0
+py -3.11 $tool add github.com/yom-lang/fixture-stock@v1.0.0
+py -3.11 $tool verify
+```
+
+Copy the two printed bindings into the application's `yom.toml`:
+
+```toml
+[dependencies]
+arithmetic = { path = "vendor/arithmetic" }
+stock = { path = "vendor/stock" }
+```
+
+```yom
+import arithmetic
+import stock
+
+fn main():
+    print(arithmetic.add(2, 3))
+    print(stock.needed(8, 3))
+    print(stock.needed(3, 8))
+```
+
+Expected output: `5`, `5`, `0` on separate lines. On a new checkout with
+the lock but no vendor directory, use `py -3.11 $tool restore`, then verify.
+`qualify.py` exercises this flow on the two GitHub-hosted runners. Its
+restore transport permits only the pinned raw files and its verify transport
+rejects every request. The compiler receives ordinary local path dependencies;
+the runner itself is network-enabled.
+
 ## Maintainer
 
 Copy the contents of `example/library/` into the **root** of a public GitHub

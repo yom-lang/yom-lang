@@ -1,11 +1,16 @@
 {
   "id": "PM-GH2A",
-  "status": "in_progress",
+  "status": "testing",
+  "evidence": [
+    "Independent interface review ACCEPT ses_d388dc4f0ffeshYYMF4Y9oUVIy for the owner-approved public two-repo scope.",
+    "Published https://github.com/yom-lang/fixture-arithmetic/tree/v1.0.0 and https://github.com/yom-lang/fixture-stock/tree/v1.0.0 as source fixtures only.",
+    "At 89e8be19308b675a61d27b803b1a6b34a48ccb94 https://github.com/yom-lang/yom-lang/actions/runs/52775536419 Linux job 163351007444 passed; Windows 163351006867 failed four tests because Python 3.11 platform.machine invoked a subprocess. Scope extended to package_files.py host detection only; retain the subprocess audit."
+  ],
   "title": "Dual-host GitHub root packages and compiler qualification",
   "required_phase_gate": "P3",
   "dependencies": ["PM-GH1"],
   "specifications": ["native-lab/github/PM-GH1.md", "docs/ADR-010.md", "docs/ADR-002.md"],
-  "allowed_files": ["native-lab/github/PM-GH2A.json", "native-lab/github/qualify.py", "native-lab/github/test_yompm.py", "native-lab/github/README.md", "native-lab/github/example/stock/**", ".github/workflows/ni-github-packages.yml"],
+  "allowed_files": ["native-lab/github/PM-GH2A.json", "native-lab/github/qualify.py", "native-lab/github/package_files.py", "native-lab/github/test_yompm.py", "native-lab/github/README.md", "native-lab/github/example/stock/**", ".github/workflows/ni-github-packages.yml"],
   "inputs": ["Owner explicitly approved creating public yom-lang/fixture-arithmetic and yom-lang/fixture-stock with minimal source fixtures, yom.toml, README notices and v1.0.0 tags. New repos only, no overwrite, no tag moves or releases. Pin published commit IDs and compare installed source to checkout after CRLF normalization."],
   "outputs": ["Owner-approved public source fixtures arithmetic ac7b7ce93c953472c27b8a19cab2113d586cc82c and stock 40004c79e44268a572657ea503543842e3fa0deb. Branch-only Windows MSVC/Linux GNU Actions building locked yom-cli, executing GH1 suite natively and running a temporary consumer; CI never publishes."],
   "fixtures": ["Use real GH1 add for each public repo v1.0.0. Remove installed directories; restore at locked commits with tag lookup forbidden. Verify with transport forbidden. Build and run with yom check/build after network phase; expected 5 for arithmetic.add(2,3), 5 for stock.needed(8,3), 0 for stock.needed(3,8). Reject modified installed source. Test native host suffix and Windows directory junction refusal, Linux symlink refusal."],

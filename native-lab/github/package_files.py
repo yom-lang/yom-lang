@@ -5,6 +5,7 @@ import json
 import platform
 import re
 import sys
+import sysconfig
 import tomllib
 
 META = 1 << 20
@@ -29,9 +30,11 @@ def matches(pattern, value):
 
 
 def host():
-    require(platform.machine().lower() in ("x86_64", "amd64"), "unsupported CPU")
     if sys.platform == "win32":
+        # Python 3.11 platform.machine() can run cmd /c ver on Windows.
+        require(sysconfig.get_platform() == "win-amd64", "expected x64 Windows Python")
         return WINDOWS
+    require(platform.machine().lower() in ("x86_64", "amd64"), "unsupported CPU")
     require(sys.platform == "linux" and platform.libc_ver()[0] == "glibc",
             "expected Linux GNU or Windows MSVC")
     return LINUX
