@@ -26,7 +26,11 @@
     "Concrete locals: debug 20261229T235717Z-76198acb837f passed 10 driver tests including terminating recursion and branch-local arithmetic. Applied wrapping from 20261229T235752Z-22da726042bb.",
     "Release 20261229T235820Z-d016b351f7b5 passed all 11 driver generic tests including concrete locals, terminating recursion and specialization_cost. Instance counts and executable sizes matched the initial measurements.",
     "Concrete locals passed full rbuild --profile check 20261229T235825Z-50c2bc5d279b. Expanded dependency relocation fixture passed 20261229T235854Z-ba33717ed343 with local reassignment, forwarding and original postcondition location.",
-    "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence and independent review."
+    "Recursion https://github.com/yom-lang/yom-lang/actions/runs/52641086698/attempts/1 at 4afc73c1100811c1559421c115294c98e61cae8b: Windows 162902785435 passed (14m09s); Linux 162902785048 passed debug then exited 143 compiling release tests, before execution. Comparison 162910015529 skipped. Requested failed-job rerun.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52641086698/attempts/2 at 4afc73c1100811c1559421c115294c98e61cae8b: Linux 162910321666 passed debug then exited 143 during release test compilation after 7m28s total. Windows success carried forward as 162910325016; comparison 162914205326 skipped. No compiler diagnostic or failed assertion; termination cause unknown.",
+    "Recursion and concrete locals https://github.com/yom-lang/yom-lang/actions/runs/52642687557 at b5a58bcb9b994362bdf2753b51c211ddefe753aa passed debug and release on Linux 162908150475 (16m40s) and Windows 162908151040 (14m09s). Native observations matched in comparison 162916766874 (7s).",
+    "Independent Linux builder 20261230T001916Z-5d365c1b9781 passed cargo test --workspace --release --locked, including concrete_locals_are_scoped_per_generic_instance and terminating_recursion_reuses_one_target_per_key_across_branches.",
+    "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
     "P4.02"
