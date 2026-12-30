@@ -28,7 +28,8 @@ YNI-01 independently accepted through `70d2858`, YNI-02 through `3e6f6d2`.
 after both hosts and the full workspace passed.
 YNI-03 independently accepted through `6d688dd`. YNI-04 plain HTTP bodies
 accepted at `d393822` on both hosts. YNI-05 zlib 1.4 round trips accepted at
-`1421070` on both hosts. Use both references for the YNI-06 authoring skill.
+`1421070` on both hosts. The [YNI-06 authoring skill](../.agents/skills/yom-yni/SKILL.md)
+uses both references and passed independent review and both hosts at `8257b98`.
 
 ## AI-assisted package authoring
 

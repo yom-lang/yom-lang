@@ -1,6 +1,9 @@
 {
-  "id":"YNI-06","phase":4,"status":"testing","required_phase_gate":"P3",
+  "id":"YNI-06","phase":4,"status":"completed","required_phase_gate":"P3",
   "evidence":[
+    "https://github.com/yom-lang/yom-lang/actions/runs/52839831730 at 8257b98d1a1778cb8c359561cced2cabfd62e2fd passed Windows x64 MSVC 163570371922 and Linux x86-64 GNU 163570391846. Both logs confirm one HTTP GET, NUL text, HTTPS rejection, binary round trip, malformed rejection, zero net live Yom allocations, expected contract failure and PM-01 loopback success.",
+    "Independent implementation ACCEPT ses_d373a951dffex61YU4DvujPQCL through 8257b98 subject to both hosts passing. Condition satisfied; Lead accepted 2026-12-30.",
+    "Isolated rbuild 20261230T210623Z-b45e1881f7c8 generated zlib adapters twice per qualification guide; recursive diff passed. Alpha 5 merge simulation at 8257b98 reported no conflicts (tree 159db2bf3531c38d90eb32955eed371755d99f59).",
     "Interface ACCEPT ses_d3745f056ffe5kt2DVY8OGVSG4 at 170bf0e after clarifying schema, provenance, contract, publication and PM-01 criteria.",
     "YomYNI01 locked CLI build 20261230T205353Z-b78c9eebe01a and skill check 20261230T210304Z-4c5465f02fe6 passed. One loopback GET, exact NUL text, HTTPS rejected; zlib ABI, binary round trip, malformed rejection and expected precondition failure passed. Zero live Yom deltas."
   ],
