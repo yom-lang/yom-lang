@@ -262,8 +262,7 @@ fn validate_executable(executable: &str) -> Result<(), ProcessError> {
 }
 
 /// Validates every argument before spawn, so a NUL argument beats
-/// a `Launch` failure. Yom strings already exclude NUL; the check
-/// is defensive for forged/test inputs, exactly as documented.
+/// a `Launch` failure.
 fn validate_arguments(args: &[String]) -> Result<(), ProcessError> {
     if args.iter().any(|arg| arg.contains('\0')) {
         Err(ProcessError::InvalidArgument)

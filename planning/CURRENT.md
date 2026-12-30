@@ -2,7 +2,8 @@
 
 **Native priority on `ni/yni`:** [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
-Next: [YNI-02](native/YNI-02.json) C and Rust adapter generation.
+[YNI-02](native/YNI-02.json) adapters in review. Owner requested
+[STR-01](native/STR-01.json) counted UTF-8 strings now, before YNI-03.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`

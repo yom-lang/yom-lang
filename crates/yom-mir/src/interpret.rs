@@ -806,7 +806,7 @@ const MAX_LINE_PAYLOAD: usize = 65_536;
 /// failure, including during drain, is `Io`; length is judged before
 /// encoding, so an over-long or excess line is `LineTooLong` even if
 /// its bytes are also malformed, and a completed in-limit line with
-/// malformed UTF-8 or an embedded NUL is `InvalidText`.
+/// malformed UTF-8 is `InvalidText`; U+0000 is ordinary data.
 fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     const END_OF_INPUT: usize = 0;
     const IO: usize = 1;
@@ -819,7 +819,7 @@ fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     let mut byte = [0u8; 1];
     let finish = |payload: &[u8]| -> Result<String, usize> {
         match std::str::from_utf8(payload) {
-            Ok(text) if !payload.contains(&0) => Ok(text.to_owned()),
+            Ok(text) => Ok(text.to_owned()),
             _ => Err(INVALID_TEXT),
         }
     };
@@ -5238,11 +5238,7 @@ impl<'a, 'i> Runner<'a, 'i> {
         let Some(HeapObject::Buffer { bytes, .. }) = self.heap.get(id) else {
             return Err(RunError::Internal("invalid buffer handle".to_owned()));
         };
-        let text = std::str::from_utf8(bytes)
-            .ok()
-            .filter(|s| !s.contains('\0'))
-            .unwrap_or_default()
-            .to_owned();
+        let text = std::str::from_utf8(bytes).unwrap_or_default().to_owned();
         let id = self.allocate(HeapObject::String(text));
         if let Some(dest) = dest {
             Self::write_local(locals, dest, Value::String(id))?;
@@ -8656,7 +8652,6 @@ mod tests {
             ("{}x", 1, 2),
             ("{\"a\":1,\"a\":2}", 2, 7),
             ("\"\\uD800\"", 3, 1),
-            ("\"\\u0000\"", 5, 1),
             (deep.as_str(), 4, 64),
         ];
         for (text, tag, offset) in cases {

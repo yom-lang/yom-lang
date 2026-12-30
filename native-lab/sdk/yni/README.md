@@ -52,8 +52,8 @@ C providers must initialize the private output on success.
 Null output fails first (1). For each string in order: length above `INT64_MAX`
 fails (2), null with positive length fails (1), empty becomes non-null empty,
 invalid UTF-8 fails (1). These errors skip the provider. The ABI uses explicit
-lengths: `a`, zero, `b` is three bytes, even though current Yom strings exclude
-embedded NUL. Do not use `strlen` on borrowed inputs.
+lengths: `"a\0b"` is three bytes, including the embedded NUL.
+Do not use `strlen` on borrowed inputs.
 
 Success writes a signed result and returns zero. Failure leaves caller output
 untouched. Rust `Err(0)` becomes status 3. Other errors pass through; Yom maps

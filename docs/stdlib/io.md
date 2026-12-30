@@ -48,8 +48,8 @@ explicitly with `discard_result(...)`.
   never returns partial data.
 - Length is judged before encoding: an over-limit line is
   `LineTooLong` even if its bytes are also malformed. Otherwise a
-  line that is not strict Unicode-scalar UTF-8, or contains an
-  embedded NUL, is `Err(InputError.InvalidText)`; bytes are never
+  line that is not strict Unicode-scalar UTF-8
+  is `Err(InputError.InvalidText)`; bytes are never
   silently truncated or replaced.
 
 | Event | Result |
@@ -58,7 +58,8 @@ explicitly with `discard_result(...)`.
 | Clean EOF after bytes, no LF (no CR removal) | `Ok(final line)` once, then `EndOfInput` |
 | EOF with no bytes | `Err(EndOfInput)` |
 | More than 65,536 payload bytes | `Err(LineTooLong)`, drained to the next line |
-| Malformed UTF-8 or embedded NUL | `Err(InvalidText)`, next line unaffected |
+| `a`, zero, `b`, LF | `Ok("a\0b")` |
+| Malformed UTF-8 | `Err(InvalidText)`, next line unaffected |
 | Stream read failure at any point | `Err(Io)` |
 
 ## `InputError`
@@ -71,7 +72,7 @@ any enum. The first four variants are read errors:
 |---|---|---|
 | `EndOfInput` | 0 | Clean EOF (no bytes for this read) |
 | `Io` | 1 | Stream failure (or stdout flush failure first) |
-| `InvalidText` | 2 | Malformed UTF-8 or embedded NUL |
+| `InvalidText` | 2 | Malformed UTF-8 |
 | `LineTooLong` | 3 | Payload over 65,536 bytes |
 | `InvalidInteger` | 4 | Parse error from `std.convert` |
 | `Overflow` | 5 | Parse range error from `std.convert` |

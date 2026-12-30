@@ -1297,11 +1297,11 @@ impl<'a> CodegenContext<'a> {
         if primitive == Primitive::String {
             let func_ref = self
                 .module
-                .declare_func_in_func(self.runtime.strcmp, builder.func);
+                .declare_func_in_func(self.runtime.string_different, builder.func);
             let call = builder.ins().call(func_ref, &[left, right]);
             let Some(&result) = builder.inst_results(call).first() else {
                 return Err(CodegenError::Unsupported(
-                    "strcmp call returned no result".to_owned(),
+                    "string comparison returned no result".to_owned(),
                 ));
             };
             let cc = if op == BinaryOp::Eq {
@@ -1393,7 +1393,7 @@ impl<'a> CodegenContext<'a> {
                     | Primitive::Usize => (self.runtime.print_uint, to_i64(builder, value, false)),
                     Primitive::F32 => (self.runtime.print_f32, value),
                     Primitive::F64 | Primitive::Float => (self.runtime.print_f64, value),
-                    Primitive::String => (self.runtime.puts, value),
+                    Primitive::String => (self.runtime.print_string, value),
                     Primitive::Void | Primitive::Buffer => {
                         return Err(CodegenError::Unsupported(format!(
                             "`print` argument has unsupported type `{arg_ty}`"

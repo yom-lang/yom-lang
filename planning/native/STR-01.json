@@ -1,0 +1,16 @@
+{
+  "id":"STR-01","phase":4,"status":"testing","required_phase_gate":"P3",
+  "evidence":["Initial Linux CLI build 20261230T164939Z-13f86ee38f45 and adapter check 20261230T165109Z-2c9a34e85c9a passed: both C and Rust yielded 42,-7,2,34,1,3."],
+  "title":"Counted UTF-8 text through native, interpreter and YNI boundaries",
+  "dependencies":["YNI-01"],"specifications":["docs/ADR-037.md","docs/CONTRACTS.md","docs/ADR-002.md","docs/ADR-036.md"],
+  "scope":["Owner requested immediate migration before YNI-03. Isolated ni/yni, based on 52e4194. P3 approved. Shared compiler change owned by Lead."],
+  "documentation_scope":"Include docs/LANGUAGE.md to reconcile the input rule with ADR-037.",
+  "allowed_files":["planning/native/STR-01.json","planning/CURRENT.md","docs/ADR-037.md","docs/RUNTIME.md","docs/stdlib/*.md","crates/yom-{lexer,mir,codegen,runtime,driver,cli,fmt}/src/**","crates/yom-{lexer,mir,codegen,runtime,driver,cli,fmt}/tests/**","native-lab/sdk/yni/{README.md,check.py,fixtures/main.yom}",".github/workflows/ni-compiler.yml"],
+  "out_of_scope":["Changing external YNI layouts, raw source NUL acceptance, changing OS rules, weakening verification, merging Alpha 5 or releasing."],
+  "inputs":["a NUL b via escape, read_line, bytes, files, JSON and borrowed native calls; NUL-containing names and arguments."],
+  "outputs":["Full UTF-8 bytes preserved. Reject unsafe OS conversion using existing errors."],
+  "deliverables":["ADR, counted runtime and matching frontend, interpreter and codegen, regression coverage and evidence."],
+  "acceptance_criteria":["Preserve bytes across operations and both providers. No prefix truncation, unmanaged prefix reads, leak or dropped validation. Both hosts and independent review."],
+  "validation_commands":["Isolated YomYNI01 staging: rbuild cargo build --locked -p yom-cli; rbuild python3 native-lab/sdk/yni/check.py; rbuild --profile check. ni-compiler Actions both hosts including runtime and lexer tests."],
+  "review_required":true
+}

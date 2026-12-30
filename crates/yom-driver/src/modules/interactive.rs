@@ -391,11 +391,9 @@ fn lines_table_matches_both_backends() {
     // A lone CR survives.
     input.extend_from_slice(b"lone\rcr\n");
     expected.push_str("Ok:7\nlone\rcr\n");
-    // Embedded NUL and malformed UTF-8 (including a surrogate
-    // encoding and an overlong encoding) are InvalidText, and the
-    // next line still reads normally.
-    input.extend_from_slice(b"bad\x00nul\n");
-    expected.push_str("Err:InvalidText\n");
+    // Embedded NUL is ordinary text. Surrogates and overlong encodings
+    // remain InvalidText and do not consume the next line.
+    short_line(&mut input, &mut expected, b"bad\0nul", "bad\0nul");
     input.extend_from_slice(&[0xff, 0xfe, b'\n']);
     expected.push_str("Err:InvalidText\n");
     input.extend_from_slice(&[0xed, 0xa0, 0x80, b'\n']);

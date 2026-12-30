@@ -167,6 +167,12 @@ void yom_string_drop(char *string);
 char *yom_string_clone(const char *string, int64_t line, int64_t column);
 char *yom_string_concat(const char *left, const char *right, int64_t line, int64_t column);
 int64_t yom_string_len(const char *string);
+int32_t yom_string_different(const char *, const char *);
+uint64_t yom_string_byte_at(const char *, int64_t, int64_t, int64_t);
+char *yom_string_slice(const char *, int64_t, int64_t, int64_t, int64_t);
+void *yom_encode_utf8(const char *, int64_t, int64_t);
+char *yom_decode_utf8(const void *, int64_t, int64_t);
+int64_t yom_write_stream(const char *, int64_t);
 void *yom_buffer_new(int64_t line, int64_t column);
 void yom_buffer_push(void *buffer, uint64_t value, int64_t line, int64_t column);
 uint64_t yom_buffer_len(const void *buffer);
@@ -190,6 +196,21 @@ int main(void) {
     char *c = yom_string_concat(a, b, 1, 1);
     if (strcmp(c, "hellohello") != 0) return 2;
     if (yom_live_allocations() != 3) return 3;
+    char *s = yom_string_new("a\0b", 3, 1, 1);
+    char *t = yom_string_clone(s, 1, 1);
+    char *joined = yom_string_concat(s, t, 1, 1);
+    char *part = yom_string_slice(joined, 1, 5, 1, 1);
+    void *encoded = yom_encode_utf8(part, 1, 1);
+    char *decoded = yom_decode_utf8(encoded, 1, 1);
+    if (yom_string_len(joined) != 6 || yom_string_byte_at(joined, 5, 1, 1) != 'b' ||
+        yom_string_len(decoded) != 4 || memcmp(decoded, "\0ba\0", 4) ||
+        yom_string_different(part, decoded) || yom_write_stream(decoded, 0) != 4) return 12;
+    yom_string_drop(decoded);
+    yom_buffer_drop(encoded);
+    yom_string_drop(part);
+    yom_string_drop(joined);
+    yom_string_drop(t);
+    yom_string_drop(s);
 
     void *buf = yom_buffer_new(1, 1);
     for (uint64_t i = 0; i < 20; i += 1) {
@@ -217,6 +238,7 @@ int main(void) {
 "#;
     let (dir, binary) = compile_probe("strings-buffers", source);
     let run = Command::new(&binary).output().expect("probe runs");
+    assert_eq!(run.stdout, b"\0ba\0");
     let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),

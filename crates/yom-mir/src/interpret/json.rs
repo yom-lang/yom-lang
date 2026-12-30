@@ -33,8 +33,7 @@
 //! value-count limit, then the open-container depth limit, all
 //! before the token or container contents are validated. A
 //! duplicate key is reported as soon as the second key has been
-//! decoded, before its colon or value. Decoded NUL (`\u0000`, in keys
-//! included) is `InvalidText` at the backslash; a raw control byte in
+//! decoded, before its colon or value. Escaped U+0000 is text; a raw control byte in
 //! a string, bad escape byte and bad hex digit are `InvalidSyntax`
 //! at that byte; a truncated token is `InvalidSyntax` at end of
 //! input. A high-surrogate escape not immediately followed by a
@@ -84,8 +83,8 @@ pub(super) enum JsonError {
     /// Tag 4: first excess byte, container delimiter, or value.
     /// Payload is its byte offset.
     LimitExceeded(i64),
-    /// Tag 5: decoded NUL (`\u0000`), in keys included. Payload is
-    /// the offset of the escape's backslash.
+    /// Legacy tag 5 retained for public JsonError layout compatibility.
+    #[allow(dead_code)]
     InvalidText(i64),
     /// Tag 6: `field`, `at` or an `as_*` read on the wrong kind.
     WrongKind,
@@ -705,8 +704,7 @@ impl Parser<'_> {
 
     /// Parses a string token starting at the opening quote and
     /// returns its decoded bytes: escapes resolved, surrogate pairs
-    /// combined, raw UTF-8 bytes passed through. The decoded bytes
-    /// never contain NUL.
+    /// combined, raw UTF-8 bytes passed through.
     fn parse_string(&mut self) -> Result<Vec<u8>, JsonError> {
         debug_assert_eq!(self.peek(), Some(b'"'));
         self.pos += 1;
@@ -765,9 +763,6 @@ impl Parser<'_> {
                                 }
                                 0xDC00..=0xDFFF => {
                                     return Err(JsonError::InvalidUnicode(escape_start as i64));
-                                }
-                                0 => {
-                                    return Err(JsonError::InvalidText(escape_start as i64));
                                 }
                                 _ => push_codepoint(&mut decoded, unit),
                             }
@@ -998,7 +993,7 @@ mod tests {
         assert_eq!(at(&items, 1), Ok(None));
         assert_eq!(at(&items, -1), Ok(None));
         assert_eq!(at(&items, i64::MIN), Ok(None));
-        // No member can decode to a NUL key, so this is absence.
+        // This object has no such key.
         assert_eq!(field(&value, "\u{0}"), Ok(None));
     }
 
@@ -1184,8 +1179,6 @@ mod tests {
             ("\"\\uDC00\"", JsonError::InvalidUnicode(1)),
             ("\"\\uD800\\u0041\"", JsonError::InvalidUnicode(1)),
             ("\"a\\uDFFF\"", JsonError::InvalidUnicode(2)),
-            ("\"\\u0000\"", JsonError::InvalidText(1)),
-            ("{\"\\u0000\":1}", JsonError::InvalidText(2)),
         ];
         for (input, expected) in cases {
             assert_eq!(parse(input), Err(*expected), "{input:?}");

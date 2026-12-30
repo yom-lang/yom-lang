@@ -573,9 +573,27 @@ int main(void) {
     if (expect_read("bad.txt", 3, NULL)) {
         return 10;
     }
-    if (expect_read("nul.txt", 3, NULL)) {
+    extern int64_t yom_string_len(const char *);
+    extern char *yom_string_new(const char *, uint64_t, int64_t, int64_t);
+    extern int64_t yom_fs_write_text_string(const char *, const char *, int64_t, int64_t);
+    extern int64_t yom_fs_read_text_string(const char *, char **, int64_t, int64_t);
+    extern int64_t yom_env_get_string(const char *, char **, int64_t, int64_t);
+    char *bad = yom_string_new("nul.txt\0suffix", 14, 1, 1);
+    char *good = yom_string_new("round.txt", 9, 1, 1);
+    if (yom_fs_write_text_string(bad, good, 1, 1) != 0 ||
+        yom_fs_read_text_string(bad, &out, 1, 1) != 0 || out ||
+        yom_env_get_string(bad, &out, 1, 1) != 0 || out ||
+        yom_fs_write_text_string(good, bad, 1, 1) != -1 ||
+        yom_fs_read_text_string(good, &out, 1, 1) != -1 ||
+        yom_string_len(out) != 14 || memcmp(out, bad, 14)) return 13;
+    yom_string_drop(out);
+    yom_string_drop(good);
+    yom_string_drop(bad);
+    if (yom_fs_read_text("nul.txt", &out, 21, 9) != -1 ||
+        yom_string_len(out) != 3 || memcmp(out, "a\0b", 3) != 0) {
         return 11;
     }
+    yom_string_drop(out);
     if (expect_read("bom.txt", -1, "\xEF\xBB\xBFhi\r\n")) {
         return 12;
     }

@@ -108,6 +108,15 @@ fn main():
     show_string("\"\\ud83d\\ude00\"")
     show_string("\"\\ud800\"")
     show_string("\"\\u0000\"")
+    show_string("\"a\0b\"")
+    show_parse("{\"a\\u0000b\":\"x\\u0000y\"}")
+    print("a" == "a\0b")
+    print("a\0c" != "a\0b")
+    match json.parse("{\"a\":1,\"a\\u0000b\":2}"):
+        case Result.Ok(document):
+            field_summary(document, "a\0b")
+        case Result.Err(error):
+            print(error_label(error))
     show_string("1")
 
     show_int("42")

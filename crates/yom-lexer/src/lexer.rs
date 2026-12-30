@@ -642,12 +642,13 @@ impl<'a> Lexer<'a> {
                         '"' => decoded.push('"'),
                         '\\' => decoded.push('\\'),
                         'n' => decoded.push('\n'),
+                        '0' => decoded.push('\0'),
                         't' => decoded.push('\t'),
                         other => {
                             self.diagnostic(
                                 DiagnosticCode::INVALID_ESCAPE,
                                 format!(
-                                    "invalid escape sequence `\\{}`; supported escapes are \\\", \\\\, \\n and \\t",
+                                    "invalid escape sequence `\\{}`; supported escapes are \\\", \\\\, \\n, \\0 and \\t",
                                     other.escape_default()
                                 ),
                                 escape_start,

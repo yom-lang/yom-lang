@@ -37,7 +37,12 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   fatal helper (never a normal return).
 - Owned UTF-8 string helpers (`yom_string_new`, `yom_string_drop`,
   `yom_string_clone`, `yom_string_concat`, `yom_string_len`). Strings are
-  NUL-terminated heap allocations owned uniquely by one runtime handle.
+  counted UTF-8 ([ADR-037](ADR-037.md)). One handle points into one
+  allocation: eight private length bytes, payload, trailing zero.
+  The count excludes the terminator and includes embedded NUL. Only
+  managed handles support length lookup and `yom_string_drop`. Generated
+  code uses counted `_string` wrappers for JSON and OS calls. Native
+  names reject embedded NUL before host calls. Rebuild objects and runtime together.
 - `yom_read_line(char **out, line, column)` for the trusted
   `__read_line` operation (P3.23, ADR-020): flushes stdout first
   (a sticky prior flush failure, not just a failed flush now, is
@@ -51,7 +56,7 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   it returns the `InputError` tag (0 `EndOfInput`, 1 `Io`,
   2 `InvalidText`, 3 `LineTooLong`) with `*out` NULL and never
   returns partial data. Length is judged before encoding; payloads
-  are validated as strict Unicode-scalar UTF-8 with no embedded NUL.
+  are validated as strict Unicode-scalar UTF-8, including U+0000.
   `yom_string_byte_at(string, index, line, column)` is the checked
   byte access behind `__byte_at`: the byte at a byte index against
   the string's actual `strlen`, or the bounds-check trap (kind 5)
@@ -250,8 +255,8 @@ the MIR interpreter with matching allocation and trap behavior:
   offsets, `end < start`, and either offset inside a UTF-8 continuation
   byte trap as bounds checks (kind 5), like `yom_string_byte_at`.
 - `char *yom_decode_utf8(const YomBuffer *buffer, line, column)` returns
-  a fresh validated string when the buffer is empty or valid UTF-8 with
-  no embedded NUL. Invalid nonempty input produces an empty private
+  a fresh validated string when the buffer is empty or valid UTF-8,
+  including embedded NUL. Invalid nonempty input produces an empty private
   sentinel that the `std.bytes.decode_utf8` Yom wrapper turns into
   `Option.None`; valid empty input becomes `Option.Some("")`. A NULL
   buffer or non-null length with NULL data traps as a bounds failure

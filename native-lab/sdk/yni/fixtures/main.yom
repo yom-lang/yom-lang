@@ -1,6 +1,11 @@
 import measurements
 
 fn main():
+    match measurements.offset("a\0b"):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(error):
+            print("unexpected error")
     match measurements.offset("café"):
         case Result.Ok(n):
             print(n)

@@ -172,14 +172,16 @@ int64_t yom_read_line(char **out, int64_t line, int64_t column);
 void yom_string_drop(char *string);
 void yom_runtime_init(void);
 
-static int check_success(char **out, const char *expected) {
+int64_t yom_string_len(const char *);
+static int check_bytes(char **out, const char *expected, size_t length) {
     int64_t status;
     *out = (char *)(uintptr_t)1;
     status = yom_read_line(out, 1, 1);
-    if (status != -1 || *out == NULL || strcmp(*out, expected) != 0) {
+    if (status != -1 || *out == NULL || (size_t)yom_string_len(*out) != length ||
+        memcmp(*out, expected, length) != 0) {
         return 1;
     }
-    (void)fwrite(*out, 1, strlen(*out), stdout);
+    (void)fwrite(*out, 1, length, stdout);
     (void)fputc('|', stdout);
     yom_string_drop(*out);
     *out = NULL;
@@ -198,12 +200,12 @@ int main(void) {
     char *out = NULL;
     int failures = 0;
     yom_runtime_init();
-    failures += check_success(&out, "a");
-    failures += check_success(&out, "b");
-    failures += check_success(&out, "c\rd\x1a" "Z");
+    failures += check_bytes(&out, "a", 1);
+    failures += check_bytes(&out, "b", 1);
+    failures += check_bytes(&out, "c\rd\x1a" "Z", 5);
     failures += check_error(&out, 2);
-    failures += check_error(&out, 2);
-    failures += check_success(&out, "last");
+    failures += check_bytes(&out, "x\0y", 3);
+    failures += check_bytes(&out, "last", 4);
     failures += check_error(&out, 0);
     return failures == 0 ? 0 : 10;
 }
@@ -221,7 +223,7 @@ int main(void) {
         );
         assert_eq!(
             run.stdout.as_slice(),
-            b"a|b|c\rd\x1aZ|last|".as_slice(),
+            b"a|b|c\rd\x1aZ|x\0y|last|".as_slice(),
             "stdout was: {}",
             String::from_utf8_lossy(&run.stdout)
         );

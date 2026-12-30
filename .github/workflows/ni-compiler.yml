@@ -53,7 +53,7 @@ jobs:
           cargo fmt --all -- --check
           cargo build --locked -p yom-cli
           python native-lab/sdk/yni/check.py
-          cargo test --locked -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
+          cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
       - name: Targeted tests (Windows x64 MSVC)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -67,4 +67,4 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           cargo build --locked -p yom-cli
           python native-lab/sdk/yni/check.py
-          cargo test --locked -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
+          cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast

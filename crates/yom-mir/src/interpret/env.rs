@@ -11,9 +11,7 @@
 //! boundary. Empty names and names containing NUL or `=` are
 //! `InvalidName`; native values that are not valid text (invalid
 //! UTF-8 on Unix, unpaired surrogates on Windows, or an embedded
-//! NUL) are `InvalidText`; a failing source is `Io`. Yom strings
-//! already exclude NUL, so the NUL checks are defensive for direct
-//! adapter callers and injected snapshots.
+//! NUL) are `InvalidText`; a failing source is `Io`.
 //!
 //! The lookup source is explicit. [`ProcessEnvironment`] delegates
 //! to the host process environment via `var_os`, so host name case
@@ -361,7 +359,7 @@ mod tests {
 
     #[test]
     fn nul_in_native_value_is_invalid_text() {
-        // Defensive only: Yom strings exclude NUL, but a native
+        // Defensive only: native environment values exclude NUL; a
         // snapshot carrying one is rejected, never truncated.
         let source = InjectedEnvironment::new(vec![(
             OsString::from("YOM_TEST_NUL"),

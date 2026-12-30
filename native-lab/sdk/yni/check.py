@@ -151,7 +151,7 @@ descriptor = "native.json"
         run(app, yom, "check", source)
         run(app, yom, "build", source, "-o", binary)
         lines = run(app, binary).splitlines()
-        assert lines == ["-7", "2", "34", "1", "3"], lines
+        assert lines == ["42", "-7", "2", "34", "1", "3"], lines
         print(f"{archive.name}: {lines}", flush=True)
 
 

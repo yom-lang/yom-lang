@@ -16,7 +16,8 @@ fn main():
 `encode_utf8(text: string) -> buffer` copies the UTF-8 bytes.
 `decode_utf8(data: buffer) -> Option[string]` returns independently
 owned validated text, including `Some("")` for an empty buffer. Invalid,
-truncated or overlong encodings, surrogates and embedded NUL return None.
+truncated or overlong encodings and surrogates return `None`.
+Embedded NUL round-trips: `"a\0b"` encodes as bytes 97, 0, 98.
 Neither operation consumes the input.
 
 - `get_or(data, index: int, fallback: u8) -> u8` uses the fallback for

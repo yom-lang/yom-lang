@@ -3,8 +3,8 @@
  *
  * ABI invariants (versioned internal C ABI, see docs/RUNTIME.md and
  * docs/ADR-004.md):
- *   - All arguments are plain integer/float scalars or a NUL-terminated
- *     function-name string emitted by yom-codegen.
+ *   - Managed strings are counted (ADR-037); static diagnostic data
+ *     and raw C names are terminated strings without a length prefix.
  *   - yom_contract_trap receives a valid NUL-terminated string pointer owned
  *     by the generated object's read-only data.
  *   - yom_assert_int (ADR-027, P3.40) receives the actual/expected
@@ -75,8 +75,8 @@
  *   - Production OS adapters (P5.11/P5.13): `yom_env_get(name, out,
  *     line, column)`, `yom_fs_read_text(path, out, line, column)` and
  *     `yom_fs_write_text(path, text, line, column)` take borrowed
- *     NUL-terminated UTF-8 strings (Yom strings never contain an
- *     embedded NUL) and int64 caller coordinates for allocation
+ *     C strings (managed wrappers check counted names first)
+ *     and int64 caller coordinates for allocation
  *     traps. They return -1 on success, -2 only for an absent
  *     environment name, and otherwise the exact nonnegative
  *     EnvError/FileError tag; no status sentinel reaches Yom. On
@@ -273,9 +273,11 @@ void yom_print_f64(double value) {
     fflush(stdout);
 }
 
+int64_t yom_string_len(const char *string);
+
 int64_t yom_write_stream(const char *text, int64_t diagnostic) {
     FILE *stream = diagnostic ? stderr : stdout;
-    size_t length = strlen(text);
+    size_t length = (size_t)yom_string_len(text);
     if (ferror(stream)) {
         return -1;
     }
@@ -825,21 +827,25 @@ int64_t yom_startup_length(int64_t index) {
     return (int64_t)yom_startup_unit_length(unit);
 }
 
-/* Phase 2 owned string helpers. Strings are NUL-terminated char payloads. */
+/* ADR-037. A managed string points eight bytes into its one allocation.
+ * Keep the byte count private: never read a prefix from a C string or
+ * interior slice. The extra trailing zero is not part of the payload. */
+int64_t yom_string_len(const char *string) {
+    uint64_t length = 0;
+    if (string != NULL) {
+        memcpy(&length, string - sizeof(length), sizeof(length));
+    }
+    return (int64_t)length;
+}
+
 char *yom_string_new(const char *data, uint64_t len, int64_t line,
                      int64_t column) {
-    /* Only this boundary still knows the supplied length. A native caller
-     * must never manufacture a truncated path or argument. NULL data
-     * reserves space for the runtime's checked decoders. */
-    if (len >= SIZE_MAX) {
+    if (len > INT64_MAX || len > SIZE_MAX - sizeof(len) - 1) {
         yom_trap(6, line, column);
     }
-    if (data != NULL && memchr(data, 0, (size_t)len) != NULL) {
-        fprintf(stderr, "fatal error: embedded NUL in native string\n");
-        fflush(stderr);
-        yom_fatal_terminate();
-    }
-    char *result = (char *)yom_alloc(len + 1, 1, line, column);
+    char *base = (char *)yom_alloc(sizeof(len) + len + 1, 1, line, column);
+    memcpy(base, &len, sizeof(len));
+    char *result = base + sizeof(len);
     if (len > 0 && data != NULL) {
         memcpy(result, data, (size_t)len);
     }
@@ -848,37 +854,49 @@ char *yom_string_new(const char *data, uint64_t len, int64_t line,
 }
 
 void yom_string_drop(char *string) {
-    yom_free(string);
+    if (string != NULL) yom_free(string - sizeof(uint64_t));
 }
 
 char *yom_string_clone(const char *string, int64_t line, int64_t column) {
     if (string == NULL) {
         return NULL;
     }
-    return yom_string_new(string, (uint64_t)strlen(string), line, column);
+    return yom_string_new(string, (uint64_t)yom_string_len(string), line, column);
 }
 
 char *yom_string_concat(const char *left, const char *right, int64_t line,
                         int64_t column) {
-    uint64_t left_len = left == NULL ? 0 : (uint64_t)strlen(left);
-    uint64_t right_len = right == NULL ? 0 : (uint64_t)strlen(right);
+    uint64_t left_len = (uint64_t)yom_string_len(left);
+    uint64_t right_len = (uint64_t)yom_string_len(right);
     if (left_len > SIZE_MAX - right_len - 1) {
         yom_trap(6, line, column);
     }
     uint64_t total = left_len + right_len;
-    char *result = (char *)yom_alloc(total + 1, 1, line, column);
+    char *result = yom_string_new(NULL, total, line, column);
     if (left_len > 0) {
         memcpy(result, left, (size_t)left_len);
     }
     if (right_len > 0) {
         memcpy(result + left_len, right, (size_t)right_len);
     }
-    result[total] = '\0';
     return result;
 }
 
-int64_t yom_string_len(const char *string) {
-    return string == NULL ? 0 : (int64_t)strlen(string);
+int32_t yom_string_different(const char *left, const char *right) {
+    size_t n = (size_t)yom_string_len(left);
+    return n != (size_t)yom_string_len(right) || (n && memcmp(left, right, n) != 0);
+}
+
+void yom_print_string(const char *text) {
+    fwrite(text, 1, (size_t)yom_string_len(text), stdout);
+    fputc('\n', stdout);
+}
+
+/* Convert only complete, NUL-free handles to native names. The existing
+ * OS entry points reject NULL with their ordinary typed errors. */
+static const char *yom_os_name(const char *text) {
+    if (!text || memchr(text, 0, (size_t)yom_string_len(text))) return NULL;
+    return text;
 }
 
 /*
@@ -892,7 +910,7 @@ int64_t yom_string_len(const char *string) {
  * it returns the `InputError` tag (0 EndOfInput, 1 Io, 2 InvalidText,
  * 3 LineTooLong) with `*out` NULL and never returns partial data.
  * Length is judged before encoding, and strict Unicode-scalar UTF-8
- * (plus an embedded-NUL check) is validated before any string exists.
+ * including U+0000 is validated before any string exists.
  * On MSVC this relies on yom_runtime_init having set stdin to binary
  * mode first, so CRLF arrives as data for the rule above and byte
  * 0x1A is not translated to EOF by the CRT.
@@ -901,9 +919,6 @@ static int yom_valid_utf8_payload(const unsigned char *data, uint64_t len) {
     uint64_t i = 0;
     while (i < len) {
         unsigned char b0 = data[i];
-        if (b0 == 0) {
-            return 0;
-        }
         if (b0 < 0x80) {
             i += 1;
             continue;
@@ -1025,14 +1040,13 @@ int64_t yom_read_line(char **out, int64_t line, int64_t column) {
  * Checked UTF-8 byte access (P3.23, ADR-020): the byte at a byte
  * index as an integer in 0..255 against the string's actual byte
  * length, or the ordinary bounds-check trap (kind 5) like
- * `yom_buffer_get`. Strings are NUL-terminated and never contain an
- * embedded NUL (validated at construction), so `strlen` is the byte
+ * `yom_buffer_get`. The stored byte count is the byte
  * length.
  */
 uint64_t yom_string_byte_at(const char *string, int64_t index, int64_t line,
                             int64_t column) {
     if (string == NULL || index < 0 ||
-        (uint64_t)index >= (uint64_t)strlen(string)) {
+        (uint64_t)index >= (uint64_t)yom_string_len(string)) {
         yom_trap(5, line, column);
     }
     return (uint64_t)(unsigned char)string[index];
@@ -1046,15 +1060,14 @@ uint64_t yom_string_byte_at(const char *string, int64_t index, int64_t line,
  * an offset is a boundary at the end of the text or at a byte that
  * is not a UTF-8 continuation byte (0x80..0xBF), which is exact
  * because every string payload was validated as UTF-8 at
- * construction and never contains an embedded NUL (so `strlen` is
- * the byte length).
+ * construction, including U+0000.
  */
 char *yom_string_slice(const char *string, int64_t start, int64_t end,
                        int64_t line, int64_t column) {
     if (string == NULL) {
         yom_trap(5, line, column);
     }
-    uint64_t length = (uint64_t)strlen(string);
+    uint64_t length = (uint64_t)yom_string_len(string);
     if (start < 0 || end < start || (uint64_t)end > length) {
         yom_trap(5, line, column);
     }
@@ -1156,7 +1169,7 @@ YomBuffer *yom_encode_utf8(const char *text, int64_t line, int64_t column) {
         yom_trap(5, line, column);
     }
     YomBuffer *buffer = yom_buffer_new(line, column);
-    size_t length = strlen(text);
+    size_t length = (size_t)yom_string_len(text);
     if (length) {
         yom_buffer_reserve(buffer, length, line, column);
         memcpy(buffer->data, text, length);
@@ -1222,7 +1235,7 @@ YomBuffer *yom_buffer_clone(const YomBuffer *buffer, int64_t line,
  * `YomArguments` is one non-NULL pointer to a tracked container owning
  * an ordered, geometrically growable vector of ordinary owned Yom
  * strings (`char *` handles from `yom_string_new` and friends: validated
- * UTF-8, no embedded NUL, NUL-terminated). `YomProcessOutput` is one
+ * UTF-8, counted). `YomProcessOutput` is one
  * non-NULL pointer to a tracked container owning two `YomBuffer`
  * handles (stdout first, stderr second, each possibly empty but always
  * initialized in a value built by `yom_process_output_new`) plus the
@@ -1626,10 +1639,8 @@ int64_t yom_process_output_termination_value(const YomProcessOutput *output) {
  * `yom_json_clone`/`yom_json_drop`, including inside an active
  * enum/Result payload, mirroring leaves 6/7.
  *
- * Inputs are borrowed NUL-terminated validated UTF-8 strings (Yom
- * strings never contain an embedded NUL, so an embedded NUL byte in
- * a direct C buffer is indistinguishable from the terminator and
- * simply ends the text/key there). The parser nevertheless
+ * Managed inputs use byte lengths; direct C inputs end at NUL.
+ * The parser
  * validates raw multi-byte sequences inside strings defensively
  * (strict forms only: no overlong encodings, no encoded surrogates,
  * nothing above U+10FFFF, no truncated or stray continuations) and
@@ -1648,8 +1659,7 @@ int64_t yom_process_output_termination_value(const YomProcessOutput *output) {
  * `LimitExceeded` at the value start/delimiter), all before the
  * token or container contents are validated. A duplicate key is
  * `DuplicateKey` (2) as soon as the second key has been decoded,
- * before its colon or value. A decoded NUL (`\u0000`, in keys
- * included) is `InvalidText` (5) at its backslash; a raw control
+ * before its colon or value. Escaped NUL is valid; a raw control
  * byte in a string, a bad escape byte and a bad hex digit are
  * `InvalidSyntax` at that byte; a truncated token is
  * `InvalidSyntax` at end of input. An unpaired surrogate escape is
@@ -2145,8 +2155,8 @@ static int json_take_low_surrogate(YomJsonParser *parser,
  * Parses a string token starting at the opening quote and returns
  * its decoded bytes in `decoded` (zero-initialized by the caller):
  * escapes resolved, surrogate pairs combined, raw UTF-8 bytes passed
- * through after strict sequence validation. The decoded bytes never
- * contain NUL. On failure `decoded` is freed and re-zeroed.
+ * through after strict sequence validation. On failure `decoded`
+ * is freed and re-zeroed.
  */
 static int json_parse_string(YomJsonParser *parser, YomJsonBytes *decoded) {
     parser->position += 1U;
@@ -2221,11 +2231,6 @@ static int json_parse_string(YomJsonParser *parser, YomJsonBytes *decoded) {
                     json_bytes_free(decoded);
                     return json_parser_fail(parser,
                                             YOM_JSON_ERROR_INVALID_UNICODE,
-                                            (int64_t)escape_start);
-                } else if (unit == 0U) {
-                    json_bytes_free(decoded);
-                    return json_parser_fail(parser,
-                                            YOM_JSON_ERROR_INVALID_TEXT,
                                             (int64_t)escape_start);
                 } else {
                     json_push_codepoint(decoded, unit, parser->line,
@@ -3044,10 +3049,9 @@ void yom_json_drop(YomJsonValue *value) {
     yom_free(value);
 }
 
-int64_t yom_json_parse(const char *text, YomJsonValue **out,
+static int64_t yom_json_parse_bytes(const char *text, uint64_t length, YomJsonValue **out,
                        int64_t *out_detail, int64_t line, int64_t column) {
     YomJsonParser parser;
-    uint64_t length;
     if (out != NULL) {
         *out = NULL;
     }
@@ -3057,7 +3061,6 @@ int64_t yom_json_parse(const char *text, YomJsonValue **out,
         }
         return YOM_JSON_ERROR_INVALID_SYNTAX;
     }
-    length = (uint64_t)strlen(text);
     if (length > YOM_JSON_MAX_INPUT_BYTES) {
         if (out_detail != NULL) {
             *out_detail = (int64_t)YOM_JSON_MAX_INPUT_BYTES;
@@ -3085,6 +3088,16 @@ int64_t yom_json_parse(const char *text, YomJsonValue **out,
     return -1;
 }
 
+int64_t yom_json_parse(const char *text, YomJsonValue **out,
+                       int64_t *detail, int64_t line, int64_t column) {
+    return yom_json_parse_bytes(text, text ? strlen(text) : 0, out, detail, line, column);
+}
+
+int64_t yom_json_parse_string(const char *text, YomJsonValue **out,
+                              int64_t *detail, int64_t line, int64_t column) {
+    return yom_json_parse_bytes(text, (uint64_t)yom_string_len(text), out, detail, line, column);
+}
+
 char *yom_json_serialize(const YomJsonValue *value, int64_t line,
                          int64_t column) {
     if (!json_value_is_usable(value)) {
@@ -3094,12 +3107,12 @@ char *yom_json_serialize(const YomJsonValue *value, int64_t line,
                           column);
 }
 
-int64_t yom_json_field(const YomJsonValue *value, const char *key,
+static int64_t yom_json_field_bytes(const YomJsonValue *value, const char *key,
+                       uint64_t query_length,
                        YomJsonValue **out, int64_t *out_present, int64_t line,
                        int64_t column) {
     YomJsonNode root;
     uint64_t subtree_end;
-    uint64_t query_length;
     uint64_t child;
     if (out != NULL) {
         *out = NULL;
@@ -3124,7 +3137,6 @@ int64_t yom_json_field(const YomJsonValue *value, const char *key,
     if (subtree_end > value->node_count) {
         return YOM_JSON_ERROR_WRONG_KIND;
     }
-    query_length = (uint64_t)strlen(key);
     child = 1;
     while (child < subtree_end) {
         YomJsonNode node = value->nodes[child];
@@ -3143,6 +3155,16 @@ int64_t yom_json_field(const YomJsonValue *value, const char *key,
         child = (uint64_t)node.subtree_end;
     }
     return -1;
+}
+
+int64_t yom_json_field(const YomJsonValue *value, const char *key,
+                       YomJsonValue **out, int64_t *present, int64_t line, int64_t column) {
+    return yom_json_field_bytes(value, key, key ? strlen(key) : 0, out, present, line, column);
+}
+
+int64_t yom_json_field_string(const YomJsonValue *value, const char *key,
+                              YomJsonValue **out, int64_t *present, int64_t line, int64_t column) {
+    return yom_json_field_bytes(value, key, (uint64_t)yom_string_len(key), out, present, line, column);
 }
 
 int64_t yom_json_at(const YomJsonValue *value, int64_t index,
@@ -3724,13 +3746,8 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
  * caller-supplied pointer survives an absence or an error; a NULL
  * `out` cannot be cleared and reports the operation's Io tag.
  *
- * Inputs are Yom strings, which are already validated UTF-8 without
- * an embedded NUL; the strict native revalidation below is the
- * defensive boundary for direct C callers. Because borrowed inputs
- * are NUL-terminated, an embedded NUL is indistinguishable from the
- * terminator at this ABI and can only be rejected when it appears
- * inside a counted native payload (an environment value or file
- * bytes), exactly as in the interpreter adapters. NULL, empty and
+ * Managed wrappers reject embedded NUL in names before passing them
+ * to the raw C interface. File contents are counted. NULL, empty and
  * malformed UTF-8 names/paths are InvalidName/InvalidPath, and
  * malformed write text is InvalidText; all three are decided
  * before any host lookup or file creation, so a rejected write
@@ -3748,7 +3765,7 @@ int64_t yom_unix_ns(int64_t line, int64_t column) {
  * denial is PermissionDenied, and everything else is Io. Reads
  * pull at most 8 MiB plus one probe byte through a tracked scratch
  * buffer; the TooLarge verdict is reached before any decoding,
- * and only an in-limit payload is strict-UTF-8/NUL validated and
+ * and only an in-limit payload is strict-UTF-8 validated and
  * copied into the tracked result. Writes create/truncate, loop
  * over partial writes, and flush (FlushFileBuffers on Windows; the
  * write syscall itself hands bytes to the OS on Linux) with no
@@ -4260,16 +4277,20 @@ static int64_t yom_os_write_bytes(const char *path,
 }
 #endif
 
-int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
-                          int64_t column) {
+static int64_t yom_fs_write_bytes_checked(const char *path, const char *text,
+                                          uint64_t length, int64_t line, int64_t column) {
     if (path == NULL || path[0] == '\0' || !yom_os_valid_borrowed(path)) {
         return 0;
     }
-    if (text == NULL || !yom_os_valid_borrowed(text)) {
+    if (text == NULL || !yom_valid_utf8_payload((const unsigned char *)text, length)) {
         return 3;
     }
-    return yom_os_write_bytes(path, (const unsigned char *)text,
-                              (uint64_t)strlen(text), line, column);
+    return yom_os_write_bytes(path, (const unsigned char *)text, length, line, column);
+}
+
+int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
+                          int64_t column) {
+    return yom_fs_write_bytes_checked(path, text, text ? strlen(text) : 0, line, column);
 }
 
 /*
@@ -4333,11 +4354,8 @@ int64_t yom_fs_write_text(const char *path, const char *text, int64_t line,
  * range is imposed (allowance arithmetic stays in uint64_t, where
  * `max_bytes + 1` at INT64_MAX cannot overflow). Every argument is then
  * validated before spawn: a NULL item or malformed UTF-8 is
- * InvalidArgument and beats any spawn failure. An embedded NUL byte
- * inside a `char *` is indistinguishable from its terminator at this
- * ABI (the same documented boundary as the env/fs adapters); Yom
- * strings never contain one, and the check here covers everything
- * visible as a C string. A NULL `args` pointer is read as an empty
+ * InvalidArgument and beats any spawn failure. Counted arguments
+ * reject embedded NUL before launch. A NULL `args` pointer is read as an empty
  * list, mirroring the sealed accessors. A NULL `out` is a defensive
  * InvalidArgument (unreachable through validated calls, which always
  * pass the destination address). No shell and no PATH search are
@@ -4595,7 +4613,7 @@ static int32_t yom_process_validate_spawn(const char *executable,
 #endif
     for (index = 0; index < count; index += 1) {
         const char *item = args->items[index];
-        if (item == NULL || !yom_os_valid_borrowed(item)) {
+        if (!yom_os_valid_borrowed(yom_os_name(item))) {
             return YOM_PROCESS_TAG_INVALID_ARGUMENT;
         }
     }
@@ -6271,6 +6289,39 @@ int32_t yom_process_spawn(const char *executable, const YomArguments *args,
     child->stderr_chunk = yom_buffer_new(0, 0);
     *out = child;
     return -1;
+}
+
+/* Compiler entry points take managed handles. Direct C clients of the raw
+ * OS functions above pass ordinary terminated names, without a prefix. */
+int64_t yom_env_get_string(const char *name, char **out, int64_t line, int64_t column) {
+    return yom_env_get(yom_os_name(name), out, line, column);
+}
+
+int64_t yom_fs_read_text_string(const char *path, char **out, int64_t line, int64_t column) {
+    return yom_fs_read_text(yom_os_name(path), out, line, column);
+}
+
+int64_t yom_fs_write_text_string(const char *path, const char *text, int64_t line, int64_t column) {
+    return yom_fs_write_bytes_checked(yom_os_name(path), text,
+                                      (uint64_t)yom_string_len(text), line, column);
+}
+
+int32_t yom_process_run_string(const char *exe, const YomArguments *args, YomProcessOutput **out) {
+    return yom_process_run(yom_os_name(exe), args, out);
+}
+
+int32_t yom_process_run_with_limit_string(const char *exe, const YomArguments *args,
+                                         int64_t limit, YomProcessOutput **out) {
+    return yom_process_run_with_limit(yom_os_name(exe), args, limit, out);
+}
+
+int32_t yom_process_run_streamed_string(const char *exe, const YomArguments *args,
+                                       YomProcessOutput **out) {
+    return yom_process_run_streamed(yom_os_name(exe), args, out);
+}
+
+int32_t yom_process_spawn_string(const char *exe, const YomArguments *args, YomChild **out) {
+    return yom_process_spawn(yom_os_name(exe), args, out);
 }
 
 int32_t yom_process_pump(YomChild *child, const YomBuffer *input,

@@ -809,8 +809,9 @@ grading function. The new rules a reader must learn are only these:
   removed, a lone CR and all spaces survive, an empty terminated
   line is `Ok("")`, and clean EOF after bytes returns that final
   line once before `Err(EndOfInput)`. The payload limit is 65,536
-  bytes excluding the terminator; over-long, malformed-UTF-8 and
-  NUL-bearing lines are `Err` values the next read recovers from at
+  bytes excluding the terminator. Embedded NUL is text, written `\0`
+  in literals (`"a\0b"` has three bytes). Raw NUL in source is invalid.
+  Over-long or malformed UTF-8 lines return `Err` and reading resumes at
   the next line, while a stream failure is `Err(Io)`. There is no
   implicit prompt — printing a prompt is the program's own `print`,
   and the read flushes stdout before waiting for input.

@@ -134,7 +134,7 @@ exponent tokens (`NotInteger`) and signed 64-bit overflow
 | 2 | `DuplicateKey(offset)` | opening quote of the second decoded key |
 | 3 | `InvalidUnicode(offset)` | unpaired surrogate escape at its backslash |
 | 4 | `LimitExceeded(offset)` | first excess input byte, container or value |
-| 5 | `InvalidText(offset)` | decoded NUL at its backslash, including keys |
+| 5 | `InvalidText(offset)` | retained for compatibility |
 | 6 | `WrongKind` | wrong container or scalar kind |
 | 7 | `NotInteger` | decimal or exponent number passed to `as_int` |
 | 8 | `OutOfRange` | integer token outside signed 64-bit range |
@@ -142,7 +142,8 @@ exponent tokens (`NotInteger`) and signed 64-bit overflow
 Offsets are zero-based UTF-8 byte offsets in the original input; EOF is
 the input length. Input is limited to 8,388,608 bytes, 64 simultaneously
 open containers and 262,144 values. A leading BOM is rejected. Decoded
-`\u0000` is `InvalidText`. `std.json` performs no I/O and has no effects
+`\u0000` is valid in keys and values. Raw NUL inside a JSON string is
+`InvalidSyntax`. `std.json` performs no I/O and has no effects
 during checking or editor analysis.
 
 Floats remain unsupported for direct scalar conversion: `as_int` treats
