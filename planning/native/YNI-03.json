@@ -1,5 +1,9 @@
 {
-  "id":"YNI-03","phase":4,"status":"testing","required_phase_gate":"P3",
+  "id":"YNI-03","phase":4,"status":"review","required_phase_gate":"P3",
+  "workspace":"rbuild --profile check 20261230T183948Z-3c2745bedfbc passed at add33e59648475968804d23e36f5f604802d8ae7 after correcting codegen tests.",
+  "initial_ci":"https://github.com/yom-lang/yom-lang/actions/runs/52815068415 at f09e4b75f806e48411b79768322f60db1440d81c Linux 163486281834 and Windows 163486282319 passed all three owned consumers with zero live allocation delta before failing to compile the same five stale codegen test calls.",
+  "verifier":"https://github.com/yom-lang/yom-lang/actions/runs/52815068256 at f09e4b75f806e48411b79768322f60db1440d81c vs b50e5cd6ee8525909d26294ff14cab6877a5759b passed Windows 163486282325 and Linux 163486282524. Median paired time ratios at 100/1000/10000 legacy calls: Windows 1.010/0.808/0.816; Linux 0.964/0.961/0.959. Fixed locals and single block; does not measure owned outputs or whole-compiler time.",
+  "workspace_correction":"20261230T183847Z-9950da77e55a caught five stale codegen test calls. add33e59648475968804d23e36f5f604802d8ae7 supplies explicit grants and adds an incompatible owner regression.",
   "linux":"CLI build 20261230T183431Z-e70d89781f4b; remote formatting and foreign_calls 20261230T183629Z-a12ce3596381 passed 8 tests (manual benchmark ignored); SDK 20261230T183750Z-fbc282d75d66 passed existing consumers and new C, Rust and direct bypass archives, all three with zero live allocation delta.",
   "title":"Bounded owned text and binary results from a single native call",
   "dependencies":["YNI-02","STR-01"],
