@@ -96,6 +96,6 @@
     "Identity-hardening 1412106: Linux native_packages 9/9 passed (20261230T122831Z-f02303e2378c); Actions run 52750234215 passed Windows MSVC 163265109868 and Linux GNU 163265110373.",
     "Final 6cbc53c: rbuild fmt 20261230T123641Z-ecdf6867a4fe, clippy 20261230T123641Z-87cb85e44283, full workspace 20261230T123940Z-65ca5a21a333 passed; Actions run 52751799299 passed Windows MSVC 163270360335 and Linux GNU 163270360753.",
     "git merge-tree --write-tree HEAD dx/alpha5 at 2681adb produced a clean tree (8a01f1cd6e21779bde20eb7590a9aab75d08a3c) with no conflicts.",
-    "Remaining unverified before acceptance: independent implementation review."
+    "Independent implementation review of c2bd5fb returned CHANGES_REQUESTED with 7 findings (descriptor containment/regular file; E0003 carried on Unsupported; ForeignGrants trust-boundary wording; drive-prefixed paths; protected paths in test_runner; partial staged-file cleanup; empty [native] section). All 7 fixed in 811dba7. Latest rbuild full workspace 20261230T130906Z-a2bf741c3495 passed; Actions run 52757790837 passed Windows MSVC 163290533453 and Linux GNU 163290533809. Fresh independent re-review pending."
   ]
 }

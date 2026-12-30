@@ -9,7 +9,7 @@ is completed and independently accepted at `d4d9d51` after both hosts passed
 at `ced813c`; see [the SQLite design](native/NI-03.md). [NI-04](native/NI-04.json)
 is completed and independently accepted at `f476d58` after both hosts passed
 at `98c4dbd`; see [the offline package design](native/NI-04.md). [YC-01](native/YC-01.json)
-is in independent review after both hosts passed at `1412106`; the [first Yom
+is in independent review after both hosts passed at `811dba7`; the [first Yom
 consumer](native/yom-consumer.md) now compiles and runs the unchanged `import
 bytecount` example in the isolated branch. Alpha 5/P4.03 retains priority and
 has no NI dependency.
