@@ -1,5 +1,8 @@
 {
-  "id":"YNI-04","phase":4,"status":"ready","required_phase_gate":"P3",
+  "id":"YNI-04","phase":4,"status":"testing","required_phase_gate":"P3",
+  "lock":"Generated on rbuild 20261230T195422Z-72c6f123e12f; verified download 20261230T195546Z-27e469d2c6e4. Diff from PM-01 lock changes only the root crate name.",
+  "linux":"Locked CLI build and SDK check 20261230T195609Z-2a90e78b6f23 passed. HTTP 20261230T195705Z-29e1c6235f69 passed: 16 direct GETs, zero proxy connections, stall 5.16s and zero live Yom allocation delta. Standalone fmt 20261230T195736Z-162fbea761c4 requested a line wrap, applied before CI.",
+  "interface_review":"ACCEPT ses_d3790d747ffeI5fseiji7gyTfR at 0341bc4 after tightening URL, proxy, timeout, outcomes, packaging and CI acceptance criteria.",
   "title":"Qualify owned HTTP bodies using ureq and generated schema 3 Rust glue",
   "dependencies":["YNI-03","PM-01"],
   "specifications":["docs/ADR-038.md","docs/ADR-035.md","docs/CONTRACTS.md","docs/ADR-002.md","planning/native-integration.md"],

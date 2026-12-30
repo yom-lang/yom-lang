@@ -8,6 +8,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - native-lab/http_demo/**
+      - native-lab/http_body/**
       - native-lab/sdk/yni/**
       - .github/workflows/ni-compiler.yml
 
@@ -51,8 +52,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo fmt --all -- --check
+          cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check
           cargo build --locked -p yom-cli
           python native-lab/sdk/yni/check.py
+          python native-lab/http_body/check.py
           cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
       - name: Targeted tests (Windows x64 MSVC)
         if: runner.os == 'Windows'
@@ -67,4 +70,5 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           cargo build --locked -p yom-cli
           python native-lab/sdk/yni/check.py
+          python native-lab/http_body/check.py
           cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
