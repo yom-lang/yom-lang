@@ -17,6 +17,7 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 | [YNI-01](native/YNI-01.json) | Concrete signatures, target ABI, ownership and verifier through codegen ([ADR-036](../docs/ADR-036.md)) |
 | [YNI-02](native/YNI-02.json) | Derive C and Rust adapters from the same signature. Check actual header/crate bindings; require explicit annotations where ownership cannot be inferred. |
 | [YNI-03](native/YNI-03.json) | Bounded caller-owned outputs and validated text ([ADR-038](../docs/ADR-038.md)). Follow with real zlib and HTTP packages. |
+| [YNI-04](native/YNI-04.json) | Generated Rust adapter for bounded HTTP response text and bytes with `ureq`. |
 | Resource handoff | Coordinate SQLite owner/close semantics and failure paths with P5 gates. |
 | Language join | Reconcile each step against ADR-032 canonical identities, generic specialization, trait calls and contracts. Never transport a Rust trait object or Yom generic layout directly. |
 
