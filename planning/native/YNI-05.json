@@ -1,6 +1,8 @@
 {
-  "id":"YNI-05","phase":4,"status":"ready","required_phase_gate":"P3",
+  "id":"YNI-05","phase":4,"status":"testing","required_phase_gate":"P3",
+  "interface_review":"ACCEPT ses_d3766d55affeI4QYG5LR2MUYCY at 2d5bbc2.",
   "title":"Qualify C zlib through generated owned-buffer adapters",
+  "baseline":"Isolated rbuild 20261230T201750Z-a2fd35fbb635 passed locked CLI build and SDK qualification on Linux; owned C, Rust and direct archives each reported zero live allocation delta.",
   "dependencies":["YNI-03","PM-01"],
   "specifications":["docs/ADR-038.md","docs/ADR-035.md","docs/CONTRACTS.md","docs/ADR-002.md","planning/native-integration.md"],
   "scope":["Lead on ni/yni only. Independent interface and implementation reviews. No compiler, SDK or implicit build changes."],

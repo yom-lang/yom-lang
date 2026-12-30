@@ -1,0 +1,71 @@
+import zlib
+
+fn same(a: buffer, b: buffer):
+    assert buffer_len(a) == buffer_len(b)
+    var i = 0
+    while i < buffer_len(a):
+        assert buffer_get(a, i) == buffer_get(b, i)
+        i += 1
+
+fn forward(data: buffer) -> Result[buffer, int]:
+    return zlib.decompress(data)
+
+fn round_trip(data: buffer):
+    match zlib.compress(data):
+        case Result.Ok(packed):
+            match forward(packed):
+                case Result.Ok(decoded):
+                    same(decoded, data)
+                    buffer_push(decoded, 42)
+                    assert buffer_len(decoded) == buffer_len(data) + 1
+                case Result.Err(code):
+                    assert false
+            let ignored = forward(packed)
+            discard_result(ignored)
+        case Result.Err(code):
+            assert false
+
+fn binary():
+    round_trip(buffer_new())
+    let data = all_bytes()
+    round_trip(data)
+    same(data, all_bytes())
+
+fn expect_error(data: buffer, expected: int):
+    match forward(data):
+        case Result.Ok(decoded):
+            assert false
+        case Result.Err(code):
+            assert code == expected
+    let ignored = forward(data)
+    discard_result(ignored)
+
+fn exact(data: buffer):
+    match forward(data):
+        case Result.Ok(decoded):
+            assert buffer_len(decoded) == 65536
+            var i = 0
+            while i < 65536:
+                assert buffer_get(decoded, i) == 97
+                i += 1
+        case Result.Err(code):
+            assert false
+
+VECTORS
+
+fn main():
+    let base = live_allocations()
+    binary()
+    assert live_allocations() == base
+    exact(exact_stream())
+    assert live_allocations() == base
+    expect_error(overflow_stream(), 2)
+    assert live_allocations() == base
+    expect_error(buffer_new(), 1)
+    expect_error(malformed(), 1)
+    expect_error(truncated(), 1)
+    expect_error(bad_checksum(), 1)
+    expect_error(trailing(), 1)
+    expect_error(concatenated(), 1)
+    assert live_allocations() == base
+    print("zlib passed")
