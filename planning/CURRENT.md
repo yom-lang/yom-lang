@@ -5,8 +5,8 @@ signatures passed Linux and Windows qualification and independent review.
 [YNI-02](native/YNI-02.json) adapters and [STR-01](native/STR-01.json)
 counted UTF-8 passed independent review and both hosts.
 [YNI-03](native/YNI-03.json) owned outputs: [interface](../docs/ADR-038.md)
-independently accepted at `f88a163`. Full remote workspace passed at `add33e5`;
-implementation review and corrected dual-host qualification pending.
+independently accepted at `f88a163`. Full remote workspace and both hosts
+passed at `add33e5`; independent implementation review pending.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
