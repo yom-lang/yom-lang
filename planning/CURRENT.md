@@ -1,8 +1,8 @@
 # Yom: start here
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
-2026-12-30. [NI-01](native/NI-01.json) is ready for independent interface
-review in `ni/phase4`. Separate worktree and remote resources required.
+2026-12-30. [NI-01](native/NI-01.json) implementation in progress in
+`ni/phase4` after interface approval at `c4b1384`. Use `native-lab/` for rbuild.
 P4.03 and the language track have priority and no NI dependency.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.

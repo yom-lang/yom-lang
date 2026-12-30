@@ -2,7 +2,7 @@
   "id": "NI-01",
   "phase": 4,
   "title": "Standalone C and Rust adapter boundary",
-  "status": "ready",
+  "status": "in_progress",
   "required_phase_gate": "P3",
   "dependencies": [],
   "specifications": ["docs/ADR-033.md", "docs/INTEROP.md", "planning/native-integration.md"],
@@ -19,6 +19,7 @@
   "validation_commands": ["From native-lab/: rbuild --print-config", "From native-lab/: rbuild --dry-run", "From native-lab/: rbuild python3 bytecount/check.py", "Windows Actions: python native-lab/bytecount/check.py", "Linux Actions: python3 native-lab/bytecount/check.py"],
   "review_required": true,
   "evidence": [
+    "Design CHANGES_REQUESTED at a7ca197. Independent re-review ACCEPT at c4b1384 (ses_d39de78e9ffeD6GWMMIK9PwOrL). Lead authorizes standalone fixture only.",
     "Owner approved parallel Phase 4 scope on 2026-12-30. P3 approved.",
     "Lead owns isolated runner config and branch-only Actions workflow. Builder owns only native-lab/bytecount/**.",
     "Verified rbuild print-config and dry-run inside native-lab/: YomNI01, rbuild-yomni01, dedicated cargo and target volumes. Python 3.11.2 job 20261230T084752Z-4c8c425aa24d; rustc 1.100.1 x86_64-unknown-linux-gnu job 20261230T084824Z-0cd0fdf79928."
