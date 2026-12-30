@@ -436,8 +436,16 @@ class Runner:
 
     def build_rust_consumer(self, src, exe, lib_kind, lib_dir, lib_name):
         args = [self.rustc, "--edition", "2021", "--target", self.target,
-                "-C", "panic=abort", str(src), "-o", str(exe),
-                "-L", f"native={lib_dir}", "-l", f"{lib_kind}={lib_name}"]
+                "-C", "panic=abort", str(src), "-o", str(exe)]
+        if self.win and lib_kind == "dylib":
+            # rustc emits <name>.dll.lib for a cdylib. MSVC's default
+            # -l lookup would ask for <name>.lib (the static archive).
+            import_lib = lib_dir / f"{lib_name}.dll.lib"
+            if not import_lib.is_file():
+                raise RuntimeError(f"Missing import library {import_lib}: {list(lib_dir.iterdir())}")
+            args += ["-C", f"link-arg={import_lib}"]
+        else:
+            args += ["-L", f"native={lib_dir}", "-l", f"{lib_kind}={lib_name}"]
         if lib_kind == "dylib" and not self.win:
             args += ["-C", f"link-arg=-Wl,-rpath,{lib_dir}"]
         self.results["rustc_invocations"].append(args)
