@@ -78,7 +78,7 @@
     "Workspace 20261230T073605Z-55af9803f27b exited successfully but neither concrete_helper regression appeared. Do not count this gate for the new slice; rebuild affected debug packages and verify both names.",
     "Rebuilt debug 20261230T073617Z-2e1222c65517 passed 77 focused tests including generic_body_checks_concrete_helper_contract and generic_bodies_call_concrete_helpers_in_order.",
     "Concrete helpers: release 20261230T073605Z-abf0e0f321b5 rebuilt the compiler and passed 97 focused tests including both new regressions by name.",
-    "Concrete helpers matrix ab5091948fc5999c80bfa0b3f7079ad0936e3228 https://github.com/yom-lang/yom-lang/actions/runs/52704922351 dispatched.",
+    "Concrete helpers matrix ab5091948fc5999c80bfa0b3f7079ad0936e3228 https://github.com/yom-lang/yom-lang/actions/runs/52704922351 passed Windows 163112981319 and Linux 163112981679 debug, release and native observations; comparison 163118781293 passed.",
     "After remote dev artifact cleanup 20261230T073904Z-bdf73a916712, concrete helpers at ab50919 passed the full workspace gate 20261230T073915Z-1aa55a08ae9a, including generic_body_checks_concrete_helper_contract and generic_bodies_call_concrete_helpers_in_order.",
     "Remaining: general template bodies, symbolic contracts, dual-platform evidence for remaining changes and independent review."
   ],
