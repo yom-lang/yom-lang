@@ -64,6 +64,12 @@ struct BoundKey {
     args: Vec<Pattern>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct BoundContext<'a> {
+    pub(super) type_params: &'a [Ident],
+    pub(super) type_param_bounds: &'a [Vec<TypeExpr>],
+}
+
 struct BoundMethod {
     trait_symbol: SymbolId,
     declaration_name: String,
@@ -196,7 +202,7 @@ pub(super) struct Signature<'m> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum Pattern {
+pub(super) enum Pattern {
     Known(Type),
     Parameter(usize),
     Nominal(SymbolId, Vec<Pattern>),
@@ -699,32 +705,15 @@ impl<'m> TypeChecker<'_, 'm> {
             types.push(actual);
         }
         let key = (template, types);
+        self.nominal_instance_spans
+            .entry(key.clone())
+            .or_insert(span);
         if let Some(&symbol) = self.nominal_instances.get(&key) {
             return if self.enum_templates.contains_key(&template) {
                 Type::Enum(symbol)
             } else {
                 Type::Struct(symbol)
             };
-        }
-        let bounds_info = if let Some(decl) = self.struct_templates.get(&template) {
-            Some((
-                decl.name.name.clone(),
-                decl.type_params.clone(),
-                decl.type_param_bounds.clone(),
-            ))
-        } else if let Some((decl, _)) = self.enum_templates.get(&template) {
-            Some((
-                decl.name.name.clone(),
-                decl.type_params.clone(),
-                decl.type_param_bounds.clone(),
-            ))
-        } else {
-            None
-        };
-        if let Some((name, params, bounds)) = bounds_info
-            && !self.check_bounds_for(&name, &params, &bounds, &key.1, None, span)
-        {
-            return Type::Error;
         }
         if self.nominal_instances.len() + self.info.instances.len() >= MAX_GENERIC_INSTANCES {
             self.error(
@@ -863,6 +852,16 @@ impl<'m> TypeChecker<'_, 'm> {
         let Some(sig) = self.generics.get(&symbol).cloned() else {
             return;
         };
+        let context = BoundContext {
+            type_params: &f.type_params,
+            type_param_bounds: &f.type_param_bounds,
+        };
+        for param in &f.params {
+            self.validate_type_expr_bounds(&param.ty, context, None, param.ty.span);
+        }
+        if let Some(return_type) = &f.return_type {
+            self.validate_type_expr_bounds(return_type, context, None, return_type.span);
+        }
         let body = self.check_template(f, &sig.inputs, &sig.output);
         if let Some(body) = &body {
             self.check_generic_contracts(f, body);
@@ -1030,6 +1029,16 @@ impl<'m> TypeChecker<'_, 'm> {
                     let id = self.resolution.symbol_at(name.span)?;
                     let expected = match ty {
                         Some(annotation) => {
+                            let context = BoundContext {
+                                type_params: &f.type_params,
+                                type_param_bounds: &f.type_param_bounds,
+                            };
+                            self.validate_type_expr_bounds(
+                                annotation,
+                                context,
+                                None,
+                                annotation.span,
+                            );
                             let pattern = self.pattern(annotation, &f.type_params, false);
                             Some(pattern.slot(&mut body.layouts)?)
                         }
@@ -1747,7 +1756,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
                 GenericSlot::Layout(i) => self.describe_pattern(
                     body.layouts.get(i).unwrap_or(&Pattern::Known(Type::Error)),
-                    f,
+                    &f.type_params,
                 ),
             };
             self.error(
@@ -1945,7 +1954,10 @@ impl<'m> TypeChecker<'_, 'm> {
                 })
                 .collect::<Vec<_>>();
             self.check_bound_patterns(
-                f,
+                BoundContext {
+                    type_params: &f.type_params,
+                    type_param_bounds: &f.type_param_bounds,
+                },
                 &type_name.name,
                 &declaration_params,
                 &declaration_bounds,
@@ -2019,7 +2031,7 @@ impl<'m> TypeChecker<'_, 'm> {
         {
             let describe = |slot| match slot {
                 GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
-                GenericSlot::Layout(i) => self.describe_pattern(&body.layouts[i], f),
+                GenericSlot::Layout(i) => self.describe_pattern(&body.layouts[i], &f.type_params),
                 GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
             };
             self.error(
@@ -2143,20 +2155,20 @@ impl<'m> TypeChecker<'_, 'm> {
 
     fn caller_bound_keys(
         &mut self,
-        function: &Function,
+        caller: BoundContext<'_>,
         param_index: usize,
         self_pattern: &Pattern,
     ) -> Vec<BoundKey> {
         const MAX_BOUND_ANCESTORS: usize = 4096;
         let mut keys = Vec::new();
         let mut seen: HashSet<BoundKey> = HashSet::new();
-        let bounds = function
+        let bounds = caller
             .type_param_bounds
             .get(param_index)
             .cloned()
             .unwrap_or_default();
         for bound in &bounds {
-            let Some(base) = self.template_bound_key(bound, &function.type_params) else {
+            let Some(base) = self.template_bound_key(bound, caller.type_params) else {
                 continue;
             };
             if seen.insert(base.clone()) {
@@ -2216,7 +2228,7 @@ impl<'m> TypeChecker<'_, 'm> {
         keys
     }
 
-    fn explain_bound_key(&self, key: &BoundKey, f: &Function) -> String {
+    fn explain_bound_key(&self, key: &BoundKey, params: &[Ident]) -> String {
         let name = match &key.kind {
             BoundKind::Trait(symbol) => self
                 .trait_declarations
@@ -2232,7 +2244,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 "{name}[{}]",
                 key.args
                     .iter()
-                    .map(|arg| self.describe_pattern(arg, f))
+                    .map(|arg| self.describe_pattern(arg, params))
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -2241,7 +2253,7 @@ impl<'m> TypeChecker<'_, 'm> {
 
     fn bound_is_proven(
         &mut self,
-        caller: &Function,
+        caller: BoundContext<'_>,
         actual: &Pattern,
         required: &BoundKey,
         caller_bounds: &mut HashMap<usize, Vec<BoundKey>>,
@@ -2296,7 +2308,7 @@ impl<'m> TypeChecker<'_, 'm> {
 
     fn check_bound_patterns(
         &mut self,
-        caller: &Function,
+        caller: BoundContext<'_>,
         owner: &str,
         params: &[Ident],
         bounds: &[Vec<TypeExpr>],
@@ -2340,8 +2352,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 if self.bound_is_proven(caller, actual, &required, &mut caller_bounds, span) {
                     continue;
                 }
-                let actual_display = self.describe_pattern(actual, caller);
-                let bound_display = self.explain_bound_key(&required, caller);
+                let actual_display = self.describe_pattern(actual, caller.type_params);
+                let bound_display = self.explain_bound_key(&required, caller.type_params);
                 let message = match required.kind {
                     BoundKind::Protocol(_) => format!(
                         "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{owner}`; protocol trait bounds are not implemented yet",
@@ -2355,6 +2367,78 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.error(DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED, message, span);
             }
         }
+    }
+
+    pub(super) fn validate_trait_method_type_bounds(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) {
+        let mut type_params = declaration.type_params.clone();
+        let mut type_param_bounds = declaration.type_param_bounds.clone();
+        let self_index = type_params.len();
+        type_params.push(Ident::new("Self", declaration.name.span));
+        type_param_bounds.push(declaration.supertraits.clone());
+        let context = BoundContext {
+            type_params: &type_params,
+            type_param_bounds: &type_param_bounds,
+        };
+        let self_pattern = Pattern::Parameter(self_index);
+        self.validate_type_expr_bounds(ty, context, Some(&self_pattern), ty.span);
+    }
+
+    pub(super) fn validate_type_expr_bounds(
+        &mut self,
+        ty: &TypeExpr,
+        context: BoundContext<'_>,
+        self_pattern: Option<&Pattern>,
+        span: SourceSpan,
+    ) {
+        if let Some(array) = &ty.array {
+            self.validate_type_expr_bounds(&array.element, context, self_pattern, span);
+            return;
+        }
+        let Some(type_args) = ty.type_args.as_deref() else {
+            return;
+        };
+        for arg in type_args {
+            self.validate_type_expr_bounds(arg, context, self_pattern, span);
+        }
+        let template = if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
+            self.struct_templates.get(&symbol).map(|decl| {
+                (
+                    decl.name.name.clone(),
+                    decl.type_params.clone(),
+                    decl.type_param_bounds.clone(),
+                )
+            })
+        } else if let Some(&symbol) = self.enum_symbols.get(&ty.name.name) {
+            self.enum_templates.get(&symbol).map(|(decl, _)| {
+                (
+                    decl.name.name.clone(),
+                    decl.type_params.clone(),
+                    decl.type_param_bounds.clone(),
+                )
+            })
+        } else {
+            None
+        };
+        let Some((name, params, bounds)) = template else {
+            return;
+        };
+        if bounds.is_empty() || type_args.len() != params.len() {
+            return;
+        }
+        let error_pattern = Pattern::Known(Type::Error);
+        let self_pattern = self_pattern.unwrap_or(&error_pattern);
+        let identity = (0..context.type_params.len())
+            .map(Pattern::Parameter)
+            .collect::<Vec<_>>();
+        let actual_patterns = type_args
+            .iter()
+            .map(|arg| self.trait_pattern(arg, context.type_params, &identity, self_pattern, false))
+            .collect::<Vec<_>>();
+        self.check_bound_patterns(context, &name, &params, &bounds, &actual_patterns, span);
     }
 
     fn check_forwarded_bounds(
@@ -2376,7 +2460,10 @@ impl<'m> TypeChecker<'_, 'm> {
             })
             .collect::<Vec<_>>();
         self.check_bound_patterns(
-            caller,
+            BoundContext {
+                type_params: &caller.type_params,
+                type_param_bounds: &caller.type_param_bounds,
+            },
             &callee.name.name,
             &callee.type_params,
             &callee.type_param_bounds,
@@ -2385,27 +2472,30 @@ impl<'m> TypeChecker<'_, 'm> {
         );
     }
 
-    fn describe_pattern(&self, pattern: &Pattern, f: &Function) -> String {
+    fn describe_pattern(&self, pattern: &Pattern, type_params: &[Ident]) -> String {
         match pattern {
-            Pattern::Parameter(i) => f.type_params[*i].name.clone(),
+            Pattern::Parameter(i) => type_params
+                .get(*i)
+                .map(|param| param.name.clone())
+                .unwrap_or_else(|| "<unknown>".to_owned()),
             Pattern::Known(ty) => self.display_type(*ty),
             Pattern::Nominal(id, args) => {
                 let names = args
                     .iter()
-                    .map(|arg| self.describe_pattern(arg, f))
+                    .map(|arg| self.describe_pattern(arg, type_params))
                     .collect::<Vec<_>>();
                 format!("{}[{}]", self.nominal_names[id], names.join(", "))
             }
             Pattern::Option(inner) => {
-                format!("Option[{}]", self.describe_pattern(inner, f))
+                format!("Option[{}]", self.describe_pattern(inner, type_params))
             }
             Pattern::Result(ok, err) => format!(
                 "Result[{}, {}]",
-                self.describe_pattern(ok, f),
-                self.describe_pattern(err, f)
+                self.describe_pattern(ok, type_params),
+                self.describe_pattern(err, type_params)
             ),
             Pattern::Array(inner, length) => {
-                format!("[{}; {length}]", self.describe_pattern(inner, f))
+                format!("[{}; {length}]", self.describe_pattern(inner, type_params))
             }
         }
     }
@@ -2464,7 +2554,12 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 return None;
             }
+            let context = BoundContext {
+                type_params: &f.type_params,
+                type_param_bounds: &f.type_param_bounds,
+            };
             for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
+                self.validate_type_expr_bounds(ty, context, None, ty.span);
                 let pattern = self.pattern(ty, &f.type_params, false);
                 *slot = Some(match &pattern {
                     Pattern::Option(inner) => ForwardType::Option(inner.slot(&mut body.layouts)?),

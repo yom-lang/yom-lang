@@ -508,8 +508,9 @@ trait parameter bounds (`T: Base[Self]`) and supertrait arguments
 (`extends Base[Option[Self]]`). Using `Self` in bounds on an ordinary
 function, struct or enum is rejected at declaration time with `E2006`.
 Bounds on generic structs and enums are checked when a concrete type
-application or construction is resolved (`struct Box[T: Shape]` accepts
-`Box[Circle]` and rejects `Box[Plain]` with `E2030`). Protocol bounds are
+application or construction is resolved, and statically in generic function
+signatures, trait method signatures and local annotations (`struct Box[T: Shape]`
+accepts `Box[Circle]` and rejects `Box[Plain]` with `E2030`). Protocol bounds are
 accepted on declarations but rejected with `E2030` when a concrete type would
 need to satisfy them, until protocol implementations exist. Static proofs match
 declared bounds structurally; they do not yet derive a bound on a trait

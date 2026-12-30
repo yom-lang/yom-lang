@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::generics::BoundContext;
 use super::*;
 
 /// Parameter types, modes, names and return type of an implementation method.
@@ -102,6 +103,53 @@ fn trait_method_signature(
 }
 
 impl<'m> TypeChecker<'_, 'm> {
+    pub(super) fn validate_nominal_instance_bounds(&mut self) {
+        let mut checked: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
+        loop {
+            let pending = self
+                .nominal_instances
+                .keys()
+                .filter(|key| !checked.contains(*key))
+                .cloned()
+                .collect::<Vec<_>>();
+            if pending.is_empty() {
+                break;
+            }
+            for key in pending {
+                if !checked.insert(key.clone()) {
+                    continue;
+                }
+                let (name, params, bounds, declaration_span) =
+                    if let Some(decl) = self.struct_templates.get(&key.0).copied() {
+                        (
+                            decl.name.name.clone(),
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            decl.name.span,
+                        )
+                    } else if let Some((decl, _)) = self.enum_templates.get(&key.0) {
+                        (
+                            decl.name.name.clone(),
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            decl.name.span,
+                        )
+                    } else {
+                        continue;
+                    };
+                if bounds.is_empty() {
+                    continue;
+                }
+                let span = self
+                    .nominal_instance_spans
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(declaration_span);
+                let _ = self.check_bounds_for(&name, &params, &bounds, &key.1, None, span);
+            }
+        }
+    }
+
     pub(super) fn validate_trait_declarations(&mut self, module: &Module) {
         for declaration in &module.traits {
             if is_reserved_trait_name(&declaration.name.name) {
@@ -152,9 +200,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 };
                 for param in &method.params {
                     let _ = self.resolve_type_with(&param.ty, false, &bindings);
+                    self.validate_trait_method_type_bounds(&param.ty, declaration);
                 }
                 if let Some(return_type) = &method.return_type {
                     let _ = self.resolve_type_with(return_type, true, &bindings);
+                    self.validate_trait_method_type_bounds(return_type, declaration);
                 }
             }
             for supertrait in &declaration.supertraits {
@@ -483,6 +533,11 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 }
+                let context = BoundContext {
+                    type_params,
+                    type_param_bounds: bounds,
+                };
+                self.validate_type_expr_bounds(bound, context, None, bound.span);
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
                     let expected = usize::from(name == "Iterator");

@@ -1470,6 +1470,8 @@ struct TypeChecker<'a, 'm> {
     trait_implementations: Vec<TraitImplementationRecord>,
     /// Concrete trait implementation methods for bound-driven dispatch.
     trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
+    /// First source span for each nominal specialization (for deferred bounds).
+    nominal_instance_spans: HashMap<(SymbolId, Vec<Type>), SourceSpan>,
     /// Receiver modes of trait methods called through bounded type parameters.
     template_method_receivers: HashMap<(SourceSpan, String), yom_ast::ReceiverMode>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
@@ -1611,6 +1613,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
             trait_method_symbols: HashMap::new(),
+            nominal_instance_spans: HashMap::new(),
             template_method_receivers: HashMap::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
@@ -2471,6 +2474,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             self.check_block(&test.body);
             self.check_borrow_overlaps_block(&test.body);
         }
+        self.validate_nominal_instance_bounds();
         self.finalize_synthetic_enums();
         self.info.synthetic_symbols = self.next_synthetic - self.synthetic_base;
         // Never lower an unchecked template, including an unused one.
@@ -2849,7 +2853,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if !self.validate_nominal_bindings(
                     &decl.name,
                     &decl.type_params,
-                    &decl.type_param_bounds,
                     false,
                     ty,
                     bindings,
@@ -2873,7 +2876,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 if !self.validate_nominal_bindings(
                     &decl.name,
                     &decl.type_params,
-                    &decl.type_param_bounds,
                     true,
                     ty,
                     bindings,
@@ -3462,7 +3464,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         &mut self,
         name: &Ident,
         type_params: &[Ident],
-        type_param_bounds: &[Vec<TypeExpr>],
         is_enum: bool,
         ty: &TypeExpr,
         bindings: &TypeBindings<'_>,
@@ -3483,32 +3484,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return false;
         }
         let mut valid = true;
-        let mut resolved_types = Vec::with_capacity(args.len());
-        let mut all_known = true;
         for arg in args {
             let resolved = self.resolve_type_with(arg, false, bindings);
-            if resolved.is_error() {
-                all_known = false;
-            }
             if self.is_resource_ty(resolved) {
                 self.error_resource_storage(resolved, arg.span, "a generic type argument");
                 valid = false;
             }
-            resolved_types.push(resolved);
-        }
-        if valid
-            && all_known
-            && !type_param_bounds.is_empty()
-            && !self.check_bounds_for(
-                &name.name,
-                type_params,
-                type_param_bounds,
-                &resolved_types,
-                None,
-                ty.span,
-            )
-        {
-            valid = false;
         }
         if let Some(layout) = self.validation_layout(ty, bindings) {
             match layout {

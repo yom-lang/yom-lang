@@ -1064,6 +1064,106 @@ fn generic_struct_and_enum_constructions_check_bounds() {
         "fn main():\n    print(0)\n",
     ));
     assert!(!forward.has_errors(), "{:?}", forward.diagnostics);
+    let trait_symbolic = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "trait Holder[T]:\n    fn get(self) -> Box[T]\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        trait_symbolic
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        trait_symbolic.diagnostics
+    );
+    let trait_symbolic_ok = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "trait Holder[T: Shape]:\n    fn get(self) -> Box[T]\n",
+        "fn unused[U: Shape](b: Box[U]) -> int:\n    return 0\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        !trait_symbolic_ok.has_errors(),
+        "{:?}",
+        trait_symbolic_ok.diagnostics
+    );
+    let local_annotation = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "fn unused[U](x: U) -> int:\n    let b: Box[U] = x\n    return 1\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        local_annotation
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        local_annotation.diagnostics
+    );
+}
+
+#[test]
+fn bounded_generic_types_work_in_signatures_fields_and_impl_headers() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Convert[T]:\n    fn convert(self) -> T\n",
+        "struct Circle:\n    radius: int\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "struct Holder:\n    b: Box[Circle]\n",
+        "enum Maybe:\n    Value(Box[Circle])\n",
+        "struct Outer:\n    n: int\n    fn measure(self, b: Box[Circle]) -> int:\n",
+        "        return b.value.radius\n",
+        "struct S:\n    x: int\n",
+        "impl Convert[Box[Circle]] for S:\n",
+        "    fn convert(self) -> Box[Circle]:\n",
+        "        return Box { value: Circle { radius: self.x } }\n",
+        "fn top(b: Box[Circle]) -> Box[Circle]:\n    return b\n",
+        "fn use[T: Shape](b: Box[T]) -> int:\n    return 1\n",
+        "fn main():\n",
+        "    let h = Holder { b: Box { value: Circle { radius: 4 } } }\n",
+        "    print(h.b.value.radius)\n",
+        "    match Maybe.Value(Box { value: Circle { radius: 5 } }):\n",
+        "        case Maybe.Value(v):\n            print(v.value.radius)\n",
+        "    let o = Outer { n: 1 }\n",
+        "    print(o.measure(Box { value: Circle { radius: 6 } }))\n",
+        "    let s = S { x: 7 }\n    let converted = s.convert()\n",
+        "    print(converted.value.radius)\n",
+        "    let top_value = top(Box { value: Circle { radius: 8 } })\n",
+        "    print(top_value.value.radius)\n    print(use(top_value))\n",
+    );
+    assert_eq!(
+        run_parity("bounded_positions", source),
+        "4\n5\n6\n7\n8\n1\n"
+    );
+    let bad = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Plain:\n    n: int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "fn measure(b: Box[Plain]) -> int:\n    return 0\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        bad.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn recursive_generic_bounds_report_without_overflow() {
+    let result = checked(concat!(
+        "trait Show[U]:\n    fn show(self) -> int\n",
+        "struct Box[T: Show[Box[T]]]:\n    value: T\n",
+        "fn main():\n    let b: Box[int] = Box { value: 1 }\n    print(0)\n",
+    ));
+    assert!(!result.diagnostics.is_empty(), "expected a diagnostic");
 }
 
 #[test]
