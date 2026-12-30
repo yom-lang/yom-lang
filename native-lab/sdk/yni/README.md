@@ -1,5 +1,9 @@
 # Preparing a YNI provider
 
+For a new C library or Rust crate, start with the
+[YNI authoring skill](../../../.agents/skills/yom-yni/SKILL.md).
+It includes a mapping worksheet, executable consumers and a review checklist.
+
 ## Schema 3: owned text and bytes
 
 Use `fixtures/owned.json` with the generator below. Each export declares

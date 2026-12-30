@@ -10,6 +10,7 @@ on:
       - native-lab/http_demo/**
       - native-lab/http_body/**
       - native-lab/zlib/**
+      - .agents/skills/yom-yni/**
       - native-lab/sdk/yni/**
       - .github/workflows/ni-compiler.yml
 
@@ -58,6 +59,7 @@ jobs:
           python native-lab/sdk/yni/check.py
           python native-lab/http_body/check.py
           python native-lab/zlib/check.py
+          python .agents/skills/yom-yni/check.py
           cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
       - name: Targeted tests (Windows x64 MSVC)
         if: runner.os == 'Windows'
@@ -74,4 +76,5 @@ jobs:
           python native-lab/sdk/yni/check.py
           python native-lab/http_body/check.py
           python native-lab/zlib/check.py
+          python .agents/skills/yom-yni/check.py
           cargo test --locked -p yom-lexer -p yom-runtime -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast

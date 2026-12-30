@@ -1,5 +1,9 @@
 {
-  "id":"YNI-06","phase":4,"status":"ready","required_phase_gate":"P3",
+  "id":"YNI-06","phase":4,"status":"testing","required_phase_gate":"P3",
+  "evidence":[
+    "Interface ACCEPT ses_d3745f056ffe5kt2DVY8OGVSG4 at 170bf0e after clarifying schema, provenance, contract, publication and PM-01 criteria.",
+    "YomYNI01 locked CLI build 20261230T205353Z-b78c9eebe01a and skill check 20261230T210304Z-4c5465f02fe6 passed. One loopback GET, exact NUL text, HTTPS rejected; zlib ABI, binary round trip, malformed rejection and expected precondition failure passed. Zero live Yom deltas."
+  ],
   "title":"Reusable AI-assisted YNI package authoring skill",
   "dependencies":["YNI-02","YNI-03","YNI-04","YNI-05"],
   "specifications":["planning/native-integration.md","docs/ADR-010.md","docs/ADR-033.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-036.md","docs/ADR-038.md","docs/CONTRACTS.md","docs/ADR-002.md"],
