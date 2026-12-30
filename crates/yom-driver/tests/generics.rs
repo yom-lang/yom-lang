@@ -230,6 +230,22 @@ fn generic_option_values_forward_through_bare_type_parameters() {
 }
 
 #[test]
+fn template_projections_reach_nested_compiler_types() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "fn count[T](x: T) -> int:\n    return 1\n",
+        "fn wrap[T](take x: T) -> Box[Option[T]]:\n",
+        "    let b = Box { value: Option.Some(x) }\n    return b\n",
+        "fn peek[T](take b: Box[Option[T]]) -> int:\n    return count(b.value)\n",
+        "fn main():\n    let s = \"nested\"\n    let outer = wrap(move s)\n",
+        "    print(peek(move outer))\n",
+        "    let empty: Box[Option[string]] = Box { value: Option.None }\n",
+        "    print(peek(move empty))\n",
+    );
+    parity("nested_projection", source, 3, "1\n1\n");
+}
+
+#[test]
 fn mismatched_option_argument_reports_type_error_without_gate() {
     let source = concat!(
         "fn count[T](x: T, y: T) -> int:\n    return 2\n",
@@ -240,19 +256,10 @@ fn mismatched_option_argument_reports_type_error_without_gate() {
     fs::write(&path, source).unwrap();
     let result = check_file(&path);
     fs::remove_file(path).unwrap();
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].code.as_str(), "E2005");
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|d| d.code.as_str() == "E2005"),
-        "{:?}",
-        result.diagnostics
-    );
-    assert!(
-        !result
-            .diagnostics
-            .iter()
-            .any(|d| d.code.as_str() == "E2032" && d.message.contains("generic execution")),
+        !result.diagnostics[0].message.contains("generic execution"),
         "{:?}",
         result.diagnostics
     );
@@ -1100,6 +1107,10 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "fn bad[T](take x: Option[T]):\n    match x:\n        case Result.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
             "E2022",
+        ),
+        (
+            "fn add[A, B](a: A, b: B) -> int:\n    return 0\nfn bad[T](x: T) -> int:\n    return add(x)\nfn main():\n    print(0)\n",
+            "E2010",
         ),
         (
             "fn bad[T](take x: T) -> Result[T, string]:\n    let y = Result.Ok(x)\n    return y\nfn main():\n    print(0)\n",

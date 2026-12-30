@@ -1656,10 +1656,10 @@ impl<'m> TypeChecker<'_, 'm> {
             let GenericSlot::Layout(i) = self.binding_slot(body, object)? else {
                 return None;
             };
-            let Pattern::Nominal(template, args) = &body.layouts[i] else {
+            let Pattern::Nominal(template, args) = body.layouts[i].clone() else {
                 return None;
             };
-            let decl = self.struct_templates.get(template)?;
+            let decl = self.struct_templates.get(&template)?;
             let Some(index) = decl.fields.iter().position(|f| f.name.name == field.name) else {
                 self.error(
                     DiagnosticCode::STRUCT_ERROR,
@@ -1669,7 +1669,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 return None;
             };
             let slot = match field_slot(&decl.fields[index].ty, &decl.type_params)? {
-                GenericSlot::Parameter(j) => GenericSlot::from_pattern(&args[j])?,
+                GenericSlot::Parameter(j) => args.get(j)?.slot(&mut body.layouts)?,
                 fixed => fixed,
             };
             body.projections.insert(value.span, (index, slot));
@@ -1760,6 +1760,16 @@ impl<'m> TypeChecker<'_, 'm> {
         let sig = self.generics.get(&template)?;
         let out = sig.output.clone();
         if sig.inputs.len() != args.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "`{}` expects {} argument(s), found {}",
+                    name.name,
+                    sig.inputs.len(),
+                    args.len()
+                ),
+                value.span,
+            );
             return None;
         }
         let params = &sig.declaration.params;
@@ -2042,11 +2052,17 @@ impl<'m> TypeChecker<'_, 'm> {
         if let Some((id, arity)) = nominal
             && let Some(args) = ty.type_args.as_deref()
             && args.len() == arity
-            && let Some(args) = args
-                .iter()
-                .map(|arg| field_pattern(arg, names))
-                .collect::<Option<_>>()
         {
+            let args = args
+                .iter()
+                .map(|arg| self.pattern(arg, names, false))
+                .collect::<Vec<_>>();
+            if args
+                .iter()
+                .any(|pattern| matches!(pattern, Pattern::Known(ty) if ty.is_error()))
+            {
+                return Pattern::Known(Type::Error);
+            }
             return Pattern::Nominal(id, args);
         }
         if !self.struct_symbols.contains_key(name) && !self.enum_symbols.contains_key(name) {

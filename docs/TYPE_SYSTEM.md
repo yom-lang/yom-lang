@@ -52,9 +52,10 @@ the fields. Generic resources, defaults, methods and public declarations
 are rejected in this subset.
 
 A private generic function can name these types in its parameters,
-result and local annotations. Use type parameters or primitives inside
-the brackets. For example, one function can replace separate `int` and
-`u8` accessors:
+result and local annotations. The brackets may contain type parameters,
+primitives, compiler `Option`/`Result` types or other private generic
+types, as in `Box[Option[T]]`. For example, one function can replace
+separate `int` and `u8` accessors:
 
 ```yom
 struct Box[T]:
