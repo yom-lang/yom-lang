@@ -13,6 +13,8 @@ these are not additional phase-exit tasks or completion credits.
 | [NI-02](native/NI-02.json) | NI-01 | Adapter SDKs and deterministic generation |
 | [NI-03](native/NI-03.json) | NI-02 | Native SQLite ownership fixture |
 | [NI-04](native/NI-04.json) | NI-02 | Offline package consumer fixture; parallel with NI-03 |
+| [YC-01](native/YC-01.json) | ADR-034 design review; NI-02 | First unchanged ordinary Yom program importing `bytecount` |
+| [PM-01](native/PM-01.json) | YC-01 | Independent `ureq` 3.6.1 request package and validated `system_libraries` metadata (ADR-035) |
 
 - Base `1d2cac2`, integration branch `ni/phase4`, sibling worktree
   `Yom-native-phase4`. One worktree per writer. Only the Lead integrates
