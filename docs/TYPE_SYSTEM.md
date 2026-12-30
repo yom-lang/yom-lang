@@ -509,8 +509,11 @@ trait parameter bounds (`T: Base[Self]`) and supertrait arguments
 function, struct or enum is rejected at declaration time with `E2006`.
 Protocol bounds are accepted on declarations but rejected with `E2030` when a
 concrete type would need to satisfy them, until protocol implementations
-exist. Bound-driven method calls and bounds on generic struct/enum construction
-and generic implementation targets are the next slice.
+exist. Static proofs match declared bounds structurally; they do not yet
+derive a bound on a trait argument from a bound on the containing trait, so
+forwarding such a requirement may conservatively report `E2030`. Bound-driven
+method calls and bounds on generic struct/enum construction and generic
+implementation targets are the next slice.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

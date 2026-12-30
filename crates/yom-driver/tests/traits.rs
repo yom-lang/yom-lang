@@ -691,10 +691,10 @@ fn self_in_trait_bounds_and_supertraits_resolves_to_the_receiver_type() {
         "fn main():\n    print(0)\n",
     ));
     assert!(
-        invalid
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        invalid.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED
+                && diagnostic.message.contains("Base[S]")
+        }),
         "{:?}",
         invalid.diagnostics
     );
@@ -719,6 +719,34 @@ fn self_in_trait_bounds_and_supertraits_resolves_to_the_receiver_type() {
         "    print(forward_option(s))\n    print(forward_pair(s))\n",
     );
     assert_eq!(run_parity("self_supertraits", forwarding), "7\n8\n");
+}
+
+#[test]
+fn trait_pattern_respects_user_option_and_result_shadowing() {
+    let source = concat!(
+        "enum Option[T]:\n    Empty\n    Value(T)\n",
+        "enum Result[T, E]:\n    Ok(T)\n    Err(E)\n",
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived extends Base[Option[int]]:\n    fn derived(self) -> int\n",
+        "trait DerivedResult extends Base[Result[int, string]]:\n    fn derived_result(self) -> int\n",
+        "trait DerivedSelf extends Base[Option[Self]]:\n    fn derived_self(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Base[Option[int]] for S:\n    fn base(self) -> Option[int]:\n        return Option.Empty\n",
+        "impl Base[Result[int, string]] for S:\n    fn base(self) -> Result[int, string]:\n        return Result.Ok(self.n)\n",
+        "impl Base[Option[S]] for S:\n    fn base(self) -> Option[S]:\n        return Option.Value(self)\n",
+        "impl Derived for S:\n    fn derived(self) -> int:\n        return self.n\n",
+        "impl DerivedResult for S:\n    fn derived_result(self) -> int:\n        return self.n\n",
+        "impl DerivedSelf for S:\n    fn derived_self(self) -> int:\n        return self.n\n",
+        "fn needs[U: Base[Option[int]]](x: U) -> int:\n    return 7\n",
+        "fn needs_result[U: Base[Result[int, string]]](x: U) -> int:\n    return 8\n",
+        "fn needs_self[U: Base[Option[U]]](x: U) -> int:\n    return 9\n",
+        "fn forward[T: Derived](x: T) -> int:\n    return needs(x)\n",
+        "fn forward_result[T: DerivedResult](x: T) -> int:\n    return needs_result(x)\n",
+        "fn forward_self[T: DerivedSelf](x: T) -> int:\n    return needs_self(x)\n",
+        "fn main():\n    let s = S { n: 1 }\n",
+        "    print(forward(s))\n    print(forward_result(s))\n    print(forward_self(s))\n",
+    );
+    assert_eq!(run_parity("shadowed_trait_args", source), "7\n8\n9\n");
 }
 
 #[test]

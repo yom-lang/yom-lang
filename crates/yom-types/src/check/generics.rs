@@ -1810,20 +1810,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 .unwrap_or(Pattern::Known(Type::Error));
         }
         if let Some(args) = &ty.type_args {
-            if ty.name.name == "Option" && args.len() == 1 {
-                return Pattern::Option(Box::new(self.trait_pattern(
-                    &args[0],
-                    params,
-                    param_args,
-                    self_pattern,
-                )));
-            }
-            if ty.name.name == "Result" && args.len() == 2 {
-                return Pattern::Result(
-                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern)),
-                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern)),
-                );
-            }
+            // User generic declarations shadow the compiler Option/Result
+            // fallbacks exactly as in pattern() and resolve_type_with().
             if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied()
                 && let Some(decl) = self.struct_templates.get(&symbol).copied()
                 && args.len() == decl.type_params.len()
@@ -1843,6 +1831,23 @@ impl<'m> TypeChecker<'_, 'm> {
                     .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern))
                     .collect();
                 return Pattern::Nominal(symbol, args);
+            }
+            let shadowed = |name: &str, this: &Self| {
+                this.struct_symbols.contains_key(name) || this.enum_symbols.contains_key(name)
+            };
+            if ty.name.name == "Option" && args.len() == 1 && !shadowed("Option", self) {
+                return Pattern::Option(Box::new(self.trait_pattern(
+                    &args[0],
+                    params,
+                    param_args,
+                    self_pattern,
+                )));
+            }
+            if ty.name.name == "Result" && args.len() == 2 && !shadowed("Result", self) {
+                return Pattern::Result(
+                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern)),
+                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern)),
+                );
             }
         }
         self.pattern(ty, params, false)
