@@ -496,10 +496,21 @@ Multiple bounds use `+`, for example `fn describe[T: Shape + Named](x: T) -> int
 Bounds may also name a generic trait instantiation such as `[T: Convert[int]]`.
 Calls check every bound after type inference; a missing implementation is
 `E2030` at the call. Unknown bound traits and wrong trait argument counts are
-`E2032`. Bounds are parsed and name/arity-validated on functions, structs,
-enums, traits and implementations. Bound-driven method calls and bounds on
-generic struct/enum construction and generic implementation targets are the
-next slice.
+`E2032`. Generic template bodies are checked statically before specialization:
+a call to a bounded function must be justified by concrete argument types or by
+the caller's declared bounds, including transitive supertraits and substituted
+trait arguments. This also validates unused generic functions. Bounds declared
+on a trait's type parameters (`trait Convert[T: Shape]`) are checked at every
+`impl Convert[...]` header.
+
+Inside trait signatures `Self` denotes the implementing type, including in
+trait parameter bounds (`T: Base[Self]`) and supertrait arguments
+(`extends Base[Option[Self]]`). Using `Self` in bounds on an ordinary
+function, struct or enum is rejected at declaration time with `E2006`.
+Protocol bounds are accepted on declarations but rejected with `E2030` when a
+concrete type would need to satisfy them, until protocol implementations
+exist. Bound-driven method calls and bounds on generic struct/enum construction
+and generic implementation targets are the next slice.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

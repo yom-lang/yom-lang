@@ -26,6 +26,22 @@ fn is_reserved_trait_name(name: &str) -> bool {
         || Primitive::from_name(name).is_some()
 }
 
+fn find_self_type(ty: &TypeExpr) -> Option<SourceSpan> {
+    if ty.name.name == "Self" {
+        return Some(ty.span);
+    }
+    if let Some(array) = &ty.array
+        && let Some(span) = find_self_type(&array.element)
+    {
+        return Some(span);
+    }
+    ty.type_args
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .find_map(find_self_type)
+}
+
 /// Structural spelling of a type expression, substituting trait parameters.
 fn type_expr_key(ty: &TypeExpr, substitutions: &HashMap<String, String>) -> String {
     if let Some(array) = &ty.array {
@@ -407,6 +423,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &function.name.name,
                 &function.type_params,
                 &function.type_param_bounds,
+                false,
             );
         }
         for structure in &module.structs {
@@ -414,6 +431,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &structure.name.name,
                 &structure.type_params,
                 &structure.type_param_bounds,
+                false,
             );
         }
         for enumeration in &module.enums {
@@ -421,6 +439,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &enumeration.name.name,
                 &enumeration.type_params,
                 &enumeration.type_param_bounds,
+                false,
             );
         }
         for declaration in &module.traits {
@@ -428,6 +447,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &declaration.name.name,
                 &declaration.type_params,
                 &declaration.type_param_bounds,
+                true,
             );
         }
         for implementation in &module.impls {
@@ -435,6 +455,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &implementation.trait_ref.name.name,
                 &implementation.type_params,
                 &implementation.type_param_bounds,
+                true,
             );
         }
     }
@@ -444,15 +465,24 @@ impl<'m> TypeChecker<'_, 'm> {
         owner: &str,
         type_params: &[Ident],
         bounds: &[Vec<TypeExpr>],
+        allow_self: bool,
     ) {
         let bindings = TypeBindings {
-            self_type: Some(Type::Error),
+            self_type: allow_self.then_some(Type::Error),
             params: type_params,
             args: &[],
             validate_only: true,
         };
         for (index, param) in type_params.iter().enumerate() {
             for bound in bounds.get(index).into_iter().flatten() {
+                if !allow_self && let Some(span) = find_self_type(bound) {
+                    self.error(
+                        DiagnosticCode::UNKNOWN_TYPE,
+                        "`Self` is only valid inside a trait or implementation signature",
+                        span,
+                    );
+                    continue;
+                }
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
                     let expected = usize::from(name == "Iterator");
@@ -519,6 +549,7 @@ impl<'m> TypeChecker<'_, 'm> {
             &function.type_params,
             &function.type_param_bounds,
             types,
+            None,
             span,
         );
     }
@@ -529,6 +560,7 @@ impl<'m> TypeChecker<'_, 'm> {
         type_params: &[Ident],
         bounds: &[Vec<TypeExpr>],
         types: &[Type],
+        self_type: Option<Type>,
         span: SourceSpan,
     ) -> bool {
         if types.iter().any(|ty| ty.is_error()) {
@@ -563,7 +595,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     continue;
                 };
                 let bindings = TypeBindings {
-                    self_type: None,
+                    self_type,
                     params: type_params,
                     args: types,
                     validate_only: false,
@@ -865,36 +897,45 @@ impl<'m> TypeChecker<'_, 'm> {
             }));
         }
         let record_base = self.trait_implementations.len();
-        for header in headers.iter().flatten() {
-            self.trait_implementations.push(TraitImplementationRecord {
-                trait_symbol: header.trait_symbol,
-                trait_args: header.trait_args.clone(),
-                target: header.target_type,
-            });
-        }
-        let mut valid_headers = vec![false; headers.len()];
-        for (index, header) in headers.iter().enumerate() {
-            let Some(header) = header else {
-                continue;
-            };
-            valid_headers[index] = self.check_bounds_for(
-                &header.declaration.name.name,
-                &header.declaration.type_params,
-                &header.declaration.type_param_bounds,
-                &header.trait_args,
-                header.trait_ref_span,
-            );
-        }
-        self.trait_implementations.truncate(record_base);
-        for (index, header) in headers.iter().enumerate() {
-            if let Some(header) = header
-                && valid_headers[index]
-            {
-                self.trait_implementations.push(TraitImplementationRecord {
-                    trait_symbol: header.trait_symbol,
-                    trait_args: header.trait_args.clone(),
-                    target: header.target_type,
-                });
+        let mut valid_headers: Vec<bool> = headers.iter().map(Option::is_some).collect();
+        loop {
+            self.trait_implementations.truncate(record_base);
+            for (index, header) in headers.iter().enumerate() {
+                if !valid_headers[index] {
+                    continue;
+                }
+                if let Some(header) = header {
+                    self.trait_implementations.push(TraitImplementationRecord {
+                        trait_symbol: header.trait_symbol,
+                        trait_args: header.trait_args.clone(),
+                        target: header.target_type,
+                    });
+                }
+            }
+            let mut changed = false;
+            for (index, header) in headers.iter().enumerate() {
+                if !valid_headers[index] {
+                    continue;
+                }
+                let Some(header) = header else {
+                    valid_headers[index] = false;
+                    changed = true;
+                    continue;
+                };
+                if !self.check_bounds_for(
+                    &header.declaration.name.name,
+                    &header.declaration.type_params,
+                    &header.declaration.type_param_bounds,
+                    &header.trait_args,
+                    Some(header.target_type),
+                    header.trait_ref_span,
+                ) {
+                    valid_headers[index] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
         let mut seen_impls: HashMap<(SymbolId, Vec<Type>, SymbolId), SourceSpan> = HashMap::new();

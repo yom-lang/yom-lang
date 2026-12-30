@@ -1771,7 +1771,89 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(BoundKey { kind, args })
     }
 
-    fn caller_bound_keys(&mut self, function: &Function, param_index: usize) -> Vec<BoundKey> {
+    fn trait_pattern(
+        &mut self,
+        ty: &TypeExpr,
+        params: &[Ident],
+        param_args: &[Pattern],
+        self_pattern: &Pattern,
+    ) -> Pattern {
+        if let Some(array) = &ty.array {
+            return Pattern::Array(
+                Box::new(self.trait_pattern(&array.element, params, param_args, self_pattern)),
+                array.length,
+            );
+        }
+        if ty.name.name == "Self" {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Self` does not take type arguments",
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            }
+            return self_pattern.clone();
+        }
+        if let Some(index) = params.iter().position(|param| param.name == ty.name.name) {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "a type parameter takes no arguments",
+                    ty.span,
+                );
+                return Pattern::Known(Type::Error);
+            }
+            return param_args
+                .get(index)
+                .cloned()
+                .unwrap_or(Pattern::Known(Type::Error));
+        }
+        if let Some(args) = &ty.type_args {
+            if ty.name.name == "Option" && args.len() == 1 {
+                return Pattern::Option(Box::new(self.trait_pattern(
+                    &args[0],
+                    params,
+                    param_args,
+                    self_pattern,
+                )));
+            }
+            if ty.name.name == "Result" && args.len() == 2 {
+                return Pattern::Result(
+                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern)),
+                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern)),
+                );
+            }
+            if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied()
+                && let Some(decl) = self.struct_templates.get(&symbol).copied()
+                && args.len() == decl.type_params.len()
+            {
+                let args = args
+                    .iter()
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern))
+                    .collect();
+                return Pattern::Nominal(symbol, args);
+            }
+            if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied()
+                && let Some((decl, _)) = self.enum_templates.get(&symbol).cloned()
+                && args.len() == decl.type_params.len()
+            {
+                let args = args
+                    .iter()
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern))
+                    .collect();
+                return Pattern::Nominal(symbol, args);
+            }
+        }
+        self.pattern(ty, params, false)
+    }
+
+    fn caller_bound_keys(
+        &mut self,
+        function: &Function,
+        param_index: usize,
+        self_pattern: &Pattern,
+    ) -> Vec<BoundKey> {
         const MAX_BOUND_ANCESTORS: usize = 4096;
         let mut keys = Vec::new();
         let mut seen: HashSet<BoundKey> = HashSet::new();
@@ -1808,12 +1890,12 @@ impl<'m> TypeChecker<'_, 'm> {
                 for supertrait in &ancestor.supertraits {
                     let mut next_args = Vec::new();
                     for arg in supertrait.type_args.as_deref().unwrap_or_default() {
-                        let parsed = self.pattern(arg, &ancestor.type_params, false);
-                        next_args.push(
-                            parsed
-                                .substitute(&args)
-                                .unwrap_or(Pattern::Known(Type::Error)),
-                        );
+                        next_args.push(self.trait_pattern(
+                            arg,
+                            &ancestor.type_params,
+                            &args,
+                            self_pattern,
+                        ));
                     }
                     let key = if is_protocol_trait_name(&supertrait.name.name) {
                         BoundKey {
@@ -1873,7 +1955,7 @@ impl<'m> TypeChecker<'_, 'm> {
     ) -> bool {
         if let Pattern::Parameter(index) = actual {
             if !caller_bounds.contains_key(index) {
-                let keys = self.caller_bound_keys(caller, *index);
+                let keys = self.caller_bound_keys(caller, *index, actual);
                 caller_bounds.insert(*index, keys);
             }
             return caller_bounds
@@ -2220,7 +2302,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     .get(&call.template)
                     .map(|sig| sig.declaration.clone())
                 {
-                    self.check_type_parameter_bounds(&declaration, &args, call.span);
+                    let already_reported = self.diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED
+                            && diagnostic.span == Some(call.span)
+                    });
+                    if !already_reported {
+                        self.check_type_parameter_bounds(&declaration, &args, call.span);
+                    }
                 }
                 for &(site, position) in &call.constructors {
                     if let Type::Enum(symbol) = args[position] {

@@ -624,6 +624,16 @@ fn generic_bound_proofs_check_unused_and_forwarded_templates() {
     );
     assert_eq!(run_parity("forward_bounds", source), "1\n1\n");
 
+    let dependent = concat!(
+        "trait Convert[T]:\n    fn convert(self) -> T\n",
+        "struct S:\n    n: int\n",
+        "impl Convert[int] for S:\n    fn convert(self) -> int:\n        return self.n\n",
+        "fn needs[A, B: Convert[A]](a: A, b: B) -> int:\n    return 1\n",
+        "fn forward[A, B: Convert[A]](a: A, b: B) -> int:\n    return needs(a, b)\n",
+        "fn main():\n    let s = S { n: 1 }\n    print(forward(1, s))\n",
+    );
+    assert_eq!(run_parity("dependent_bounds", dependent), "1\n");
+
     let preamble = concat!(
         "trait Shape:\n    fn area(self) -> int\n",
         "fn needs_shape[T: Shape](x: T) -> int:\n    return 1\n",
@@ -657,6 +667,58 @@ fn generic_bound_proofs_check_unused_and_forwarded_templates() {
             result.diagnostics
         );
     }
+}
+
+#[test]
+fn self_in_trait_bounds_and_supertraits_resolves_to_the_receiver_type() {
+    let valid = concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived[T: Base[Self]]:\n    fn child(self) -> T\n",
+        "struct S:\n    n: int\n",
+        "impl Base[S] for S:\n    fn base(self) -> S:\n        return self\n",
+        "impl Derived[S] for S:\n    fn child(self) -> S:\n        return self\n",
+        "fn main():\n    let s = S { n: 1 }\n    let r = s.child()\n    print(r.n)\n",
+    );
+    assert_eq!(run_parity("self_bound", valid), "1\n");
+
+    let invalid = checked(concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived[T: Base[Self]]:\n    fn child(self) -> T\n",
+        "struct S:\n    n: int\n",
+        "struct Other:\n    n: int\n",
+        "impl Base[Other] for S:\n    fn base(self) -> Other:\n        return Other { n: self.n }\n",
+        "impl Derived[S] for S:\n    fn child(self) -> S:\n        return self\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        invalid.diagnostics
+    );
+
+    let forwarding = concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "struct S:\n    n: int\n",
+        "impl Base[S] for S:\n    fn base(self) -> S:\n        return self\n",
+        "impl Base[Option[S]] for S:\n    fn base(self) -> Option[S]:\n        return Option.Some(self)\n",
+        "impl Base[Pair[S, int]] for S:\n    fn base(self) -> Pair[S, int]:\n",
+        "        return Pair { left: self, right: self.n }\n",
+        "trait DerivedOption extends Base[Option[Self]]:\n    fn child_option(self) -> int\n",
+        "trait DerivedPair extends Base[Pair[Self, int]]:\n    fn child_pair(self) -> int\n",
+        "impl DerivedOption for S:\n    fn child_option(self) -> int:\n        return self.n\n",
+        "impl DerivedPair for S:\n    fn child_pair(self) -> int:\n        return self.n\n",
+        "fn needs_option[U: Base[Option[U]]](x: U) -> int:\n    return 7\n",
+        "fn needs_pair[U: Base[Pair[U, int]]](x: U) -> int:\n    return 8\n",
+        "fn forward_option[T: DerivedOption](x: T) -> int:\n    return needs_option(x)\n",
+        "fn forward_pair[T: DerivedPair](x: T) -> int:\n    return needs_pair(x)\n",
+        "fn main():\n    let s = S { n: 1 }\n",
+        "    print(forward_option(s))\n    print(forward_pair(s))\n",
+    );
+    assert_eq!(run_parity("self_supertraits", forwarding), "7\n8\n");
 }
 
 #[test]
@@ -740,6 +802,21 @@ fn bound_declarations_validate_trait_names_and_arity() {
             result.diagnostics
         );
     }
+    for source in [
+        "trait Convert[T]:\n    fn convert(self) -> T\nfn f[T: Convert[Self]](x: T) -> int:\n    return 0\n",
+        "trait Convert[T]:\n    fn convert(self) -> T\nstruct Box[T: Convert[Self]]:\n    value: T\n",
+        "trait Convert[T]:\n    fn convert(self) -> T\nenum Choice[T: Convert[Self]]:\n    Value(T)\n",
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::UNKNOWN_TYPE),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -812,9 +889,9 @@ fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
 fn trait_implementations_require_supertrait_implementations() {
     let missing = checked(concat!(
         "trait Base:\n    fn base(self) -> int\n",
-        "trait Child extends Base:\n    fn child(self) -> int\n",
+        "trait Derived extends Base:\n    fn child(self) -> int\n",
         "struct S:\n    n: int\n",
-        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "impl Derived for S:\n    fn child(self) -> int:\n        return self.n\n",
         "fn main():\n    print(0)\n",
     ));
     assert!(
@@ -857,10 +934,10 @@ fn trait_implementations_require_supertrait_implementations() {
     );
     let wrong = checked(concat!(
         "trait Base[T]:\n    fn base(self) -> T\n",
-        "trait Child extends Base[int]:\n    fn child(self) -> int\n",
+        "trait Derived extends Base[int]:\n    fn child(self) -> int\n",
         "struct S:\n    n: int\n",
         "impl Base[string] for S:\n    fn base(self) -> string:\n        return \"x\"\n",
-        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "impl Derived for S:\n    fn child(self) -> int:\n        return self.n\n",
         "fn main():\n    print(0)\n",
     ));
     assert!(
@@ -888,11 +965,11 @@ fn trait_implementations_require_supertrait_implementations() {
     let protocol = checked(concat!(
         "trait Named:\n    fn name(self) -> string\n",
         "trait Fingerprint extends Named + Equatable:\n    fn fingerprint(self) -> int\n",
-        "trait Child extends Fingerprint:\n    fn child(self) -> int\n",
+        "trait Derived extends Fingerprint:\n    fn child(self) -> int\n",
         "struct S:\n    n: int\n",
         "impl Named for S:\n    fn name(self) -> string:\n        return \"s\"\n",
         "impl Fingerprint for S:\n    fn fingerprint(self) -> int:\n        return self.n\n",
-        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "impl Derived for S:\n    fn child(self) -> int:\n        return self.n\n",
         "fn main():\n    print(0)\n",
     ));
     assert!(
