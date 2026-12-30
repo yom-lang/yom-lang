@@ -8,7 +8,8 @@ support inferred and annotated locals, reassignment, and nested generic
 calls with read, `mut` and `move` arguments. Procedures
 check postconditions on bare return and fallthrough. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
-primitive parameters and results. Generic bodies support assertions,
+primitive parameters and results, including fixed fields on generic structs
+and scalar entry captures such as `old(input.tag)`. Generic bodies support assertions,
 early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
 Private functions accept, forward and return user-defined `Box[T]`-style types,

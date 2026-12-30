@@ -318,10 +318,26 @@ fn checked_quantity[T](item: T, quantity: int) -> int:
 ```
 
 No extra call syntax is needed: `checked_quantity(true, 3)` infers `T`.
+If the quantity is already a fixed field on a generic struct, check it
+directly instead of passing it separately:
+
+```yom
+struct Batch[T]:
+    item: T
+    quantity: int
+
+fn keep[T](take batch: Batch[T]) -> Batch[T]:
+    requires batch.quantity >= 0
+    ensures result.quantity == old(batch.quantity)
+    return batch
+```
+
+`old(batch.quantity)` captures the integer at entry, even when the
+batch contains an owned string. It does not copy the batch.
 The usual purity and `bool` rules apply, including checked predicate helpers.
 Failures point to the original clause and function. A predicate using
 `item > 0` cannot assume that every `T` supports ordering, even when the
-only caller passes an integer. Predicates using symbolic values and guarded
+only caller passes an integer. Predicates using unconstrained values and guarded
 outcome clauses remain gated in this slice.
 
 Other generic bodies, public templates and generic `main` still produce

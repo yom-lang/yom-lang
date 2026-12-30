@@ -90,6 +90,10 @@
     "Combined workspace gate 20261230T084418Z-330eacfc5b1e at 7594200 passed all six nominal_forwarding and template_struct regressions by name. Remote build_exit=0 job=passed; local output pipeline returned 1.",
     "Release 20261230T084418Z-8f797f12c7b9 at 7594200 rebuilt the compiler and passed 105 focused tests, including all four nominal_forwarding and both template_struct regressions. One manual measurement ignored.",
     "Template enums: 88 focused debug tests passed 20261230T091119Z-636767828fe9 including payload order and contract span, user Option, owned transfer and module relocation. Applied fmt 20261230T091119Z-7a60685a0bf0. Added sibling inference fixture. Core readability: choose(move text, true) transfers ownership at the call, while Choice.Value(item) inside the generic helper uses the existing plain payload syntax.",
+    "Template enum construction c097cead15e27dcdc4eaa5e981a6981af24dc1fc https://github.com/yom-lang/yom-lang/actions/runs/52719168509 dispatched.",
+    "Template enum workspace gate 20261230T091321Z-b10e06a1ae51 passed all four template_enum tests and private_generic_contracts_relocate_with_their_module.",
+    "Template enum release 20261230T091321Z-47ae12e59640 passed 109 focused tests including all four new fixtures and module relocation.",
+    "Generic contract fields passed fmt 20261230T091813Z-09f3da3193c3 and 91 focused debug tests 20261230T091814Z-a6439063d63a. Includes two layouts of one declaration, old(input.tag), original failure locations, invalid unused clauses and dependency relocation. Core readability: check batch.quantity directly instead of passing quantity separately; old captures the scalar only.",
     "Remaining: general template bodies, symbolic contracts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
@@ -133,6 +137,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Generic function contracts on fixed primitive fields of nominal parameters and results: validate requires, ensures and old(parameter.field) before specialization, bind each receiver by symbol even for distinct substitutions of the same declaration. Check original failure locations, multiple layouts, module relocation, forbidden old(result.field), missing and unconstrained fields, and unchanged ownership. Run focused debug/release, workspace and native matrix.",
     "Enum construction inside private templates: share ordinary variant arity, qualifier and payload checks plus template literal inference. Exercise contextual unit variants, inferred multi-payload variants, owned string transfer, user Option shadowing, same-named private enums across modules and ordered payload contract failures. Reject missing context, wrong variants, wrong qualifier, wrong arity/mode/type and reuse after move. Run focused debug/release, workspace and native matrix.",
     "Construct private generic structs in template bodies, inferring from fields or using expected layout for phantom parameters. Share field validation with ordinary inference. Preserve written order, invariant spans and ownership in concrete MIR; test invalid unused literals, owned moves, local annotations and cross-module relocation. Run focused debug/release, workspace and native matrix.",
     "Forward nominal signatures between templates. Infer reordered parameters from input layouts and expected nominal results, pass owned enum and struct values through nested calls, preserve contract spans and reject distinct declarations, inconsistent repeated arguments and use after move. Check debug/release parity, workspace and native CI.",

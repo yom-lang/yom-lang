@@ -126,6 +126,22 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_contract_fields_use_the_layout_of_each_binding() {
+    let source = concat!(
+        "struct Tagged[T]:\n    item: T\n    tag: int\n",
+        "fn carry[A, B](take x: Tagged[A], y: Tagged[B]) -> Tagged[A]:\n",
+        "    requires x.tag < y.tag\n    ensures result.tag == old(x.tag)\n",
+        "    ensures result.tag < y.tag\n    return x\n",
+        "fn main():\n    let a = Tagged { item: \"keep\", tag: 1 }\n",
+        "    let b = Tagged { item: true, tag: 2 }\n",
+        "    let first = carry(move a, b)\n    print(first.item)\n",
+        "    let c = Tagged { item: \"last\", tag: 3 }\n",
+        "    let second = carry(move b, c)\n    print(second.tag)\n",
+    );
+    parity("contract_receivers", source, 2, "keep\n2\n");
+}
+
+#[test]
 fn template_enum_literals_preserve_owned_payloads_and_unit_context() {
     let source = concat!(
         "enum Event[A, B]:\n    Empty = 4\n    Pair(B, A) = 9\n",
@@ -807,6 +823,22 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
             "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    requires x.value == x.value\n    return\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    requires x.missing > 0\n    return\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]) -> Box[T]:\n    ensures old(result.tag) > 0\n    return x\nfn main():\n    print(0)\n",
+            "E2019",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]):\n    requires x.tag\n    return\nfn main():\n    print(0)\n",
+            "E2012",
         ),
         (
             "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Missing(x)\nfn main():\n    print(0)\n",

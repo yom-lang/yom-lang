@@ -408,9 +408,10 @@ fn private_generic_contracts_relocate_with_their_module() {
             "fn forward[T](x: T, n: int) -> int:\n    var arg = 0\n    let input = n\n",
             "    replace(mut arg, move input)\n    let local: T = x\n",
             "    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
-            "struct Box[T]:\n    value: T\n",
-            "fn unpack[T](x: Box[T]) -> T:\n    return x.value\n",
-            "fn wrap[T](x: T) -> Box[T]:\n    return Box { value: x }\n",
+            "struct Box[T]:\n    value: T\n    tag: int\n",
+            "fn unpack[T](x: Box[T]) -> T:\n    requires x.tag == 7\n    return x.value\n",
+            "fn wrap[T](x: T) -> Box[T]:\n    ensures result.tag == 7\n",
+            "    return Box { value: x, tag: 7 }\n",
             "enum Item[T]:\n    Value(T) = 7\n",
             "fn event[T](x: T) -> Item[T]:\n    return Item.Value(x)\n",
             "pub fn count(n: int) -> int:\n    let boxed = id(wrap(n))\n",
@@ -502,6 +503,27 @@ fn generic_loop_checks_invariant_on_continue() {
         "fn main():\n    print(advance(true))\n",
     );
     assert_native_contract_failure(source, "loop_continue", "", "invariant", "advance", 4, 9);
+}
+
+#[test]
+fn generic_contract_fields_keep_original_clause_spans() {
+    let source = concat!(
+        "struct Tagged[T]:\n    item: T\n    tag: int\n",
+        "fn keep[T](take x: Tagged[T]) -> Tagged[T]:\n",
+        "    requires x.tag >= 0\n    ensures result.tag > old(x.tag)\n    return x\n",
+        "fn main():\n    let input = Tagged { item: \"owned\", tag: 5 }\n",
+        "    let output = keep(move input)\n    print(output.item)\n",
+    );
+    assert_native_contract_failure(source, "field_post", "", "postcondition", "keep", 6, 5);
+    assert_native_contract_failure(
+        &source.replace("tag: 5", "tag: -1"),
+        "field_pre",
+        "",
+        "precondition",
+        "keep",
+        5,
+        5,
+    );
 }
 
 #[test]

@@ -32,6 +32,7 @@ pub fn lower_module(
         resolution,
         type_info,
         instance_locals: Default::default(),
+        contract_receivers: Default::default(),
         symbolic_locals: Default::default(),
         invariant_instance: None,
         propagation_return: None,
@@ -155,14 +156,21 @@ pub fn lower_module(
         for (param, fresh) in function.params.iter().zip(&request.params) {
             let id = lowerer.symbol_at(&param.name, "parameter")?;
             lowerer.instance_locals.insert(id, fresh.symbol);
+            if let Some(Type::Struct(symbol)) = request.resolve(fresh.slot) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
         }
         if let Some(id) = lowerer.result_symbol(function) {
             let fresh = request
                 .result_symbol
                 .ok_or_else(|| lowerer.internal(request.span, "missing generic result binding"))?;
             lowerer.instance_locals.insert(id, fresh);
+            if let Some(Type::Struct(symbol)) = request.resolve(request.result) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
         }
         let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        lowerer.contract_receivers.clear();
         let block = lowerer.template_block(&function.body, request)?;
         instances.push(crate::HirInstance {
             request: request.clone(),
@@ -224,6 +232,9 @@ struct Lowerer<'a> {
     /// Template and concrete receiver while lowering a struct invariant.
     invariant_instance: Option<(SymbolId, SymbolId)>,
     instance_locals: std::collections::HashMap<SymbolId, SymbolId>,
+    /// Key by binding, since two parameters may use different layouts of
+    /// the same generic struct in one contract.
+    contract_receivers: std::collections::HashMap<SymbolId, SymbolId>,
     symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
     resolution: &'a Resolution,
@@ -449,6 +460,13 @@ impl Lowerer<'_> {
     }
 
     fn expr_type(&self, expr: &Expr) -> Result<Type, Box<Diagnostic>> {
+        if !self.contract_receivers.is_empty()
+            && let ExprKind::Name(name) = &expr.kind
+            && let Some(id) = self.resolution.symbol_at(name.span)
+            && let Some(&symbol) = self.contract_receivers.get(&id)
+        {
+            return Ok(Type::Struct(symbol));
+        }
         match (self.type_info.expr_type(expr.span), self.invariant_instance) {
             (Some(Type::Struct(id)), Some((template, instance))) if id == template => {
                 Ok(Type::Struct(instance))

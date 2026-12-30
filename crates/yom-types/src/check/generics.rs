@@ -312,7 +312,7 @@ impl<'m> TypeChecker<'_, 'm> {
 
     // The template has no layout. Only fields whose types are independent
     // of the substitution can participate in an unbounded predicate.
-    pub(super) fn invariant_field(&mut self, template: SymbolId, field: &Ident) -> Type {
+    pub(super) fn predicate_field(&mut self, template: SymbolId, field: &Ident) -> Type {
         let decl = self.struct_templates[&template];
         let Some(member) = decl.fields.iter().find(|f| f.name.name == field.name) else {
             self.error(
@@ -327,7 +327,7 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         self.error(
             DiagnosticCode::INVALID_GENERIC,
-            "use a field with a fixed primitive type in this generic invariant",
+            "use a field with a fixed primitive type in this generic predicate",
             field.span,
         );
         Type::Error
@@ -732,13 +732,39 @@ impl<'m> TypeChecker<'_, 'm> {
     }
 
     fn check_generic_contracts(&mut self, f: &Function, body: &TemplateBody) {
+        if f.contracts.is_empty() {
+            return;
+        }
+        // A declaration identity suffices for checking fixed fields. The
+        // concrete receiver layout is selected separately for each instance.
+        let receiver = |slot| {
+            let GenericSlot::Layout(i) = slot else {
+                return None;
+            };
+            let Pattern::Nominal(id, _) = &body.layouts[i] else {
+                return None;
+            };
+            self.struct_templates
+                .contains_key(id)
+                .then_some(Type::Struct(*id))
+        };
+        for (param, &slot) in f.params.iter().zip(&body.inputs) {
+            if let Some(ty) = receiver(slot)
+                && let Some(id) = self.resolution.symbol_at(param.name.span)
+            {
+                self.local_types.insert(id, ty);
+            }
+        }
+        if let Some(ty) = receiver(body.result) {
+            self.current_return = ty;
+        }
         let fixed_result = body.result.resolve(&[]).is_some();
         for clause in &f.contracts {
             if clause.selector.is_some() || !self.fixed_expression(&clause.expr, Some(fixed_result))
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
-                    "use a concrete scalar parameter or result in this generic contract",
+                    "use a scalar parameter, result or fixed primitive field in this generic contract",
                     clause.span,
                 );
                 continue;
@@ -756,6 +782,19 @@ impl<'m> TypeChecker<'_, 'm> {
             | ExprKind::IntLit(_)
             | ExprKind::FloatLit(_)
             | ExprKind::StringLit(_) => true,
+            ExprKind::Member { object, .. } if contract.is_some() => {
+                let ExprKind::Name(name) = &object.kind else {
+                    return false;
+                };
+                self.resolution.symbol_at(name.span).is_some_and(|id| {
+                    let ty = match self.resolution.symbols().get(id).map(|s| s.kind) {
+                        Some(SymbolKind::Parameter) => self.local_types.get(&id).copied(),
+                        Some(SymbolKind::Result) => Some(self.current_return),
+                        _ => None,
+                    };
+                    matches!(ty, Some(Type::Struct(id)) if self.struct_templates.contains_key(&id))
+                })
+            }
             ExprKind::Name(name) => {
                 self.resolution.symbol_at(name.span).is_some_and(|id| {
                     match self.resolution.symbols().get(id).map(|s| s.kind) {
