@@ -1,0 +1,19 @@
+[package]
+name = "http_demo"
+version = "0.1.0"
+edition = "2024"
+
+# Keep the adapter an independent Cargo package even though it lives inside
+# the Yom workspace tree; otherwise Cargo rejects it as a non-member package.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+# Plain HTTP first, matching the reviewed borrowed-string -> int profile.
+# Enable ureq's rustls feature here when TLS is separately reviewed.
+ureq = { version = "=3.6.1", default-features = false }
+
+[profile.release]
+panic = "abort"

@@ -158,6 +158,31 @@ pub(crate) fn link_entry_for_target_with_native(
     )
 }
 
+/// Collects the unique host system library names declared by every native
+/// input in first-occurrence order, defensively validating every name
+/// (ADR-035). The descriptor loader already validated them; the linker never
+/// trusts a `NativeLinkInput` that bypassed it.
+fn collect_system_libraries(
+    native_inputs: &[crate::native::NativeLinkInput],
+) -> Result<Vec<String>, Box<yom_diagnostics::Diagnostic>> {
+    let mut names: Vec<String> = Vec::new();
+    for input in native_inputs {
+        for name in &input.system_libraries {
+            if !crate::native::is_valid_system_library_name(name) {
+                return Err(codegen_diagnostic(format!(
+                    "native package `{}` declares invalid system library name `{name}`: \
+                     field `system_libraries` entries must match ^[A-Za-z][A-Za-z0-9_]*$",
+                    input.package
+                )));
+            }
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    Ok(names)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn link_entry_inner(
     sources: &SourceMap,
@@ -174,6 +199,10 @@ fn link_entry_inner(
     // emission and before any output directory, temp file or linker run.
     ensure_native_emission_supported(target).map_err(codegen_diagnostic)?;
     check_runtime_matches(target, environment.runtime_triple).map_err(codegen_diagnostic)?;
+    // ADR-035: validate every declared system library name before emission
+    // or any temporary file/linker work, so an invalid input fails with a
+    // codegen diagnostic and leaves no temporary files behind.
+    let system_libraries = collect_system_libraries(native_inputs)?;
     let resolved_linker;
     let linker = match &environment.linker {
         LinkerChoice::Provided(linker) => *linker,
@@ -281,6 +310,7 @@ fn link_entry_inner(
         &object_path,
         &archive_path,
         &staged_natives,
+        &system_libraries,
         &temp_output,
     );
     cleanup(&[&object_path, &archive_path]);
@@ -359,12 +389,16 @@ fn ensure_output_is_distinct(
 /// files, require the x64 machine type, and select
 /// `wmainCRTStartup` explicitly (ADR-029) so the wide CRT startup —
 /// not the narrow `mainCRTStartup` — calls the generated `wmain`
-/// with wide argument units.
+/// with wide argument units. Staged native artifacts (ADR-034) follow
+/// the runtime archive, and declared system libraries (ADR-035) follow
+/// them as `<name>.lib` before `/link` on Windows or `-l<name>` on
+/// Linux.
 fn linker_args(
     target: Target,
     object: &Path,
     archive: &Path,
     native_artifacts: &[PathBuf],
+    system_libraries: &[String],
     output: &Path,
 ) -> Vec<OsString> {
     if target == Target::WindowsX86_64 {
@@ -384,6 +418,14 @@ fn linker_args(
             native_artifacts
                 .iter()
                 .map(|path| path.as_os_str().to_os_string()),
+        );
+        // ADR-035: declared host system libraries follow the staged native
+        // artifacts and precede `/link` as `<name>.lib`. No search paths,
+        // extra flags or environment changes are ever added.
+        args.extend(
+            system_libraries
+                .iter()
+                .map(|name| OsString::from(format!("{name}.lib"))),
         );
         args.extend([
             OsString::from("/link"),
@@ -405,6 +447,14 @@ fn linker_args(
             native_artifacts
                 .iter()
                 .map(|path| path.as_os_str().to_os_string()),
+        );
+        // ADR-035: declared host system libraries follow the staged native
+        // artifacts as `-l<name>`. No search paths, extra flags or
+        // environment changes are ever added.
+        args.extend(
+            system_libraries
+                .iter()
+                .map(|name| OsString::from(format!("-l{name}"))),
         );
         args
     }
@@ -432,8 +482,17 @@ fn run_linker(
     object: &Path,
     archive: &Path,
     native_artifacts: &[PathBuf],
+    system_libraries: &[String],
     output: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    for name in system_libraries {
+        if !crate::native::is_valid_system_library_name(name) {
+            return Err(codegen_diagnostic(format!(
+                "invalid system library name `{name}`: field `system_libraries` \
+                 entries must match ^[A-Za-z][A-Za-z0-9_]*$"
+            )));
+        }
+    }
     let compiler = linker.program.as_os_str();
     if target == Target::WindowsX86_64 && is_raw_linker_compiler(compiler) {
         return Err(toolchain_diagnostic(format!(
@@ -450,6 +509,7 @@ fn run_linker(
         object,
         archive,
         native_artifacts,
+        system_libraries,
         output,
     ));
     for (name, value) in &linker.environment {
@@ -512,9 +572,10 @@ mod tests {
     #[cfg(unix)]
     use super::{LinkEnvironment, LinkerChoice, link_entry_inner};
     use super::{
-        LinkerCommand, default_compiler_for, link_entry_for_target, linker_args, run_linker,
-        sibling_temp_output, unique_suffix,
+        LinkerCommand, collect_system_libraries, default_compiler_for, link_entry_for_target,
+        linker_args, run_linker, sibling_temp_output, unique_suffix,
     };
+    use crate::native::{NativeArtifactKind, NativeLinkInput};
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -529,6 +590,7 @@ mod tests {
             &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
+            &[],
             &[],
             Path::new("output"),
         )
@@ -549,6 +611,7 @@ mod tests {
             &linker,
             Path::new("object.obj"),
             Path::new("runtime.lib"),
+            &[],
             &[],
             Path::new("output.exe"),
         )
@@ -576,6 +639,7 @@ mod tests {
             &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
+            &[],
             &[],
             Path::new("output"),
         )
@@ -617,6 +681,7 @@ mod tests {
             Path::new("dir with spaces/object.o"),
             Path::new("dir with spaces/runtime.a"),
             &[],
+            &[],
             Path::new("dir with spaces/hello-bin"),
         );
         assert_eq!(
@@ -637,6 +702,7 @@ mod tests {
             Target::WindowsX86_64,
             Path::new("dir with spaces/object.obj"),
             Path::new("dir with spaces/runtime.lib"),
+            &[],
             &[],
             output,
         );
@@ -661,6 +727,87 @@ mod tests {
     }
 
     #[test]
+    fn linux_linker_args_append_native_artifacts_then_system_libraries() {
+        let args = linker_args(
+            Target::LinuxX86_64,
+            Path::new("obj/object.o"),
+            Path::new("obj/runtime.a"),
+            &[
+                PathBuf::from("tmp/staged-http-demo.a"),
+                PathBuf::from("tmp/staged-other.a"),
+            ],
+            &["ssl".to_owned(), "crypto".to_owned()],
+            Path::new("bin/hello"),
+        );
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("-o"),
+                OsString::from("bin/hello"),
+                OsString::from("obj/object.o"),
+                OsString::from("obj/runtime.a"),
+                OsString::from("tmp/staged-http-demo.a"),
+                OsString::from("tmp/staged-other.a"),
+                OsString::from("-lssl"),
+                OsString::from("-lcrypto"),
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_linker_args_place_native_artifacts_then_system_libraries_before_link() {
+        let output = Path::new("bin/.hello.tmp-7.exe");
+        let args = linker_args(
+            Target::WindowsX86_64,
+            Path::new("obj/object.obj"),
+            Path::new("obj/runtime.lib"),
+            &[PathBuf::from("tmp/staged-http-demo.lib")],
+            &["ws2_32".to_owned(), "advapi32".to_owned()],
+            output,
+        );
+        let mut fe_output = OsString::from("/Fe");
+        fe_output.push(output.as_os_str());
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("/MT"),
+                OsString::from("/nologo"),
+                fe_output,
+                OsString::from("obj/object.obj"),
+                OsString::from("obj/runtime.lib"),
+                OsString::from("tmp/staged-http-demo.lib"),
+                OsString::from("ws2_32.lib"),
+                OsString::from("advapi32.lib"),
+                OsString::from("/link"),
+                OsString::from("/INCREMENTAL:NO"),
+                OsString::from("/SUBSYSTEM:CONSOLE"),
+                OsString::from("/DEBUG:NONE"),
+                OsString::from("/MACHINE:X64"),
+                OsString::from("/ENTRY:wmainCRTStartup"),
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_system_libraries_dedupes_across_inputs_in_first_occurrence_order() {
+        let input = |package: &str, libraries: &[&str]| NativeLinkInput {
+            package: package.to_owned(),
+            path: PathBuf::from(format!("{package}/lib.a")),
+            sha256: "00".to_owned(),
+            kind: NativeArtifactKind::Staticlib,
+            system_libraries: libraries.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let inputs = vec![
+            input("a", &["ws2_32", "advapi32", "ws2_32"]),
+            input("b", &["bcrypt", "advapi32", "userenv"]),
+        ];
+        assert_eq!(
+            collect_system_libraries(&inputs).expect("names are valid"),
+            vec!["ws2_32", "advapi32", "bcrypt", "userenv"]
+        );
+    }
+
+    #[test]
     fn raw_link_exe_is_rejected_as_the_windows_link_driver() {
         for compiler in ["link", "link.exe", "/opt/msvc/LINK.EXE"] {
             let linker = LinkerCommand::inherited(OsString::from(compiler));
@@ -669,6 +816,7 @@ mod tests {
                 &linker,
                 Path::new("object.obj"),
                 Path::new("runtime.lib"),
+                &[],
                 &[],
                 Path::new("output.exe"),
             )
@@ -922,6 +1070,55 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn invalid_system_library_name_is_rejected_with_codegen_diagnostic_before_linking() {
+        let case = SentinelCase::new("invalid-system-library");
+        let analysis = crate::pipeline::analyze_path(&case.source);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.as_ref().expect("verified MIR");
+        let artifact = case.dir.join("native-artifact.a");
+        let bytes = b"native artifact bytes";
+        fs::write(&artifact, bytes).expect("artifact writes");
+        let input = NativeLinkInput {
+            package: "http_demo".to_owned(),
+            path: artifact,
+            sha256: crate::native::sha256_hex(bytes),
+            kind: NativeArtifactKind::Staticlib,
+            system_libraries: vec!["-lssl".to_owned()],
+        };
+        let linker = LinkerCommand::inherited(case.sentinel.as_os_str().to_os_string());
+        let environment = LinkEnvironment {
+            runtime_triple: "x86_64-unknown-linux-gnu",
+            linker: LinkerChoice::Provided(&linker),
+            temp_dir: case.link_temp.clone(),
+        };
+        let error = link_entry_inner(
+            &analysis.sources,
+            verified,
+            EntryPoint::Main,
+            &case.output(),
+            Target::LinuxX86_64,
+            std::slice::from_ref(&case.source),
+            std::slice::from_ref(&input),
+            environment,
+        )
+        .expect_err("invalid system library name must be rejected");
+        assert_eq!(error.code, yom_diagnostics::DiagnosticCode::CODEGEN_ERROR);
+        assert!(
+            error.message.contains("system_libraries"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("-lssl"), "{}", error.message);
+        case.assert_no_side_effects();
+        case.cleanup();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn sentinel_linker_positive_control_creates_marker_and_output() {
         let case = SentinelCase::new("control");
         let output = case.dir.join("linked-bin");
@@ -931,6 +1128,7 @@ mod tests {
             &linker,
             &case.dir.join("object.o"),
             &case.dir.join("runtime.a"),
+            &[],
             &[],
             &output,
         )

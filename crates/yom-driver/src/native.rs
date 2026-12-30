@@ -1,14 +1,15 @@
 //! Strict `native.json` descriptor validation for local native
-//! packages (ADR-034).
+//! packages (ADR-034, ADR-035).
 //!
 //! Schema 1 is fixture-private: it defines exactly the fields below
-//! and nothing else. Parsing rejects duplicate keys at every level
-//! through a custom visitor, so serde's default last-value-wins
-//! object handling cannot hide a repeated field. Validation never
-//! executes provider code or package scripts; it only reads the
-//! descriptor and the artifact bytes to check the recorded SHA-256.
-//! Every failure is a field-specific `String` error that the loader
-//! reports as `E2024` at the importer's `import` span.
+//! (plus the optional `system_libraries` array of ADR-035) and nothing
+//! else. Parsing rejects duplicate keys at every level through a
+//! custom visitor, so serde's default last-value-wins object handling
+//! cannot hide a repeated field. Validation never executes provider
+//! code or package scripts; it only reads the descriptor and the
+//! artifact bytes to check the recorded SHA-256. Every failure is a
+//! field-specific `String` error that the loader reports as `E2024`
+//! at the importer's `import` span.
 
 use std::fmt;
 use std::fs;
@@ -21,6 +22,23 @@ use yom_source::{SourceId, SourceMap, SourceSpan};
 /// The one reviewed export profile of schema 1 (ADR-034):
 /// `fn(string) -> Result[int, int]` borrowed for the call.
 pub(crate) const NATIVE_PROFILE: &str = "borrowed_bytes_to_int_v1";
+
+/// Maximum number of host system libraries one native package may
+/// declare in `system_libraries` (ADR-035).
+pub(crate) const MAX_SYSTEM_LIBRARIES: usize = 64;
+
+/// Whether `name` is a valid host system library name:
+/// `^[A-Za-z][A-Za-z0-9_]*$` (ADR-035). The name is never accepted
+/// as a path, flag or linker option; the platform spelling (`<name>.lib`
+/// on Windows, `-l<name>` on Linux) is added exactly by the linker.
+pub(crate) fn is_valid_system_library_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+}
 
 /// The checked physical form of one native artifact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +71,8 @@ pub(crate) struct NativePackage {
     pub artifact_sha256: String,
     /// Physical artifact kind for linker staging.
     pub artifact_kind: NativeArtifactKind,
+    /// Declared host system libraries in descriptor order (ADR-035).
+    pub system_libraries: Vec<String>,
     /// Exports in descriptor order.
     pub exports: Vec<NativeExport>,
 }
@@ -69,6 +89,8 @@ pub(crate) struct NativeLinkInput {
     pub sha256: String,
     /// Physical artifact kind.
     pub kind: NativeArtifactKind,
+    /// Declared host system libraries in descriptor order (ADR-035).
+    pub system_libraries: Vec<String>,
 }
 
 /// Computes the lowercase hex SHA-256 digest of `bytes`.
@@ -89,6 +111,7 @@ struct RawDescriptor {
     abi_major: serde_json::Value,
     target: serde_json::Value,
     artifact: RawArtifact,
+    system_libraries: SystemLibraries,
     exports: Exports,
 }
 
@@ -270,6 +293,7 @@ impl<'de> Deserialize<'de> for RawDescriptor {
                 let mut target = None;
                 let mut artifact = None;
                 let mut exports = None;
+                let mut system_libraries = None;
                 while let Some(key) = access.next_key::<String>()? {
                     if seen.contains(&key) {
                         return Err(de::Error::custom(format!(
@@ -283,6 +307,7 @@ impl<'de> Deserialize<'de> for RawDescriptor {
                         "abi_major" => abi_major = Some(access.next_value()?),
                         "target" => target = Some(access.next_value()?),
                         "artifact" => artifact = Some(access.next_value()?),
+                        "system_libraries" => system_libraries = Some(access.next_value()?),
                         "exports" => exports = Some(access.next_value()?),
                         other => {
                             return Err(de::Error::custom(format!(
@@ -304,6 +329,7 @@ impl<'de> Deserialize<'de> for RawDescriptor {
                     abi_major: abi_major.expect("checked above"),
                     target: target.expect("checked above"),
                     artifact: artifact.expect("checked above"),
+                    system_libraries: system_libraries.unwrap_or(SystemLibraries(Vec::new())),
                     exports: exports.expect("checked above"),
                 })
             }
@@ -474,6 +500,67 @@ impl<'de> Deserialize<'de> for Exports {
     }
 }
 
+/// The optional duplicate-rejecting `system_libraries` array (ADR-035).
+/// Absent means no system libraries.
+#[derive(Debug)]
+struct SystemLibraries(Vec<String>);
+
+impl<'de> Deserialize<'de> for SystemLibraries {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct SystemLibrariesVisitor;
+
+        impl<'de> Visitor<'de> for SystemLibrariesVisitor {
+            type Value = SystemLibraries;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("field `system_libraries` JSON array of strings")
+            }
+
+            fn visit_seq<A>(self, mut access: A) -> Result<SystemLibraries, A::Error>
+            where
+                A: de::SeqAccess<'de>,
+            {
+                let mut names: Vec<String> = Vec::new();
+                while let Some(value) = access.next_element::<serde_json::Value>()? {
+                    let name = match value {
+                        serde_json::Value::String(name) => name,
+                        other => {
+                            return Err(de::Error::custom(format!(
+                                "field `system_libraries` entries must be strings, found {}",
+                                json_type_name(&other)
+                            )));
+                        }
+                    };
+                    if names.len() >= MAX_SYSTEM_LIBRARIES {
+                        return Err(de::Error::custom(format!(
+                            "field `system_libraries` must contain at most \
+                             {MAX_SYSTEM_LIBRARIES} entries"
+                        )));
+                    }
+                    if !is_valid_system_library_name(&name) {
+                        return Err(de::Error::custom(format!(
+                            "field `system_libraries` contains invalid library name {name:?}: \
+                             must match ^[A-Za-z][A-Za-z0-9_]*$"
+                        )));
+                    }
+                    if names.contains(&name) {
+                        return Err(de::Error::custom(format!(
+                            "field `system_libraries` contains duplicate library name `{name}`"
+                        )));
+                    }
+                    names.push(name);
+                }
+                Ok(SystemLibraries(names))
+            }
+        }
+
+        deserializer.deserialize_seq(SystemLibrariesVisitor)
+    }
+}
+
 /// Parses `text` as a strict schema-1 descriptor document without
 /// cross-field validation. Duplicate keys at any level and
 /// non-JSON constants are rejected with field-specific messages.
@@ -598,6 +685,7 @@ pub(crate) fn validate_native_package(
         artifact_file,
         artifact_sha256: artifact_sha256.to_owned(),
         artifact_kind,
+        system_libraries: raw.system_libraries.0.clone(),
         exports,
     })
 }
@@ -609,6 +697,7 @@ pub(crate) fn native_link_input(package: &NativePackage) -> NativeLinkInput {
         path: package.artifact_file.clone(),
         sha256: package.artifact_sha256.clone(),
         kind: package.artifact_kind,
+        system_libraries: package.system_libraries.clone(),
     }
 }
 
@@ -649,5 +738,150 @@ mod tests {
         }"#;
         let error = parse_descriptor(text).expect_err("duplicate export must reject");
         assert!(error.contains("duplicate key `count`"), "{error}");
+    }
+
+    fn descriptor_with_system_libraries(system_libraries: Option<&str>) -> String {
+        let mut text = String::from(
+            r#"{
+                "schema": 1, "package": "bytecount", "abi_major": 1,
+                "target": "x86_64-unknown-linux-gnu",
+                "artifact": {"path": "lib/x.o", "sha256": "00"},
+                "exports": {
+                    "count": {"symbol": "yom_bytecount_v1_count", "profile": "borrowed_bytes_to_int_v1"}
+                }"#,
+        );
+        if let Some(libraries) = system_libraries {
+            text.push_str(",\n\"system_libraries\": ");
+            text.push_str(libraries);
+        }
+        text.push_str("\n}");
+        text
+    }
+
+    #[test]
+    fn system_libraries_is_empty_when_absent() {
+        let raw = parse_descriptor(&descriptor_with_system_libraries(None))
+            .expect("descriptor without system_libraries is valid");
+        assert!(raw.system_libraries.0.is_empty());
+    }
+
+    #[test]
+    fn system_libraries_preserves_present_list_order() {
+        let raw = parse_descriptor(&descriptor_with_system_libraries(Some(
+            r#"["advapi32", "Ws2_32", "bcrypt_2"]"#,
+        )))
+        .expect("descriptor with system_libraries is valid");
+        assert_eq!(
+            raw.system_libraries.0,
+            vec!["advapi32", "Ws2_32", "bcrypt_2"]
+        );
+    }
+
+    #[test]
+    fn duplicate_system_libraries_are_rejected() {
+        let error = parse_descriptor(&descriptor_with_system_libraries(Some(
+            r#"["ws2_32", "ws2_32"]"#,
+        )))
+        .expect_err("duplicate system library must reject");
+        assert!(error.contains("system_libraries"), "{error}");
+        assert!(error.contains("duplicate"), "{error}");
+        assert!(error.contains("ws2_32"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_system_libraries_root_key_is_rejected() {
+        let text = r#"{
+            "schema": 1, "package": "bytecount", "abi_major": 1,
+            "target": "x86_64-unknown-linux-gnu",
+            "artifact": {"path": "lib/x.o", "sha256": "00"},
+            "exports": {
+                "count": {"symbol": "yom_bytecount_v1_count", "profile": "borrowed_bytes_to_int_v1"}
+            },
+            "system_libraries": [],
+            "system_libraries": []
+        }"#;
+        let error = parse_descriptor(text).expect_err("duplicate root key must reject");
+        assert!(
+            error.contains("duplicate key `system_libraries`"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn invalid_system_library_names_are_rejected() {
+        for invalid in [
+            r#"[""]"#,
+            r#"["1abc"]"#,
+            r#"["-lssl"]"#,
+            r#"["ssl.lib"]"#,
+            r#"["foo-bar"]"#,
+            r#"["../escape"]"#,
+            r#"["foo bar"]"#,
+            r#"["é"]"#,
+        ] {
+            let error = parse_descriptor(&descriptor_with_system_libraries(Some(invalid)))
+                .expect_err("invalid system library name must reject");
+            assert!(error.contains("system_libraries"), "{invalid}: {error}");
+            assert!(error.contains("invalid library name"), "{invalid}: {error}");
+        }
+    }
+
+    #[test]
+    fn more_than_64_system_libraries_are_rejected() {
+        let many: Vec<String> = (0..65).map(|index| format!("\"lib{index}\"")).collect();
+        let list = format!("[{}]", many.join(", "));
+        let error = parse_descriptor(&descriptor_with_system_libraries(Some(list.as_str())))
+            .expect_err("65 system libraries must reject");
+        assert!(error.contains("system_libraries"), "{error}");
+        assert!(error.contains("64"), "{error}");
+
+        let exactly_64: Vec<String> = (0..64).map(|index| format!("\"lib{index}\"")).collect();
+        let list = format!("[{}]", exactly_64.join(", "));
+        let raw = parse_descriptor(&descriptor_with_system_libraries(Some(list.as_str())))
+            .expect("64 system libraries are allowed");
+        assert_eq!(raw.system_libraries.0.len(), 64);
+    }
+
+    #[test]
+    fn wrong_typed_system_libraries_are_rejected() {
+        for wrong in [r#""ws2_32""#, "null", "{}"] {
+            let error = parse_descriptor(&descriptor_with_system_libraries(Some(wrong)))
+                .expect_err("non-array system_libraries must reject");
+            assert!(error.contains("system_libraries"), "{wrong}: {error}");
+        }
+
+        let error = parse_descriptor(&descriptor_with_system_libraries(Some(r#"["ws2_32", 7]"#)))
+            .expect_err("non-string entry must reject");
+        assert!(error.contains("system_libraries"), "{error}");
+        assert!(error.contains("string"), "{error}");
+    }
+
+    #[test]
+    fn unknown_root_key_next_to_system_libraries_is_rejected() {
+        let text = descriptor_with_system_libraries(Some(r#"["ws2_32"]"#)).replacen(
+            "{\n",
+            "{\n\"system_library\": [\"ws2_32\"],\n",
+            1,
+        );
+        let error = parse_descriptor(&text).expect_err("unknown root key must reject");
+        assert!(
+            error.contains("field `system_library` is unknown"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn native_link_input_copies_system_libraries() {
+        let package = NativePackage {
+            package: "bytecount".to_owned(),
+            artifact_file: PathBuf::from("bytecount/lib/libbytecount.a"),
+            artifact_sha256: "00".to_owned(),
+            artifact_kind: NativeArtifactKind::Staticlib,
+            system_libraries: vec!["ws2_32".to_owned(), "bcrypt".to_owned()],
+            exports: Vec::new(),
+        };
+        let input = native_link_input(&package);
+        assert_eq!(input.system_libraries, package.system_libraries);
+        assert_eq!(input.package, "bytecount");
     }
 }
