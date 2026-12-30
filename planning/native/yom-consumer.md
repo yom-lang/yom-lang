@@ -47,13 +47,59 @@ SQLite packages and asynchronous callbacks retain their separate gates.
 
 ## Required compiler join (not part of the NI-02 SDK)
 
-At `ee9b6bb` the driver resolves source packages only and links a single
-generated object plus its own runtime. No external package can add a new
-verified call target. A linker override alone cannot establish a typed call.
+[ADR-034](../../docs/ADR-034.md) is the proposed design. At `ee9b6bb` the
+driver resolves source packages only and links a single generated object plus
+its own runtime. No external package can add a new verified call target. A
+linker override alone cannot establish a typed call.
 
-Propose a bounded, independently reviewed Phase 4 integration order before
-changing shared files. Isolate it from ongoing language edits; defer the
-join when an owner of a shared file is active.
+**Current scheduling boundary:** the active `dx/alpha5` worktree at
+`280796c` has uncommitted changes in `crates/yom-hir/src/lower.rs`,
+`crates/yom-types/src/check/generics.rs`, and related language tests. Shared
+compiler changes must be coordinated after that owner is clear, or performed
+only in an isolated branch with an explicit integration reconciliation. Do
+not modify the active worktree or revert its changes.
+
+The isolated `ni/phase4` branch is based on `280796c` after merging
+`dx/alpha5` and keeps all native laboratory work under `native-lab/` plus the
+ADR/planning documents.
+
+### Bounded implementation order
+
+1. **Driver package metadata.**
+   - `crates/yom-driver/src/project.rs`: add optional `[native] descriptor`;
+     allow optional `[package] entry` only when native is present.
+   - New `crates/yom-driver/src/native.rs`: strict `native.json` validation
+     and artifact SHA-256 verification.
+   - `crates/yom-driver/src/modules.rs`: load a native dependency as a module
+     with validated exports; keep NI-01–04 directories read-only.
+   - `crates/yom-driver/src/pipeline.rs`: expose the native signature to the
+     existing external-call checker and map calls to foreign targets.
+   - `crates/yom-driver/src/linker.rs`: stage verified native inputs and pass
+     them to the host linker.
+2. **Compiler representation.**
+   - `crates/yom-hir/src/lib.rs` and `lower.rs`: add `CallTarget::Foreign`,
+     `lower_module_with_foreign`, and foreign symbol mapping.
+   - `crates/yom-mir/src/verify.rs`: default-reject foreign targets; accept
+     only driver-granted validated targets; check argument/destination types
+     and initialized/borrow state.
+   - `crates/yom-ownership/src/lib.rs`: treat the argument as read-only.
+   - `crates/yom-mir/src/interpret.rs`: explicit unsupported outcome.
+   - `crates/yom-codegen/src/emit.rs`: emit the C-convention call with private
+     output storage, status-before-read and `Result[int, int]` construction;
+     declare the foreign symbol as an import.
+3. **Acceptance fixtures and gates.**
+   - An ordinary program producing `5` from `"café"` with both C and Rust
+     providers, `count failed` from a status-1 controlled provider, and a
+     link failure when the symbol is absent.
+   - Positive/negative driver tests for bad target, ABI, digest, path and
+     forged MIR.
+   - `yom check`/editor validation must not execute provider code.
+   - Isolated `YomNative` rbuild plus native Windows/Linux Actions. No local
+     builds or tests.
+
+Each stage is independently reviewed before the next stage starts. The first
+producer target is only the reviewed `borrowed_bytes_to_int_v1` profile;
+general FFI remains P5.01–P5.08.
 
 | Owner | Proposed change | Evidence required |
 |---|---|---|
