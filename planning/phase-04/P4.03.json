@@ -72,6 +72,11 @@
     "Run 52700125749 passed Linux 163097230198 and Windows 163097229757 debug, release and native observations, plus cross-platform comparison 163103931978. No apport in top Linux process counts, 14953 MiB available after debug and 14890 MiB after release tests, 0 MiB swap used at all three release samples.",
     "Explicit forwarding: 20261230T072751Z-b258348f0896 passed 75 focused debug tests, including move and mut writeback and callee contract locations. Addressed fmt findings 20261230T072751Z-399d94cf353e by simplifying assignment dispatch and wrapping inference operands. Extended module relocation with fixed locals and added read-only assignment rejection. Core readability: replace(dst, src) passes two reads; replace(mut dst, move src) reuses ordinary modes, making both effects visible without new syntax.",
     "Explicit forwarding: release 20261230T072927Z-f69042c7ddd8 passed all 95 focused tests including both generic_forwarding tests and private_generic_contracts_relocate_with_their_module.",
+    "Explicit forwarding at 601e32d passed full workspace check 20261230T072927Z-29a22b17ccc4 including both forwarding tests and cross-module relocation.",
+    "Forwarding matrix 601e32d67e8e512bbf84ce657bd7fb97d556346c https://github.com/yom-lang/yom-lang/actions/runs/52704373225 dispatched. Concrete helpers passed formatting 20261230T073112Z-8fd8942a034c. Debug job 20261230T073112Z-9bd61ee90528 omitted both new tests (75 rather than 77); excluded as evidence.",
+    "Workspace 20261230T073605Z-55af9803f27b exited successfully but neither concrete_helper regression appeared. Do not count this gate for the new slice; rebuild affected debug packages and verify both names.",
+    "Rebuilt debug 20261230T073617Z-2e1222c65517 passed 77 focused tests including generic_body_checks_concrete_helper_contract and generic_bodies_call_concrete_helpers_in_order.",
+    "Concrete helpers: release 20261230T073605Z-abf0e0f321b5 rebuilt the compiler and passed 97 focused tests including both new regressions by name.",
     "Remaining: general template bodies, symbolic contracts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
@@ -115,6 +120,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Concrete same-module helper calls in templates: allow ordinary primitive signatures in body expressions and statements, retain predicate eligibility and ordinary type checks. Exercise output order, calls with contracts, unused type mismatch and impure predicate rejection. Run focused debug/release, workspace and dual-platform gates.",
     "Forward explicit move and mut through private generic calls using ordinary mode, target and overlap checks. Exercise owned strings, mutable writeback, nested transfers and original callee contract spans in interpreter/native parity. Reject missing move, moving a borrow, immutable mut, duplicate access including nested mutation of a held T, and reuse after transfer. Run focused debug/release, workspace gate and native matrix.",
     "Linux Actions only: replace the hosted VM's piped core handler with ordinary file handling and set the core size limit to zero for debug, release and conformance. Preserve intentional aborts, all tests and comparison. Inspect process samples after debug and require both native jobs and comparison to pass.",
     "Void templates: read-only generic procedure calls as statements, fixed primitive print, fallthrough and early return. Require original postcondition traps on both paths and owned take drops. Reject returned values from procedures, use of void in a binding and bare return in non-void templates. Validate debug/release, workspace, native matrix.",

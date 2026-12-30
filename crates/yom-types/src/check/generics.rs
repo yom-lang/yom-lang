@@ -642,9 +642,29 @@ impl<'m> TypeChecker<'_, 'm> {
                 callee,
                 args,
                 type_args: None,
-            } => self.is_checked_predicate_helper_call(callee) && args.iter().all(fixed),
+            } => {
+                let allowed = if contract.is_some() {
+                    self.is_checked_predicate_helper_call(callee)
+                } else {
+                    self.primitive_helper(callee)
+                };
+                allowed && args.iter().all(fixed)
+            }
             _ => false,
         }
+    }
+
+    fn primitive_helper(&self, callee: &Expr) -> bool {
+        let ExprKind::Name(name) = &callee.kind else {
+            return false;
+        };
+        let Some(id) = self.resolution.symbol_at(name.span) else {
+            return false;
+        };
+        self.signatures.get(&id).is_some_and(|sig| {
+            matches!(sig.return_type, Type::Primitive(_))
+                && sig.params.iter().all(|ty| matches!(ty, Type::Primitive(_)))
+        })
     }
 
     fn binding_slot(&self, body: &TemplateBody, expr: &Expr) -> Option<GenericSlot> {
@@ -729,10 +749,10 @@ impl<'m> TypeChecker<'_, 'm> {
                     self.template_operand(f, body, value, Some(slot))?;
                 }
                 StmtKind::Expr(expr) if let ExprKind::Call { callee, args, .. } = &expr.kind => {
-                    if self.is_builtin_callee(callee)
+                    let print = self.is_builtin_callee(callee)
                         && matches!(&callee.kind, ExprKind::Name(id) if id.name == "print")
-                        && args.iter().all(|arg| self.fixed_expression(arg, None))
-                    {
+                        && args.iter().all(|arg| self.fixed_expression(arg, None));
+                    if print || self.fixed_expression(expr, None) {
                         self.check_statement(statement);
                     } else {
                         self.check_forwarding(f, body, expr, None)?;

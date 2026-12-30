@@ -250,6 +250,11 @@ the caller sees the new `dst` and `src` is consumed, even for `int`.
 Keep the arguments distinct: `replace(mut x, move x)` would transfer
 the very binding being updated.
 
+For a calculation on known types, reuse an ordinary helper. For example,
+`return step(n) + 1` can call a same-module `fn step(n: int) -> int`
+from a generic body. Its contracts run at the call. A helper that prints
+can run in the body, but cannot be used in a contract or invariant.
+
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check
 for every type of item, keep the check on its concrete quantity:

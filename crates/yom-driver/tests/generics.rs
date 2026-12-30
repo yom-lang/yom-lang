@@ -126,6 +126,18 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_bodies_call_concrete_helpers_in_order() {
+    let source = concat!(
+        "fn compute[T](item: T, n: int) -> int:\n    let first = step(n)\n",
+        "    report(first)\n    return step(first) + 1\n",
+        "fn step(n: int) -> int:\n    requires n >= 0\n    print(n)\n    return n + 1\n",
+        "fn report(n: int):\n    print(n + 10)\n",
+        "fn main():\n    print(compute(true, 1))\n    print(compute(\"text\", 3))\n",
+    );
+    parity("concrete_helpers", source, 2, "1\n12\n2\n4\n3\n14\n4\n6\n");
+}
+
+#[test]
 fn generic_forwarding_transfers_and_writes_back() {
     let source = concat!(
         "fn pass[T](take x: T) -> T:\n    return x\n",
@@ -653,6 +665,14 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
             "E2001",
+        ),
+        (
+            "fn step(n: int) -> int:\n    return n + 1\nfn bad[T](x: T) -> int:\n    return step(true)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn noisy(n: int) -> bool:\n    print(n)\n    return true\nfn bad[T](x: T, n: int):\n    requires noisy(n)\n    return\nfn main():\n    print(0)\n",
+            "E2032",
         ),
         (
             "fn bad[T](x: T, y: T):\n    x = y\nfn main():\n    print(0)\n",
