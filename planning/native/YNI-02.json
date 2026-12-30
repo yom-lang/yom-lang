@@ -1,5 +1,7 @@
 {
-  "id":"YNI-02","phase":4,"status":"testing","required_phase_gate":"P3",
+  "id":"YNI-02","phase":4,"status":"completed","required_phase_gate":"P3",
+  "final_qualification":"Condition satisfied: run 52796743010 at 3e6f6d2b475de2306ab2e8d5388078d674d6a164 passed Windows 163423676620 and Linux 163423677009, including rejection of non-prototypes. Corrected generator also passed rbuild 20261230T165957Z-4e6d1b060cee with the subsequent STR-01 consumer.",
+  "correction_review":"ACCEPT ses_d382b3907ffefflndykdt6ixUW at 3e6f6d2b475de2306ab2e8d5388078d674d6a164 conditional on both hosts passing https://github.com/yom-lang/yom-lang/actions/runs/52796743010, including MSVC C4255 rejection.",
   "implementation_review":"ses_d382b3907ffefflndykdt6ixUW requested rejection of C11 non-prototypes and uniform helper/local naming. Require -Wstrict-prototypes or /w14255 under warnings-as-errors, an offset() rejection fixture and positive Rust metadata control.",
   "qualification":"52e4194c107a4b995d5daa0879373aae0e25a2da passed workspace check 20261230T164146Z-d1072a30a935 and https://github.com/yom-lang/yom-lang/actions/runs/52794222977 Windows 163415052688 Linux 163415053014.",
   "evidence":["YomYNI01 rbuild CLI build 20261230T163932Z-1063de79a8fd and initial check.py 20261230T164032Z-dbb77a36c880 passed; both archives produced -7,2,34,1,3. Subsequently isolated C helper prefix from all possible package names.",

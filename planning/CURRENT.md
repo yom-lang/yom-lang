@@ -2,7 +2,7 @@
 
 **Native priority on `ni/yni`:** [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
-[YNI-02](native/YNI-02.json) adapters in review. Owner requested
+[YNI-02](native/YNI-02.json) adapters independently accepted at `3e6f6d2`. Owner requested
 [STR-01](native/STR-01.json) counted UTF-8 strings now, before YNI-03.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
