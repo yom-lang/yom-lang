@@ -2,7 +2,7 @@
   "id": "NI-04",
   "phase": 4,
   "title": "Offline native package consumer exercise",
-  "status": "in_progress",
+  "status": "review",
   "required_phase_gate": "P3",
   "dependencies": ["NI-02"],
   "specifications": ["docs/ADR-010.md", "docs/ADR-033.md", "planning/native-integration.md", "planning/native/NI-04.md"],
@@ -17,6 +17,8 @@
   "validation_commands": ["From native-lab/ with YomNI04 only: rbuild --print-config", "From native-lab/ with YomNI04 only: rbuild --dry-run", "From native-lab/ with YomNI04 only: rbuild python3 distribution/check.py", "Windows Actions: python native-lab/distribution/check.py", "Linux Actions: python3 native-lab/distribution/check.py"],
   "review_required": true,
   "evidence": [
+    "98c4dbd18438f6840763fcc3df8a86cf743ce20a: isolated rbuild 20261230T101053Z-eeeafdb203fa passed. https://github.com/yom-lang/yom-lang/actions/runs/52727898075 passed Windows MSVC 163189738497 and Linux GNU 163189738894; both positives, all 37 negatives, audit/compiler/canary checks and oracle counts passed.",
+    "Initial fixture output collided with the consumer directory; fixed. Windows run 52727304754 then flagged CPython's Windows-normalized audit argv as shell; 98c4dbd records original Popen argv/shell via sitecustomize. Superseded by the passing run above.",
     "NI-02 independently accepted at 1788760. Independent design review requested concrete staged-path use, exhaustive schema/precedence, concrete no-network/no-shell/pre-link proofs and an expanded negative matrix. Lead revised planning/native/NI-04.md; independent re-review ACCEPT 33bcf27 (ses_d39de78e9ffeD6GWMMIK9PwOrL). Implementation authorized."
   ]
 }
