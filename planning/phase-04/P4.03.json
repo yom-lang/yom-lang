@@ -38,6 +38,8 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52665541551/attempts/1 at 466d16746b01737bf6eb722d8fa4813a5639774d: Windows 162984108654 passed in 12m20s. Linux 162984108425 passed debug and release workspace build, exited 143 compiling release tests before execution; comparison 162989405767 skipped. Requested failed-job retry.",
     "Full Linux release workspace passed on rbuild 20261230T030055Z-286632dacd90, including generic_call_results_feed_local_bindings_and_reassignment and symbolic_locals_preserve_copy_and_move_semantics.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52665541551/attempts/2 at 466d16746b01737bf6eb722d8fa4813a5639774d: Linux 162989928601 passed, Windows success carried over as 162989931416. Comparison 162996567182 failed before comparing: requested windows-2, but the run contains windows-1 (18206481715) and linux-2 (18207730520). Switched to run-scoped platform names with replacement on retry.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52669660928/attempts/1 at bd6c26f083a93cf944e8c4ffc153ceaabb6318de: Windows 162997577585 passed and uploaded native-conformance-windows (18207677010). Linux 162997577122 exited 143 during release compilation after debug passed; comparison 163003822515 skipped. Requested failed-job retry to exercise cross-attempt download.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52669660928/attempts/2 at bd6c26f083a93cf944e8c4ffc153ceaabb6318de: Linux 163008712648 exited 143 during release build before test compilation, Windows success carried over as 163008715367. Comparison 163011941998 skipped. No diagnostic establishing cause.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
@@ -81,6 +83,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Repeated Linux Actions SIGTERM: bound Cargo release compilation to two jobs and capture runner pressure during release. Retain locked workspace build, all tests, both native observations and comparison. Validate via windows-native.yml and record the run and job IDs.",
     "Native CI retry: keep one artifact per platform per workflow run. A retried job replaces only its own observations. Run the full matrix and retry comparison alone to verify unchanged platform outputs remain downloadable without relaxing SHA or observation checks.",
     "Call-valued locals: initialize and reassign symbolic bindings from direct read-mode generic calls, infer arguments from inputs and annotated destination, reject conflicting slots even without a caller, check reuse, recursion and execution of the callee's contracts.",
     "Symbolic locals: inferred and annotated bindings from named parameters or earlier locals, same-slot reassignment, branch returns and forwarding. Reject mismatched slots in unused templates, immutable assignment, borrowed moves and use after move; exercise integer copying, owned strings, and relocated dependency locals under interpreter/native and debug/release gates.",

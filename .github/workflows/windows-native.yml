@@ -184,9 +184,24 @@ jobs:
       - name: Release build and test (Linux)
         if: runner.os == 'Linux'
         shell: bash
+        env:
+          CARGO_BUILD_JOBS: '2'
         run: |
           set -euo pipefail
+          # Keep a resource sample in the log even if the runner terminates the step.
+          sample() {
+            date -u
+            free -m
+            df -h .
+            ps -eLf --no-headers | wc -l
+            grep -H . /sys/fs/cgroup/{memory.events,pids.current,pids.max} || true
+          }
+          sample
+          stdbuf -oL vmstat -w -t 30 &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true; sample' EXIT
           cargo build --workspace --release --locked
+          sample
           cargo test --workspace --release --locked
 
       - name: Release build and test (Windows x64 MSVC)
