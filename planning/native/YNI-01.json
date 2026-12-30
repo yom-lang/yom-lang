@@ -10,7 +10,7 @@
   "out_of_scope":["Borrow-lifetime worklist, production release, Alpha 5 merge, package tools, new language semantics."],
   "deliverables":["ADR, compiler implementation, regression fixtures, timing evidence and review."],
   "specifications":["docs/ADR-036.md","docs/ADR-034.md","docs/ADR-035.md","docs/CONTRACTS.md"],
-  "allowed_files":["docs/ADR-036.md","planning/native/YNI-01.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-driver/src/{modules,native,pipeline}.rs","crates/yom-driver/tests/native_packages.rs","crates/yom-mir/src/{lib,verify,lower}.rs","crates/yom-mir/tests/*foreign*.rs","crates/yom-ownership/src/lib.rs","crates/yom-codegen/src/{abi,emit,lib}.rs",".github/workflows/ni-compiler.yml"],
+  "allowed_files":["docs/ADR-036.md","planning/native/YNI-01.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-driver/src/{modules,native,pipeline}.rs","crates/yom-driver/tests/native_packages.rs","crates/yom-mir/src/{lib,verify,lower}.rs","crates/yom-mir/tests/*foreign*.rs","crates/yom-ownership/src/lib.rs","crates/yom-codegen/src/{abi,emit,lib}.rs",".github/workflows/ni-compiler.yml",".github/workflows/yni-verifier.yml","benchmarks/yni_verifier.py"],
   "inputs":["Unchanged schema 1 and strict schema 2 signatures per ADR-036. No new dependencies, package tooling or shared branch edits."],
   "outputs":["Validated typed signatures, graph symbol uniqueness, typed grants, native object emission for both x64 hosts."],
   "verifier_review":["Owner requested ongoing robustness and performance checks. Share canonical result shape validation between MIR and codegen; avoid redundant successor-state copies without changing dataflow; test malformed second operands, borrow markers and result metadata. Measure isolated verification at 100, 1000 and 10000 repeated calls in an ignored release-mode fixture, no timing assertion or end-to-end speed claim. After first measurement, reuse per-block marker scratch vectors in verify.rs, preserving diagnostic ordering."],
@@ -20,7 +20,7 @@
   "validation_commands":["External temp opencode/yni-stage uses git archive b50e5cd plus changed crates and private config YomYNI01, rbuild-yomyni01-{cargo,target}. rbuild --print-config --profile check and rbuild --dry-run verified isolation.",
     "rbuild cargo test --locked -p yom-driver --test native_packages",
     "rbuild cargo test --locked -p yom-mir --test foreign_calls",
-    "rbuild cargo test --release --locked -p yom-mir --test foreign_calls verifier_scaling -- --ignored --nocapture",
+    "Owner-selected .github/workflows/yni-verifier.yml: pair b50e5cd and current release verifier_scaling on each GitHub-hosted runner. Ten alternating pairs, publish timings and median paired ratios. Earlier rbuild measurements exploratory only.",
     "rbuild --profile check; branch-only ni-compiler Actions Windows MSVC and Linux GNU. Record job IDs, timings and CI URL/SHA here."],
   "review_required":true
 }

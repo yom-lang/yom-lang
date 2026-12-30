@@ -1,0 +1,45 @@
+name: YNI verifier comparison
+on:
+  push:
+    branches: [ni/yni]
+    paths:
+      - crates/yom-mir/**
+      - benchmarks/yni_verifier.py
+      - .github/workflows/yni-verifier.yml
+permissions:
+  contents: read
+env:
+  BASELINE_SHA: b50e5cd6ee8525909d26294ff14cab6877a5759b
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASELINE_SHA }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Compare optimized verifier builds on the same runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup default stable
+          python candidate/benchmarks/yni_verifier.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verifier-${{ matrix.os }}-${{ github.sha }}
+          path: verifier.json
+          if-no-files-found: error
