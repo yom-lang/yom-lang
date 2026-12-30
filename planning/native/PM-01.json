@@ -74,6 +74,7 @@
     "Linux linker::tests 19 passed (20261230T134055Z-194d34e2fb9a).",
     "Linux http_package test passed: http_demo_ureq_package_round_trips_loopback_status, rbuild 20261230T134515Z-31492c56cc88.",
     "Linux full workspace passed: rbuild 20261230T134740Z-8cd2dbec0986.",
-    "Both-host CI run https://github.com/yom-lang/yom-lang/actions/runs/52764509983 at 663a41d6e297f4f908edb74646b9dd8ad12c2fd2 passed: Windows MSVC job 163313385338 and Linux GNU job 163313385758. The http_demo loopback test printed 204 on both hosts."
+    "Both-host CI run https://github.com/yom-lang/yom-lang/actions/runs/52764509983 at 663a41d6e297f4f908edb74646b9dd8ad12c2fd2 passed: Windows MSVC job 163313385338 and Linux GNU job 163313385758. The http_demo loopback test printed 204 on both hosts.",
+    "Final integrated ni/phase4 run https://github.com/yom-lang/yom-lang/actions/runs/52766922057 at 3f26a125d3f159ba54c6ce2a20e23933125ba415 passed: Linux GNU job 163321550559 and Windows MSVC job 163321551182."
   ]
 }
