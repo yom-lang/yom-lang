@@ -11,12 +11,12 @@
   "scope": ["Resolve and link a local prebuilt adapter from pinned target metadata in a standalone consumer."],
   "out_of_scope": ["Production package resolver, root manifests, registry and publishing"],
   "inputs": ["Read-only NI-02 SDK and bytecount fixtures"],
-  "fixtures": ["Clean offline consumer, missing artifact, changed digest, wrong ABI major, wrong target"],
+  "fixtures": ["Clean C and Rust offline consumers; missing/tampered artifact and header; malformed digests; ABI/target/provider/kind/version/name/symbol/path mismatches; malformed/duplicate/unknown manifest, lock and package JSON; lock-key mismatch; relative/absolute/.. and symlink/junction escapes for entry, artifact and header; audit-verified zero network, zero package scripts and zero compiler invocation on rejection"],
   "deliverables": ["Fixture manifest, lock, consumer, negative cases and remote runner"],
   "acceptance_criteria": ["Both hosts reproduce NI-01 counts offline. Reject all invalid artifacts before link without fetching or executing package scripts."],
   "validation_commands": ["From native-lab/ with YomNI04 only: rbuild --print-config", "From native-lab/ with YomNI04 only: rbuild --dry-run", "From native-lab/ with YomNI04 only: rbuild python3 distribution/check.py", "Windows Actions: python native-lab/distribution/check.py", "Linux Actions: python3 native-lab/distribution/check.py"],
   "review_required": true,
   "evidence": [
-    "NI-02 independently accepted at 1788760. NI-04 design proposal written; independent design review pending."
+    "NI-02 independently accepted at 1788760. Independent design review requested concrete staged-path use, exhaustive schema/precedence, concrete no-network/no-shell/pre-link proofs and an expanded negative matrix. Lead revised planning/native/NI-04.md for re-review."
   ]
 }
