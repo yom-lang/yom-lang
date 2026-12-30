@@ -1,7 +1,7 @@
 # Yom working plan
 
-**Alpha 3 code intelligence is delivered, and Alpha 4 practical applications
-are next.** The owner approved Alpha 3 publication on 2026-12-29. Start with
+**Alpha 4 practical applications shipped; Alpha 5 everyday programming is
+underway.** Start with
 [current work](../planning/CURRENT.md).
 
 [Alpha 1](../planning/releases/v0.1.0-alpha.1.md) shipped the native compiler
@@ -18,6 +18,14 @@ concrete reason for each restriction. Where resource use is a caller choice,
 provide a sensible default and an explicit way to change it rather than a
 fixed ceiling. Preserve ownership, contracts, trust boundaries and platform
 correctness. Record genuine platform limits separately from policy defaults.
+
+## Native library reuse
+
+Design [Rust and C integration](ADR-033.md) alongside Alpha 5. The
+[dedicated workstream](../planning/native-integration.md) starts with one
+unchanged Yom application tested against both providers, then exercises
+resource ownership with SQLite. Prioritize a reusable adapter over a new
+compiler intrinsic per library. Implementation follows the existing gates.
 
 ## Windows-first delivery
 

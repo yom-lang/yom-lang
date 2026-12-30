@@ -4,6 +4,11 @@ Python-like readability, Rust-inspired safety, Go-like build and deployment. Pre
 
 Behavioral correctness is a foundational pillar: native Design by Contract.
 
+Reuse mature Rust and C libraries by default. Give applications ordinary Yom
+imports, ownership, errors and contracts. Keep library-specific behavior in
+packages rather than adding compiler features for each library. See the
+[native integration architecture](ADR-033.md).
+
 ## Memory: teach the rules, not the runtime
 
 Keep ownership as the foundation. A developer or coding agent should be

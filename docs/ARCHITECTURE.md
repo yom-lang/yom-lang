@@ -7,6 +7,14 @@ ordering and the Phase 1 crates). It elaborates `docs/COMPILER.md`,
 Adding crates, reversing an edge, or allowing a layer to skip a safety pass
 requires an ADR that updates this document first.
 
+## Native library integration
+
+Rust and C reuse is a design priority across the toolchain. Keep the
+compiler's private runtime ABI separate from the proposed package boundary
+in [ADR-033](ADR-033.md). Library adapters must pass through the same type,
+ownership, contract and verification rules as other calls. The proposal
+introduces no new crate edges.
+
 ## Pipeline
 
 ```text
