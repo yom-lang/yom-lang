@@ -632,7 +632,7 @@ pub extern "C" fn yni_bytecount_v1_status(x:i64,_:&mut i64)->i32 {x as i32}
             artifact_relative,
             artifact_sha256: sha256_hex(&fs::read(archive).unwrap()),
         };
-        let descriptor = serde_json::json!({
+        let mut descriptor = serde_json::json!({
             "package":"bytecount","schema":2,"abi_major":1,"target":host_target(),
             "artifact":{"path":artifact_relative,"sha256":fixture.artifact_sha256},
             "exports":{
@@ -641,6 +641,11 @@ pub extern "C" fn yni_bytecount_v1_status(x:i64,_:&mut i64)->i32 {x as i32}
                 "status":{"symbol":"yni_bytecount_v1_status","profile":["int"]}
             }
         });
+        if is_rust && cfg!(windows) {
+            // The Rust staticlib pulls in std's Windows imports (ADR-035).
+            descriptor["system_libraries"] =
+                serde_json::json!(["synchronization", "ws2_32", "ntdll", "userenv"]);
+        }
         write_text(&fixture.descriptor_path, &descriptor.to_string());
         assert_eq!(
             build_and_run(&fixture, "typed").lines().collect::<Vec<_>>(),

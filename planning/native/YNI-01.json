@@ -6,6 +6,7 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52788279699 passed: b50e5cd6ee8525909d26294ff14cab6877a5759b vs 32b6f5fe5832480247e2865a82a86fe5299c4186, rustc 1.100.1 x64. Reviewed both verifier.json artifacts. For 100/1000/10000 calls, baseline ms -> candidate ms (median paired ratio): Linux 163394570254: 0.0547 -> 0.0533 (0.970), 0.5162 -> 0.4950 (0.961), 5.2088 -> 5.0207 (0.963). Windows 163394570990: 0.1027 -> 0.1105 (1.013), 0.9066 -> 0.7446 (0.819), 9.8128 -> 8.1807 (0.831).",
     "Candidate took less time in all ten pairs at both larger sizes on both hosts. Windows 100 calls split 5/5. Earlier large slowdown not reproduced. One block, fixed locals, legacy calls including VerifiedMir creation only; no conclusion about branching, mixed signatures, generics or total build time."],
   "dependencies":["YC-01","PM-01"],
+  "qualification":["https://github.com/yom-lang/yom-lang/actions/runs/52787996286 at 88350585f3868b4513f3ac30827ccd461e0b5244: Linux 163393584875 passed. Windows 163393584412 failed linking Rust std in typed_native_calls_share_the_same_program_and_abi (LNK1120); declare synchronization, ws2_32, ntdll and userenv via ADR-035 in the Windows Rust fixture."],
   "title":"Lead-owned isolated compiler join: typed native calls from declaration through target ABI",
   "phase":4,
   "scope":["Isolated ADR-036 signature and verifier work. Copy optimization limited to verify.rs initialization flow."],
