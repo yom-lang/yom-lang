@@ -130,6 +130,8 @@ pub struct HirStruct {
 /// A typed enum definition (P3.06, ADR-012).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HirEnum {
+    /// User generic layout counted against the merged instance budget.
+    pub is_specialization: bool,
     /// Resolved enum symbol.
     pub symbol: SymbolId,
     /// Enum name.

@@ -1201,6 +1201,7 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
     let parsed = parse_source("fn main():\n    print(1)\n");
     let span = parsed.module.span;
     let unit_variants = |symbol: SymbolId| HirEnum {
+        is_specialization: false,
         symbol,
         name: "InputError".to_owned(),
         is_pub: false,
@@ -1238,6 +1239,7 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
     let result_local = SymbolId::from_index(50);
     let input_local = SymbolId::from_index(60);
     let result_template = HirEnum {
+        is_specialization: false,
         symbol: result_local,
         name: "Result[int, InputError]".to_owned(),
         is_pub: false,

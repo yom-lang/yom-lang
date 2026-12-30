@@ -23,6 +23,10 @@ fn hir(source: &str) -> HirModule {
     );
     let checked = yom_types::check_module(&parsed.module, &resolved.resolution);
     assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    for info in checked.info.enums().iter().filter(|e| e.template.is_some()) {
+        let ty = yom_types::Type::Enum(info.symbol);
+        assert_eq!(checked.info.canonical_type_of(ty), None);
+    }
     yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap()
 }
 
@@ -119,6 +123,71 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
             .iter()
             .any(|d| { d.code.as_str() == "E2032" && d.message.contains("depth exceeds 64") })
     );
+}
+
+#[test]
+fn nominal_constructors_use_sibling_evidence_before_defaulting() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty\n    Value(T)\n",
+        "struct Box[T]:\n    value: T\n",
+        "fn first[T](a: T, b: T) -> T:\n    return a\n",
+        "fn main():\n    let a = first(Choice.Empty, Choice.Value(7))\n",
+        "    let b = first(Choice.Value(8), Choice.Empty())\n",
+        "    let c: Choice[u8] = Choice.Empty\n",
+        "    let d = first(Choice.Value(9), c)\n",
+        "    let e: Box[u8] = Box { value: 1 }\n",
+        "    let f = first(Box { value: 10 }, e)\n",
+        "    let check_a: Choice[int] = a\n    let check_b: Choice[int] = b\n",
+        "    let check_d: Choice[u8] = d\n    print(f.value)\n",
+    );
+    parity("nominal_context", source, 3, "10\n");
+}
+
+#[test]
+fn user_option_in_ordinary_aggregates_reuses_one_private_layout() {
+    let source = concat!(
+        "struct Holder:\n    item: Option[u8]\n",
+        "enum Event:\n    Received(Option[u8])\n",
+        "enum Option[T]:\n    Some(T)\n    None\n",
+        "fn main():\n    let h = Holder { item: Option.Some(42) }\n",
+        "    match Event.Received(h.item):\n        case Event.Received(item):\n",
+        "            match item:\n                case Option.Some(n):\n",
+        "                    print(n)\n                case Option.None:\n                    print(0)\n",
+    );
+    assert_eq!(hir(source).enums.len(), 2);
+    parity("user_option", source, 0, "42\n");
+}
+
+#[test]
+fn user_result_is_not_a_compiler_result() {
+    let source = concat!(
+        "enum Result[T, E]:\n    Ok(T)\n    Err(E)\n",
+        "fn make() -> Result[int, bool]:\n    return Result.Ok(1)\n",
+        "fn main():\n    let unused = make()\n    print(1)\n",
+    );
+    parity("user_result", source, 0, "1\n");
+}
+
+#[test]
+fn generic_enum_variants_keep_tags_layouts_and_match_identity() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty = 4\n    Value(T)\n",
+        "fn show(x: Choice[u8]):\n    match x:\n",
+        "        case Choice.Empty:\n            print(0)\n",
+        "        case Choice.Value(n):\n            print(n)\n",
+        "fn main():\n    show(Choice.Empty)\n    show(Choice.Value(7))\n",
+        "    let text = Choice.Value(\"ok\")\n    match text:\n",
+        "        case Choice.Empty:\n            print(0)\n",
+        "        case Choice.Value(s):\n            print(s)\n",
+    );
+    let module = hir(source);
+    assert_eq!(module.enums.len(), 2);
+    assert_eq!(module.enums[0].variants[1].discriminant, 5);
+    assert_eq!(module.enums[0].payload_offset, 4);
+    assert_eq!(module.enums[1].payload_offset, 8);
+    assert!(module.enums[0].copyable);
+    assert!(!module.enums[1].copyable);
+    parity("choices", source, 0, "0\n7\nok\n");
 }
 
 #[test]
@@ -271,6 +340,38 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "enum Choice[T]:\n    A = 4\n    B(T) = 4\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad(x: Choice[int], Choice: int):\n    match x:\n        case Choice.Value(n):\n            print(n)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\nfn main():\n    let x = Choice.Empty\n",
+            "E2032",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn main():\n    let x: Choice[u8] = Choice.Value(256)\n",
+            "E2008",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn main():\n    let x = Choice.Value()\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nenum Other[T]:\n    Value(T)\nfn main():\n    match Choice.Value(1):\n        case Other.Value(n):\n            print(n)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad(x: Choice[string]):\n    match x:\n        case Choice.Value(s):\n            print(s)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nresource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\nfn bad(x: Choice[Ticket]):\n    print(0)\nfn main():\n    print(0)\n",
+            "E2026",
+        ),
         (
             "struct Box[T]:\n    value: T\n    n: int = 0\nfn main():\n    print(0)\n",
             "E2032",
@@ -451,6 +552,10 @@ fn merged_limit_rejects_excess_before_emitting_any_function() {
         "E2032"
     );
     module.structs.clear();
+    let choice = hir("enum Choice[T]:\n    Value(T)\nfn main():\n    let c = Choice.Value(1)\n");
+    module.enums.extend(choice.enums);
+    assert!(monomorphize(&mut module).is_err());
+    module.enums.clear();
     assert_eq!(
         monomorphize(&mut module).unwrap(),
         yom_types::MAX_GENERIC_INSTANCES

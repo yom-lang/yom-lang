@@ -137,6 +137,13 @@ struct Bindings<'a> {
     values: Vec<Option<(Type, SourceSpan)>>,
 }
 
+fn field_pattern(ty: &TypeExpr, params: &[Ident]) -> Option<Pattern> {
+    Some(match field_slot(ty, params)? {
+        GenericSlot::Parameter(i) => Pattern::Parameter(i),
+        GenericSlot::Fixed(p) => Pattern::Known(Type::Primitive(p)),
+    })
+}
+
 fn field_slot(ty: &TypeExpr, params: &[Ident]) -> Option<GenericSlot> {
     if ty.array.is_some() || ty.type_args.is_some() {
         return None;
@@ -181,20 +188,40 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    pub(super) fn resolve_struct_instance(
+    pub(super) fn check_enum_template(&mut self, decl: &yom_ast::EnumDecl) {
+        if decl.is_pub {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                "use a concrete enum for a public declaration",
+                decl.name.span,
+            );
+        }
+        for ty in decl.variants.iter().flat_map(|v| &v.payload) {
+            if field_slot(ty, &decl.type_params).is_none() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "use a type parameter or primitive for this generic enum payload",
+                    ty.span,
+                );
+            }
+        }
+    }
+
+    pub(super) fn resolve_nominal_instance(
         &mut self,
         template: SymbolId,
-        decl: &yom_ast::StructDecl,
+        name: &Ident,
+        params: &[Ident],
         ty: &TypeExpr,
     ) -> Type {
         let args = ty.type_args.as_deref().unwrap_or_default();
-        if args.len() != decl.type_params.len() {
+        if args.len() != params.len() {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
                 format!(
                     "`{}` expects {} type arguments, found {}",
-                    decl.name.name,
-                    decl.type_params.len(),
+                    name.name,
+                    params.len(),
                     args.len()
                 ),
                 ty.span,
@@ -205,7 +232,66 @@ impl<'m> TypeChecker<'_, 'm> {
             .iter()
             .map(|arg| (self.resolve_type(arg, false), arg.span))
             .collect();
-        self.intern_struct(template, decl, types, ty.span)
+        self.intern_nominal(template, types, ty.span)
+    }
+
+    pub(super) fn infer_user_variant(
+        &mut self,
+        template: SymbolId,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+        span: SourceSpan,
+        expected: Option<Type>,
+    ) -> Type {
+        let Some(&(decl, _)) = self.enum_templates.get(&template) else {
+            self.info.record_expr(object.span, Type::Enum(template));
+            return self.infer_enum_construction(template, field, args, span, false);
+        };
+        if let Some(Type::Enum(id)) = expected
+            && self.info.enum_by_symbol(id).and_then(|e| e.template) == Some(template)
+        {
+            self.info.record_expr(object.span, Type::Enum(id));
+            return self.infer_enum_construction(id, field, args, span, false);
+        }
+        let Some(variant) = decl.variants.iter().find(|v| v.name.name == field.name) else {
+            self.error(
+                DiagnosticCode::ENUM_ERROR,
+                format!("enum `{}` has no variant `{}`", decl.name.name, field.name),
+                field.span,
+            );
+            return Type::Error;
+        };
+        if args.len() != variant.payload.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "`{}` expects {} payload values",
+                    field.name,
+                    variant.payload.len()
+                ),
+                span,
+            );
+            return Type::Error;
+        }
+        let mut operands = Vec::with_capacity(args.len());
+        for (arg, ty) in args.iter().zip(&variant.payload) {
+            if argument_mode(arg) != ParamMode::Read {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    "enum payload arguments are plain values; remove `mut` or `move`",
+                    arg.span,
+                );
+                return Type::Error;
+            }
+            let Some(pattern) = field_pattern(ty, &decl.type_params) else {
+                return Type::Error;
+            };
+            operands.push((arg, pattern));
+        }
+        let result = self.infer_nominal(template, &decl.type_params, &mut operands, span);
+        self.info.record_expr(object.span, result);
+        result
     }
 
     pub(super) fn infer_struct_instance(
@@ -215,10 +301,6 @@ impl<'m> TypeChecker<'_, 'm> {
         fields: &[FieldInit],
         span: SourceSpan,
     ) -> Type {
-        let mut bindings = Bindings {
-            names: &decl.type_params,
-            values: vec![None; decl.type_params.len()],
-        };
         let mut operands = Vec::with_capacity(fields.len());
         let mut seen = HashSet::new();
         for field in fields {
@@ -241,10 +323,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
                 return Type::Error;
             };
-            let pattern = match field_slot(&member.ty, &decl.type_params) {
-                Some(GenericSlot::Parameter(i)) => Pattern::Parameter(i),
-                Some(GenericSlot::Fixed(p)) => Pattern::Known(Type::Primitive(p)),
-                None => return Type::Error,
+            let Some(pattern) = field_pattern(&member.ty, &decl.type_params) else {
+                return Type::Error;
             };
             operands.push((&field.value, pattern));
         }
@@ -259,7 +339,21 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return Type::Error;
         }
-        if !self.check_operands(&mut operands, &mut bindings) {
+        self.infer_nominal(template, &decl.type_params, &mut operands, span)
+    }
+
+    fn infer_nominal(
+        &mut self,
+        template: SymbolId,
+        names: &[Ident],
+        operands: &mut [(&Expr, Pattern)],
+        span: SourceSpan,
+    ) -> Type {
+        let mut bindings = Bindings {
+            names,
+            values: vec![None; names.len()],
+        };
+        if !self.check_operands(operands, &mut bindings) {
             return Type::Error;
         }
         let Some(types) = bindings.values.into_iter().collect::<Option<Vec<_>>>() else {
@@ -267,33 +361,32 @@ impl<'m> TypeChecker<'_, 'm> {
                 DiagnosticCode::INVALID_GENERIC,
                 format!(
                     "annotate the binding with type arguments for `{}`",
-                    decl.name.name
+                    self.nominal_names[&template]
                 ),
                 span,
             );
             return Type::Error;
         };
-        self.intern_struct(template, decl, types, span)
+        self.intern_nominal(template, types, span)
     }
 
-    fn intern_struct(
+    fn intern_nominal(
         &mut self,
         template: SymbolId,
-        decl: &yom_ast::StructDecl,
         args: Vec<(Type, SourceSpan)>,
         span: SourceSpan,
     ) -> Type {
         let mut types = Vec::with_capacity(args.len());
         for (actual, origin) in args {
             if self.is_resource_ty(actual) {
-                self.error_resource_storage(actual, origin, "a generic struct field");
+                self.error_resource_storage(actual, origin, "a generic field or payload");
                 return Type::Error;
             }
             if !matches!(actual, Type::Primitive(_)) || actual.is_void() {
                 if !actual.is_error() {
                     self.error(
                         DiagnosticCode::INVALID_GENERIC,
-                        "use a primitive type argument for this struct",
+                        "use a primitive type argument for this declaration",
                         origin,
                     );
                 }
@@ -302,10 +395,14 @@ impl<'m> TypeChecker<'_, 'm> {
             types.push(actual);
         }
         let key = (template, types);
-        if let Some(&symbol) = self.struct_instances.get(&key) {
-            return Type::Struct(symbol);
+        if let Some(&symbol) = self.nominal_instances.get(&key) {
+            return if self.enum_templates.contains_key(&template) {
+                Type::Enum(symbol)
+            } else {
+                Type::Struct(symbol)
+            };
         }
-        if self.struct_instances.len() + self.info.instances.len() >= MAX_GENERIC_INSTANCES {
+        if self.nominal_instances.len() + self.info.instances.len() >= MAX_GENERIC_INSTANCES {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
                 "generic instance limit exceeded; reduce distinct type arguments",
@@ -313,6 +410,37 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return Type::Error;
         }
+        let names: Vec<_> = key.1.iter().map(|ty| ty.name()).collect();
+        let name = format!("{}[{}]", self.nominal_names[&template], names.join(", "));
+        if let Some(&(decl, ref tags)) = self.enum_templates.get(&template) {
+            let mut variants = Vec::with_capacity(decl.variants.len());
+            for (variant, &tag) in decl.variants.iter().zip(tags) {
+                let mut payload = Vec::with_capacity(variant.payload.len());
+                for ty in &variant.payload {
+                    let Some(ty) =
+                        field_slot(ty, &decl.type_params).and_then(|s| s.resolve(&key.1))
+                    else {
+                        return Type::Error;
+                    };
+                    payload.push(ty);
+                }
+                variants.push((variant.name.name.clone(), tag, payload));
+            }
+            let result = self.intern_synthetic_enum(name, variants, decl.span);
+            if let Type::Enum(symbol) = result {
+                let info = self.info.enums.last_mut().expect("newly interned enum");
+                info.template = Some(template);
+                for (variant, source) in info.variants.iter_mut().zip(&decl.variants) {
+                    variant.span = source.span;
+                    for (field, ty) in variant.payload.iter_mut().zip(&source.payload) {
+                        field.span = ty.span;
+                    }
+                }
+                self.nominal_instances.insert(key, symbol);
+            }
+            return result;
+        }
+        let decl = self.struct_templates[&template];
         let mut fields = Vec::with_capacity(decl.fields.len());
         let mut layouts = Vec::with_capacity(decl.fields.len());
         for field in &decl.fields {
@@ -344,11 +472,9 @@ impl<'m> TypeChecker<'_, 'm> {
         for (field, offset) in fields.iter_mut().zip(offsets) {
             field.offset = offset;
         }
-        let names: Vec<_> = key.1.iter().map(|ty| ty.name()).collect();
-        let name = format!("{}[{}]", decl.name.name, names.join(", "));
         let symbol = SymbolId::from_index(self.next_synthetic);
         self.next_synthetic += 1;
-        self.struct_instances.insert(key, symbol);
+        self.nominal_instances.insert(key, symbol);
         self.nominal_names.insert(symbol, name.clone());
         self.info.structs.push(StructInfo {
             template: Some(template),
@@ -749,7 +875,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 continue;
             }
             if depth == MAX_EXPANSION_DEPTH
-                || self.info.instances.len() + self.struct_instances.len() >= MAX_GENERIC_INSTANCES
+                || self.info.instances.len() + self.nominal_instances.len() >= MAX_GENERIC_INSTANCES
             {
                 let message = if depth == MAX_EXPANSION_DEPTH {
                     "generic expansion depth exceeds 64; shorten the generic call chain"
@@ -1151,15 +1277,56 @@ impl<'m> TypeChecker<'_, 'm> {
         (arg, pattern)
     }
 
+    // A constructor is only as informative as its least constrained parameter.
+    // Fixed fields cannot determine a missing or phantom argument.
+    fn nominal_priority<'a>(
+        &self,
+        params: &[Ident],
+        operands: impl Iterator<Item = (&'a TypeExpr, &'a Expr)>,
+    ) -> u8 {
+        let mut priorities = vec![3; params.len()];
+        for (ty, value) in operands {
+            if let Some(GenericSlot::Parameter(i)) = field_slot(ty, params) {
+                priorities[i] = priorities[i].min(self.evidence_priority(value));
+            }
+        }
+        priorities.into_iter().max().unwrap_or(0)
+    }
+
     fn evidence_priority(&self, expr: &Expr) -> u8 {
         match &expr.kind {
             ExprKind::IntLit(_) | ExprKind::FloatLit(_) => 2,
             ExprKind::Unary { operand, .. } => self.evidence_priority(operand),
+            ExprKind::StructLit { type_name, fields } => {
+                let Some(decl) = self
+                    .struct_symbols
+                    .get(&type_name.name)
+                    .and_then(|id| self.struct_templates.get(id))
+                else {
+                    return 0;
+                };
+                let operands = fields.iter().filter_map(|field| {
+                    let member = decl
+                        .fields
+                        .iter()
+                        .find(|f| f.name.name == field.name.name)?;
+                    Some((&member.ty, &field.value))
+                });
+                self.nominal_priority(&decl.type_params, operands)
+            }
             ExprKind::Call {
                 callee,
                 type_args,
                 args,
             } => {
+                if let ExprKind::Member { object, field } = &callee.kind
+                    && let Some(id) = self.enum_construction_symbol(object)
+                    && let Some((decl, _)) = self.enum_templates.get(&id)
+                    && let Some(variant) = decl.variants.iter().find(|v| v.name.name == field.name)
+                {
+                    let operands = variant.payload.iter().zip(args);
+                    return self.nominal_priority(&decl.type_params, operands);
+                }
                 if let ExprKind::Member { object, .. } = &callee.kind
                     && (self.option_fallback_ident(object).is_some()
                         || self.result_fallback_ident(object).is_some())
@@ -1197,7 +1364,14 @@ impl<'m> TypeChecker<'_, 'm> {
                 .unwrap_or(3),
             ExprKind::ArrayRepeat { value, .. } => self.evidence_priority(value),
             ExprKind::Binary { .. } => 1,
-            ExprKind::Member { object, .. } if self.option_fallback_ident(object).is_some() => 3,
+            ExprKind::Member { object, .. }
+                if self.option_fallback_ident(object).is_some()
+                    || self
+                        .enum_construction_symbol(object)
+                        .is_some_and(|id| self.enum_templates.contains_key(&id)) =>
+            {
+                3
+            }
             _ => 0,
         }
     }

@@ -45,6 +45,35 @@ and fields typed as parameters or primitives. Annotate the binding if a
 parameter cannot be inferred from the fields. Generic resources, defaults,
 invariants, methods and public declarations are rejected in this subset.
 
+Instead of repeating `NumberChoice` and `TextChoice`, use one private
+enum with a parameter for the payload:
+
+```yom
+enum Choice[T]:
+    Empty
+    Value(T)
+
+fn main():
+    let number = Choice.Value(42)
+    let text: Choice[string] = Choice.Empty
+    match number:
+        case Choice.Empty:
+            print(0)
+        case Choice.Value(n):
+            print(n)
+```
+
+`Choice.Value(42)` supplies `int`. `Choice.Empty` supplies no type
+information, so write the type on the binding when the surrounding code
+cannot supply it. For example, `first(Choice.Empty, Choice.Value(7))`
+needs no annotation if `first[T]` takes two values of the same type.
+Match arms use the same qualifier as construction. The
+whole enum copies only if **every** possible payload copies. For example,
+matching `text` consumes it even when it holds `Empty`. If a function
+needs to consume a caller's `Choice[string]`, declare `take` and pass
+`move text`. This subset accepts primitive arguments. User enums named
+`Option` or `Result` shadow the built-ins and retain their own identity.
+
 Private module functions can return one parameter directly. Parameters
 and results can use declared type parameters and concrete primitives. For example:
 
@@ -68,7 +97,8 @@ value requires ownership: use `take` and pass `move` as in `transfer`.
 The compiler checks the returned parameter's symbolic type before considering
 calls. It reserves one target per declaration and ordered type tuple, then
 substitutes concrete types after module merge. The limit is 4,096 distinct
-instances per program and 64 active expansions. A recursive call to an
+instances per program across user functions, structs and enums, and
+64 active expansions. A recursive call to an
 already reserved instance reuses it even at the limit. This bounds compiler
 work, not runtime recursion. All emitted bodies pass through ordinary MIR
 lowering, ownership checking and verification.
@@ -169,7 +199,7 @@ only caller passes an integer. Predicates using symbolic values and guarded
 outcome clauses remain gated in this slice.
 
 Other generic bodies, public templates and generic `main` still produce
-`E2032` even if unused. Generic struct and enum declarations stop at resolution.
+`E2032` even if unused.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

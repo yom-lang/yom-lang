@@ -100,7 +100,13 @@ pub fn lower_module(module: &HirModule) -> Result<MirModule, Box<Diagnostic>> {
             .collect();
         enums.push(MirEnum {
             symbol: enumeration.symbol,
-            name: enumeration.name.clone(),
+            // `Result[` identifies compiler Results to MIR ownership checks.
+            // Keep user specializations in a distinct internal namespace.
+            name: if enumeration.is_specialization {
+                format!("user.{}", enumeration.name)
+            } else {
+                enumeration.name.clone()
+            },
             variants,
             copyable: enumeration.copyable,
             payload_offset: enumeration.payload_offset,

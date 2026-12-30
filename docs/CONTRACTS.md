@@ -1,9 +1,11 @@
 # Native Design by Contract
 
 [ADR-032](ADR-032.md#contracts-on-traits) defines the P4 effective contract:
-direct and generic calls share the implementation's checks. The initial
-P4.03 parameter-return subset rejects generic declarations with contracts
-before lowering (`E2032`); a clause cannot be silently discarded.
+direct and generic calls share the implementation's checks. The current
+[P4.03 subset](TYPE_SYSTEM.md#first-executable-specializations-p403-in-progress)
+checks predicates over concrete primitive parameters and results. Unsupported
+clauses and generic struct invariants are rejected before lowering (`E2032`);
+a clause cannot be silently discarded.
 
 Status: adopted design direction; staged implementation, subject to phase-gate review. ADR-002 governs contracts; ADR-001 remains authoritative for ownership.
 

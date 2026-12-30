@@ -405,7 +405,9 @@ fn private_generic_contracts_relocate_with_their_module() {
             "fn id[T](x: T) -> T:\n    return x\n",
             "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(local, id(arg)))\n    return answer\n",
             "struct Box[T]:\n    value: T\n",
-            "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n    return forward(true, boxed.value)\n",
+            "enum Item[T]:\n    Value(T) = 7\n",
+            "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n",
+            "    match id(Item.Value(boxed.value)):\n        case Item.Value(k):\n            return forward(true, k)\n",
         ),
     )
     .unwrap();
@@ -416,7 +418,9 @@ fn private_generic_contracts_relocate_with_their_module() {
             "import counts\n",
             "fn checked[T](x: T, n: int) -> int:\n    return n\n",
             "struct Box[T]:\n    flag: bool\n    value: T\n",
-            "fn main():\n    let b = Box { flag: true, value: 12 }\n    print(checked(b, b.value))\n    print(counts.count(10))\n",
+            "enum Item[T]:\n    Value(T) = 3\n",
+            "fn main():\n    let b = Box { flag: true, value: 12 }\n",
+            "    match Item.Value(b.value):\n        case Item.Value(k):\n            print(checked(b, k))\n    print(counts.count(10))\n",
         ),
     )
     .unwrap();
@@ -430,6 +434,17 @@ fn private_generic_contracts_relocate_with_their_module() {
         first_line(&output.stderr),
         "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
     );
+}
+
+#[test]
+fn generic_variant_arguments_run_in_written_order() {
+    let source = concat!(
+        "enum Event[T]:\n    Pair(T, T)\n",
+        "fn left[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn right[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn main():\n    let e = Event.Pair(left(1, 0), right[u8](2, 0))\n",
+    );
+    assert_native_contract_failure(source, "variant_order", "", "precondition", "left", 4, 5);
 }
 
 #[test]

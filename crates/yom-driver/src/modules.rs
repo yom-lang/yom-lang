@@ -2620,6 +2620,7 @@ fn build_canonical_enum(
         )
         .collect();
     HirEnum {
+        is_specialization: false,
         symbol,
         name: canonical.display_name(),
         is_pub: false,
@@ -3802,6 +3803,7 @@ mod tests {
             imports: Vec::new(),
             structs: Vec::new(),
             enums: vec![HirEnum {
+                is_specialization: false,
                 symbol: result_symbol,
                 name: "Result[int, string]".to_owned(),
                 is_pub: false,

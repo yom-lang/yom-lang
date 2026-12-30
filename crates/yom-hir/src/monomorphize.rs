@@ -119,6 +119,13 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         .iter()
         .filter(|s| s.is_specialization)
         .map(|s| s.span)
+        .chain(
+            module
+                .enums
+                .iter()
+                .filter(|e| e.is_specialization)
+                .map(|e| e.span),
+        )
         .chain(module.instances.iter().map(|i| i.request.call_span))
         .nth(MAX_GENERIC_INSTANCES)
     {

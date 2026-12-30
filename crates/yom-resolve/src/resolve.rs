@@ -439,10 +439,7 @@ impl Resolver {
         }
     }
 
-    fn check_type_params(&mut self, params: &[Ident], kind: SymbolKind) {
-        let Some(first) = params.first() else {
-            return;
-        };
+    fn check_type_params(&mut self, params: &[Ident]) {
         let mut seen = HashMap::new();
         for param in params {
             if let Some(previous) = seen.insert(&param.name, param.span) {
@@ -459,16 +456,6 @@ impl Resolver {
                 );
                 return;
             }
-        }
-        // Function and struct specialization are gated by the checker.
-        if kind == SymbolKind::Enum {
-            self.diagnostics.push(
-                Diagnostic::error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    "generic types are not yet supported; use a concrete declaration",
-                )
-                .with_span(first.span),
-            );
         }
     }
 
@@ -497,7 +484,7 @@ impl Resolver {
         // Predeclare structs, their methods, and module functions so calls can
         // refer forward and recurse.
         for structure in &module.structs {
-            self.check_type_params(&structure.type_params, SymbolKind::Struct);
+            self.check_type_params(&structure.type_params);
             self.declare(&structure.name, SymbolKind::Struct, false, true);
             for method in &structure.methods {
                 let symbol = self.resolution.symbols_mut().insert(
@@ -511,11 +498,11 @@ impl Resolver {
             }
         }
         for enumeration in &module.enums {
-            self.check_type_params(&enumeration.type_params, SymbolKind::Enum);
+            self.check_type_params(&enumeration.type_params);
             self.declare(&enumeration.name, SymbolKind::Enum, false, true);
         }
         for function in &module.functions {
-            self.check_type_params(&function.type_params, SymbolKind::Function);
+            self.check_type_params(&function.type_params);
             self.declare(&function.name, SymbolKind::Function, false, true);
         }
 

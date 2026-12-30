@@ -61,7 +61,9 @@ pub fn lower_module(
         }
     }
     for enumeration in &module.enums {
-        enums.push(lowerer.lower_enum_decl(enumeration)?);
+        if enumeration.type_params.is_empty() {
+            enums.push(lowerer.lower_enum_decl(enumeration)?);
+        }
     }
     // Interned `Option[T]`/`Result[T, E]` specializations (ADR-016,
     // P3.08/P3.09) have no AST declaration; carry every checked enum
@@ -99,6 +101,7 @@ pub fn lower_module(
             .map(|variant| variant.span)
             .unwrap_or(module.span);
         enums.push(HirEnum {
+            is_specialization: info.template.is_some(),
             symbol: info.symbol,
             name: info.name.clone(),
             is_pub: false,
@@ -475,6 +478,7 @@ impl Lowerer<'_> {
             });
         }
         Ok(HirEnum {
+            is_specialization: false,
             symbol,
             name: enumeration.name.name.clone(),
             is_pub: enumeration.is_pub,
@@ -484,6 +488,16 @@ impl Lowerer<'_> {
             layout: info.layout,
             span: enumeration.span,
         })
+    }
+
+    /// Only adopt a specialization of this resolved declaration.
+    fn concrete_enum(&self, declaration: SymbolId, ty: Type) -> SymbolId {
+        if let Type::Enum(id) = ty
+            && self.type_info.enum_by_symbol(id).and_then(|e| e.template) == Some(declaration)
+        {
+            return id;
+        }
+        declaration
     }
 
     /// Returns `(enum symbol, variant index)` when `object.field` is an
@@ -512,7 +526,7 @@ impl Lowerer<'_> {
                 if !is_enum {
                     return None;
                 }
-                symbol
+                self.concrete_enum(symbol, ty)
             }
             None => {
                 // Only the matching interned specialization may be
@@ -539,10 +553,9 @@ impl Lowerer<'_> {
                 };
                 match ty {
                     Type::Enum(symbol)
-                        if self
-                            .type_info
-                            .enum_by_symbol(symbol)
-                            .is_some_and(|info| name_matches(&info.name)) =>
+                        if self.type_info.enum_by_symbol(symbol).is_some_and(|info| {
+                            info.template.is_none() && name_matches(&info.name)
+                        }) =>
                     {
                         symbol
                     }
@@ -588,7 +601,7 @@ impl Lowerer<'_> {
                 format!("missing enum metadata for {what} in HIR lowering"),
             )
         })?;
-        if !info.name.starts_with("Result[") {
+        if info.template.is_some() || !info.name.starts_with("Result[") {
             return Err(self.internal(
                 span,
                 format!(
@@ -989,7 +1002,7 @@ impl Lowerer<'_> {
                                 .get(symbol)
                                 .is_some_and(|entry| entry.kind == SymbolKind::Enum) =>
                         {
-                            symbol
+                            self.concrete_enum(symbol, scrutinee.ty)
                         }
                         Some(symbol) => {
                             return Err(self.internal(

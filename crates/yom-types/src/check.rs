@@ -1016,6 +1016,8 @@ pub struct EnumVariantInfo {
 /// Checked metadata for one nominal enum (P3.06, ADR-012).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EnumInfo {
+    /// Source declaration for a specialized user enum.
+    pub template: Option<SymbolId>,
     /// Resolved enum symbol.
     pub symbol: SymbolId,
     /// Enum name.
@@ -1439,7 +1441,8 @@ struct TypeChecker<'a, 'm> {
     predicate_helpers: HashSet<SymbolId>,
     struct_symbols: HashMap<String, SymbolId>,
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
-    struct_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
+    enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
+    nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     enum_symbols: HashMap<String, SymbolId>,
     /// Symbols of all `resource` declarations in this module (ADR-021),
     /// collected before any field/payload type is resolved so forward
@@ -1528,7 +1531,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             predicate_helpers: HashSet::new(),
             struct_symbols: HashMap::new(),
             struct_templates: HashMap::new(),
-            struct_instances: HashMap::new(),
+            enum_templates: HashMap::new(),
+            nominal_instances: HashMap::new(),
             enum_symbols: HashMap::new(),
             resource_symbols: HashSet::new(),
             resource_hook_symbols: HashSet::new(),
@@ -1824,6 +1828,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         for (name, symbol) in &self.enum_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
+        self.check_nominal_layouts_and_bodies(module);
+    }
+
+    fn resolve_fields(&mut self, module: &Module) -> HashMap<SymbolId, Vec<Type>> {
         let mut field_types_by_symbol = HashMap::new();
         for structure in &module.structs {
             if !structure.type_params.is_empty() {
@@ -1860,6 +1868,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             field_types_by_symbol.insert(symbol, field_types);
         }
+        field_types_by_symbol
+    }
+
+    fn check_nominal_layouts_and_bodies(&mut self, module: &'m Module) {
         // Enum payload types per symbol (per variant, in declaration
         // order) plus discriminant resolution (ADR-012): implicit values
         // start at 0 and increment by one; explicit values must fit the
@@ -1880,7 +1892,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let mut seen_variants: HashSet<String> = HashSet::new();
             let mut seen_discriminants: HashMap<u32, String> = HashMap::new();
             let mut previous: Option<u32> = None;
-            let mut payloads = Vec::with_capacity(enumeration.variants.len());
             let mut discriminants = Vec::with_capacity(enumeration.variants.len());
             for variant in &enumeration.variants {
                 if !seen_variants.insert(variant.name.name.clone()) {
@@ -1893,22 +1904,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         variant.name.span,
                     );
                 }
-                let mut variant_payload = Vec::with_capacity(variant.payload.len());
-                for payload_ty in &variant.payload {
-                    let payload = self.resolve_type(payload_ty, false);
-                    if self.is_resource_ty(payload) {
-                        self.error_resource_storage(
-                            payload,
-                            payload_ty.span,
-                            &format!(
-                                "payload of variant `{}` in enum `{}`",
-                                variant.name.name, enumeration.name.name
-                            ),
-                        );
-                    }
-                    variant_payload.push(payload);
-                }
-                payloads.push(variant_payload);
                 let (discriminant, valid) = match variant.discriminant {
                     Some(raw) if raw > u32::MAX as u128 => {
                         self.error(
@@ -1955,8 +1950,42 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 discriminants.push(discriminant);
             }
+            if enumeration.type_params.is_empty() {
+                enum_discriminants_by_symbol.insert(symbol, discriminants);
+            } else {
+                self.check_enum_template(enumeration);
+                self.enum_templates
+                    .insert(symbol, (enumeration, discriminants));
+            }
+        }
+        let field_types_by_symbol = self.resolve_fields(module);
+        for enumeration in &module.enums {
+            let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
+                continue;
+            };
+            if !enumeration.type_params.is_empty() {
+                continue;
+            }
+            let mut payloads = Vec::with_capacity(enumeration.variants.len());
+            for variant in &enumeration.variants {
+                let mut variant_payload = Vec::with_capacity(variant.payload.len());
+                for payload_ty in &variant.payload {
+                    let payload = self.resolve_type(payload_ty, false);
+                    if self.is_resource_ty(payload) {
+                        self.error_resource_storage(
+                            payload,
+                            payload_ty.span,
+                            &format!(
+                                "payload of variant `{}` in enum `{}`",
+                                variant.name.name, enumeration.name.name
+                            ),
+                        );
+                    }
+                    variant_payload.push(payload);
+                }
+                payloads.push(variant_payload);
+            }
             enum_payloads_by_symbol.insert(symbol, payloads);
-            enum_discriminants_by_symbol.insert(symbol, discriminants);
         }
         // Specializations interned while resolving field/payload types
         // above participate in the layout pass exactly like declared
@@ -2085,6 +2114,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // (struct `E2017` above, enum `E2022` here).
         let mut enum_infos = Vec::new();
         for enumeration in &module.enums {
+            if !enumeration.type_params.is_empty() {
+                continue;
+            }
             let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
                 continue;
             };
@@ -2179,6 +2211,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 });
             }
             enum_infos.push(EnumInfo {
+                template: None,
                 symbol,
                 name: enumeration.name.name.clone(),
                 variants,
@@ -2191,14 +2224,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // field and enum payload types above: assigning the declared
         // enums must not drop their metadata (later interns of the same
         // payload return the existing symbol without re-pushing it).
-        let mut synthetics: Vec<EnumInfo> = self
-            .info
-            .enums
-            .iter()
-            .filter(|info| self.is_synthetic_enum(info.symbol))
-            .cloned()
-            .collect();
-        enum_infos.append(&mut synthetics);
+        enum_infos.append(&mut self.info.enums);
         self.info.enums = enum_infos;
         // Struct/enum copyability is complete now, so provisional
         // `Option[T]` copyable flags (computed while some payload layout
@@ -2641,7 +2667,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(&symbol) = self.struct_symbols.get(&ty.name.name)
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
-            return self.resolve_struct_instance(symbol, decl, ty);
+            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
+        }
+        if let Some(&symbol) = self.enum_symbols.get(&ty.name.name)
+            && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
+        {
+            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
         }
         // User declarations, including generic structs handled above,
         // shadow the compiler-known `Option[T]` fallback (ADR-016).
@@ -4715,6 +4746,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .get(*symbol)
                         .is_some_and(|info| info.kind == SymbolKind::Enum)
                 });
+            if let (Some(template), Some(expected)) = (qualifier, enum_symbol)
+                && self.info.enum_by_symbol(expected).and_then(|e| e.template) == Some(template)
+            {
+                qualifier = Some(expected);
+            }
             // Fallback `Option`/`Result` arms (ADR-016): only a
             // qualifier with no resolved symbol at all (true absence,
             // shared with construction detection via
@@ -6098,6 +6134,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             ExprKind::Member { object, field } => {
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
+                    if let Some((decl, _)) = self.enum_templates.get(&enum_symbol) {
+                        return decl
+                            .variants
+                            .iter()
+                            .find(|v| v.name.name == field.name)
+                            .map(|v| v.payload.len());
+                    }
                     return self.info.enum_by_symbol(enum_symbol).and_then(|info| {
                         info.variants
                             .iter()
@@ -6216,8 +6259,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // type name itself, not a value, so it is never inferred
                 // as a name use (which would be `E2010`).
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
-                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
-                    return self.infer_enum_construction(enum_symbol, field, &[], expr.span, true);
+                    return self.infer_user_variant(
+                        enum_symbol,
+                        object,
+                        field,
+                        &[],
+                        expr.span,
+                        expected,
+                    );
                 }
                 if self.option_fallback_ident(object).is_some() {
                     return self.infer_option_construction(object, field, &[], expr.span, expected);
@@ -6850,17 +6899,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    /// Returns whether `symbol` is any compiler-interned synthetic
-    /// specialization (`Option[T]` or `Result[T, E]`), as opposed to a
-    /// declared user enum.
-    fn is_synthetic_enum(&self, symbol: SymbolId) -> bool {
-        self.option_payload(symbol).is_some()
-            || self.result_pair(symbol).is_some()
-            || self.is_input_error_symbol(symbol)
-            || self.is_os_enum_symbol(symbol)
-            || self.is_json_error_symbol(symbol)
-    }
-
     /// Readable type name using the early nominal table, for naming
     /// interned specializations before `TypeInfo` structs/enums exist.
     fn display_with_nominal(&self, ty: Type) -> String {
@@ -7029,6 +7067,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             )
             .collect();
         self.info.enums.push(EnumInfo {
+            template: None,
             symbol,
             name,
             variants: variant_infos,
@@ -8685,8 +8724,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.info.record_expr(callee.span, Type::Error);
                 // `Enum.Variant(args...)` construction, not a method call.
                 if let Some(enum_symbol) = self.enum_construction_symbol(object) {
-                    self.info.record_expr(object.span, Type::Enum(enum_symbol));
-                    return self.infer_enum_construction(enum_symbol, field, args, span, false);
+                    return self.infer_user_variant(
+                        enum_symbol,
+                        object,
+                        field,
+                        args,
+                        span,
+                        expected,
+                    );
                 }
                 // `Option.Some(...)` / `Option.None(...)` fallback
                 // construction (ADR-016): the expected type, when one is
@@ -9484,6 +9529,9 @@ fn canonical_type_of(ty: Type, enums: &[EnumInfo]) -> Option<CanonicalType> {
         },
         Type::Enum(symbol) => {
             let info = enums.iter().find(|info| info.symbol == symbol)?;
+            if info.template.is_some() {
+                return None;
+            }
             let variant = |name: &str| info.variants.iter().find(|v| v.name == name);
             if info.name == "InputError"
                 && info.variants.len() == INPUT_ERROR_VARIANTS.len()
