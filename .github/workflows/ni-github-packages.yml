@@ -5,6 +5,7 @@ on:
     paths:
       - native-lab/github/**/*.py
       - native-lab/github/example/**
+      - native-lab/github/rust/**
       - .github/workflows/ni-github-packages.yml
 permissions:
   contents: read
@@ -46,3 +47,7 @@ jobs:
           $yom = (Resolve-Path "target/debug/$binary").Path
           Set-Location native-lab/github
           python qualify.py $yom
+          Set-Location rust
+          cargo test --locked
+          cargo build --locked
+          python qualify.py "target/debug/$binary"

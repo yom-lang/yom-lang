@@ -1,0 +1,16 @@
+{
+  "id":"PM-GH3",
+  "title":"Standalone native Yom package command integration lab",
+  "status":"testing",
+  "evidence":["Interface ACCEPT ses_d38817b38ffecCxQrc6Z4q3Q44 after archive fixture, target bridge and uniqueness revisions. Remote lock generation 20261230T151012Z-98e90ba20f3f, locked fetch 20261230T151133Z-ec2934b53ffb."],
+  "required_phase_gate":"P3",
+  "dependencies":["PM-GH2A"],
+  "specifications":["docs/ADR-010.md","native-lab/github/PM-GH1.md","native-lab/github/COMPILER.md","native-lab/github/rust/README.md"],
+  "allowed_files":["native-lab/github/rust/**",".github/workflows/ni-github-packages.yml"],
+  "inputs":["Independent Rust workspace, existing yom-cli library and driver project.rs/native.rs by path, pinned ureq with rustls, exact GH1 public source and precompiled single-host packages"],
+  "outputs":["Unreleased lab yom binary with add, restore, verify and existing CLI library commands; ordinary path dependencies and GH1-compatible source or archive locks"],
+  "fixtures":["Both GH2A tags and pins, two-package output 5/5/0, Python GH1 cross-verification, offline restore when present and missing-dir pinned restore, tamper, collisions, syntax, bad lock, bad paths, local preservation, rollback","Actions builds C staticlib once, uses Python GH1 pack and removes provider source, Rust test-only injected transport installs into two consumer projects; Python GH1 verifies archive locks, both builds print 5 for café. Reject wrong target before archive request, changed bytes and duplicate symbols within/across managed packages."],
+  "acceptance_criteria":["No shared compiler/manifest changes. No shell or Python in package implementation. No silent fallbacks. Tests and live workflow on both hosts, independent review.","Bridge crate::target via yom_driver::target. Lab checks all managed symbol claims before installation. Both hosts pass archive reuse and rejection fixtures on rust/** workflow trigger; no provider compilation in consumer steps."],
+  "validation_commands":["Temporary staging copy of worktree tracked sources and rust lab only, outside checkout, isolated YomNIPMGH3 .rbuild.json. Check --print-config and --dry-run for project-specific source/container/volumes. rbuild cargo generate-lockfile --manifest-path native-lab/github/rust/Cargo.toml, download and inspect lock, remote fmt, clippy -D warnings, locked tests. Branch-only Actions ni-github-packages.yml."],
+  "review_required":true
+}
