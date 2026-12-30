@@ -2,6 +2,7 @@
   "id":"YNI-03","phase":4,"status":"ready","required_phase_gate":"P3",
   "title":"Bounded owned text and binary results from a single native call",
   "dependencies":["YNI-02","STR-01"],
+  "interface_review":"ACCEPT ses_d380c039bffeTi0N65FEMzhxKG at f88a163, no blockers. Lead accepted ADR-038 for isolated implementation; implementation review remains required.",
   "specifications":["docs/ADR-038.md","docs/ADR-036.md","docs/ADR-037.md","docs/CONTRACTS.md","docs/ADR-002.md"],
   "scope":["Lead-owned ni/yni. Independent interface acceptance required before implementation. Preserve schemas 1 and 2."],
   "allowed_files":["docs/ADR-038.md","docs/RUNTIME.md","planning/native/YNI-03.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-{driver,mir,codegen,runtime,types,ownership}/src/**","crates/yom-{driver,mir,codegen,runtime,types,ownership}/tests/**","native-lab/sdk/yni/**",".github/workflows/ni-compiler.yml"],
@@ -9,6 +10,9 @@
   "outputs":["Deterministic adapter.c, adapter.rs and exports.json per ADR-038. Source-free archive consumers receive Result[string,int] or Result[buffer,int]."],
   "deliverables":["Validated schema, typed grants, read ownership, verified lowering, runtime helpers, generated C/Rust bindings and dual-host evidence."],
   "acceptance_criteria":[
+    "Document runtime-only buffer access and owned construction, empty slices, strict counted UTF-8, traps and allocation accounting. Keep the paired verifier fixture compatible with b50e5cd.",
+    "SDK: reject bool, float and exponent capacities, malformed profiles/results and reserved yni3_ names without partial publication. Require byte-identical regeneration. Exercise text(int) -> string in a separate no-string-input adapter.",
+    "Consume both providers from archives without provider sources. Reuse borrowed string and buffer inputs after success and failure.",
     "Strict duplicate/unknown/type rejection, schema crossover, bound 0/1/16777216/16777217 and wrong prototypes. Forged MIR: wrong Ok/Err type, Copy, offset, tag, arity, uninitialized operand and absent grant.",
     "Both adapters: empty, exact a-NUL-C3-A9, FF-00-80-01 binary, five-byte overflow, invalid UTF-8, null and length boundaries, untouched written sentinel on failure, dirty scratch, status normalization and invocation count.",
     "Direct bypass archive: success with unwritten/oversized length or invalid text yields Err(3); errors ignore dirty output. Exercise ignored, matched and propagated owners with leak checks. Both hosts, independent implementation review and paired verifier comparison."
