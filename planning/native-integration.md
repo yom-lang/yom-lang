@@ -20,7 +20,7 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 | Resource handoff | Coordinate SQLite owner/close semantics and failure paths with P5 gates. |
 | Language join | Reconcile each step against ADR-032 canonical identities, generic specialization, trait calls and contracts. Never transport a Rust trait object or Yom generic layout directly. |
 
-YNI-01 independently accepted through `70d2858`. YNI-02 awaits interface review.
+YNI-01 independently accepted through `70d2858`. YNI-02 interface accepted; implementation dispatched.
 
 ## AI-assisted package authoring
 

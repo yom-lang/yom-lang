@@ -1,5 +1,7 @@
 {
-  "id":"YNI-02","phase":4,"status":"changes_requested","required_phase_gate":"P3",
+  "id":"YNI-02","phase":4,"status":"testing","required_phase_gate":"P3",
+  "evidence":["YomYNI01 rbuild CLI build 20261230T163932Z-1063de79a8fd and initial check.py 20261230T164032Z-dbb77a36c880 passed; both archives produced -7,2,34,1,3. Subsequently isolated C helper prefix from all possible package names."],
+  "predispatch":"Revised contract ACCEPT ses_d383cf1a8ffeBMZK16sPzabgRZ. P3 and both dependencies satisfied.",
   "interface_review":"ses_d383cf1a8ffeBMZK16sPzabgRZ requested precision on provider signatures, boundary behavior, type enforcement, identifiers, publication and qualification. Revised contract below.",
   "title":"Generate synchronous C and Rust adapters from shared ADR-036 exports",
   "dependencies":["YNI-01","NI-02"],
@@ -29,7 +31,7 @@
   "acceptance_criteria":[
     "C provider returns int32_t status with ordered expanded inputs and private signed output; publish output only on success. Rust provider accepts i64 and borrowed &str, returns Result<i64,i32>; Err(0) becomes provider failure. Validate null, length and UTF-8 before Rust references, document pointer validity and aliasing preconditions and every unsafe invariant. No unwinding or retention.",
     "Compile adapters against separate provider.h and provider rlib; incompatible provider signatures must fail compilation. Generate twice and compare bytes. Reject unsupported profiles, retention, malformed symbols and duplicate keys with no partial outputs.",
-    "Same ordinary Yom app against each archive: sole string signed -7 and status 2 -> Err(2), mixed int/string/int/string with café and embedded NUL, status 1 and unknown provider failure. Check and build after removing provider sources. Existing legacy status 2 -> Err(3) regression stays green.",
+    "Same ordinary Yom app against each archive: sole string signed -7 and status 2 -> Err(2), mixed int/string/int/string with café, status 1 and unknown provider failure. Embedded NUL tested directly on both ABIs only: Yom runtime.c prohibits embedded NUL in strings. Check and build after removing provider sources. Existing legacy status 2 -> Err(3) regression stays green.",
     "No new verifier or compiler paths; retain YNI-01 paired benchmark baseline. Independent review and both hosts required."
   ],
   "validation_commands":["Add native-lab/sdk/yni/** to ni-compiler.yml push paths; fixtures self-contained there. Both initialized host steps retain targeted tests and run cargo build --locked -p yom-cli then python native-lab/sdk/yni/check.py. Locate debug/yom or debug/yom.exe via cargo metadata --locked --no-deps --format-version 1 target_directory. Windows Rust descriptor and harness link synchronization, ws2_32, ntdll, userenv (plus required Windows defaults for harness).",

@@ -1,0 +1,28 @@
+import measurements
+
+fn main():
+    match measurements.offset("café"):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(error):
+            print("unexpected error")
+    match measurements.offset(""):
+        case Result.Ok(n):
+            print("unexpected success")
+        case Result.Err(error):
+            print(error)
+    match measurements.mix(-4, "café", 6, "hi"):
+        case Result.Ok(n):
+            print(n)
+        case Result.Err(error):
+            print("unexpected error")
+    match measurements.status(1):
+        case Result.Ok(n):
+            print("unexpected success")
+        case Result.Err(error):
+            print(error)
+    match measurements.status(-9):
+        case Result.Ok(n):
+            print("unexpected success")
+        case Result.Err(error):
+            print(error)

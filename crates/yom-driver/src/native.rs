@@ -562,7 +562,7 @@ impl<'de> Deserialize<'de> for SystemLibraries {
     }
 }
 
-/// Parses `text` as a strict schema-1 descriptor document without
+/// Parses `text` as a strict schema 1 or 2 descriptor document without
 /// cross-field validation. Duplicate keys at any level and
 /// non-JSON constants are rejected with field-specific messages.
 fn parse_descriptor(text: &str) -> Result<RawDescriptor, String> {
