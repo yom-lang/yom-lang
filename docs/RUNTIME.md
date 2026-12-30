@@ -59,7 +59,7 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   are validated as strict Unicode-scalar UTF-8, including U+0000.
   `yom_string_byte_at(string, index, line, column)` is the checked
   byte access behind `__byte_at`: the byte at a byte index against
-  the string's actual `strlen`, or the bounds-check trap (kind 5)
+  the string's stored byte count, or the bounds-check trap (kind 5)
   like `yom_buffer_get`. The MIR interpreter models the same line
   and byte rules over an injectable `Read` stream (deterministic
   empty EOF by default), allocating the result string only on
@@ -68,7 +68,7 @@ The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:
   binary mode first, so CRLF arrives as data for the rule above and
   byte 0x1A is not translated to EOF by the CRT; the Windows C probes
   in `crates/yom-runtime/tests/windows.rs` pin the raw byte cases
-  (CRLF, lone CR, 0x1A, malformed UTF-8, embedded NUL, unterminated
+  (CRLF, lone CR, 0x1A, malformed UTF-8, NUL preserved as text, unterminated
   final line, clean EOF), a write-only stdin reported as `Io`, and a
   failed prompt flush that reports `Io` without consuming stdin.
 - `yom_int_to_string(value, line, column)` for the `to_string(int)`
