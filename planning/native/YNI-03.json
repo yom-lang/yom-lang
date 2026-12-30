@@ -1,5 +1,6 @@
 {
-  "id":"YNI-03","phase":4,"status":"review","required_phase_gate":"P3",
+  "id":"YNI-03","phase":4,"status":"completed","required_phase_gate":"P3",
+  "review":"Independent ACCEPT ses_d37c0416dffeUGugZOz9XCMPjR through 6d688dd including add33e5 and qualification evidence. No blocking findings. Lead accepted 2026-12-30.",
   "qualification":"https://github.com/yom-lang/yom-lang/actions/runs/52815230546 at add33e59648475968804d23e36f5f604802d8ae7 passed Windows x64 MSVC 163486841798 and Linux x64 163486842425. Confirmed via gh run view after the watch connection timed out.",
   "workspace":"rbuild --profile check 20261230T183948Z-3c2745bedfbc passed at add33e59648475968804d23e36f5f604802d8ae7 after correcting codegen tests.",
   "initial_ci":"https://github.com/yom-lang/yom-lang/actions/runs/52815068415 at f09e4b75f806e48411b79768322f60db1440d81c Linux 163486281834 and Windows 163486282319 passed all three owned consumers with zero live allocation delta before failing to compile the same five stale codegen test calls.",
@@ -8,7 +9,7 @@
   "linux":"CLI build 20261230T183431Z-e70d89781f4b; remote formatting and foreign_calls 20261230T183629Z-a12ce3596381 passed 8 tests (manual benchmark ignored); SDK 20261230T183750Z-fbc282d75d66 passed existing consumers and new C, Rust and direct bypass archives, all three with zero live allocation delta.",
   "title":"Bounded owned text and binary results from a single native call",
   "dependencies":["YNI-02","STR-01"],
-  "interface_review":"ACCEPT ses_d380c039bffeTi0N65FEMzhxKG at f88a163, no blockers. Lead accepted ADR-038 for isolated implementation; implementation review remains required.",
+  "interface_review":"ACCEPT ses_d380c039bffeTi0N65FEMzhxKG at f88a163, no blockers. Lead accepted ADR-038 for isolated implementation.",
   "specifications":["docs/ADR-038.md","docs/ADR-036.md","docs/ADR-037.md","docs/CONTRACTS.md","docs/ADR-002.md"],
   "scope":["Lead-owned ni/yni. Independent interface acceptance required before implementation. Preserve schemas 1 and 2."],
   "allowed_files":["docs/ADR-038.md","docs/RUNTIME.md","planning/native/YNI-03.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-{driver,mir,codegen,runtime,types,ownership}/src/**","crates/yom-{driver,mir,codegen,runtime,types,ownership}/tests/**","native-lab/sdk/yni/**",".github/workflows/ni-compiler.yml"],
