@@ -22,6 +22,25 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 
 YNI-01 independently accepted through `70d2858`. YNI-02 awaits interface review.
 
+## AI-assisted package authoring
+
+Owner approved this direction on 2026-12-30. Prefer an idiomatic Yom API
+over a maintained C library or Rust crate. Use a thin binding when sufficient;
+justify full ports individually. Keep library-specific mappings in packages.
+
+After adapter generation and owned outputs, use the first reference packages
+to develop a reusable authoring skill. Include upstream API and license review,
+version provenance, Yom API and contract examples, ownership and error maps,
+templates, and reproducible Windows/Linux qualification instructions. Start
+with HTTP and compression; SQLite resource handling still depends on P5.
+
+An AI author can draft the API, mapping, tests, examples and documentation.
+Generate ABI glue deterministically from reviewed declarations. Require
+independent review of foreign invariants and both-host evidence, including
+failure paths and source-free archive consumption. Preserve upstream notices.
+Package preparation stays explicit; publication needs owner approval.
+No additional package-manager or caching work is dispatched by this decision.
+
 | Suborder | Start after | Independent acceptance |
 |---|---|---|
 | [NI-01](native/NI-01.json) | P3 gate; interface review before code | Same native harness against C and Rust |
