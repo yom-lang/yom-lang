@@ -1157,6 +1157,63 @@ fn bounded_generic_types_work_in_signatures_fields_and_impl_headers() {
 }
 
 #[test]
+fn trait_headers_validate_generic_template_bounds() {
+    let base = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Plain:\n    n: int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "trait Base[U]:\n    fn id(self) -> int\n",
+        "trait StrictBase[U: Shape]:\n    fn sid(self) -> int\n",
+    );
+    for source in [
+        format!(
+            "{base}trait Derived extends Base[Box[Plain]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived[T] extends Base[Box[T]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived extends Base[Box[Self]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived[T: Base[Box[Self]]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived[T: StrictBase[Plain]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!("{base}fn unused[U](b: Box[U]) -> int:\n    return 0\nfn main():\n    print(0)\n"),
+    ] {
+        let result = checked(&source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
+    for source in [
+        format!(
+            "{base}trait Derived[T: Shape] extends Base[Box[T]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived extends Shape + Base[Box[Self]]:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+        format!(
+            "{base}trait Derived[T: Base[Box[Self]]] extends Shape:\n    fn extra(self) -> int\nfn main():\n    print(0)\n"
+        ),
+    ] {
+        let result = checked(&source);
+        assert!(
+            !result.has_errors(),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
 fn recursive_generic_bounds_report_without_overflow() {
     let result = checked(concat!(
         "trait Show[U]:\n    fn show(self) -> int\n",

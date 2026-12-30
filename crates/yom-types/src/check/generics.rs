@@ -2402,8 +2402,13 @@ impl<'m> TypeChecker<'_, 'm> {
             return;
         };
         for arg in type_args {
-            self.validate_type_expr_bounds(arg, context, self_pattern, span);
+            self.validate_type_expr_bounds(arg, context, self_pattern, arg.span);
         }
+        let error_pattern = Pattern::Known(Type::Error);
+        let self_pattern = self_pattern.unwrap_or(&error_pattern);
+        let identity = (0..context.type_params.len())
+            .map(Pattern::Parameter)
+            .collect::<Vec<_>>();
         let template = if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
             self.struct_templates.get(&symbol).map(|decl| {
                 (
@@ -2423,22 +2428,38 @@ impl<'m> TypeChecker<'_, 'm> {
         } else {
             None
         };
-        let Some((name, params, bounds)) = template else {
-            return;
-        };
-        if bounds.is_empty() || type_args.len() != params.len() {
-            return;
+        if let Some((name, params, bounds)) = template
+            && !bounds.is_empty()
+            && type_args.len() == params.len()
+        {
+            let patterns = type_args
+                .iter()
+                .map(|arg| {
+                    self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                })
+                .collect::<Vec<_>>();
+            self.check_bound_patterns(context, &name, &params, &bounds, &patterns, span);
         }
-        let error_pattern = Pattern::Known(Type::Error);
-        let self_pattern = self_pattern.unwrap_or(&error_pattern);
-        let identity = (0..context.type_params.len())
-            .map(Pattern::Parameter)
-            .collect::<Vec<_>>();
-        let actual_patterns = type_args
-            .iter()
-            .map(|arg| self.trait_pattern(arg, context.type_params, &identity, self_pattern, false))
-            .collect::<Vec<_>>();
-        self.check_bound_patterns(context, &name, &params, &bounds, &actual_patterns, span);
+        if let Some(&trait_symbol) = self.trait_symbols.get(&ty.name.name)
+            && let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
+            && !declaration.type_param_bounds.is_empty()
+            && type_args.len() == declaration.type_params.len()
+        {
+            let patterns = type_args
+                .iter()
+                .map(|arg| {
+                    self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                })
+                .collect::<Vec<_>>();
+            self.check_bound_patterns(
+                context,
+                &declaration.name.name,
+                &declaration.type_params,
+                &declaration.type_param_bounds,
+                &patterns,
+                span,
+            );
+        }
     }
 
     fn check_forwarded_bounds(

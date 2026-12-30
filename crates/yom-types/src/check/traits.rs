@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::generics::BoundContext;
+use super::generics::{BoundContext, Pattern};
 use super::*;
 
 /// Parameter types, modes, names and return type of an implementation method.
@@ -228,6 +228,7 @@ impl<'m> TypeChecker<'_, 'm> {
             args: &[],
             validate_only: true,
         };
+        self.validate_trait_method_type_bounds(supertrait, declaration);
         if is_protocol_trait_name(&supertrait.name.name) {
             let expected = usize::from(supertrait.name.name == "Iterator");
             let args = supertrait.type_args.as_deref().unwrap_or_default();
@@ -474,6 +475,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &function.type_params,
                 &function.type_param_bounds,
                 false,
+                &[],
             );
         }
         for structure in &module.structs {
@@ -482,6 +484,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &structure.type_params,
                 &structure.type_param_bounds,
                 false,
+                &[],
             );
         }
         for enumeration in &module.enums {
@@ -490,6 +493,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &enumeration.type_params,
                 &enumeration.type_param_bounds,
                 false,
+                &[],
             );
         }
         for declaration in &module.traits {
@@ -498,6 +502,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &declaration.type_params,
                 &declaration.type_param_bounds,
                 true,
+                &declaration.supertraits,
             );
         }
         for implementation in &module.impls {
@@ -506,6 +511,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &implementation.type_params,
                 &implementation.type_param_bounds,
                 true,
+                &[],
             );
         }
     }
@@ -516,6 +522,7 @@ impl<'m> TypeChecker<'_, 'm> {
         type_params: &[Ident],
         bounds: &[Vec<TypeExpr>],
         allow_self: bool,
+        self_bounds: &[TypeExpr],
     ) {
         let bindings = TypeBindings {
             self_type: allow_self.then_some(Type::Error),
@@ -533,11 +540,21 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 }
-                let context = BoundContext {
-                    type_params,
-                    type_param_bounds: bounds,
+                let mut context_params = type_params.to_vec();
+                let mut context_bounds = bounds.to_vec();
+                let self_pattern = if allow_self {
+                    let index = context_params.len();
+                    context_params.push(Ident::new("Self", bound.span));
+                    context_bounds.push(self_bounds.to_vec());
+                    Some(Pattern::Parameter(index))
+                } else {
+                    None
                 };
-                self.validate_type_expr_bounds(bound, context, None, bound.span);
+                let context = BoundContext {
+                    type_params: &context_params,
+                    type_param_bounds: &context_bounds,
+                };
+                self.validate_type_expr_bounds(bound, context, self_pattern.as_ref(), bound.span);
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
                     let expected = usize::from(name == "Iterator");
