@@ -2,10 +2,10 @@
   "id": "NI-02",
   "phase": 4,
   "title": "Rust and C adapter SDKs and generator",
-  "status": "pending",
+  "status": "ready",
   "required_phase_gate": "P3",
   "dependencies": ["NI-01"],
-  "specifications": ["docs/ADR-033.md", "planning/native-integration.md"],
+  "specifications": ["docs/ADR-033.md", "planning/native-integration.md", "planning/native/NI-02.md"],
   "allowed_files": ["native-lab/sdk/**"],
   "scope": ["Generate C and Rust declarations and checked conversion helpers from one reviewed binding description."],
   "out_of_scope": ["Public CLI, Yom syntax, async, automatic safe wrappers for arbitrary headers"],
@@ -13,6 +13,6 @@
   "fixtures": ["Bytecount v1, missing borrow duration, missing allocator, unsupported layout, out-of-range count, unwritten output on failure"],
   "deliverables": ["Standalone SDKs, generator, fixtures and remote runner"],
   "acceptance_criteria": ["Two generation runs produce identical bytes. Generated adapters pass NI-01 on both hosts. Reject invalid declarations and conversions before use."],
-  "validation_commands": ["rbuild python3 native-lab/sdk/check.py", "Windows Actions: python native-lab/sdk/check.py"],
+  "validation_commands": ["From native-lab/ with YomNI02 only: rbuild --print-config", "From native-lab/ with YomNI02 only: rbuild --dry-run", "From native-lab/ with YomNI02 only: rbuild python3 sdk/check.py", "Windows Actions: python native-lab/sdk/check.py", "Linux Actions: python3 native-lab/sdk/check.py"],
   "review_required": true
 }
