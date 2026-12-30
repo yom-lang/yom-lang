@@ -91,6 +91,7 @@ CANARY_CODE = (
 
 AUDIT_CODE = '''import json as _json
 import os as _os
+import subprocess as _subprocess
 import sys as _sys
 
 _LOG = _os.environ.get("NI04_AUDIT_LOG")
@@ -107,22 +108,27 @@ def _record(record):
 
 
 def _hook(event, args):
-    if event == "subprocess.Popen":
-        argv = args[1] if len(args) > 1 else None
-        record = {
-            "kind": "subprocess",
-            "shell": isinstance(argv, (str, bytes)),
-            "argv": argv if isinstance(argv, list) else str(argv),
-        }
-        _record(record)
-        if record["shell"]:
-            raise PermissionError("shell subprocess invocation rejected")
-    elif event.startswith("socket."):
+    if event.startswith("socket."):
         _record({"kind": "network", "event": event})
         raise PermissionError("network access rejected")
 
 
 _sys.addaudithook(_hook)
+
+_OriginalPopen = _subprocess.Popen
+
+
+class _AuditedPopen(_OriginalPopen):
+    def __init__(self, args, *pargs, **kwargs):
+        shell = bool(kwargs.get("shell", False))
+        argv = args if isinstance(args, list) else str(args)
+        _record({"kind": "subprocess", "shell": shell, "argv": argv})
+        if shell or not isinstance(args, list):
+            raise PermissionError("shell or non-list subprocess invocation rejected")
+        super().__init__(args, *pargs, **kwargs)
+
+
+_subprocess.Popen = _AuditedPopen
 '''
 
 
