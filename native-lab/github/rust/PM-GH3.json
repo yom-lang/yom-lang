@@ -1,8 +1,12 @@
 {
   "id":"PM-GH3",
   "title":"Standalone native Yom package command integration lab",
-  "status":"testing",
-  "evidence":["Interface ACCEPT ses_d38817b38ffecCxQrc6Z4q3Q44 after archive fixture, target bridge and uniqueness revisions. Remote lock generation 20261230T151012Z-98e90ba20f3f, locked fetch 20261230T151133Z-ec2934b53ffb."],
+  "status":"completed",
+  "evidence":["Interface ACCEPT ses_d38817b38ffecCxQrc6Z4q3Q44 after archive fixture, target bridge and uniqueness revisions. Remote lock generation 20261230T151012Z-98e90ba20f3f, locked fetch 20261230T151133Z-ec2934b53ffb.",
+    "YomNIPMGH3 rbuild fmt check 20261230T152229Z-c2d92e39d2c4, locked clippy all targets -D warnings 20261230T152138Z-38b906b18571, locked tests 19 pass 20261230T152152Z-ce9567202121, locked build 20261230T152419Z-904834de2bee. Prepared archive test and offline qualification 20261230T152438Z-b274b727a9a8: both applications printed 5, corrupt archives rejected.",
+    "84dd0a1dafe4f1fe70bc8aea9507cffdb377e17b https://github.com/yom-lang/yom-lang/actions/runs/52779797852 Windows MSVC 163365484013 and Linux GNU 163365484538 passed live GitHub source packages and injected archive qualification. No binary publication.",
+    "Independent implementation review ACCEPT ses_d38817b38ffecCxQrc6Z4q3Q44 at 84dd0a1. No blocking findings. Acceptance limited to the isolated lab."
+  ],
   "required_phase_gate":"P3",
   "dependencies":["PM-GH2A"],
   "specifications":["docs/ADR-010.md","native-lab/github/PM-GH1.md","native-lab/github/COMPILER.md","native-lab/github/rust/README.md"],
