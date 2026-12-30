@@ -748,6 +748,17 @@ impl Resolver {
     }
 
     fn resolve_trait(&mut self, declaration: &TraitDecl) {
+        for supertrait in &declaration.supertraits {
+            if let Some(symbol) = self.scopes.lookup(&supertrait.name.name)
+                && self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|info| info.kind == SymbolKind::Trait)
+            {
+                self.resolution.record(supertrait.name.span, symbol);
+            }
+        }
         for method in &declaration.methods {
             self.scopes.push_scope();
             if let Some(receiver) = method.receiver {

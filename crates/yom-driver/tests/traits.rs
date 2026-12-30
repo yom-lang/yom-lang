@@ -57,6 +57,7 @@ fn trait_declarations_accept_generic_signatures_and_supertraits() {
         "    fn next(mut self) -> Option[T]\n",
         "trait Combine[T] extends Named + Equatable:\n",
         "    fn merge(self, other: Self) -> Self\n",
+        "    fn reset(mut self) -> Result[void, string]\n",
         "fn main():\n",
         "    print(1)\n",
     ));

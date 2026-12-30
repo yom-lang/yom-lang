@@ -44,6 +44,7 @@
   ],
   "evidence": [
     "Trait declaration slice: parser/resolver/driver focused tests passed in rbuild 20261230T121717Z-6bf8c5265c0d (3 parser trait tests, 2 resolver trait tests, 20 resolution tests, 4 driver trait tests). Full remote `rbuild --profile check` passed in 20261230T122225Z-d5bfb934f67f with build_exit=0 job=passed.",
+    "Trait declaration polish: Result[void, E] signature validation, supertrait name resolution, and own-method/inherited signature conflict checks. Focused trait tests passed in 20261230T123308Z-fda30b908e3c. Full remote `rbuild --profile check` passed in 20261230T123946Z-d35abb1bbe61 (build_exit=0, job=passed), including all new trait parser/resolver/driver tests.",
     "Existing fixture `struct Ordered` in crates/yom-driver/tests/phase2.rs renamed `Sequential` because protocol trait names are reserved in the type namespace (ADR-032 U-9).",
     "Remaining P4.04/P4.05 follow-ups: `impl` blocks, method dispatch, trait type tables in HIR/MIR, and runtime trait contract enforcement (later Alpha 5 stages)."
   ],

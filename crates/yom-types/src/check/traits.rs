@@ -165,10 +165,10 @@ impl<'m> TypeChecker<'_, 'm> {
             return;
         }
         if let Some(args) = &ty.type_args {
-            for arg in args {
-                self.validate_trait_type(arg, type_params, false);
-            }
             if name == "Option" {
+                for arg in args {
+                    self.validate_trait_type(arg, type_params, false);
+                }
                 if args.len() != 1 {
                     self.error(
                         DiagnosticCode::UNKNOWN_TYPE,
@@ -179,6 +179,9 @@ impl<'m> TypeChecker<'_, 'm> {
                 return;
             }
             if name == "Result" {
+                for (index, arg) in args.iter().enumerate() {
+                    self.validate_trait_type(arg, type_params, index == 0);
+                }
                 if args.len() != 2 {
                     self.error(
                         DiagnosticCode::UNKNOWN_TYPE,
@@ -187,6 +190,9 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                 }
                 return;
+            }
+            for arg in args {
+                self.validate_trait_type(arg, type_params, false);
             }
             if let Some(template) = self.struct_symbols.get(name).copied() {
                 if let Some(decl) = self.struct_templates.get(&template) {
@@ -326,10 +332,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let Some(&target) = self.trait_symbols.get(&supertrait.name.name) else {
             self.error(
                 DiagnosticCode::INVALID_TRAIT,
-                format!(
-                    "unknown supertrait `{}`; declare the trait before extending it",
-                    supertrait.name.name
-                ),
+                format!("unknown supertrait `{}`", supertrait.name.name),
                 supertrait.span,
             );
             return;

@@ -93,6 +93,32 @@ fn trait_and_method_symbols_resolve_with_contracts() {
 }
 
 #[test]
+fn trait_supertrait_name_resolves_to_its_trait_symbol() {
+    let source = concat!(
+        "trait Base:\n    fn value(self) -> int\n",
+        "trait Child extends Base:\n    fn other(self) -> int\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    let extend_start = source.rfind("Base").expect("supertrait name");
+    let extend_span =
+        SourceSpan::from_bounds(SourceId::from_index(0), extend_start, extend_start + 4).unwrap();
+    let symbol = output
+        .resolution
+        .symbol_at(extend_span)
+        .expect("supertrait resolved");
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(symbol)
+            .expect("symbol")
+            .kind,
+        SymbolKind::Trait
+    );
+}
+
+#[test]
 fn trait_declarations_share_the_module_type_namespace() {
     let duplicate = resolve("trait Shape:\n    fn area(self) -> int\nstruct Shape:\n    n: int\n");
     assert_eq!(codes(&duplicate), ["E2003"]);
