@@ -253,7 +253,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-conformance-${{ matrix.label }}-${{ github.run_attempt }}
+          # A failed-job retry keeps successful matrix legs from earlier attempts.
+          # Names are scoped to this workflow run; replace only the rerun leg.
+          name: native-conformance-${{ matrix.label }}
+          overwrite: true
           path: observations.json
           if-no-files-found: error
 
@@ -300,13 +303,13 @@ jobs:
       - name: Download Linux observations
         uses: actions/download-artifact@v7
         with:
-          name: native-conformance-linux-${{ github.run_attempt }}
+          name: native-conformance-linux
           path: linux
 
       - name: Download Windows observations
         uses: actions/download-artifact@v7
         with:
-          name: native-conformance-windows-${{ github.run_attempt }}
+          name: native-conformance-windows
           path: windows
 
       - name: Compare observations

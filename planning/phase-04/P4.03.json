@@ -34,6 +34,10 @@
     "Symbolic locals: 53 focused release tests passed 20261230T023439Z-99eeba0dd86b. Workspace 20261230T023431Z-ec1568a6162f hit rustc thread creation EAGAIN; 20261230T023642Z-c51f999946c1 reported 465/512 PIDs and four limit hits. Recreated idle builder retaining volumes 20261230T023738Z-da0778eb11fe and restored rustfmt/clippy 20261230T023941Z-2329171557a0.",
     "Call-valued locals: 54 focused debug tests passed 20261230T023840Z-24fc9fab1958 including relocated callee postcondition and terminating recursion via a local. Remote fmt 20261230T023956Z-683c996338cd and clippy 20261230T024019Z-e064682df575 passed before the compound assignment regression.",
     "Full workspace check passed 20261230T024048Z-829ac0190043 including symbolic ownership and generic call results, before the compound assignment correction. Remote formatting passed 20261230T024204Z-df378e22ad50 after routing compound assignment through ordinary HIR lowering.",
+    "Generic call locals: 20261230T024056Z-a779ed7b857f passed all 54 focused release tests. Dedicated regression passed in debug 20261230T024214Z-e79815b80040 and release 20261230T024305Z-1b443d09d970 with n += 1 after a generic initializer in interpreter and native execution.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52665541551/attempts/1 at 466d16746b01737bf6eb722d8fa4813a5639774d: Windows 162984108654 passed in 12m20s. Linux 162984108425 passed debug and release workspace build, exited 143 compiling release tests before execution; comparison 162989405767 skipped. Requested failed-job retry.",
+    "Full Linux release workspace passed on rbuild 20261230T030055Z-286632dacd90, including generic_call_results_feed_local_bindings_and_reassignment and symbolic_locals_preserve_copy_and_move_semantics.",
+    "https://github.com/yom-lang/yom-lang/actions/runs/52665541551/attempts/2 at 466d16746b01737bf6eb722d8fa4813a5639774d: Linux 162989928601 passed, Windows success carried over as 162989931416. Comparison 162996567182 failed before comparing: requested windows-2, but the run contains windows-1 (18206481715) and linux-2 (18207730520). Switched to run-scoped platform names with replacement on retry.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
@@ -77,6 +81,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Native CI retry: keep one artifact per platform per workflow run. A retried job replaces only its own observations. Run the full matrix and retry comparison alone to verify unchanged platform outputs remain downloadable without relaxing SHA or observation checks.",
     "Call-valued locals: initialize and reassign symbolic bindings from direct read-mode generic calls, infer arguments from inputs and annotated destination, reject conflicting slots even without a caller, check reuse, recursion and execution of the callee's contracts.",
     "Symbolic locals: inferred and annotated bindings from named parameters or earlier locals, same-slot reassignment, branch returns and forwarding. Reject mismatched slots in unused templates, immutable assignment, borrowed moves and use after move; exercise integer copying, owned strings, and relocated dependency locals under interpreter/native and debug/release gates.",
     "Concrete local slice: initialized let/var, local assignment and branch-scoped arithmetic in private generic bodies. Reserve fresh local symbols per specialization, reuse ordinary statement checks and verify interpreter/native output across types. Reject invalid unused initializers and immutable assignment.",
