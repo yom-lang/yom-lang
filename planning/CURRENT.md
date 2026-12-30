@@ -2,8 +2,8 @@
 
 **Native priority on `ni/yni`:** [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
-[YNI-02](native/YNI-02.json) adapters independently accepted at `3e6f6d2`. Owner requested
-[STR-01](native/STR-01.json) counted UTF-8 strings now, before YNI-03.
+[YNI-02](native/YNI-02.json) adapters and [STR-01](native/STR-01.json)
+counted UTF-8 passed independent review and both hosts. Next: YNI-03 owned outputs.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
