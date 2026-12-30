@@ -94,6 +94,8 @@
     "Compiler-core slice 5bfbcfe: Linux rbuild fmt 20261230T111149Z-93399ac0fce5, focused tests 20261230T111149Z-647a10c07988, full workspace 20261230T121919Z-e60c32b2f839 (later run), clippy 20261230T121820Z-3058d0f6c3bb; Actions run 52742147855 passed both hosts.",
     "Driver/package slice 3dbc063: Linux native_packages 9/9 passed; Actions run 52749367778 passed Windows MSVC 163262148697 and Linux GNU 163262149127.",
     "Identity-hardening 1412106: Linux native_packages 9/9 passed (20261230T122831Z-f02303e2378c); Actions run 52750234215 passed Windows MSVC 163265109868 and Linux GNU 163265110373.",
-    "Remaining unverified before acceptance: independent implementation review; final full-workspace re-run after the last small manifest validation edit."
+    "Final 6cbc53c: rbuild fmt 20261230T123641Z-ecdf6867a4fe, clippy 20261230T123641Z-87cb85e44283, full workspace 20261230T123940Z-65ca5a21a333 passed; Actions run 52751799299 passed Windows MSVC 163270360335 and Linux GNU 163270360753.",
+    "git merge-tree --write-tree HEAD dx/alpha5 at 2681adb produced a clean tree (8a01f1cd6e21779bde20eb7590a9aab75d08a3c) with no conflicts.",
+    "Remaining unverified before acceptance: independent implementation review."
   ]
 }
