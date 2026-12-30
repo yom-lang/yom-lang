@@ -64,13 +64,16 @@ fn specialize_value(
                 },
             })
         }
-        TemplateValue::Variant(site, variant_index, payload) => {
-            let enum_symbol = *instance.constructors.get(site)?;
+        TemplateValue::Variant(site, variant_index, args) => {
+            let enum_symbol = instance.constructor(*site)?;
             Some(HirExpr {
                 kind: HirExprKind::EnumLit {
                     enum_symbol,
                     variant_index: *variant_index,
-                    args: vec![specialize_value(payload, instance, params, results)?],
+                    args: args
+                        .iter()
+                        .map(|arg| specialize_value(arg, instance, params, results))
+                        .collect::<Option<_>>()?,
                 },
                 ty: Type::Enum(enum_symbol),
                 span: *site,

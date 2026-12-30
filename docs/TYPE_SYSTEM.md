@@ -124,6 +124,20 @@ fn main():
 information, so write the type on the binding when the surrounding code
 cannot supply it. For example, `first(Choice.Empty, Choice.Value(7))`
 needs no annotation if `first[T]` takes two values of the same type.
+Inside a generic function, the declared result can provide the same
+context. For example, one helper covers both numbers and owned strings:
+
+```yom
+fn choose[T](take item: T, keep: bool) -> Choice[T]:
+    if keep:
+        return Choice.Value(item)
+    return Choice.Empty
+```
+
+Call `choose(move text, true)` to transfer ownership. Write the plain
+payload `Choice.Value(item)` inside the helper. On the empty path the
+helper drops the owned input.
+
 Match arms use the same qualifier as construction. The
 whole enum copies only if **every** possible payload copies. For example,
 matching `text` consumes it even when it holds `Empty`. If a function

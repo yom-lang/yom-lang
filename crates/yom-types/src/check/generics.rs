@@ -90,7 +90,7 @@ pub struct GenericInstance {
     pub layouts: Vec<Type>,
     /// Field declaration index and substituted slot at each projection site.
     pub projections: HashMap<SourceSpan, (usize, GenericSlot)>,
-    /// Layout slot for each checked generic struct literal.
+    /// Layout slot for each checked generic struct or enum literal.
     pub literals: HashMap<SourceSpan, GenericSlot>,
     /// Formal parameters in declaration order.
     pub params: Vec<GenericParameter>,
@@ -111,6 +111,18 @@ pub struct GenericInstance {
 }
 
 impl GenericInstance {
+    /// User literals use nominal layouts; compiler constructors are linked
+    /// to their canonical enum when the forwarding edge is specialized.
+    pub fn constructor(&self, site: SourceSpan) -> Option<SymbolId> {
+        if let Some(&slot) = self.literals.get(&site) {
+            let Type::Enum(id) = self.resolve(slot)? else {
+                return None;
+            };
+            return Some(id);
+        }
+        self.constructors.get(&site).copied()
+    }
+
     /// Resolve both direct slots and layouts without changing instance identity.
     pub fn resolve(&self, slot: GenericSlot) -> Option<Type> {
         match slot {
@@ -387,13 +399,28 @@ impl<'m> TypeChecker<'_, 'm> {
             self.info.record_expr(object.span, Type::Enum(id));
             return self.infer_enum_construction(id, field, args, span, false);
         }
+        let Some(mut operands) = self.variant_operands(decl, field, args, span) else {
+            return Type::Error;
+        };
+        let result = self.infer_nominal(template, &decl.type_params, &mut operands, span);
+        self.info.record_expr(object.span, result);
+        result
+    }
+
+    fn variant_operands<'a>(
+        &mut self,
+        decl: &yom_ast::EnumDecl,
+        field: &Ident,
+        args: &'a [Expr],
+        span: SourceSpan,
+    ) -> Option<Vec<(&'a Expr, Pattern)>> {
         let Some(variant) = decl.variants.iter().find(|v| v.name.name == field.name) else {
             self.error(
                 DiagnosticCode::ENUM_ERROR,
                 format!("enum `{}` has no variant `{}`", decl.name.name, field.name),
                 field.span,
             );
-            return Type::Error;
+            return None;
         };
         if args.len() != variant.payload.len() {
             self.error(
@@ -405,7 +432,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 ),
                 span,
             );
-            return Type::Error;
+            return None;
         }
         let mut operands = Vec::with_capacity(args.len());
         for (arg, ty) in args.iter().zip(&variant.payload) {
@@ -415,16 +442,12 @@ impl<'m> TypeChecker<'_, 'm> {
                     "enum payload arguments are plain values; remove `mut` or `move`",
                     arg.span,
                 );
-                return Type::Error;
+                return None;
             }
-            let Some(pattern) = field_pattern(ty, &decl.type_params) else {
-                return Type::Error;
-            };
+            let pattern = field_pattern(ty, &decl.type_params)?;
             operands.push((arg, pattern));
         }
-        let result = self.infer_nominal(template, &decl.type_params, &mut operands, span);
-        self.info.record_expr(object.span, result);
-        result
+        Some(operands)
     }
 
     pub(super) fn infer_struct_instance(
@@ -1004,6 +1027,22 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(body)
     }
 
+    fn template_variant<'a>(&self, value: &'a Expr) -> Option<(SymbolId, &'a Ident, &'a [Expr])> {
+        let (callee, args) = match &value.kind {
+            ExprKind::Call {
+                callee,
+                args,
+                type_args: None,
+            } => (callee.as_ref(), args.as_slice()),
+            ExprKind::Member { .. } => (value, &[][..]),
+            _ => return None,
+        };
+        let ExprKind::Member { object, field } = &callee.kind else {
+            return None;
+        };
+        Some((self.enum_construction_symbol(object)?, field, args))
+    }
+
     fn template_operand(
         &mut self,
         f: &Function,
@@ -1011,25 +1050,35 @@ impl<'m> TypeChecker<'_, 'm> {
         value: &Expr,
         expected: Option<GenericSlot>,
     ) -> Option<GenericSlot> {
+        let variant = self.template_variant(value);
         let actual = if self.fixed_expression(value, None) {
             let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
             GenericSlot::from_pattern(&Pattern::Known(ty))?
-        } else if let ExprKind::StructLit { type_name, fields } = &value.kind {
-            let id = *self.struct_symbols.get(&type_name.name)?;
-            let decl = *self.struct_templates.get(&id)?;
-            let mut operands = self.struct_operands(decl, fields, value.span)?;
-            let params = (0..decl.type_params.len())
-                .map(Pattern::Parameter)
-                .collect();
+        } else if matches!(value.kind, ExprKind::StructLit { .. }) || variant.is_some() {
+            let (id, type_name, arity, mut operands) = match &value.kind {
+                ExprKind::StructLit { type_name, fields } => {
+                    let id = *self.struct_symbols.get(&type_name.name)?;
+                    let decl = *self.struct_templates.get(&id)?;
+                    let operands = self.struct_operands(decl, fields, value.span)?;
+                    (id, type_name, decl.type_params.len(), operands)
+                }
+                _ => {
+                    let (id, field, args) = variant?;
+                    let &(decl, _) = self.enum_templates.get(&id)?;
+                    let operands = self.variant_operands(decl, field, args, value.span)?;
+                    (id, &decl.name, decl.type_params.len(), operands)
+                }
+            };
+            let params = (0..arity).map(Pattern::Parameter).collect();
             let pattern = Pattern::Nominal(id, params);
-            let mut slots = vec![None; decl.type_params.len()];
+            let mut slots = vec![None; arity];
             if let Some(expected) = expected
                 && !pattern.bind_forwarded(ForwardType::Direct(expected), &mut slots, &body.layouts)
             {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
-                    format!("unexpected struct `{}`", type_name.name),
-                    type_name.span,
+                    format!("unexpected constructor for `{}`", type_name.name),
+                    value.span,
                 );
                 return None;
             }

@@ -63,8 +63,8 @@ pub enum TemplateValue {
     Member(SourceSpan, String, Box<TemplateValue>),
     /// Source-ordered initializers paired with declaration indices.
     Struct(SourceSpan, Vec<(usize, TemplateValue)>),
-    /// Single-payload constructor with a per-instance enum identity.
-    Variant(SourceSpan, usize, Box<TemplateValue>),
+    /// Variant with a per-instance enum identity and source-ordered payloads.
+    Variant(SourceSpan, usize, Vec<TemplateValue>),
     /// A checked expression independent of the substitution.
     Fixed(HirExpr),
 }

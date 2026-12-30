@@ -307,19 +307,22 @@ impl Lowerer<'_> {
                 Box::new(self.template_value(inner, request)?),
             ));
         }
-        if let Some(&symbol) = request.constructors.get(&expr.span)
-            && let ExprKind::Call { callee, args, .. } = &expr.kind
-            && let ExprKind::Member { object, field } = &callee.kind
-            && let [payload] = args.as_slice()
-        {
+        if let Some(symbol) = request.constructor(expr.span) {
+            let (callee, args) = match &expr.kind {
+                ExprKind::Call { callee, args, .. } => (callee.as_ref(), args.as_slice()),
+                _ => (expr, &[][..]),
+            };
+            let ExprKind::Member { object, field } = &callee.kind else {
+                return Err(self.internal(expr.span, "invalid generic constructor"));
+            };
             let (_, variant) = self
                 .enum_construction(object, field, Type::Enum(symbol))
                 .ok_or_else(|| self.internal(expr.span, "missing generic constructor"))??;
-            return Ok(crate::TemplateValue::Variant(
-                expr.span,
-                variant,
-                Box::new(self.template_value(payload, request)?),
-            ));
+            let args = args
+                .iter()
+                .map(|arg| self.template_value(arg, request))
+                .collect::<Result<_, _>>()?;
+            return Ok(crate::TemplateValue::Variant(expr.span, variant, args));
         }
         if let ExprKind::Call { args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)

@@ -126,6 +126,51 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn template_enum_literals_preserve_owned_payloads_and_unit_context() {
+    let source = concat!(
+        "enum Event[A, B]:\n    Empty = 4\n    Pair(B, A) = 9\n",
+        "fn pack[X, Y](take x: X, y: Y) -> Event[Y, X]:\n",
+        "    let item = Event.Pair(x, y)\n    return item\n",
+        "fn empty[T](x: T) -> Event[int, T]:\n    return Event.Empty\n",
+        "fn show(take e: Event[int, string]):\n    match e:\n",
+        "        case Event.Empty:\n            print(0)\n",
+        "        case Event.Pair(s, n):\n            print(s)\n            print(n)\n",
+        "fn main():\n    let s = \"owned\"\n    let full = pack(move s, 7)\n",
+        "    let blank = empty(\"unused\")\n    show(move full)\n    show(move blank)\n",
+    );
+    parity("template_enum", source, 2, "owned\n7\n0\n");
+}
+
+#[test]
+fn template_enum_literals_infer_unit_type_from_later_argument() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty\n    Value(T)\n",
+        "fn first[A](x: A, y: A) -> A:\n    return x\n",
+        "fn infer[T](x: T) -> Choice[T]:\n",
+        "    let choice = first(Choice.Empty, Choice.Value(x))\n    return choice\n",
+        "fn main():\n    match infer(3):\n        case Choice.Empty:\n            print(0)\n",
+        "        case Choice.Value(n):\n            print(n)\n",
+    );
+    parity("template_enum_context", source, 2, "0\n");
+}
+
+#[test]
+fn template_enum_literals_keep_user_option_nominal() {
+    let source = concat!(
+        "enum Option[T]:\n    None = 8\n    Some(T) = 12\n",
+        "fn choose[T](x: T, flag: bool) -> Option[T]:\n",
+        "    if flag:\n        return Option.Some(x)\n",
+        "    let nothing: Option[T] = Option.None\n    return nothing\n",
+        "fn main():\n    match choose(5, true):\n",
+        "        case Option.None:\n            print(0)\n",
+        "        case Option.Some(n):\n            print(n)\n",
+        "    match choose(6, false):\n        case Option.None:\n            print(0)\n",
+        "        case Option.Some(n):\n            print(n)\n",
+    );
+    parity("template_user_option", source, 1, "5\n0\n");
+}
+
+#[test]
 fn template_struct_literals_infer_and_preserve_owned_fields() {
     let source = concat!(
         "struct Box[T]:\n    value: T\n",
@@ -761,6 +806,34 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         ),
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Missing(x)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Value()\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: T) -> Choice[T]:\n    return Choice.Value(move x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Value(true)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nenum Other[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Other.Value(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\nfn bad[T](x: T):\n    let y = Choice.Empty\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: T) -> T:\n    let y = Choice.Value(x)\n    return x\nfn main():\n    let s = \"s\"\n    print(bad(move s))\n",
             "E2001",
         ),
         (
