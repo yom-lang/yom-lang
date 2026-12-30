@@ -17,7 +17,8 @@ is still indexing. See [inference and the execution gate](TYPE_SYSTEM.md).
 ## Alpha 5 trait declarations (P4.04)
 
 `trait`, `impl` and `extends` are reserved keywords (ADR-032).
-`Self` is a compiler-known type name inside trait signatures.
+`Self` is a compiler-known type name inside trait signatures; it is reserved
+against struct, resource, enum and type-parameter declarations (`E2023`).
 
 ```ebnf
 trait_decl = [ "pub" ] "trait" IDENT [ type_params ] [ "extends" type { "+" type } ] ":" NEWLINE INDENT

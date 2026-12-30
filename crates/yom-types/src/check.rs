@@ -1891,17 +1891,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.trait_declarations.insert(symbol, declaration);
             }
         }
-        self.validate_trait_declarations(module);
-        // Display names are available before any field/payload type is
-        // resolved so interned `Option[T]` specializations created
-        // during that resolution get readable names (`Option[int]`,
-        // `Option[SomeStruct]`, ...) from the start.
+        // Display names are available before trait signatures and any
+        // field/payload types resolve, so diagnostics always show user names.
         for (name, symbol) in &self.struct_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
         for (name, symbol) in &self.enum_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
+        self.validate_trait_declarations(module);
         self.check_nominal_layouts_and_bodies(module);
     }
 
@@ -2777,6 +2775,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     ) -> Type {
         if let Some(array) = &ty.array {
             let element = self.resolve_type_with(&array.element, false, bindings);
+            if bindings.validate_only {
+                return self.validation_array_type(
+                    element,
+                    &array.element,
+                    array.length,
+                    ty.span,
+                    bindings,
+                );
+            }
             return self.array_type(element, array.length, array.element.span, ty.span);
         }
         if ty.name.name == "Self"
@@ -2812,7 +2819,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         {
             if bindings.validate_only {
                 self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
-                return Type::Error;
+                return Type::Struct(symbol);
             }
             return self.resolve_nominal_instance(
                 symbol,
@@ -2827,7 +2834,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         {
             if bindings.validate_only {
                 self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
-                return Type::Error;
+                return Type::Enum(symbol);
             }
             return self.resolve_nominal_instance(
                 symbol,
@@ -2877,11 +2884,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             let payload = self.resolve_type_with(arg, false, bindings);
             if payload.is_error() {
-                return Type::Error;
+                return if bindings.validate_only {
+                    Self::validation_enum_type()
+                } else {
+                    Type::Error
+                };
             }
             if self.is_resource_ty(payload) {
                 self.error_resource_storage(payload, arg.span, "an `Option` payload");
                 return Type::Error;
+            }
+            if bindings.validate_only {
+                return Self::validation_enum_type();
             }
             return self.intern_option(payload, ty.span);
         }
@@ -2942,6 +2956,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 return Type::Error;
             }
             let err_ty = self.resolve_type_with(err_arg, false, bindings);
+            if bindings.validate_only {
+                if self.is_resource_ty(ok_ty) {
+                    self.error_resource_storage(ok_ty, ok_arg.span, "a `Result` success payload");
+                }
+                if self.is_resource_ty(err_ty) {
+                    self.error_resource_storage(err_ty, err_arg.span, "a `Result` error payload");
+                }
+                return Self::validation_enum_type();
+            }
             if ok_ty.is_error() || err_ty.is_error() {
                 return Type::Error;
             }
@@ -3122,6 +3145,115 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn validation_enum_type() -> Type {
+        Type::Enum(SymbolId::from_index(u32::MAX as usize))
+    }
+
+    fn validation_array_type(
+        &mut self,
+        element: Type,
+        element_expr: &TypeExpr,
+        length: usize,
+        span: SourceSpan,
+        bindings: &TypeBindings<'_>,
+    ) -> Type {
+        if element.is_error() {
+            return Type::Error;
+        }
+        if self.is_resource_ty(element) {
+            self.error_resource_storage(element, element_expr.span, "an array element");
+            return Type::Error;
+        }
+        let array_element = match element {
+            Type::Primitive(primitive) if primitive != Primitive::Void => {
+                ArrayElement::Primitive(primitive)
+            }
+            Type::Struct(symbol) => ArrayElement::Struct(symbol),
+            _ => {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "array element type must be a primitive or struct type",
+                    element_expr.span,
+                );
+                return Type::Error;
+            }
+        };
+        let element_layout = match array_element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => self
+                .info
+                .struct_by_symbol(symbol)
+                .map(|info| info.layout)
+                .or_else(|| self.validation_nominal_layout(element_expr, bindings)),
+        };
+        if !self.validate_array_layout_value(element_layout, length, span) {
+            return Type::Error;
+        }
+        Type::Array {
+            element: array_element,
+            length,
+        }
+    }
+
+    fn validation_nominal_layout(
+        &self,
+        ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
+    ) -> Option<Layout> {
+        if let Some(array) = &ty.array {
+            let element = self.validation_nominal_layout(&array.element, bindings)?;
+            return array_layout(element, array.length).ok();
+        }
+        if ty.name.name == "Self" {
+            return bindings.self_type.and_then(|ty| self.info.layout_of(ty));
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            return bindings
+                .args
+                .get(index)
+                .copied()
+                .and_then(|ty| self.info.layout_of(ty));
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return Some(primitive.layout());
+        }
+        if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+            if let Some(decl) = self.struct_templates.get(&symbol).copied() {
+                let args = ty.type_args.as_deref().unwrap_or_default();
+                if args.len() != decl.type_params.len() {
+                    return None;
+                }
+                let mut layouts = Vec::with_capacity(decl.fields.len());
+                for field in &decl.fields {
+                    let layout = if let Some(index) = decl
+                        .type_params
+                        .iter()
+                        .position(|param| param.name == field.ty.name.name)
+                    {
+                        self.validation_nominal_layout(&args[index], bindings)?
+                    } else if field.ty.array.is_none() && field.ty.type_args.is_none() {
+                        Primitive::from_name(&field.ty.name.name)?.layout()
+                    } else {
+                        return None;
+                    };
+                    layouts.push(layout);
+                }
+                return crate::layout::struct_layout(&layouts)
+                    .ok()
+                    .map(|(layout, _)| layout);
+            }
+            return self.info.struct_by_symbol(symbol).map(|info| info.layout);
+        }
+        if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+            return self.info.enum_by_symbol(symbol).map(|info| info.layout);
+        }
+        sealed_type_from_name(&ty.name.name).map(|_| Layout { size: 8, align: 8 })
+    }
+
     fn validate_nominal_bindings(
         &mut self,
         name: &Ident,
@@ -3157,6 +3289,21 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         length: usize,
         span: SourceSpan,
     ) -> bool {
+        let element_layout = match element {
+            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
+            ArrayElement::Struct(symbol) => {
+                self.info.struct_by_symbol(symbol).map(|info| info.layout)
+            }
+        };
+        self.validate_array_layout_value(element_layout, length, span)
+    }
+
+    fn validate_array_layout_value(
+        &mut self,
+        element_layout: Option<Layout>,
+        length: usize,
+        span: SourceSpan,
+    ) -> bool {
         if length > MAX_ARRAY_LENGTH {
             self.error(
                 DiagnosticCode::LITERAL_OUT_OF_RANGE,
@@ -3167,12 +3314,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
             return false;
         }
-        let element_layout = match element {
-            ArrayElement::Primitive(primitive) => Some(primitive.layout()),
-            ArrayElement::Struct(symbol) => {
-                self.info.struct_by_symbol(symbol).map(|info| info.layout)
-            }
-        };
         let Some(element_layout) = element_layout else {
             // Struct layouts are not available yet while resolving struct field
             // types; the struct layout pass validates the aggregate size.

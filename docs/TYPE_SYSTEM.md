@@ -412,7 +412,9 @@ trait Fingerprint extends Named + Equatable:
         requires self.name() != ""
 ```
 
-`Self` denotes the implementing type inside a trait signature. Supertrait
+`Self` denotes the implementing type inside a trait signature. `Self` is a
+compiler-known type name and cannot be declared as a struct, resource, enum or
+type parameter (`E2023`). Supertrait
 cycles, unknown supertraits, duplicate methods, missing receivers and
 conflicting inherited signatures are rejected with `E2028`; wrong supertrait
 type argument counts are `E2032`. Trait contract clauses are parsed and name-
@@ -459,9 +461,11 @@ inherent method name collisions, unknown traits, and missing supertrait
 implementations are `E2029`. Two trait implementations providing the same
 method name for one type make the call ambiguous (`E2031`).
 
-This slice supports concrete struct targets only: enum, primitive and resource
+This slice supports concrete struct targets only: resource, enum and primitive
 targets, protocol trait implementations and generic impl targets/bounds are
-rejected until later stages (`E2029` or `E2032`). Trait contract inheritance is
+rejected until later stages (`E2029` or `E2032`). Implementations of traits
+with protocol supertraits are rejected while protocol implementations are
+unsupported. Trait contract inheritance is
 deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
 currently checked as ordinary method contracts.
 

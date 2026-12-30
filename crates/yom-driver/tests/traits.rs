@@ -343,6 +343,10 @@ fn trait_implementations_reject_mismatched_or_conflicting_methods() {
             "trait Shape:\n    fn area(self) -> int\nstruct Box[T]:\n    value: T\nimpl[T] Shape for Box[T]:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
             DiagnosticCode::INVALID_GENERIC,
         ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nresource R:\n    n: int\n    fn close(mut self):\n        print(self.n)\nimpl Shape for R:\n    fn area(self) -> int:\n        return self.n\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
     ] {
         let result = checked(source);
         assert!(
@@ -458,6 +462,18 @@ fn trait_declarations_validate_storage_types_without_impls() {
             "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\ntrait Weird:\n    fn take(self, value: Result[Ticket, int])\nfn main():\n    print(0)\n",
             DiagnosticCode::INVALID_RESOURCE,
         ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\ntrait Weird:\n    fn take(self, values: [Choice[int]; 2])\nfn main():\n    print(0)\n",
+            DiagnosticCode::UNKNOWN_TYPE,
+        ),
+        (
+            "struct Pair[A, B]:\n    left: A\n    right: B\ntrait Weird:\n    fn take(self, values: [Pair[int, int]; 1048577])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
+        (
+            "struct Big[T]:\n    value: T\ntrait Weird:\n    fn take(self, values: [Big[[int; 1048576]]; 9])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
     ] {
         let result = checked(source);
         assert!(
@@ -469,6 +485,56 @@ fn trait_declarations_validate_storage_types_without_impls() {
             result.diagnostics
         );
     }
+}
+
+#[test]
+fn trait_declarations_keep_user_type_names_in_diagnostics() {
+    let result = checked(concat!(
+        "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\n",
+        "trait Keeps:\n    fn take(self, value: Option[Ticket])\n",
+        "fn main():\n    print(0)\n",
+    ));
+    let message = result
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code == DiagnosticCode::INVALID_RESOURCE)
+        .expect("resource diagnostic")
+        .message
+        .clone();
+    assert!(message.contains("Ticket"), "{message}");
+    assert!(
+        !message.contains("struct#sym") && !message.contains("enum#sym"),
+        "{message}"
+    );
+
+    let result = checked(concat!(
+        "struct Point:\n    x: int\n",
+        "trait Holder:\n    fn get(self) -> Option[Point]\n    fn result(self) -> Result[void, Point]\n",
+        "fn main():\n    let p = Point { x: 1 }\n    let opt = Option.Some(p)\n",
+        "    let n: int = opt\n",
+        "    let r: Result[void, Point] = Result.Ok\n    let m: int = r\n",
+    ));
+    let messages = result
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("Option[Point]")),
+        "{messages:?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("Result[void, Point]")),
+        "{messages:?}"
+    );
+    assert!(
+        messages.iter().all(|message| !message.contains("#sym")),
+        "{messages:?}"
+    );
 }
 
 #[test]
@@ -574,6 +640,24 @@ fn trait_implementations_require_supertrait_implementations() {
         "    print(s.base())\n    print(s.mid())\n    print(s.leaf())\n",
     );
     assert_eq!(run_parity("supertrait_dispatch", source), "4\n5\n6\n");
+    let protocol = checked(concat!(
+        "trait Named:\n    fn name(self) -> string\n",
+        "trait Fingerprint extends Named + Equatable:\n    fn fingerprint(self) -> int\n",
+        "trait Child extends Fingerprint:\n    fn child(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Named for S:\n    fn name(self) -> string:\n        return \"s\"\n",
+        "impl Fingerprint for S:\n    fn fingerprint(self) -> int:\n        return self.n\n",
+        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        protocol.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                && diagnostic.message.contains("Equatable")
+        }),
+        "{:?}",
+        protocol.diagnostics
+    );
 }
 
 #[test]

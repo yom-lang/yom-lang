@@ -10,6 +10,11 @@ type ImplMethodSignature = (Vec<Type>, Vec<ParamMode>, Vec<String>, Type);
 /// Deterministic bound for inherited-signature conflict traversal.
 const MAX_TRAIT_ANCESTOR_STATES: usize = 4096;
 
+enum RequiredSupertrait {
+    User(SymbolId, Vec<Type>),
+    Protocol(String, Vec<Type>),
+}
+
 /// Returns whether `name` cannot be declared as a trait or type.
 fn is_reserved_trait_name(name: &str) -> bool {
     name == "Self"
@@ -457,15 +462,9 @@ impl<'m> TypeChecker<'_, 'm> {
         declaration: &yom_ast::TraitDecl,
         declaration_args: &[Type],
         target_type: Type,
-    ) -> Vec<(SymbolId, Vec<Type>)> {
-        let mut pending: Vec<(SymbolId, Vec<Type>)> = Vec::new();
+    ) -> Vec<RequiredSupertrait> {
+        let mut pending: Vec<(Option<SymbolId>, String, Vec<Type>)> = Vec::new();
         for supertrait in &declaration.supertraits {
-            if is_protocol_trait_name(&supertrait.name.name) {
-                continue;
-            }
-            let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) else {
-                continue;
-            };
             let bindings = TypeBindings {
                 self_type: Some(target_type),
                 params: &declaration.type_params,
@@ -479,26 +478,46 @@ impl<'m> TypeChecker<'_, 'm> {
                 .iter()
                 .map(|arg| self.resolve_type_with(arg, false, &bindings))
                 .collect::<Vec<_>>();
-            pending.push((symbol, args));
+            pending.push((
+                self.trait_symbols.get(&supertrait.name.name).copied(),
+                supertrait.name.name.clone(),
+                args,
+            ));
         }
         let mut required = Vec::new();
         let mut visited: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
-        while let Some((symbol, args)) = pending.pop() {
+        let mut visited_protocols: HashSet<(String, Vec<Type>)> = HashSet::new();
+        let mut states = 0usize;
+        while let Some((symbol, name, args)) = pending.pop() {
+            let Some(symbol) = symbol else {
+                if is_protocol_trait_name(&name)
+                    && visited_protocols.insert((name.clone(), args.clone()))
+                {
+                    required.push(RequiredSupertrait::Protocol(name, args));
+                }
+                continue;
+            };
             if !visited.insert((symbol, args.clone())) {
                 continue;
             }
-            required.push((symbol, args.clone()));
+            states += 1;
+            if states > MAX_TRAIT_ANCESTOR_STATES {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    format!(
+                        "supertrait requirements for trait `{}` exceed the compiler limit of {} states",
+                        declaration.name.name, MAX_TRAIT_ANCESTOR_STATES
+                    ),
+                    declaration.name.span,
+                );
+                break;
+            }
+            required.push(RequiredSupertrait::User(symbol, args.clone()));
             let Some(child) = self.trait_declarations.get(&symbol).copied().cloned() else {
                 continue;
             };
             let child_params = child.type_params.clone();
             for supertrait in &child.supertraits {
-                if is_protocol_trait_name(&supertrait.name.name) {
-                    continue;
-                }
-                let Some(&next) = self.trait_symbols.get(&supertrait.name.name) else {
-                    continue;
-                };
                 let bindings = TypeBindings {
                     self_type: Some(target_type),
                     params: &child_params,
@@ -512,7 +531,11 @@ impl<'m> TypeChecker<'_, 'm> {
                     .iter()
                     .map(|arg| self.resolve_type_with(arg, false, &bindings))
                     .collect::<Vec<_>>();
-                pending.push((next, next_args));
+                pending.push((
+                    self.trait_symbols.get(&supertrait.name.name).copied(),
+                    supertrait.name.name.clone(),
+                    next_args,
+                ));
             }
         }
         required
@@ -571,6 +594,15 @@ impl<'m> TypeChecker<'_, 'm> {
                 headers.push(None);
                 continue;
             };
+            if self.resource_symbols.contains(&target_symbol) {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "resource trait implementation targets are not supported yet",
+                    implementation.target.span,
+                );
+                headers.push(None);
+                continue;
+            }
             if self.struct_templates.contains_key(&target_symbol)
                 || implementation.target.type_args.is_some()
             {
@@ -655,19 +687,27 @@ impl<'m> TypeChecker<'_, 'm> {
                 &header.trait_args,
                 header.target_type,
             );
-            for (super_symbol, super_args) in required {
-                if declared_impls.contains(&(
-                    super_symbol,
-                    super_args.clone(),
-                    header.target_symbol,
-                )) {
+            for requirement in required {
+                let (super_name, super_args, user_symbol) = match requirement {
+                    RequiredSupertrait::User(symbol, args) => {
+                        let name = self
+                            .trait_declarations
+                            .get(&symbol)
+                            .map(|decl| decl.name.name.clone())
+                            .unwrap_or_else(|| "<unknown>".to_owned());
+                        (name, args, Some(symbol))
+                    }
+                    RequiredSupertrait::Protocol(name, args) => (name, args, None),
+                };
+                if let Some(super_symbol) = user_symbol
+                    && declared_impls.contains(&(
+                        super_symbol,
+                        super_args.clone(),
+                        header.target_symbol,
+                    ))
+                {
                     continue;
                 }
-                let super_name = self
-                    .trait_declarations
-                    .get(&super_symbol)
-                    .map(|decl| decl.name.name.clone())
-                    .unwrap_or_else(|| "<unknown>".to_owned());
                 let args_display = if super_args.is_empty() {
                     String::new()
                 } else {
@@ -680,12 +720,20 @@ impl<'m> TypeChecker<'_, 'm> {
                             .join(", ")
                     )
                 };
-                self.error(
-                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                let message = if user_symbol.is_some() {
                     format!(
                         "missing implementation of supertrait `{super_name}{args_display}` for `{}` required by trait `{trait_name}`",
                         self.display_type(header.target_type)
-                    ),
+                    )
+                } else {
+                    format!(
+                        "trait `{trait_name}` requires protocol supertrait `{super_name}{args_display}` for `{}`; protocol trait implementations are not supported yet",
+                        self.display_type(header.target_type)
+                    )
+                };
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    message,
                     implementation.trait_ref.span,
                 );
             }

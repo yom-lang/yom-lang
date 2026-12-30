@@ -648,9 +648,9 @@ impl MirFunction {
     /// Diagnostics use the declaration name, not the specialization's
     /// `$<symbol>` suffix needed for distinct verifier and linker identities.
     pub fn diagnostic_name(&self) -> &str {
-        if let Some(symbol) = self.symbol
-            && let Some((name, suffix)) = self.name.rsplit_once('$')
-            && suffix.parse::<usize>() == Ok(symbol.index())
+        if let Some((name, suffix)) = self.name.rsplit_once('$')
+            && !suffix.is_empty()
+            && suffix.chars().all(|character| character.is_ascii_digit())
         {
             return name;
         }
