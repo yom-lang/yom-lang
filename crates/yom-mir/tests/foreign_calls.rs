@@ -269,6 +269,55 @@ fn default_and_env_only_verification_reject_foreign() {
 }
 
 #[test]
+fn owned_grants_require_the_declared_noncopy_payload() {
+    use yom_mir::ForeignSignature;
+    for output in [Primitive::String, Primitive::Buffer] {
+        let params = [Primitive::Buffer, Primitive::Int];
+        assert!(ForeignSignature::signed(&params).is_none());
+        for capacity in [0, 16_777_217] {
+            assert!(ForeignSignature::owned(&params, output, capacity).is_none());
+        }
+        let signature = ForeignSignature::owned(&params, output, 4).unwrap();
+        let grants = ForeignGrants::typed([(target_span(), signature)]);
+        let mut module = call_module(
+            vec![Operand::Local(lid(0)), Operand::Local(lid(2))],
+            Some(lid(1)),
+            0,
+        );
+        module.functions[0].locals[0].ty = Type::primitive(Primitive::Buffer);
+        module.enums[0].copyable = false;
+        module.enums[0].variants[0].payload[0].ty = Type::primitive(output);
+        let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
+        assert_eq!(
+            verify(&module).unwrap().foreign_signature(target_span()),
+            Some(signature)
+        );
+        expect_e9000(&verify_module(&module).unwrap_err(), "ungranted");
+        let mut bad = module.clone();
+        bad.functions[0].blocks[0].instructions.remove(0);
+        assert!(verify(&bad).is_err());
+        for defect in 0..5 {
+            let mut bad = module.clone();
+            let info = &mut bad.enums[0];
+            match defect {
+                0 => info.copyable = true,
+                1 => info.variants[0].payload[0].ty = Type::int(),
+                2 => info.variants[1].payload[0].ty = Type::primitive(output),
+                3 => info.variants[0].discriminant = 2,
+                _ => info.variants[0].payload[0].offset = 0,
+            }
+            expect_e9000(&verify(&bad).unwrap_err(), "foreign call destination");
+        }
+        let wrong = ForeignSignature::owned(&params[..1], output, 4).unwrap();
+        let grants = ForeignGrants::typed([(target_span(), wrong)]);
+        expect_e9000(
+            &verify_module_with_grants(&module, None, &grants).unwrap_err(),
+            "foreign call expects",
+        );
+    }
+}
+
+#[test]
 fn typed_grant_checks_later_operands_markers_and_layout() {
     use yom_mir::ForeignSignature;
     let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();

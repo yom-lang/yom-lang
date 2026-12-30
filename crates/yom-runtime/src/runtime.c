@@ -1164,18 +1164,42 @@ char *yom_decode_utf8(const YomBuffer *buffer, int64_t line, int64_t column) {
     return yom_string_new((const char *)buffer->data, buffer->length, line, column);
 }
 
+static YomBuffer *yom_copy_bytes(const uint8_t *data, uint64_t length,
+                                 int64_t line, int64_t column) {
+    YomBuffer *buffer = yom_buffer_new(line, column);
+    if (length) {
+        yom_buffer_reserve(buffer, length, line, column);
+        memcpy(buffer->data, data, (size_t)length);
+        buffer->length = length;
+    }
+    return buffer;
+}
+
 YomBuffer *yom_encode_utf8(const char *text, int64_t line, int64_t column) {
     if (text == NULL) {
         yom_trap(5, line, column);
     }
-    YomBuffer *buffer = yom_buffer_new(line, column);
-    size_t length = (size_t)yom_string_len(text);
-    if (length) {
-        yom_buffer_reserve(buffer, length, line, column);
-        memcpy(buffer->data, text, length);
-        buffer->length = length;
+    return yom_copy_bytes((const uint8_t *)text, (uint64_t)yom_string_len(text),
+                          line, column);
+}
+
+const uint8_t *yom_buffer_data(const YomBuffer *buffer) {
+    return buffer == NULL ? NULL : buffer->data;
+}
+
+/* ADR-038: called only on status zero. Never adopt the scratch allocation. */
+void *yom_foreign_copy(const uint8_t *data, uint64_t length, uint64_t capacity,
+                       uint64_t text, int64_t line, int64_t column) {
+    if (length > capacity || data == NULL) {
+        return NULL;
     }
-    return buffer;
+    if (text) {
+        if (!yom_valid_utf8_payload(data, length)) {
+            return NULL;
+        }
+        return yom_string_new((const char *)data, length, line, column);
+    }
+    return yom_copy_bytes(data, length, line, column);
 }
 
 void yom_buffer_push(YomBuffer *buffer, uint64_t value, int64_t line,

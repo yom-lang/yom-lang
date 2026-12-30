@@ -126,6 +126,8 @@ struct RawArtifact {
 struct RawExport {
     symbol: serde_json::Value,
     profile: serde_json::Value,
+    result: Option<serde_json::Value>,
+    capacity: Option<serde_json::Value>,
 }
 
 fn json_type_name(value: &serde_json::Value) -> &'static str {
@@ -417,6 +419,8 @@ impl<'de> Deserialize<'de> for RawExport {
                 let mut seen: Vec<String> = Vec::new();
                 let mut symbol = None;
                 let mut profile = None;
+                let mut result = None;
+                let mut capacity = None;
                 while let Some(key) = access.next_key::<String>()? {
                     if seen.contains(&key) {
                         return Err(de::Error::custom(format!(
@@ -427,6 +431,8 @@ impl<'de> Deserialize<'de> for RawExport {
                     match key.as_str() {
                         "symbol" => symbol = Some(access.next_value()?),
                         "profile" => profile = Some(access.next_value()?),
+                        "result" => result = Some(access.next_value()?),
+                        "capacity" => capacity = Some(access.next_value()?),
                         other => {
                             return Err(de::Error::custom(format!(
                                 "field `exports.<name>.{other}` is unknown"
@@ -444,6 +450,8 @@ impl<'de> Deserialize<'de> for RawExport {
                 Ok(RawExport {
                     symbol: symbol.expect("checked above"),
                     profile: profile.expect("checked above"),
+                    result,
+                    capacity,
                 })
             }
         }
@@ -562,7 +570,7 @@ impl<'de> Deserialize<'de> for SystemLibraries {
     }
 }
 
-/// Parses `text` as a strict schema 1 or 2 descriptor document without
+/// Parses `text` as a strict native descriptor document without
 /// cross-field validation. Duplicate keys at any level and
 /// non-JSON constants are rejected with field-specific messages.
 fn parse_descriptor(text: &str) -> Result<RawDescriptor, String> {
@@ -612,8 +620,8 @@ pub(crate) fn validate_native_package(
     let raw = parse_descriptor(&text)?;
 
     let schema = expect_integer(&raw.schema, "schema")?;
-    if !matches!(schema, 1 | 2) {
-        return Err("field `schema` must be integer 1 or 2".to_owned());
+    if !(1..=3).contains(&schema) {
+        return Err("field `schema` must be integer 1, 2 or 3".to_owned());
     }
     let package = expect_string(&raw.package, "package")?;
     if package != expected_package {
@@ -661,6 +669,11 @@ pub(crate) fn validate_native_package(
             ));
         }
         let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
+        if schema != 3 && (export.result.is_some() || export.capacity.is_some()) {
+            return Err(format!(
+                "exports.{name}: result and capacity require schema 3"
+            ));
+        }
         let signature = if schema == 1 {
             if !is_valid_symbol(symbol) {
                 return Err(format!(
@@ -675,14 +688,15 @@ pub(crate) fn validate_native_package(
             }
             yom_mir::ForeignSignature::LegacyCount
         } else {
-            let expected = format!("yni_{package}_v1_{name}");
+            let prefix = if schema == 3 { "yni3" } else { "yni" };
+            let expected = format!("{prefix}_{package}_v1_{name}");
             if !is_ascii_identifier(package) || symbol != expected {
                 return Err(format!(
                     "field `exports.{name}.symbol` requires a lowercase package and `{expected}`"
                 ));
             }
             let invalid =
-                || format!("field `exports.{name}.profile` requires 1–4 int or string parameters");
+                || format!("field `exports.{name}.profile` requires 1–4 supported parameters");
             let values = export
                 .profile
                 .as_array()
@@ -693,10 +707,30 @@ pub(crate) fn validate_native_package(
                 .map(|value| match value.as_str() {
                     Some("int") => Ok(yom_types::Primitive::Int),
                     Some("string") => Ok(yom_types::Primitive::String),
+                    Some("buffer") if schema == 3 => Ok(yom_types::Primitive::Buffer),
                     _ => Err(invalid()),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
+            if schema == 3 {
+                let result = match export.result.as_ref().and_then(|v| v.as_str()) {
+                    Some("string") => yom_types::Primitive::String,
+                    Some("buffer") => yom_types::Primitive::Buffer,
+                    _ => return Err(format!("exports.{name}.result requires string or buffer")),
+                };
+                let capacity = export
+                    .capacity
+                    .as_ref()
+                    .and_then(|v| v.as_u64())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                yom_mir::ForeignSignature::owned(&params, result, capacity).ok_or_else(|| {
+                    format!(
+                        "exports.{name}: expected 1–4 parameters and integer capacity 1–16777216"
+                    )
+                })?
+            } else {
+                yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
+            }
         };
         let virtual_name = format!("__native_{package}_{name}_{}", exports.len());
         let file_id: SourceId = sources.add_file(virtual_name, symbol.to_owned());

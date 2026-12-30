@@ -1,5 +1,6 @@
 {
-  "id":"YNI-03","phase":4,"status":"ready","required_phase_gate":"P3",
+  "id":"YNI-03","phase":4,"status":"testing","required_phase_gate":"P3",
+  "linux":"CLI build 20261230T183431Z-e70d89781f4b; remote formatting and foreign_calls 20261230T183629Z-a12ce3596381 passed 8 tests (manual benchmark ignored); SDK 20261230T183750Z-fbc282d75d66 passed existing consumers and new C, Rust and direct bypass archives, all three with zero live allocation delta.",
   "title":"Bounded owned text and binary results from a single native call",
   "dependencies":["YNI-02","STR-01"],
   "interface_review":"ACCEPT ses_d380c039bffeTi0N65FEMzhxKG at f88a163, no blockers. Lead accepted ADR-038 for isolated implementation; implementation review remains required.",

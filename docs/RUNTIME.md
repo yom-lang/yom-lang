@@ -7,6 +7,20 @@ Small Rust runtime linked as static archive where possible. Expose versioned int
 
 Contract failure reports clause metadata and terminates immediately; no cleanup guarantee on a fatal exit. Structure, function-parameter and loop invariant failures use the `invariant failed` category with the invariant clause span and the name of the function whose check failed (ADR-028 covers parameter entry, `mut` parameter exit and method return-value checks; test bodies without a function symbol keep the unnamed form).
 
+## Owned native outputs (ADR-038)
+
+`yom_buffer_data` borrows the private backing bytes only until the call
+returns. Pair it with `yom_buffer_len`; empty buffers may have a null data
+pointer. A null handle also gives null/zero. Neither transfers ownership.
+Generated code uses a tracked, zero-filled `yom_alloc(capacity, 1, line,
+column)` scratch block, and frees it once after constructing either result.
+Only on status zero, `yom_foreign_copy(data, length, capacity, text, line,
+column)` checks the unsigned length before any byte access. It returns
+null for a null source, excess length or invalid UTF-8 in text mode.
+Otherwise it copies exactly the prefix, preserving embedded NUL, into a
+fresh counted string or tracked buffer with its own storage. Empty success
+is a non-null owner. Normal allocation traps and active-variant drops apply.
+
 ## Phase 2 runtime implementation
 
 The C ABI runtime shim (`crates/yom-runtime/src/runtime.c`) provides:

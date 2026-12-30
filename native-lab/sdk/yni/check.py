@@ -29,9 +29,9 @@ def run(cwd, *cmd, reject=False):
     return output
 
 
-def generation(root):
+def generation(root, owned=False):
     source = root / "input.json"
-    original = (FIX / "measurements.json").read_text(encoding="utf-8")
+    original = (FIX / ("owned.json" if owned else "measurements.json")).read_text(encoding="utf-8")
     doc = json.loads(original)
 
     def generate(text, dest, reject=False):
@@ -52,7 +52,22 @@ def generation(root):
 
     bad = [original.replace('"schema":', '"schema":2,"schema":'),
            original.replace('"symbol":', '"profile":[],"symbol":', 1),
-           original.replace("yni_measurements_v1_offset", "yni_other_v1_offset")]
+           original.replace("_v1_", "_v2_", 1)]
+    if owned:
+        for value in ["0", "16777217", "true", "4.0", "4e0", "null", '"4"']:
+            bad.append(original.replace('"capacity": 4', '"capacity": ' + value, 1))
+        bad.extend([original.replace('"result": "string"', '"result": "int"', 1),
+                    original.replace('"capacity":', '"capacity": 4, "capacity":', 1),
+                    original.replace('"text"', '"yni3_text"').replace("_v1_text", "_v1_yni3_text"),
+                    original.replace('"schema": 3', '"schema": 2')])
+        for bound in [1, 16777216]:
+            generate(original.replace('"capacity": 4', f'"capacity": {bound}'), root / str(bound))
+        only = {"symbol": "yni3_owned_v1_text", "profile": ["int"], "result": "string", "capacity": 4}
+        output = root / "only"
+        generate(json.dumps({**doc, "exports": {"text": only}}), output)
+        (output / "provider.h").write_text(
+            "int32_t text(int64_t, uint8_t *, uint64_t, uint64_t *);\n")
+        run(output, *CC, "adapter.c")
     for key, value in [("schema", 2.0), ("abi_major", True), ("extra", 1),
                        ("ownership", "retain"), ("panic", "unwind"), ("exports", {})]:
         bad.append(json.dumps({**doc, key: value}))
@@ -80,9 +95,10 @@ def generation(root):
     return fragment
 
 
-def providers(work, package):
+def providers(work, package, owned=False):
     for name in ["provider.h", "provider.c", "provider.rs", "harness.c"]:
-        shutil.copyfile(FIX / name, work / name)
+        fixture = name.replace("provider.", "owned.").replace("harness.c", "owned_harness.c") if owned else name
+        shutil.copyfile(FIX / fixture, work / name)
     c_lib = package / ("measure.lib" if WIN else "measure.a")
     rust_lib = package / ("rustmeasure.lib" if WIN else "rustmeasure.a")
     run(work, *CC, "adapter.c", "provider.c", "harness.c")
@@ -104,6 +120,26 @@ def providers(work, package):
 
     header = (work / "provider.h").read_text()
     prototype = header.splitlines()[1]
+    if owned:
+        for wrong in ["int32_t text();", prototype.replace("uint64_t *", "int64_t *")]:
+            (work / "provider.h").write_text(header.replace(prototype, wrong))
+            run(work, *CC, "adapter.c", reject=True)
+        src = (work / "provider.rs").read_text()
+        (work / "provider.rs").write_text(src.replace("pub fn echo(", "pub fn echo_bytes(")
+            .replace("echo(", "echo_bytes(") +
+            "\npub fn echo(_: &[u8], _: &mut [u8]) -> Result<i64, i32> { Ok(0) }\n")
+        run(work, *RLIB)
+        run(work, *STATIC, "--emit=metadata", reject=True)
+        # Expose the deliberately faulty provider directly, without generated checks.
+        (work / "provider.h").write_text(
+            "".join(f"#define {name} yni3_owned_v1_{name}\n" for name in ["text", "probe", "echo"]) + header)
+        run(work, *CC, "provider.c")
+        direct = package / ("direct.lib" if WIN else "direct.a")
+        if WIN:
+            run(work, "lib", "/nologo", f"/OUT:{direct}", "provider.obj")
+        else:
+            run(work, "ar", "rcs", direct, "provider.o")
+        return c_lib, rust_lib, direct
     for wrong in ["", "int32_t offset();", "int32_t offset(const uint8_t *, int64_t *);",
                   "int32_t offset(uint64_t, const uint8_t *, int64_t *);",
                   prototype.replace("uint64_t", "uint32_t"),
@@ -122,10 +158,12 @@ def providers(work, package):
 
 
 def consume(root, yom, fragment, archives):
+    name = fragment["package"]
+    owned = name == "owned"
     app = root / "app"
     app.mkdir()
     source = app / "main.yom"
-    shutil.copyfile(FIX / source.name, source)
+    shutil.copyfile(FIX / ("owned.yom" if owned else source.name), source)
     (app / "yom.toml").write_text("""schema_version = 1
 [package]
 name = "measure_app"
@@ -133,26 +171,37 @@ version = "0.1.0"
 entry = "main.yom"
 [dependencies]
 measurements = { path = "../measurements" }
-""")
-    package = root / "measurements"
+""".replace("measurements", name))
+    package = root / name
     (package / "yom.toml").write_text("""schema_version = 1
 [package]
 name = "measurements"
 version = "0.1.0"
 [native]
 descriptor = "native.json"
-""")
+""".replace("measurements", name))
     for index, archive in enumerate(archives):
-        descriptor = dict(fragment, target=TARGET, system_libraries=LIBS if index else [],
+        descriptor = dict(fragment, target=TARGET, system_libraries=LIBS if index == 1 else [],
                           artifact={"path": archive.name,
                                     "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()})
-        (package / "native.json").write_text(json.dumps(descriptor))
+        path = package / "native.json"
+        raw = json.dumps(descriptor)
+        if owned and index == 0:
+            for bound in ["0", "16777217", "true", "4.0", "4e0", "null", "4, \"capacity\": 4", "1", "16777216"]:
+                path.write_text(raw.replace('"capacity": 4', '"capacity": ' + bound, 1))
+                run(app, yom, "check", source, reject=bound not in ("1", "16777216"))
+            for invalid in [raw.replace('"result": "string"', '"result": "int"', 1),
+                            raw.replace('"schema": 3', '"schema": 2').replace("yni3_", "yni_"),
+                            raw.replace("yni3_", "yni_", 1)]:
+                path.write_text(invalid)
+                run(app, yom, "check", source, reject=True)
+        path.write_text(raw)
         binary = root / f"demo{index}{EXE}"
         run(app, yom, "check", source)
         run(app, yom, "build", source, "-o", binary)
         lines = run(app, binary).splitlines()
-        assert lines == ["42", "-7", "2", "34", "1", "3"], lines
-        print(f"{archive.name}: {lines}", flush=True)
+        assert lines == (["0"] if owned else ["42", "-7", "2", "34", "1", "3"]), lines
+        print(f"{name}/{archive.name}: {lines}", flush=True)
 
 
 if __name__ == "__main__":
@@ -161,11 +210,12 @@ if __name__ == "__main__":
     metadata = json.loads(run(HERE.parents[2], "cargo", "metadata", "--locked",
                               "--no-deps", "--format-version", "1"))
     cli = Path(metadata["target_directory"]) / "debug" / ("yom" + EXE)
-    with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
-        package = root / "measurements"
-        package.mkdir()
-        with tempfile.TemporaryDirectory(dir=root) as build:
-            fragment = generation(Path(build))
-            archives = providers(Path(build) / "generated", package)
-        consume(root, cli, fragment, archives)
+    for owned in (False, True):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / ("owned" if owned else "measurements")
+            package.mkdir()
+            with tempfile.TemporaryDirectory(dir=root) as build:
+                fragment = generation(Path(build), owned)
+                archives = providers(Path(build) / "generated", package, owned)
+            consume(root, cli, fragment, archives)

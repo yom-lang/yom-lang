@@ -1,4 +1,28 @@
-# YNI-02: preparing an ADR-036 provider
+# Preparing a YNI provider
+
+## Schema 3: owned text and bytes
+
+Use `fixtures/owned.json` with the generator below. Each export declares
+`yni3_<package>_v1_<name>`, a read-only `profile` of 1–4 `string`, `int`
+or `buffer` arguments, a `string` or `buffer` result and a fixed `capacity`
+of 1–16777216 bytes. Document that limit. Yom calls the adapter once and
+returns `Result[T, int]`. Oversized responses must fail, never truncate.
+
+For example `echo(buffer)` takes `const uint8_t *, uint64_t` in C, then
+`uint8_t *dst, uint64_t capacity, uint64_t *written`. Return `int32_t`.
+In Rust implement `pub fn echo(src: &[u8], dst: &mut [u8]) -> Result<usize, i32>`.
+Use `&str` for text input. Write only within scratch, report the exact byte
+count on success (no terminator), and release all provider resources before
+returning. No pointer escapes. See `fixtures/owned.c` and `owned.rs`;
+`probe` intentionally violates the output protocol for negative tests.
+
+Scratch is initialized, exclusive and separate from all inputs and the
+aligned length slot. On error scratch is unspecified and `written` stays
+untouched. Invalid inputs map to 1, range to 2, other errors including
+invalid output text or lengths to 3. Text is strict UTF-8 including NUL.
+See [ADR-038](../../../docs/ADR-038.md) for the complete contract.
+
+## Schema 2: scalar results
 
 Run `python3 generate.py fixtures/measurements.json generated` from this
 directory with an absent destination in a trusted, single-writer parent.

@@ -554,7 +554,7 @@ fn build_external_signatures(
                         })
                         .collect(),
                     return_type: CanonicalType::Result(
-                        Box::new(CanonicalType::Primitive(Primitive::Int)),
+                        Box::new(CanonicalType::Primitive(export.1.signature.result())),
                         Box::new(CanonicalType::Primitive(Primitive::Int)),
                     ),
                     span: export.1.symbol_span,

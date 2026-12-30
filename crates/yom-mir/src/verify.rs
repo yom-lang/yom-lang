@@ -48,6 +48,15 @@ pub enum ForeignSignature {
     LegacyCount,
     /// Schema 2: mixed read arguments and signed output.
     Signed(SignedParams),
+    /// Schema 3: one bounded, caller-owned output.
+    Owned(OwnedSignature),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnedSignature {
+    inputs: SignedParams,
+    result: Primitive,
+    capacity: u32,
 }
 
 /// Bounded and validated once at import. No per-call parameter allocation.
@@ -63,19 +72,54 @@ impl ForeignSignature {
 
     /// Constructs a schema 2 grant only for the reviewed primitive subset.
     pub fn signed(params: &[Primitive]) -> Option<Self> {
+        Self::inputs(params, false).map(Self::Signed)
+    }
+
+    /// Construct a schema 3 grant without widening the schema 2 subset.
+    pub fn owned(params: &[Primitive], result: Primitive, capacity: u32) -> Option<Self> {
+        if !matches!(result, Primitive::String | Primitive::Buffer)
+            || !(1..=16_777_216).contains(&capacity)
+        {
+            return None;
+        }
+        Some(Self::Owned(OwnedSignature {
+            inputs: Self::inputs(params, true)?,
+            result,
+            capacity,
+        }))
+    }
+
+    fn inputs(params: &[Primitive], buffers: bool) -> Option<SignedParams> {
         if !(1..=Self::MAX_PARAMS).contains(&params.len())
-            || !params
-                .iter()
-                .all(|p| matches!(p, Primitive::String | Primitive::Int))
+            || !params.iter().all(|p| {
+                matches!(p, Primitive::String | Primitive::Int)
+                    || (buffers && *p == Primitive::Buffer)
+            })
         {
             return None;
         }
         let mut slots = [Primitive::Int; Self::MAX_PARAMS];
         slots[..params.len()].copy_from_slice(params);
-        Some(Self::Signed(SignedParams {
+        Some(SignedParams {
             params: slots,
             len: params.len(),
-        }))
+        })
+    }
+
+    /// Exact type of the successful Result payload.
+    pub fn result(self) -> Primitive {
+        match self {
+            Self::Owned(p) => p.result,
+            _ => Primitive::Int,
+        }
+    }
+
+    /// Scratch bytes for owned outputs; scalar outputs use a stack slot.
+    pub fn capacity(self) -> Option<u32> {
+        match self {
+            Self::Owned(p) => Some(p.capacity),
+            _ => None,
+        }
     }
 
     /// Ordered Yom argument types for checking and ABI expansion.
@@ -83,6 +127,7 @@ impl ForeignSignature {
         match self {
             Self::LegacyCount => &[Primitive::String],
             Self::Signed(p) => &p.params[..p.len],
+            Self::Owned(p) => &p.inputs.params[..p.inputs.len],
         }
     }
 }
@@ -198,7 +243,7 @@ pub fn verify_module_with_env(
 /// A `CallTarget::Foreign(span)` instruction is accepted only when
 /// `span` is exactly granted, initialized arguments match its
 /// declared signature, and its destination has the canonical
-/// `Result[int, int]` shape. Every other foreign target — including
+/// `Result[T, int]` shape for its granted T. Other targets — including
 /// a forged span in an otherwise well-shaped call — is `E9000`.
 /// [`verify_module`] and [`verify_module_with_env`] pass empty
 /// foreign grants, so they reject every foreign call.
@@ -1635,28 +1680,25 @@ impl Verifier {
         ok_is_string && err_is_input
     }
 
-    /// Whether `ty` is the canonical `Result[int, int]` specialization
-    /// (ADR-034): exactly `Ok` (discriminant 0, one `int` payload at
-    /// offset 8) and `Err` (discriminant 1, one `int` payload at
-    /// offset 8), Copy, with payload offset 8 and layout 16/8.
+    /// Only scalar results are Copy; owned Ok payloads require drop.
     /// Malformed metadata simply returns `false` (never panics).
-    fn is_canonical_result_int(&self, ty: Option<Type>) -> bool {
+    fn is_canonical_result(&self, ty: Option<Type>, signature: ForeignSignature) -> bool {
         let Some(Type::Enum(symbol)) = ty else {
             return false;
         };
         let Some(info) = self.enums.get(&symbol) else {
             return false;
         };
-        info.is_foreign_result()
+        info.is_foreign_result(signature)
     }
 }
 
 impl crate::ir::MirEnum {
     /// Shared by verification and emission so ABI layout checks cannot drift.
-    pub fn is_foreign_result(&self) -> bool {
+    pub fn is_foreign_result(&self, signature: ForeignSignature) -> bool {
         let info = self;
         if info.variants.len() != 2
-            || !info.copyable
+            || info.copyable != (signature.result() == Primitive::Int)
             || info.payload_offset != 8
             || info.layout.size != 16
             || info.layout.align != 8
@@ -1673,10 +1715,9 @@ impl crate::ir::MirEnum {
             && err.discriminant == 1
             && ok.payload.len() == 1
             && err.payload.len() == 1
-            && ok
-                .payload
-                .first()
-                .is_some_and(|field| field.ty == Type::int() && field.offset == 8)
+            && ok.payload.first().is_some_and(|field| {
+                field.ty == Type::primitive(signature.result()) && field.offset == 8
+            })
             && err
                 .payload
                 .first()
@@ -1687,7 +1728,7 @@ impl crate::ir::MirEnum {
 impl Verifier {
     /// Verifies one native foreign call: the virtual symbol
     /// span and signature must be driver-granted, and the destination must have
-    /// the canonical `Result[int, int]` shape. Every defect is E9000.
+    /// the granted `Result[T, int]` shape. Every defect is E9000.
     fn verify_foreign_call(
         &mut self,
         function: &MirFunction,
@@ -1725,11 +1766,12 @@ impl Verifier {
         }
         let dest_ty =
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
-        if !self.is_canonical_result_int(dest_ty) {
+        if !self.is_canonical_result(dest_ty, signature) {
             self.error(
                 span,
                 format!(
-                    "foreign call destination must be Result[int, int], found `{}`",
+                    "foreign call destination must be Result[{}, int], found `{}`",
+                    Type::primitive(signature.result()),
                     dest_ty
                         .map(|ty| ty.to_string())
                         .unwrap_or_else(|| "none".to_owned())

@@ -1488,21 +1488,37 @@ impl<'a> CodegenContext<'a> {
                         "foreign call has no destination".to_owned(),
                     ));
                 };
-                let symbol = foreign_symbol_text(self.sources, foreign_span, legacy)?;
-                let shell =
-                    resolve_foreign_result_shell(self.mir, local_type(function, dest_local)?)?;
-                let mut words = Vec::with_capacity(2 * args.len() + 1);
+                let symbol = foreign_symbol_text(self.sources, foreign_span, signature)?;
+                let shell = resolve_foreign_result_shell(
+                    self.mir,
+                    local_type(function, dest_local)?,
+                    signature,
+                )?;
+                let mut words = Vec::with_capacity(2 * args.len() + 3);
                 for (arg, &param) in args.iter().zip(signature.params()) {
                     let value =
                         self.emit_operand(builder, arg, Type::primitive(param), function, slots)?;
-                    words.push(value);
-                    if param == Primitive::String {
-                        let len_fn = self
+                    if param == Primitive::Buffer {
+                        let data = self
                             .module
-                            .declare_func_in_func(self.runtime.string_len, builder.func);
+                            .declare_func_in_func(self.runtime.buffer_data, builder.func);
+                        let call = builder.ins().call(data, &[value]);
+                        words.push(*builder.inst_results(call).first().ok_or_else(|| {
+                            CodegenError::Unsupported("missing buffer data".into())
+                        })?);
+                    } else {
+                        words.push(value);
+                    }
+                    if matches!(param, Primitive::String | Primitive::Buffer) {
+                        let len = if param == Primitive::String {
+                            self.runtime.string_len
+                        } else {
+                            self.runtime.buffer_len
+                        };
+                        let len_fn = self.module.declare_func_in_func(len, builder.func);
                         let len_call = builder.ins().call(len_fn, &[value]);
                         words.push(*builder.inst_results(len_call).first().ok_or_else(|| {
-                            CodegenError::Unsupported("yom_string_len returned no value".to_owned())
+                            CodegenError::Unsupported("missing native input length".into())
                         })?);
                     }
                 }
@@ -1513,8 +1529,25 @@ impl<'a> CodegenContext<'a> {
                         3,
                     ),
                 );
-                let zero = builder.ins().iconst(types::I64, 0);
-                builder.ins().stack_store(types::I64, zero, out_slot, 0);
+                let scratch = if let Some(size) = signature.capacity() {
+                    let data = self.emit_alloc(
+                        builder,
+                        Layout {
+                            size: size as usize,
+                            align: 1,
+                        },
+                        span,
+                    )?;
+                    let capacity = builder.ins().iconst(types::I64, i64::from(size));
+                    words.extend([data, capacity]);
+                    Some((data, capacity))
+                } else {
+                    None
+                };
+                let initial = builder
+                    .ins()
+                    .iconst(types::I64, if scratch.is_some() { -1 } else { 0 });
+                builder.ins().stack_store(types::I64, initial, out_slot, 0);
                 let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
                 words.push(out_addr);
                 let foreign_id = if let Some(id) = self.foreign_symbols.get(&symbol).copied() {
@@ -1565,15 +1598,38 @@ impl<'a> CodegenContext<'a> {
                 let raw_count = builder
                     .ins()
                     .stack_load(types::I64, types::I64, out_slot, 0);
-                if legacy {
+                let payload = if let Some((data, capacity)) = scratch {
+                    let text = builder.ins().iconst(
+                        types::I64,
+                        i64::from(signature.result() == Primitive::String),
+                    );
+                    let (line, column) = env_call_location(builder, self.sources, span);
+                    let copy = self
+                        .module
+                        .declare_func_in_func(self.runtime.foreign_copy, builder.func);
+                    let call = builder
+                        .ins()
+                        .call(copy, &[data, raw_count, capacity, text, line, column]);
+                    let owned = *builder
+                        .inst_results(call)
+                        .first()
+                        .ok_or_else(|| CodegenError::Unsupported("missing native output".into()))?;
+                    let valid = builder.ins().icmp_imm_s(IntCC::NotEqual, owned, 0);
+                    builder
+                        .ins()
+                        .brif(valid, ok_block, &[], unexpected_block, &[]);
+                    owned
+                } else if legacy {
                     let too_big =
                         builder
                             .ins()
                             .icmp_imm_s(IntCC::UnsignedGreaterThan, raw_count, i64::MAX);
                     builder.ins().brif(too_big, range_block, &[], ok_block, &[]);
+                    raw_count
                 } else {
                     builder.ins().jump(ok_block, &[]);
-                }
+                    raw_count
+                };
 
                 builder.switch_to_block(ok_block);
                 let ok_ptr = self.emit_result_with_payload(
@@ -1581,7 +1637,7 @@ impl<'a> CodegenContext<'a> {
                     shell.layout,
                     shell.ok_discriminant,
                     shell.ok_offset,
-                    raw_count,
+                    payload,
                     span,
                 )?;
                 store_local(builder, dest_local, slots, ok_ptr)?;
@@ -1627,6 +1683,12 @@ impl<'a> CodegenContext<'a> {
                 builder.ins().jump(continuation, &[]);
 
                 builder.switch_to_block(continuation);
+                if let Some((data, _)) = scratch {
+                    let free = self
+                        .module
+                        .declare_func_in_func(self.runtime.free, builder.func);
+                    builder.ins().call(free, &[data]);
+                }
                 Ok(())
             }
             CallTarget::Env(op) => {
@@ -5008,7 +5070,7 @@ fn is_valid_foreign_symbol(symbol: &str) -> bool {
 fn foreign_symbol_text(
     sources: &SourceMap,
     span: SourceSpan,
-    legacy: bool,
+    signature: yom_mir::ForeignSignature,
 ) -> Result<String, CodegenError> {
     let file = sources.file(span.file()).ok_or_else(|| {
         CodegenError::Unsupported("foreign symbol span has no source file".to_owned())
@@ -5016,9 +5078,14 @@ fn foreign_symbol_text(
     let symbol = file.text().get(span.start()..span.end()).ok_or_else(|| {
         CodegenError::Unsupported("foreign symbol span is out of range".to_owned())
     })?;
-    if !legacy {
+    if signature != yom_mir::ForeignSignature::LegacyCount {
+        let prefix = if signature.capacity().is_some() {
+            "yni3_"
+        } else {
+            "yni_"
+        };
         // Scan once even when package or export names contain `_v1_`.
-        if !symbol.strip_prefix("yni_").is_some_and(|s| {
+        if !symbol.strip_prefix(prefix).is_some_and(|s| {
             s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && s.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -5036,19 +5103,16 @@ fn foreign_symbol_text(
     Ok(symbol.to_owned())
 }
 
-/// Resolves the canonical `Result[int, int]` shell for a foreign
-/// call destination from verified MIR metadata: exactly `Ok`
-/// (discriminant 0) and `Err` (discriminant 1), each with one
-/// `int` payload at offset 8, Copy, payload offset 8, and layout
-/// 16 bytes with alignment 8. Any other shape is unsupported.
+/// Resolve the exact Result shell permitted by the verified signature.
 fn resolve_foreign_result_shell(
     mir: &MirModule,
     dest_ty: Type,
+    signature: yom_mir::ForeignSignature,
 ) -> Result<ForeignResultShell, CodegenError> {
     let result = mir_enum_for_type(mir, dest_ty, "foreign call result")?;
-    if !result.is_foreign_result() {
+    if !result.is_foreign_result(signature) {
         return Err(CodegenError::Unsupported(format!(
-            "foreign call destination enum `{}` is not the canonical Result[int, int] shell",
+            "foreign call destination enum `{}` does not match the declared Result shell",
             result.name
         )));
     }
