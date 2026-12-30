@@ -70,14 +70,16 @@ pub enum TemplateStmt {
     Bind(usize, String, bool, TemplateValue),
     /// Reassign an existing symbolic local.
     Assign(usize, TemplateValue),
-    /// A checked local declaration or assignment with concrete types.
-    Local(Box<HirStmt>),
+    /// A concrete local statement or loop control transfer.
+    Fixed(Box<HirStmt>),
     /// Return a parameter or a concrete expression.
     Return(TemplateValue),
     /// Check an assertion.
     Assert(HirExpr),
     /// Conditional control flow.
     If(HirExpr, TemplateBlock, Option<TemplateBlock>),
+    /// Loop with concrete condition and checked invariants.
+    While(HirExpr, Vec<HirInvariant>, TemplateBlock),
 }
 
 /// A module in typed HIR form.

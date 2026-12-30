@@ -330,8 +330,20 @@ impl Lowerer<'_> {
                         .instance_locals
                         .get(symbol)
                         .ok_or_else(|| self.internal(stmt.span, "missing generic local"))?;
-                    TemplateStmt::Local(Box::new(local))
+                    TemplateStmt::Fixed(Box::new(local))
                 }
+                StmtKind::Break | StmtKind::Continue => {
+                    TemplateStmt::Fixed(Box::new(self.lower_statement(stmt)?))
+                }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body,
+                } => TemplateStmt::While(
+                    self.lower_expr(condition)?,
+                    self.lower_loop_invariants(invariants)?,
+                    self.template_block(body, request)?,
+                ),
                 StmtKind::Return { value: Some(expr) } => {
                     TemplateStmt::Return(self.template_value(expr, request)?)
                 }
@@ -893,6 +905,22 @@ impl Lowerer<'_> {
         })
     }
 
+    fn lower_loop_invariants(
+        &mut self,
+        invariants: &[yom_ast::InvariantClause],
+    ) -> Result<Vec<HirInvariant>, Box<Diagnostic>> {
+        invariants
+            .iter()
+            .map(|invariant| {
+                Ok(HirInvariant {
+                    self_symbol: None,
+                    expr: self.lower_expr(&invariant.expr)?,
+                    span: invariant.span,
+                })
+            })
+            .collect()
+    }
+
     fn lower_statement(&mut self, statement: &Stmt) -> Result<HirStmt, Box<Diagnostic>> {
         let kind = match &statement.kind {
             StmtKind::Let {
@@ -986,22 +1014,11 @@ impl Lowerer<'_> {
                 condition,
                 invariants,
                 body,
-            } => {
-                let condition = self.lower_expr(condition)?;
-                let mut lowered_invariants = Vec::with_capacity(invariants.len());
-                for invariant in invariants {
-                    lowered_invariants.push(HirInvariant {
-                        self_symbol: None,
-                        expr: self.lower_expr(&invariant.expr)?,
-                        span: invariant.span,
-                    });
-                }
-                HirStmtKind::While {
-                    condition,
-                    invariants: lowered_invariants,
-                    body: self.lower_block(body)?,
-                }
-            }
+            } => HirStmtKind::While {
+                condition: self.lower_expr(condition)?,
+                invariants: self.lower_loop_invariants(invariants)?,
+                body: self.lower_block(body)?,
+            },
             StmtKind::Match { scrutinee, arms } => {
                 let scrutinee = self.lower_expr(scrutinee)?;
                 let mut lowered_arms = Vec::with_capacity(arms.len());

@@ -4425,6 +4425,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
+    fn check_loop_header(&mut self, condition: &Expr, invariants: &[yom_ast::InvariantClause]) {
+        self.infer_expr(condition, Some(Type::bool()));
+        for invariant in invariants {
+            self.check_predicate(&invariant.expr, "loop invariant");
+        }
+    }
+
     fn check_statement(&mut self, statement: &Stmt) {
         match &statement.kind {
             StmtKind::Let {
@@ -4582,10 +4589,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 invariants,
                 body,
             } => {
-                let _ = self.infer_expr(condition, Some(Type::bool()));
-                for invariant in invariants {
-                    self.check_predicate(&invariant.expr, "loop invariant");
-                }
+                self.check_loop_header(condition, invariants);
                 self.loop_depth += 1;
                 self.check_block(body);
                 self.loop_depth -= 1;

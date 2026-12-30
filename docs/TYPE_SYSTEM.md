@@ -166,7 +166,11 @@ fn choose[T](take a: T, take b: T, first: bool) -> T:
 
 `choose(move a, move b, false)` transfers **both** owned inputs. It returns
 the second and drops the first. Nested `if`/`else`, `assert` and early
-returns use the same spelling as in concrete functions. Conditions and
+returns use the same spelling as in concrete functions. A `while` loop can
+use `break`, `continue` and loop invariants. For example, a loop that
+increments `i` can check `invariant i >= 0` on every entry, including
+after `continue`. Moving an owned input on one iteration makes it
+unavailable on the next unless it has been replaced. Conditions and
 computed return expressions currently use concrete primitive types. The
 checker verifies every branch before specialization, even in an unused
 function. An early return still runs the function's postconditions.

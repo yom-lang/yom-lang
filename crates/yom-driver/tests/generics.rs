@@ -126,6 +126,24 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_loops_preserve_symbolic_bindings_and_owned_exits() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn repeat[T](x: T, n: int) -> T:\n",
+        "    var value = x\n    var i = 0\n    while i < n:\n",
+        "        invariant i >= 0\n        i += 1\n        if i == 1:\n            continue\n",
+        "        value = id(value)\n        if i == 3:\n            break\n",
+        "    return value\n",
+        "fn choose[T](take x: T, take y: T, n: int) -> T:\n",
+        "    var i = 0\n    while i < n:\n        i += 1\n",
+        "        if i == 2:\n            return x\n    return y\n",
+        "fn main():\n    print(repeat(9, 4))\n    print(repeat(true, 2))\n",
+        "    let a = \"left\"\n    let b = \"right\"\n    print(choose(move a, move b, 3))\n",
+    );
+    parity("generic_loops", source, 5, "9\ntrue\nleft\n");
+}
+
+#[test]
 fn forwarded_options_preserve_types_and_bound_growing_recursion() {
     let source = concat!(
         "fn count[T](x: T, y: T) -> int:\n    return 2\n",
@@ -398,6 +416,18 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[T](x: T) -> T:\n    break\n    return x\nfn main():\n    print(0)\n",
+            "E2011",
+        ),
+        (
+            "fn bad[T](x: T) -> T:\n    while false:\n        invariant 1\n        break\n    return x\nfn main():\n    print(0)\n",
+            "E2020",
+        ),
+        (
+            "fn bad[T](take x: T, n: int) -> int:\n    var i = 0\n    while i < n:\n        let consumed = x\n        i += 1\n    return i\nfn main():\n    let s = \"s\"\n    print(bad(move s, 2))\n",
+            "E2001",
+        ),
         (
             "fn count[T](x: T) -> int:\n    return 1\nfn bad[T](x: T) -> int:\n    return count(Option.Some(x))\nfn main():\n    print(bad(\"borrowed\"))\n",
             "E2001",

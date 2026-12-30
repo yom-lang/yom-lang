@@ -7,8 +7,10 @@ at `2a81cd1`. [P4.03](phase-04/P4.03.json) is in progress. Private templates
 support inferred and annotated locals, reassignment, and nested read-only
 generic calls in initializers and returns. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
-primitive parameters and results. Conditional bodies support assertions,
-early returns and concrete expressions. Private generic structs and enums
+primitive parameters and results. Generic bodies support assertions,
+early returns and `while` loops with concrete invariants. Forwarding
+`Option.Some(x)` preserves ownership and the 64-level expansion limit.
+Private generic structs and enums
 support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.

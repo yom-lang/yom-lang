@@ -2648,7 +2648,14 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     }
     for (_, stmt) in &mut block.statements {
         match stmt {
-            TemplateStmt::Local(local) => remap_stmt(local, map),
+            TemplateStmt::Fixed(stmt) => remap_stmt(stmt, map),
+            TemplateStmt::While(condition, invariants, body) => {
+                remap_expr(condition, map);
+                for invariant in invariants {
+                    remap_expr(&mut invariant.expr, map);
+                }
+                remap_template(body, map);
+            }
             TemplateStmt::Bind(_, _, _, value)
             | TemplateStmt::Assign(_, value)
             | TemplateStmt::Return(value) => remap_value(value, map),

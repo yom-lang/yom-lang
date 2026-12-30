@@ -438,6 +438,16 @@ fn private_generic_contracts_relocate_with_their_module() {
 }
 
 #[test]
+fn generic_loop_checks_invariant_on_continue() {
+    let source = concat!(
+        "fn advance[T](x: T) -> T:\n    var i = 0\n    while i < 2:\n",
+        "        invariant i == 0\n        i += 1\n        continue\n    return x\n",
+        "fn main():\n    print(advance(true))\n",
+    );
+    assert_native_contract_failure(source, "loop_continue", "", "invariant", "advance", 4, 9);
+}
+
+#[test]
 fn generic_invariant_uses_each_concrete_receiver_and_original_span() {
     let source = concat!(
         "struct Tagged[T]:\n    item: T\n    tag: int\n    invariant self.tag >= 0\n",

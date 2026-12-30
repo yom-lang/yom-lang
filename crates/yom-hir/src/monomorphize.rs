@@ -99,7 +99,12 @@ fn specialize_block(
                     value: expression(value, target_ty)?,
                 }
             }
-            TemplateStmt::Local(local) => local.kind.clone(),
+            TemplateStmt::Fixed(stmt) => stmt.kind.clone(),
+            TemplateStmt::While(condition, invariants, body) => HirStmtKind::While {
+                condition: condition.clone(),
+                invariants: invariants.clone(),
+                body: specialize_block(body, instance, params, result, results)?,
+            },
             TemplateStmt::Return(value) => HirStmtKind::Return {
                 value: Some(expression(value, result)?),
             },

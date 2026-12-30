@@ -727,6 +727,25 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                     self.template_operand(f, body, expr, Some(body.result))?;
                 }
+                StmtKind::While {
+                    condition,
+                    invariants,
+                    body: loop_body,
+                } => {
+                    if !self.fixed_expression(condition, None)
+                        || invariants
+                            .iter()
+                            .any(|i| !self.fixed_expression(&i.expr, None))
+                    {
+                        return None;
+                    }
+                    self.check_loop_header(condition, invariants);
+                    self.loop_depth += 1;
+                    let checked = self.check_template_block(loop_body, f, body);
+                    self.loop_depth -= 1;
+                    checked?;
+                }
+                StmtKind::Break | StmtKind::Continue => self.check_statement(statement),
                 StmtKind::Assert { condition } | StmtKind::If { condition, .. } => {
                     if !self.fixed_expression(condition, None) {
                         return None;
