@@ -15,7 +15,7 @@ pub use yom_ast::{AssignOp, BinaryOp, ContractKind, ParamMode, ReceiverMode, Una
 mod lower;
 mod monomorphize;
 
-pub use lower::lower_module;
+pub use lower::{lower_module, lower_module_with_foreign};
 pub use monomorphize::monomorphize;
 
 /// An import declaration preserved for later module phases.
@@ -516,6 +516,12 @@ pub struct HirExpr {
 pub enum CallTarget {
     /// A module function or flattened method by resolved symbol.
     Function(SymbolId),
+    /// A validated native-package export (ADR-034): the span is the
+    /// compiler-private virtual symbol span whose source text is the
+    /// provider's exact C symbol. Only driver-constructed grants may
+    /// let this reach verification/codegen; ordinary lowering never
+    /// produces it.
+    Foreign(SourceSpan),
     /// The `print` builtin.
     Print,
     /// Deep-copy builtin `clone(x)`.

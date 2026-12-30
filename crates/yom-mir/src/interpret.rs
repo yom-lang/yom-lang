@@ -176,6 +176,23 @@ impl Interpreter {
         arguments: &[OsString],
         environment: &[(OsString, OsString)],
     ) -> (ExecutionResult, Option<ContractDetail>) {
+        // ADR-034: native foreign calls are unsupported here. The
+        // module-wide preflight runs before any instruction (and
+        // before entry-point lookup), so no stub value is produced
+        // and no provider is ever invoked.
+        if let Some(span) = first_foreign_call_span(module.module()) {
+            return (
+                ExecutionResult {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    outcome: ExecutionOutcome::Unsupported {
+                        message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                        span: Some(span),
+                    },
+                },
+                None,
+            );
+        }
         /// Adapts the caller's borrowed reader to the runner's owned box.
         struct Borrowed<'x>(&'x mut (dyn std::io::Read + 'x));
 
@@ -248,6 +265,17 @@ impl Interpreter {
     /// Executes the test body at `test_index` in source order on verified MIR.
     pub fn run_test(&self, module: &VerifiedMir, test_index: usize) -> ExecutionResult {
         let module = module.module();
+        // ADR-034 module-wide preflight, as for `main` above.
+        if let Some(span) = first_foreign_call_span(module) {
+            return ExecutionResult {
+                stdout: String::new(),
+                stderr: String::new(),
+                outcome: ExecutionOutcome::Unsupported {
+                    message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                    span: Some(span),
+                },
+            };
+        }
         let Some(test) = module.tests.get(test_index) else {
             return ExecutionResult {
                 stdout: String::new(),
@@ -323,6 +351,17 @@ pub enum ExecutionOutcome {
     },
     /// The requested entry function or test does not exist.
     InvalidEntry(String),
+    /// Execution is unsupported on this path (ADR-034): a native
+    /// foreign call was found by the module preflight (or,
+    /// defensively, during dispatch). This corresponds to
+    /// `DiagnosticCode::UNSUPPORTED_EXECUTION` (`E0003`); no stub
+    /// value is produced and no provider is invoked.
+    Unsupported {
+        /// Fixed unsupported-execution message.
+        message: String,
+        /// Span of the first foreign call instruction, when known.
+        span: Option<SourceSpan>,
+    },
     /// The verified MIR was internally inconsistent, violating verifier
     /// assumptions.
     InternalError(String),
@@ -814,6 +853,48 @@ fn read_line_from(reader: &mut dyn std::io::Read) -> Result<String, usize> {
     }
 }
 
+/// Fixed message for interpreter-unsupported native foreign calls
+/// (ADR-034; `DiagnosticCode::UNSUPPORTED_EXECUTION`, `E0003`).
+const FOREIGN_UNSUPPORTED_MESSAGE: &str =
+    "native foreign calls are not supported by the interpreter";
+
+/// Returns the span of the first `CallTarget::Foreign` call
+/// instruction in module function order, then test order (ADR-034
+/// interpreter preflight; the span is the call instruction's span).
+fn first_foreign_call_span(module: &MirModule) -> Option<SourceSpan> {
+    for function in &module.functions {
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if matches!(
+                    instruction.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::Foreign(_),
+                        ..
+                    }
+                ) {
+                    return Some(instruction.span);
+                }
+            }
+        }
+    }
+    for test in &module.tests {
+        for block in &test.function.blocks {
+            for instruction in &block.instructions {
+                if matches!(
+                    instruction.kind,
+                    InstructionKind::Call {
+                        target: CallTarget::Foreign(_),
+                        ..
+                    }
+                ) {
+                    return Some(instruction.span);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[derive(Debug)]
 enum RunError {
     Trap {
@@ -822,6 +903,10 @@ enum RunError {
     },
     StepLimit,
     RecursionLimit,
+    Unsupported {
+        message: String,
+        span: Option<SourceSpan>,
+    },
     Internal(String),
 }
 
@@ -833,6 +918,7 @@ impl RunError {
             Self::RecursionLimit => ExecutionOutcome::RecursionLimitExceeded {
                 limit: recursion_limit,
             },
+            Self::Unsupported { message, span } => ExecutionOutcome::Unsupported { message, span },
             Self::Internal(message) => ExecutionOutcome::InternalError(message),
         }
     }
@@ -2196,6 +2282,12 @@ impl<'a, 'i> Runner<'a, 'i> {
                         };
                         self.stdout.push_str(&text);
                         self.stdout.push('\n');
+                    }
+                    CallTarget::Foreign(_) => {
+                        return Err(RunError::Unsupported {
+                            message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
+                            span: Some(span),
+                        });
                     }
                     CallTarget::Function(_) => unreachable!("handled by exec_instruction"),
                     CallTarget::DiscardResult => {

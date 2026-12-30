@@ -27,10 +27,30 @@ pub fn lower_module(
     resolution: &Resolution,
     type_info: &TypeInfo,
 ) -> Result<HirModule, Box<Diagnostic>> {
+    lower_module_with_foreign(
+        module,
+        resolution,
+        type_info,
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Lowers a type-checked module into typed HIR, mapping each external
+/// placeholder symbol present in `foreign_targets` to
+/// [`CallTarget::Foreign`] with the mapped virtual symbol span instead
+/// of an ordinary function/testing-assert dispatch (ADR-034). All
+/// other lowering is identical to [`lower_module`].
+pub fn lower_module_with_foreign(
+    module: &Module,
+    resolution: &Resolution,
+    type_info: &TypeInfo,
+    foreign_targets: &std::collections::HashMap<SymbolId, SourceSpan>,
+) -> Result<HirModule, Box<Diagnostic>> {
     let mut lowerer = Lowerer {
         module,
         resolution,
         type_info,
+        foreign_targets,
         instance_locals: Default::default(),
         contract_receivers: Default::default(),
         symbolic_locals: Default::default(),
@@ -239,6 +259,7 @@ struct Lowerer<'a> {
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
+    foreign_targets: &'a std::collections::HashMap<SymbolId, SourceSpan>,
     /// Checked return type of the function body currently being
     /// lowered (P3.10): `?` propagation needs the enclosing
     /// `Result[U, E]` specialization, which only the function context
@@ -1352,9 +1373,12 @@ impl Lowerer<'_> {
                     // resolved external identity, they lower to the
                     // caller-location assertion targets below while
                     // keeping the written arguments and call span.
-                    let target = self
-                        .testing_assert_target(target)
-                        .unwrap_or(CallTarget::Function(target));
+                    let target = match self.foreign_targets.get(&target) {
+                        Some(span) => CallTarget::Foreign(*span),
+                        None => self
+                            .testing_assert_target(target)
+                            .unwrap_or(CallTarget::Function(target)),
+                    };
                     let mut lowered_args = Vec::with_capacity(args.len());
                     for arg in args {
                         lowered_args.push(self.lower_expr(arg)?);

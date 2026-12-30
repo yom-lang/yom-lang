@@ -23,6 +23,33 @@ mod env_calls;
 
 pub use env_calls::EnvGrants;
 
+/// Driver-only grants for validated native-package foreign calls
+/// (ADR-034): the exact virtual symbol spans the driver built from
+/// descriptor/target/ABI/digest-validated `NativeModule` exports.
+/// The span set is private and there is no public mutable insertion
+/// API, so user code cannot mint a grant. Default and env-only
+/// verification carry empty grants and reject every
+/// [`CallTarget::Foreign`] as `E9000`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForeignGrants {
+    spans: HashSet<SourceSpan>,
+}
+
+impl ForeignGrants {
+    /// Builds the grant set from the driver's validated virtual
+    /// symbol spans.
+    pub fn new(spans: impl IntoIterator<Item = SourceSpan>) -> Self {
+        Self {
+            spans: spans.into_iter().collect(),
+        }
+    }
+
+    /// Whether `span` is exactly a granted foreign symbol span.
+    pub fn allows(&self, span: SourceSpan) -> bool {
+        self.spans.contains(&span)
+    }
+}
+
 /// An opaque token proving that a [`MirModule`] passed [`verify_module`].
 ///
 /// Codegen and the MIR interpreter accept only this token; its field is
@@ -70,7 +97,7 @@ impl VerifiedMir {
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
 pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_with_grants(module, None)
+    verify_module_inner(module, None, ForeignGrants::default())
 }
 
 /// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`/`std.process`
@@ -92,14 +119,34 @@ pub fn verify_module_with_env(
     module: &MirModule,
     grants: &EnvGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_with_grants(module, Some(grants.clone()))
+    verify_module_inner(module, Some(grants.clone()), ForeignGrants::default())
 }
 
-fn verify_module_with_grants(
+/// Verifies `module` with optional trusted env grants plus
+/// driver-only native foreign grants (ADR-034) and returns the same
+/// opaque [`VerifiedMir`] token on success.
+///
+/// A `CallTarget::Foreign(span)` instruction is accepted only when
+/// `span` is exactly granted, it has exactly one initialized
+/// `string` argument, and its destination has the canonical
+/// `Result[int, int]` shape. Every other foreign target — including
+/// a forged span in an otherwise well-shaped call — is `E9000`.
+/// [`verify_module`] and [`verify_module_with_env`] pass empty
+/// foreign grants, so they reject every foreign call.
+pub fn verify_module_with_grants(
+    module: &MirModule,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+) -> Result<VerifiedMir, Vec<Diagnostic>> {
+    verify_module_inner(module, env.cloned(), foreign.clone())
+}
+
+fn verify_module_inner(
     module: &MirModule,
     grants: Option<EnvGrants>,
+    foreign_grants: ForeignGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    let mut verifier = Verifier::new_with_grants(grants);
+    let mut verifier = Verifier::new_with_grants(grants, foreign_grants);
     verifier.verify(module);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
@@ -129,6 +176,9 @@ struct Verifier {
     /// Trusted `std.env` grant context (ADR-029), or `None` for
     /// default verification, which grants no env operations.
     env_grants: Option<EnvGrants>,
+    /// Driver-only native foreign grants (ADR-034); empty outside
+    /// [`verify_module_with_grants`], rejecting every foreign call.
+    foreign_grants: ForeignGrants,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -140,7 +190,7 @@ pub(super) struct NominalMaps<'a> {
 }
 
 impl Verifier {
-    fn new_with_grants(env_grants: Option<EnvGrants>) -> Self {
+    fn new_with_grants(env_grants: Option<EnvGrants>, foreign_grants: ForeignGrants) -> Self {
         Self {
             signatures: HashMap::new(),
             structs: HashMap::new(),
@@ -148,6 +198,7 @@ impl Verifier {
             diagnostics: Vec::new(),
             resource_hooks: HashSet::new(),
             env_grants,
+            foreign_grants,
         }
     }
 
@@ -1514,6 +1565,99 @@ impl Verifier {
         ok_is_string && err_is_input
     }
 
+    /// Whether `ty` is the canonical `Result[int, int]` specialization
+    /// (ADR-034): exactly `Ok` (discriminant 0, one `int` payload at
+    /// offset 8) and `Err` (discriminant 1, one `int` payload at
+    /// offset 8), Copy, with payload offset 8 and layout 16/8.
+    /// Malformed metadata simply returns `false` (never panics).
+    fn is_canonical_result_int(&self, ty: Option<Type>) -> bool {
+        let Some(Type::Enum(symbol)) = ty else {
+            return false;
+        };
+        let Some(info) = self.enums.get(&symbol) else {
+            return false;
+        };
+        if info.variants.len() != 2
+            || !info.copyable
+            || info.payload_offset != 8
+            || info.layout.size != 16
+            || info.layout.align != 8
+        {
+            return false;
+        }
+        let (Some(ok), Some(err)) = (
+            info.variants.iter().find(|variant| variant.name == "Ok"),
+            info.variants.iter().find(|variant| variant.name == "Err"),
+        ) else {
+            return false;
+        };
+        ok.discriminant == 0
+            && err.discriminant == 1
+            && ok.payload.len() == 1
+            && err.payload.len() == 1
+            && ok
+                .payload
+                .first()
+                .is_some_and(|field| field.ty == Type::int() && field.offset == 8)
+            && err
+                .payload
+                .first()
+                .is_some_and(|field| field.ty == Type::int() && field.offset == 8)
+    }
+
+    /// Verifies one native foreign call (ADR-034): the virtual symbol
+    /// span must be driver-granted, there must be exactly one
+    /// initialized `string` argument, and the destination must have
+    /// the canonical `Result[int, int]` shape. Every defect is E9000.
+    fn verify_foreign_call(
+        &mut self,
+        function: &MirFunction,
+        dest: &Option<LocalId>,
+        foreign_span: SourceSpan,
+        args: &[Operand],
+        initialized: Option<&[LocalFlow]>,
+        span: SourceSpan,
+    ) {
+        if !self.foreign_grants.allows(foreign_span) {
+            self.error(span, "ungranted foreign call target");
+        }
+        if args.len() != 1 {
+            self.error(
+                span,
+                format!("foreign call expects 1 argument, found {}", args.len()),
+            );
+        } else {
+            self.check_operand(
+                function,
+                &args[0],
+                Type::primitive(Primitive::String),
+                initialized,
+                span,
+                "foreign call argument",
+            );
+            self.check_value_complete(
+                function,
+                &args[0],
+                initialized,
+                span,
+                "foreign call argument",
+            );
+        }
+        let dest_ty =
+            dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
+        if !self.is_canonical_result_int(dest_ty) {
+            self.error(
+                span,
+                format!(
+                    "foreign call destination must be Result[int, int], found `{}`",
+                    dest_ty
+                        .map(|ty| ty.to_string())
+                        .unwrap_or_else(|| "none".to_owned())
+                ),
+            );
+        }
+    }
+
     fn local_type(
         &mut self,
         function: &MirFunction,
@@ -2570,6 +2714,16 @@ impl Verifier {
                     if dest.is_some() {
                         self.error(span, "`print` returns void but call has a destination");
                     }
+                }
+                CallTarget::Foreign(foreign_span) => {
+                    self.verify_foreign_call(
+                        function,
+                        dest,
+                        *foreign_span,
+                        args,
+                        initialized,
+                        span,
+                    );
                 }
                 CallTarget::Function(symbol) => {
                     // ADR-021: a destruction hook may be invoked only
@@ -3791,6 +3945,15 @@ impl Verifier {
                     &descriptor.modes,
                 ))
             }
+            InstructionKind::Call {
+                target: CallTarget::Foreign(_),
+                args,
+                ..
+            } => Some(expected_borrows(
+                args,
+                &[Type::primitive(Primitive::String)],
+                &[ParamMode::Read],
+            )),
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,
         }

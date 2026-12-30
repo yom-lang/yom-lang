@@ -251,6 +251,20 @@ pub(crate) fn declare_startup_release(
     declare_import(module, target, "yom_startup_release", &[], None)
 }
 
+/// Declares one validated native-package foreign symbol import
+/// (ADR-034) with the target C calling convention and the reviewed
+/// `(i64, i64, i64) -> i32` machine signature of
+/// `int32_t (const uint8_t *, uint64_t, uint64_t *)`. Reachable from
+/// emission after the driver has validated the descriptor; the
+/// driver itself has no codegen call yet in this slice.
+pub(crate) fn declare_foreign_import(
+    module: &mut ObjectModule,
+    target: Target,
+    name: &str,
+) -> Result<FuncId, CodegenError> {
+    declare_import(module, target, name, &[types::I64; 3], Some(types::I32))
+}
+
 /// Returns the runtime C symbol for a trusted OS operation
 /// (ADR-029). This is codegen's only name table: emission and
 /// import declaration both key off it, so the two cannot drift

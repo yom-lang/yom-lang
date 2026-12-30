@@ -1,0 +1,394 @@
+//! Foreign-call verification and interpreter preflight (ADR-034):
+//! default/env-only verification rejects every `CallTarget::Foreign`
+//! as E9000; the driver-granted span accepts exactly the canonical
+//! one-string-arg `Result[int, int]` shape; the interpreter refuses
+//! the whole module before executing any instruction.
+
+use std::collections::HashMap;
+
+use yom_diagnostics::DiagnosticCode;
+use yom_mir::{
+    BasicBlock, CallTarget, ConstValue, EnvGrants, ExecutionOutcome, ForeignGrants, Instruction,
+    InstructionKind, Interpreter, LocalId, MirEnum, MirEnumField, MirFunction, MirLocal, MirModule,
+    MirTest, MirVariant, Operand, ParamMode, Terminator, TerminatorKind, verify_module,
+    verify_module_with_env, verify_module_with_grants,
+};
+use yom_resolve::SymbolId;
+use yom_source::{SourceId, SourceSpan};
+use yom_types::{Layout, Primitive, Type};
+
+const RESULT_SYM: usize = 77;
+
+fn span(start: usize, end: usize) -> SourceSpan {
+    SourceSpan::from_bounds(SourceId::from_index(0), start, end).expect("valid span")
+}
+
+fn sp() -> SourceSpan {
+    span(0, 1)
+}
+
+fn target_span() -> SourceSpan {
+    span(10, 32)
+}
+
+fn call_span() -> SourceSpan {
+    span(40, 55)
+}
+
+fn lid(index: usize) -> LocalId {
+    LocalId::from_index(index)
+}
+
+fn result_enum() -> MirEnum {
+    MirEnum {
+        symbol: SymbolId::from_index(RESULT_SYM),
+        name: "Result[int, int]".to_owned(),
+        variants: vec![
+            MirVariant {
+                name: "Ok".to_owned(),
+                discriminant: 0,
+                payload: vec![MirEnumField {
+                    ty: Type::int(),
+                    offset: 8,
+                }],
+            },
+            MirVariant {
+                name: "Err".to_owned(),
+                discriminant: 1,
+                payload: vec![MirEnumField {
+                    ty: Type::int(),
+                    offset: 8,
+                }],
+            },
+        ],
+        copyable: true,
+        payload_offset: 8,
+        layout: Layout { size: 16, align: 8 },
+    }
+}
+
+fn local(ty: Type, name: &str, mutable: bool, is_param: bool) -> MirLocal {
+    MirLocal {
+        ty,
+        name: name.to_owned(),
+        span: Some(sp()),
+        mutable,
+        is_param,
+        is_borrowed: false,
+        param_mode: ParamMode::Read,
+    }
+}
+
+fn instr(kind: InstructionKind, span: SourceSpan) -> Instruction {
+    Instruction { kind, span }
+}
+
+/// Builds one void function: local 0 is the string input (a read
+/// parameter, or a `MakeString` local for test bodies), local 1 the
+/// `Result[int, int]` destination, and local 2 an initialized int.
+#[allow(clippy::too_many_arguments)]
+fn foreign_function(
+    name: &str,
+    symbol: Option<SymbolId>,
+    as_test: bool,
+    args: Vec<Operand>,
+    dest: Option<LocalId>,
+    marker_local: usize,
+    target: SourceSpan,
+    call_span: SourceSpan,
+    print_before: bool,
+) -> MirFunction {
+    let mut instructions = Vec::new();
+    if as_test {
+        instructions.push(instr(
+            InstructionKind::MakeString {
+                dest: lid(0),
+                value: "hi".to_owned(),
+            },
+            sp(),
+        ));
+    } else {
+        instructions.push(instr(
+            InstructionKind::Const {
+                dest: lid(2),
+                value: ConstValue::Int(1),
+            },
+            sp(),
+        ));
+    }
+    if print_before {
+        instructions.push(instr(
+            InstructionKind::Call {
+                dest: None,
+                target: CallTarget::Print,
+                args: vec![Operand::Local(lid(0))],
+            },
+            sp(),
+        ));
+    }
+    instructions.push(instr(
+        InstructionKind::Borrow {
+            arg_index: 0,
+            local: lid(marker_local),
+        },
+        sp(),
+    ));
+    instructions.push(instr(
+        InstructionKind::Call {
+            dest,
+            target: CallTarget::Foreign(target),
+            args,
+        },
+        call_span,
+    ));
+    instructions.push(instr(
+        InstructionKind::EndBorrow {
+            arg_index: 0,
+            local: lid(marker_local),
+        },
+        sp(),
+    ));
+    MirFunction {
+        symbol,
+        name: name.to_owned(),
+        params: if as_test { Vec::new() } else { vec![lid(0)] },
+        locals: vec![
+            local(
+                Type::primitive(Primitive::String),
+                "input",
+                as_test,
+                !as_test,
+            ),
+            local(
+                Type::Enum(SymbolId::from_index(RESULT_SYM)),
+                "result",
+                true,
+                false,
+            ),
+            local(Type::int(), "n", true, false),
+        ],
+        blocks: vec![BasicBlock {
+            instructions,
+            terminator: Terminator {
+                kind: TerminatorKind::Return { value: None },
+                span: sp(),
+            },
+            span: sp(),
+        }],
+        return_type: Type::void(),
+        span: sp(),
+        destruction_hook_for: None,
+    }
+}
+
+fn module_of(functions: Vec<MirFunction>) -> MirModule {
+    MirModule {
+        structs: Vec::new(),
+        enums: vec![result_enum()],
+        functions,
+        tests: Vec::new(),
+    }
+}
+
+fn call_module(args: Vec<Operand>, dest: Option<LocalId>, marker_local: usize) -> MirModule {
+    module_of(vec![foreign_function(
+        "main",
+        Some(SymbolId::from_index(0)),
+        false,
+        args,
+        dest,
+        marker_local,
+        target_span(),
+        call_span(),
+        false,
+    )])
+}
+
+fn valid_call_module() -> MirModule {
+    call_module(vec![Operand::Local(lid(0))], Some(lid(1)), 0)
+}
+
+fn expect_e9000(diagnostics: &[yom_diagnostics::Diagnostic], needle: &str) {
+    assert!(
+        !diagnostics.is_empty(),
+        "expected rejection containing {needle:?}"
+    );
+    for diagnostic in diagnostics {
+        assert_eq!(diagnostic.code, DiagnosticCode::INVALID_MIR);
+    }
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains(needle)),
+        "expected a diagnostic containing {needle:?}, got {:?}",
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn default_and_env_only_verification_reject_foreign() {
+    let module = valid_call_module();
+    let diagnostics = verify_module(&module).expect_err("default verification must reject");
+    expect_e9000(&diagnostics, "foreign");
+
+    let env = EnvGrants {
+        wrappers: HashMap::new(),
+        enums: HashMap::new(),
+    };
+    let diagnostics =
+        verify_module_with_env(&module, &env).expect_err("env-only verification must reject");
+    expect_e9000(&diagnostics, "foreign");
+}
+
+#[test]
+fn granted_exact_span_accepts_canonical_call() {
+    let module = valid_call_module();
+    let verified = verify_module_with_grants(&module, None, &ForeignGrants::new([target_span()]))
+        .expect("granted canonical foreign call verifies");
+    assert_eq!(verified.module().functions.len(), 1);
+
+    // The same call under a different (forged) span is ungranted.
+    let forged = ForeignGrants::new([span(500, 510)]);
+    let diagnostics =
+        verify_module_with_grants(&module, None, &forged).expect_err("forged span must reject");
+    expect_e9000(&diagnostics, "ungranted foreign");
+}
+
+#[test]
+fn granted_span_still_rejects_bad_arity_type_and_destination() {
+    let grants = ForeignGrants::new([target_span()]);
+
+    let arity = call_module(
+        vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+    );
+    let diagnostics =
+        verify_module_with_grants(&arity, None, &grants).expect_err("arity must reject");
+    expect_e9000(&diagnostics, "foreign call expects 1 argument");
+
+    let wrong_type = call_module(vec![Operand::Local(lid(2))], Some(lid(1)), 2);
+    let diagnostics =
+        verify_module_with_grants(&wrong_type, None, &grants).expect_err("type must reject");
+    expect_e9000(&diagnostics, "foreign call argument");
+
+    let wrong_dest = call_module(vec![Operand::Local(lid(0))], Some(lid(2)), 0);
+    let diagnostics =
+        verify_module_with_grants(&wrong_dest, None, &grants).expect_err("dest must reject");
+    expect_e9000(&diagnostics, "foreign call destination");
+
+    let no_dest = call_module(vec![Operand::Local(lid(0))], None, 0);
+    let diagnostics =
+        verify_module_with_grants(&no_dest, None, &grants).expect_err("no dest must reject");
+    expect_e9000(&diagnostics, "foreign call destination");
+}
+
+#[test]
+fn interpreter_preflight_returns_unsupported_before_any_output() {
+    assert_eq!(DiagnosticCode::UNSUPPORTED_EXECUTION.as_str(), "E0003");
+    let grants = ForeignGrants::new([target_span()]);
+    let function = foreign_function(
+        "main",
+        Some(SymbolId::from_index(0)),
+        false,
+        vec![Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+        target_span(),
+        call_span(),
+        true,
+    );
+    let module = module_of(vec![function]);
+    let verified = verify_module_with_grants(&module, None, &grants).expect("granted verifies");
+
+    let result = Interpreter::new().run_main(&verified);
+    assert_eq!(result.stdout, "");
+    assert_eq!(result.stderr, "");
+    assert_eq!(
+        result.outcome,
+        ExecutionOutcome::Unsupported {
+            message: "native foreign calls are not supported by the interpreter".to_owned(),
+            span: Some(call_span()),
+        }
+    );
+}
+
+#[test]
+fn interpreter_preflight_covers_tests_and_reports_first_span() {
+    let grants = ForeignGrants::new([target_span()]);
+
+    // A test body starting with output still produces none.
+    let test_function = foreign_function(
+        "foreign_test",
+        None,
+        true,
+        vec![Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+        target_span(),
+        call_span(),
+        true,
+    );
+    let test_module = MirModule {
+        structs: Vec::new(),
+        enums: vec![result_enum()],
+        functions: Vec::new(),
+        tests: vec![MirTest {
+            name: "foreign".to_owned(),
+            span: sp(),
+            function: test_function,
+        }],
+    };
+    let verified =
+        verify_module_with_grants(&test_module, None, &grants).expect("granted test verifies");
+    let result = Interpreter::new().run_test(&verified, 0);
+    assert_eq!(result.stdout, "");
+    assert_eq!(result.stderr, "");
+    assert_eq!(
+        result.outcome,
+        ExecutionOutcome::Unsupported {
+            message: "native foreign calls are not supported by the interpreter".to_owned(),
+            span: Some(call_span()),
+        }
+    );
+
+    // Module order: a helper defined before `main` reports its
+    // call span first, even though `main` is the entry point.
+    let first = span(100, 110);
+    let second = span(200, 210);
+    let helper = foreign_function(
+        "helper",
+        Some(SymbolId::from_index(1)),
+        false,
+        vec![Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+        target_span(),
+        first,
+        false,
+    );
+    let main = foreign_function(
+        "main",
+        Some(SymbolId::from_index(0)),
+        false,
+        vec![Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+        target_span(),
+        second,
+        false,
+    );
+    let module = module_of(vec![helper, main]);
+    let verified = verify_module_with_grants(&module, None, &grants).expect("granted verifies");
+    let result = Interpreter::new().run_main(&verified);
+    assert_eq!(
+        result.outcome,
+        ExecutionOutcome::Unsupported {
+            message: "native foreign calls are not supported by the interpreter".to_owned(),
+            span: Some(first),
+        }
+    );
+}
