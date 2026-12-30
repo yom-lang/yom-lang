@@ -1,0 +1,12 @@
+{
+  "schema": 3,
+  "abi_major": 1,
+  "package": "png",
+  "ownership": "read_call_only",
+  "panic": "abort",
+  "exports": {
+    "decode": {"symbol": "yni3_png_v1_decode", "profile": ["buffer"], "result": "buffer", "capacity": 16777216},
+    "dimensions": {"symbol": "yni3_png_v1_dimensions", "profile": ["buffer"], "result": "buffer", "capacity": 8},
+    "encode": {"symbol": "yni3_png_v1_encode", "profile": ["buffer", "int", "int"], "result": "buffer", "capacity": 16777216}
+  }
+}

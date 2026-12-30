@@ -93,6 +93,15 @@ the skill as written fails, misleads, or cannot be completed.
   that proved this cost three remote jobs; the skill should state
   the canonical-shape restriction up front.
 
+- D9 (author error caught by fixture, skill-relevant): the first
+  proposal asserted a chunk-policy deviation from a partial reading
+  of png_handle_unknown (missed its final unhandled-critical
+  check). Two review rounds debated ratifying a policy that does
+  not exist. Skill implication: mapping.md's "verify against pinned
+  declarations" should explicitly include terminal checks at the
+  end of upstream dispatch functions, not only entry-point
+  semantics. Fixtures, here, were the correction mechanism.
+
 ## Decisions that required reading beyond the skill
 
 - libpng API selection (low-level vs simplified): required png.h
@@ -133,13 +142,15 @@ the skill as written fails, misleads, or cannot be completed.
 
 - L1: one owned buffer (or one int) per export; no multi-value results,
   so `decode -> (pixels, width, height)` cannot be one native call.
-  Worked around with a Yom wrapper package; the workaround costs a
-  second header parse per decode. (Gap G1: candidate ADR for
+  The wrapper workaround was spike-disproved (L6); v3 ships an
+  8-byte dimensions buffer instead. (Gap G1: candidate ADR for
   struct/tuple results or schema-4 multi-output.)
 - L2: schema 2 cannot accept `buffer` inputs, so there is no scalar
   `width(buffer) -> int` native export to pair with schema 3; schemas
-  cannot be mixed in one descriptor (ADR-038). Even a two-package
-  native-only design hits this.
+  cannot be mixed in one descriptor (ADR-038). Round-3 review proved
+  by exhaustion over schema 3 that no scalar width channel exists
+  within spec (length-as-value and header-prefixed decode rejected
+  with reasons).
 - L3: capacity is a fixed schema constant (16 MiB max) allocated and
   zero-initialized per call by the runtime. `dimensions` declares 8
   bytes but `decode`/`encode` calls always pay 16 MiB scratch. This is
@@ -178,15 +189,19 @@ the skill as written fails, misleads, or cannot be completed.
 
 ## Ordinary Yom API naturalness
 
-Provisional (pre-implementation): `png.decode(data)` returning
-`Result[Image,int]` with `image.width`, `image.height`,
-`image.pixels`, and `png.encode(pixels, w, h)` matches the target
-illustrative API. Costs: consumers must learn the wrapper structs
-(field access is ordinary) and `decode` internally parses twice.
-Compared with the single-package alternative (unpacking an 8-byte
-dimensions buffer in application code), the wrapper keeps byte-layout
-knowledge inside the package, which is where the assignment requires
-it ("keep library-specific behavior inside the package").
+Final (v3, after spike): `png.decode(data) -> Result[buffer,int]`
+and `png.encode(pixels, w, h) -> Result[buffer,int]` match the
+target illustrative API exactly and read identically to the
+qualified zlib package. The one wart is `png.dimensions` returning
+an 8-byte LE buffer: its type does not say "width and height", and
+every app needs the ~15-line unpack helper (canonical copy shipped
+in main.yom/README). Round-3 review judged this the maximal
+idiomatic API reachable without compiler changes, and the
+alternatives (decimal string, length-as-value, header-prefixed
+decode, halting for a compiler feature) strictly worse. The
+byte-layout knowledge leaking into apps is a real cost against
+"keep library-specific behavior inside the package" - recorded
+honestly as gaps G1/G7 rather than papered over.
 
 ## Reproducibility by another agent
 
@@ -197,8 +212,9 @@ both hosts without asking the author.
 ## Recommended improvements (ranked)
 
 Defects (fix in skill/SDK docs):
-1. Document the multi-output workaround (wrapper package pattern) or
-   state it as unsupported until a YNI extension exists. [D2, L1]
+1. State the canonical-shape restriction (L6/D8) and the resulting
+   single-package-only consequence; document the 8-byte dimensions
+   pattern as the current multi-output workaround. [D2, L1, L6]
 2. Add a "composing packages" note: survey archive symbols
    (`nm`/dumpbin), prefer upstream prefix switches (zlib `-DZ_PREFIX`,
    libpng prefix option), and test coexistence in one consumer. [D3]
@@ -224,16 +240,21 @@ Optional improvements:
   second use).
 - G3: Folding this package into shared `ni-compiler.yml` (branch +
   paths + step) vs keeping the branch-scoped workflow.
-- G4: Whether the `dimensions` second header parse in wrapper decode
-  is acceptable, or a native decode-with-header plus wrapper slice is
-  preferred despite a less direct native ABI.
+- G4: (moot under v3 - no wrapper decode exists.)
 - G5: Real distribution must bundle libpng + zlib license texts with
   the native package; decide where notices live for archive-only
   packages (currently: repository README only).
-- G6 (from interface re-review condition C9): ratify or overturn the
-  unknown-critical-chunk discard policy (libpng NEVER keep mode).
-  The author cannot self-ratify a semantic deviation; a contrary
-  decision reopens chunk-policy fixtures 27/28/35.
+- G6 (from interface re-review condition C9): CLOSED BY EVIDENCE
+  during implementation. The proposal assumed libpng's
+  PNG_HANDLE_CHUNK_NEVER discards unknown critical chunks; the
+  fixture proved png_handle_unknown rejects them (Err(1)). No
+  semantic deviation exists to ratify. Lesson recorded as D9.
+- G7 (round-3 review): extend canonical_external_signature to admit
+  Result[T,int] and/or user aggregate types in source-package
+  exports, so Yom wrapper packages can re-export native results
+  (spike evidence L6). Compiler work for the Lead to dispatch;
+  importer-side materialisation is the known cost
+  (pipeline.rs:1810-1813 comment).
 
 (No architectural gaps were found in libpng itself for the target
 operations; the low-level API covers decode-to-RGBA8 and

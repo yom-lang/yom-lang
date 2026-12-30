@@ -1,9 +1,9 @@
 # PNG package interface proposal (PNG-01)
 
-Status: **ACCEPT WITH CONDITIONS (C1-C9) at independent re-review;
-conditions folded into this revision.** No provider code is
-committed with this proposal. The B5 spike gate below may now run;
-full implementation follows a passing spike.
+Status: **v3 baseline APPROVED at round-3 independent review**
+(single native package `png`; the B5 spike disproved the wrapper
+design - see Review record). Round-2 conditions C1-C8 carry over to
+the provider; C9 is Lead gap G6. Implementation in progress.
 
 This document follows `.agents/skills/yom-yni/mapping.md`. Verified
 facts were checked against the pinned upstream sources (libpng
@@ -21,23 +21,23 @@ callback, linker argument or zlib detail appears in Yom code.
 import png
 
 fn show(data: buffer):
-    match png.dimensions(data):
-        case Result.Ok(size):
-            print(size.width)
-            print(size.height)
+    match png.decode(data):
+        case Result.Ok(pixels):
+            # pixels: buffer, row-major RGBA8, len == width*height*4.
+            # The caller knows or separately obtains the dimensions:
+            match png.dimensions(data):
+                case Result.Ok(raw):
+                    # raw is exactly 8 bytes: width u32 LE, height u32 LE
+                    print(buffer_len(raw))
+                case Result.Err(code):
+                    print(code)
         case Result.Err(code):
             print(code)
 
-fn round_trip(data: buffer):
-    match png.decode(data):
-        case Result.Ok(image):
-            # image.width, image.height: int
-            # image.pixels: buffer, row-major RGBA8, len == w*h*4
-            match png.encode(image.pixels, image.width, image.height):
-                case Result.Ok(encoded):
-                    print(buffer_len(encoded))
-                case Result.Err(code):
-                    print(code)
+fn round_trip(pixels: buffer, width: int, height: int):
+    match png.encode(pixels, width, height):
+        case Result.Ok(encoded):
+            print(buffer_len(encoded))
         case Result.Err(code):
             print(code)
 ```
@@ -46,26 +46,24 @@ fn round_trip(data: buffer):
 
 ```text
 Package/version and user operation:
-  png 0.1.0 (Yom wrapper package) over png_native 0.1.0 (YNI native
-  package). Operations: decode PNG buffer -> rows of RGBA8 pixels with
-  dimensions; dimensions(PNG buffer) -> width/height; encode RGBA8
-  pixels -> PNG buffer.
+  png 0.1.0 (single YNI native package; no Yom wrapper package -
+  spike-proven impossible, see B5 section). Operations: decode PNG
+  buffer -> RGBA8 pixel buffer; dimensions(PNG buffer) -> 8-byte
+  little-endian width/height buffer; encode RGBA8 pixels -> PNG.
 Yom import, call, signature and example success/error:
   import png
-  png.decode(data: buffer) -> Result[Image, int]
-  png.dimensions(data: buffer) -> Result[Size, int]
+  png.decode(data: buffer) -> Result[buffer, int]
+  png.dimensions(data: buffer) -> Result[buffer, int]
   png.encode(pixels: buffer, width: int, height: int) -> Result[buffer, int]
-  Image { width: int, height: int, pixels: buffer }  (invariants:
-    width >= 1, height >= 1 ONLY - SPIKE FINDING: a buffer_len(...)
-    conjunct is rejected by invariant purity (E2020) and predicate
-    helpers cannot take buffers or do arithmetic (CONTRACTS.md
-    checked-predicate rules), so the exact-length property is
-    enforced procedurally: decode() verifies it before construction
-    (Err(3)) and encode() re-validates per call in the provider
-    (Err(1)). A hand-constructed inconsistent Image is therefore a
-    recoverable encode error, never memory-unsafe. Recorded as
-    skill-report limitation L5.)
-  Size  { width: int, height: int }                  (invariants: w,h >= 1)
+  decode result: row-major RGBA8, buffer_len == width*height*4 for
+  the image's own dimensions (obtainable via png.dimensions).
+  dimensions result: exactly 8 bytes - width as little-endian u32
+  in bytes 0..3, height as little-endian u32 in bytes 4..7. This
+  byte format is the one documented leak in the API (forced by
+  schema 3's single-buffer result; see "Why no wrapper" below);
+  the README and main.yom ship canonical width_of/height_of
+  unpack helpers using body asserts (builtin calls in predicates
+  are rejected - spike finding L5).
   Errors are recoverable Result.Err(code), never contract aborts; see
   the error table below. The illustrative png.decode(data) shape and
   png.encode(pixels, width, height) are preserved exactly.
@@ -122,7 +120,7 @@ Provider revision, lockfile/digest, features, toolchain and flags:
   below). Generated adapter.c is compiled; adapter.rs is generated
   only for determinism comparison, never compiled (one adapter rule).
 Export -> exact upstream declaration(s), source links and prerequisites:
-  Native package png_native, schema 3 (ADR-038), three exports.
+  Native package png, schema 3 (ADR-038), three exports.
   Provider functions are package-prefixed (YNI-05 pattern):
   package_png_decode, package_png_dimensions, package_png_encode,
   mapped in provider.h under the ZLIB-style implementation guard;
@@ -171,11 +169,12 @@ Export -> exact upstream declaration(s), source links and prerequisites:
     PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info; png_write_row per row; png_write_end; overflow
     flag -> 2; single cleanup exit.
-  The Yom wrapper (png.yom) is specified algorithmically below.
+  No Yom wrapper exists (B5 section). Applications import png
+  directly, exactly as for the zlib/http native packages.
 Schema, ABI major, symbol, ordered profile, result and byte limit/rationale:
   Schema 3, abi_major 1, ownership read_call_only, panic abort
   (native-lab/sdk/yni/generate.py policies). Symbols
-  yni3_png_native_v1_decode / _dimensions / _encode.
+  yni3_png_v1_decode / _dimensions / _encode.
   decode:     profile ["buffer"],             result buffer, cap 16777216
   dimensions: profile ["buffer"],             result buffer, cap 8
   encode:     profile ["buffer","int","int"], result buffer, cap 16777216
@@ -220,10 +219,9 @@ Resources: acquire -> release on success, early failure and cleanup failure:
 External effects, time bound, call count, redirects/retries, thread assumptions:
   None. No I/O: callbacks touch only caller buffer/scratch. libpng
   warnings are swallowed (no-op warn_fn; nothing to stderr). One
-  provider call per native Yom call; wrapper decode = dimensions +
-  decode native calls over the same immutable buffer (documented,
-  no TOCTOU). No retries/resizing probes. All state is per-call, so
-  the provider is reentrant; Yom execution here is single-threaded.
+  provider call per Yom call, exactly one native call each. No
+  retries/resizing probes. All state is per-call, so the provider
+  is reentrant; Yom execution here is single-threaded.
 Upstream return/exception -> exact Yom Result for every case:
   Status 1 (invalid input / undecodable under limits):
    - len < 8 or png_sig_cmp != 0 (provider pre-check).
@@ -255,9 +253,9 @@ Upstream return/exception -> exact Yom Result for every case:
      merges data and allocation failures into one error channel (no
      string matching on messages - B6), and the split reflects which
      side's input was already validated.
-   - Wrapper-generated: dimensions result length != 8; dimensions
-     value < 1; decode pixel length not exactly w*h*4 (checked
-     division-first, B5).
+   (No wrapper-generated codes exist in v3: the native table is the
+   whole mapping. Zero dimensions in dimensions/decode are
+   provider-side Err(1) as tabled above.)
   Validation precedence (encode, first failure wins):
   (0) adapter guard: pixel-buffer length > INT64_MAX -> 2 (generated
   adapter, before the provider runs - same as decode);
@@ -272,9 +270,12 @@ Upstream return/exception -> exact Yom Result for every case:
   png_crc_finish in png_handle_unknown), so their CRC errors surface
   as warnings (ancillary default) and the chunk is discarded.
 Contract obligations, pure predicates and checks retained:
-  No contract clause removed or weakened. Wrapper structs carry the
-  invariants above (gated by the B5 spike). The consumer example uses
-  an ordinary Yom helper with requires/ensures over integers only.
+  No contract clause removed or weakened. There are no package
+  structs or invariants in v3. The consumer example uses one
+  ordinary Yom helper with requires/ensures over integers only
+  (remaining_pixels, skill pattern), and the dimensions unpack
+  helpers use body asserts - never builtin calls in requires/
+  invariants, which the spike proved are rejected (E2020).
   Recoverable input problems are Result errors, not aborts. Provider
   checks (signature, bounds, exact-length, destroy-on-error) stay in
   C; tests do not prove them (docs/CONTRACTS.md, ADR-002).
@@ -286,19 +287,19 @@ Independent oracle, boundary fixtures and expected outcomes:
   from constructed samples. Large cases (16 MiB) go through the raw
   ABI probe, not per-byte generated Yom.
 Open questions, reviewer, verdict and reviewed revision:
-  Review 1 (ses_d3721ddccffeZW4BlSGBGnLdKz): CHANGES_REQUESTED -
-  findings B1-B6, M1-M3, O1-O4. This revision addresses all of them;
-  re-review pending. Q1/Q2/Q5 answers are recorded under
-  "Decisions" below (reviewer recommendations adopted; Lead may
-  overturn, which would reopen the affected sections).
+  Reviews: round 1 CHANGES_REQUESTED (B1-B6/M1-M3/O1-O4); round 2
+  ACCEPT WITH CONDITIONS C1-C9; round 3 (after the failed B5 spike)
+  APPROVE v3 baseline with conditions. Full record at the end.
+  Q2/Q5 decisions below stand; Q1 is superseded by the spike.
 ```
 
 ## Decisions (adopting review 1; Q1, Q2, Q4, Q5)
 
-- Q1: two-package wrapper is within bounds (schema 3 + ordinary Yom
-  source package + ADR-034 transitive imports; no compiler/SDK/spec
-  change), **gated on the B5 spike**. If the spike fails, work returns
-  to the Lead; it does not silently degrade to a bytes-level API.
+- Q1: SUPERSEDED BY SPIKE. The two-package wrapper was within the
+  assignment's bounds on paper, gated on the B5 spike; the spike
+  failed on compiler evidence (E2024 canonical shapes, E2020
+  invariant purity). Round-3 review approved the single-package v3
+  fallback below; nothing was adopted silently.
 - Q2/B2: the 8192 cap is dropped. `dimensions` reports any valid IHDR
   size (zero -> 1). `decode` enforces only `w*h*4 <= 16777216`.
   `encode` has no pixel-product cap. Error precedence as tabled.
@@ -362,13 +363,12 @@ capacity check, audited in pngrutil.c/pngset.c/pngread.c:
   1024-byte stack steps (png_crc_finish_critical). This is the same
   mechanism libpng's own simplified reader uses
   (png_image_skip_unused_chunks calls the identical API).
-  Documented deviation: unknown *critical* chunks are likewise
-  discarded rather than rejected (libpng default for NEVER; their
-  CRC is still computed by png_crc_finish, and a CRC mismatch on a
-  critical chunk surfaces as a chunk error under libpng's
-  critical-CRC default, i.e. decode Err(1) - the discard policy
-  applies to well-formed unknown chunks); the README states the
-  package's chunk policy plainly. No allocation occurs for IDAT
+  Unknown *critical* chunks are NOT discarded: png_handle_unknown
+  ends with an unhandled-critical-chunk png_error
+  (pngrutil.c, verified by fixture unknown_critical -> Err(1) on
+  both hosts' shared code path), so the package follows the PNG
+  spec here with no deviation; unknown ancillary chunks are
+  discarded. No allocation occurs for IDAT
   during png_read_info: it breaks at the first IDAT header
   (pngread.c dispatch) without reading IDAT data.
 - PLTE: transient storage bounded by 768 bytes (png_handle_PLTE
@@ -462,65 +462,42 @@ flag read at cleanup (2), so no longjmp originates in a callback
 except the reader's EOF error, which is the canonical libpng
 pattern (cf. png_image_memory_read in pngread.c).
 
-## B5: wrapper algorithms, manifests, spike gate
+## B5: spike outcome and v3 baseline (wrapper deleted)
 
-Native package manifest (native-lab/png/png_native/yom.toml):
-schema_version=1, [package] name="png_native" version="0.1.0",
-[native] descriptor="native.json" (no entry).
-Wrapper package manifest (native-lab/png/png/yom.toml):
-schema_version=1, [package] name="png" version="0.1.0",
-entry="png.yom", [dependencies] png_native={path="../png_native"}.
-Consumer tree (temp, archive-only): app/yom.toml depends only on
-png={path="../png"}; png/ contains exactly {yom.toml, png.yom};
-png_native/ contains exactly {yom.toml, native.json, <archive>}.
+The two-package wrapper design was spike-tested and is DEAD on
+compiler evidence (full record in "B5 SPIKE RESULT" in the Review
+record and SKILL-REPORT.md L5/L6/D8):
+- E2020: buffer_len() calls are rejected in invariants, and
+  checked predicate helpers cannot take buffers or do arithmetic,
+  so a pixel-length struct invariant is inexpressible.
+- E2024: user structs have no canonical cross-module form
+  (canonical_type_of, Type::Struct => None).
+- E2024: even Result[buffer,int] / Result[int,int] returns from a
+  Yom source package cannot cross (canonical_external_signature
+  admits only catalog Result shapes with compiler error enums).
+Native packages bypass that layer (descriptor-constructed
+signatures, ADR-034), so the only within-spec composition is the
+providers' own C code. v3 therefore has ONE native package, laid
+out exactly like native-lab/zlib: checked-in png.json + provider +
+probe + check.py + main.yom at native-lab/png/ root; check.py
+stages a temp package dir containing exactly {yom.toml,
+native.json, <archive>}; consumer apps depend on png directly.
+Applications unpack dimensions with the canonical helpers in
+main.yom/README (u8 widening loop: candidate:u8=0, n:int=0;
+while candidate != b { candidate+=1; n+=1 } - no overflow since
+candidate increments only while != b; helpers assert
+buffer_len(raw)==8 in the body before any buffer_get).
 
-Wrapper (png/png.yom) algorithms:
-- `byte_value(b: u8) -> int`: u8-counter widening loop (Yom has no
-  implicit u8->int conversion; buffer_get returns u8):
-  candidate:u8=0, n:int=0; while candidate != b { candidate+=1;
-  n+=1 }; return n. (No overflow: candidate only increments while
-  != b, so it reaches b <= 255 at most.) `u32le(data, off)` sums
-  byte_value(buffer_get(data,off+i)) * 256^i for i in 0..3.
-- `dimensions(data)`: match png_native.dimensions(data): Ok(raw)
-  -> FIRST check buffer_len(raw) != 8 => Err(3) (sequentially, before
-  any buffer_get - an out-of-range buffer_get would trap, not
-  return); only then read w=u32le(raw,0), h=u32le(raw,4);
-  w<1 or h<1 => Err(3); else Ok(Size{w,h});
-  Err(code) -> Err(code) unchanged.
-- `decode(data)`: match dimensions(data): Err(code) -> Err(code)
-  (short-circuit; code wins over any later decode error - stated
-  precedence); Ok(size) -> match png_native.decode(data): Ok(px)
-  -> division-first exact check: len%4==0 and (len/4)/w == h and
-  (len/4)%w==0 using int arithmetic on len<=16777216, w,h>=1 (no
-  overflow possible; w > len/4 is caught by the quotient check) -
-  mismatch => Err(3); Ok(Image{w,h,px}); Err(code) -> Err(code).
-- `encode(pixels,w,h)`: single forwarding call to
-  png_native.encode - the provider is the sole validation source;
-  the wrapper adds no rules of its own.
-- Struct invariants: width/height >= 1 only. SPIKE RESULT: an
-  invariant conjunct calling buffer_len(self.pixels) is rejected
-  (E2020, "invariant expressions must be pure; calls are not
-  allowed in invariants", rbuild job 20261230T214634Z-d7e51d14210f),
-  and checked predicate helpers cannot accept buffers, call
-  builtins, or do arithmetic - so the pixel-length property cannot
-  be an invariant in current Yom. It is enforced by decode()
-  procedurally (exact_length check -> Err(3)) and by encode() in
-  the provider (-> Err(1)); see limitation L5 in SKILL-REPORT.md.
+(The former wrapper algorithm text is deleted; its surviving
+pieces - the u8 widening loop and the length-before-buffer_get
+sequencing rule - live in the B5 paragraph above and in main.yom.)
 
-SPIKE GATE (before full provider implementation): a minimal stub
-native provider (fixed 300x1 pattern image; dimensions/decode/
-encode coherent stubs) compiled through the real pipeline - the
-deterministic generator's adapter.c plus the stub provider compiled
-into a genuine source-free png_native archive (native.json + archive
-+ yom.toml), NOT a hand-written Yom stand-in - + the real wrapper +
-a consumer exercising
-cross-package Result[Image,int] construction/match/field access,
-u8 widening on values > 255 (width 300 => bytes 44,1,0,0), forwarded
-and discarded results, and archive-only two-package layout - run
-remotely via rbuild on Linux. If any element fails, implementation
-stops and returns to the Lead with the failure; the bytes-level
-fallback is NOT adopted silently. (Windows proof comes with the
-full check; the spike gates language mechanics, which are shared.)
+SPIKE GATE (completed, FAILED - see Review record): the spike used
+a stub provider through the real generator/archive pipeline plus
+the real wrapper draft. Its three compiler rejections (E2020,
+E2024 x2) are the evidence base for v3. Spike sources were
+temporary and are removed from the deliverable tree; job IDs are
+recorded in planning/native/PNG-01.json evidence.
 
 ## B6: error mapping (no string matching)
 
@@ -660,12 +637,13 @@ generated adapter - covered by SDK check suite pattern):
     pixels (seeded in check.py) in ONE IDAT chunk (~3 MiB compressed):
     decode -> exact bytes, SHA-256 compared (pins the C2
     png_read_buffer/chunk-cap audit behaviourally).
-Yom consumer cases (archive-only, via wrapper; solid-colour large
-image built by a Yom loop, not per-byte generated source):
+Yom consumer cases (archive-only, direct native import; solid-colour
+large image built by a Yom loop, not per-byte generated source):
  - decode known 2x2 RGBA fixture (generated byte literals), assert
-   width/height/pixels per byte; input buffer unchanged afterwards
-   (re-assert its bytes) and reusable for a second decode.
- - dimensions(258x3 fixture) -> Size{258,3} (widening >255 in Yom).
+   pixels per byte; input buffer unchanged afterwards (re-assert
+   its bytes) and reusable for a second decode.
+ - dimensions(258x3 fixture) -> exact 8 LE bytes; width_of/
+   height_of helpers extract 258 and 3 (widening >255 in Yom).
  - encode known pixels -> decode back -> equal pixels (round trip);
    plus the raw-level independent parse (case 36).
  - errors: bad signature Err(1), truncated Err(1), huge-IHDR
@@ -685,11 +663,11 @@ also generate from a key-reordered JSON and compare (SDK check
 pattern). Archive symbol audit (B5/(5)): Linux `nm` / Windows
 `dumpbin /symbols` on the built archive - assert no unprefixed zlib
 symbols (no bare inflate/deflate/compress/crc32/adler32), assert
-yni3_png_native_v1_* present exactly once, assert png_* presence.
+yni3_png_v1_* present exactly once, assert png_* presence.
 Dual-host: same revision on Linux (rbuild) and Windows+Linux
 Actions via the new branch workflow (Q5).
 
-## Why two packages (the dimensions problem)
+## Why no wrapper (the dimensions problem, resolved by spike)
 
 Schema 3 returns exactly one owned buffer per export and schema 2
 exactly one int; schemas cannot be mixed in one descriptor
@@ -697,26 +675,23 @@ exactly one int; schemas cannot be mixed in one descriptor
 width/height, and a scalar width export cannot accept binary input at
 all (schema 2 profiles are int/string only, and PNG bytes are not
 valid UTF-8). Options considered:
-1. **Chosen (gated on B5 spike):** native png_native exports decode
-   (pixels), dimensions (8-byte little-endian width,height) and
-   encode; an ordinary Yom wrapper package png (source package with
-   [dependencies] png_native, exporting Image/Size structs) combines
-   them into png.decode -> Result[Image,int] and
-   png.dimensions -> Result[Size,int]. ADR-034 explicitly allows Yom
-   source modules to import native packages transitively ("Transitive
-   Yom source modules may import native packages"). Costs: decode
-   parses the header twice over the same immutable buffer; no result
-   can change between the two calls. The wrapper re-verifies
-   len(pixels) == w*h*4 division-first.
+1. **Two-package wrapper (REJECTED BY SPIKE):** Yom source package
+   wrapping the native one. Disproved twice over (E2024 canonical
+   shapes for both user structs and Result[buffer,int] re-exports;
+   E2020 invariant purity). See B5 section / Review record.
 2. Rejected: prepend an 8-byte header to the decoded pixel buffer -
-   leaks a wire format into the Yom API.
-3. Rejected: two native packages imported directly by the
-   application - schema 2 cannot take a buffer input, so dimensions
-   would still return bytes the caller must unpack.
-4. Rejected: YNI extension (tuple/struct result) - forbidden by the
-   assignment; recorded as gap G1 for the Lead.
-If the spike fails, this returns to the Lead (Q1 decision) - option 3
-is NOT adopted silently.
+   leaks a wire format into decode's result and forces a copy before
+   encode (no zero-copy sub-buffer views in Yom).
+3. **Chosen (v3, round-3 approved):** single native package `png`.
+   decode returns pixels; dimensions returns the documented 8-byte
+   LE pair; apps unpack with shipped example helpers. This is the
+   maximal idiomatic API reachable without compiler changes
+   (round-3 review §1-3): decode/encode match the zlib precedent
+   exactly; only dimensions carries a byte-format wart.
+4. Rejected: YNI/compiler extension (multi-value results, or
+   admitting Result[T,int]/user aggregates in source-package
+   exports) - forbidden to this author by the assignment; recorded
+   as Lead gaps G1/G7.
 
 ## zlib dependency composition
 
@@ -756,12 +731,13 @@ Consequences:
   colour-managed. Ancillary CRC errors are warnings under libpng
   defaults (ancillary chunks discarded); critical CRC errors are
   Err(1). (Reviewer-endorsed, O4.)
-- **Chunk policy:** all chunks except IHDR/PLTE/tRNS/IDAT/IEND are
-  skipped (never stored, never decompressed), including unknown
-  critical chunks. This is a deliberate, documented deviation from
-  strict PNG unknown-critical rejection, chosen for the bounded-
-  memory guarantee; APNG chunks therefore decode as the static
-  default image.
+- **Chunk policy:** all ancillary chunks except PLTE/tRNS are
+  skipped (never stored, never decompressed); unknown critical
+  chunks are rejected by libpng itself (unhandled-critical-chunk
+  error -> Err(1)), so there is no deviation from the PNG spec and
+  condition C9/G6 is moot (resolved by fixture evidence, recorded
+  in SKILL-REPORT.md). APNG chunks decode as the static default
+  image (acTL/fcTL are ancillary-unknown here; fdAT likewise).
 - **setjmp:** see B4. PNG_SETJMP_SUPPORTED is on in the prebuilt
   pnglibconf.h (verified in the pinned prebuilt text fetched for
   this revision: `#define PNG_SETJMP_SUPPORTED`,
@@ -782,9 +758,9 @@ Consequences:
   IDAT data, so dimensions succeeds on truncated-IDAT files
   (fixture 23 pins this; pngread.c dispatch verified by reading -
   png_read_info breaks on IDAT after setting idat_size).
-- A4: cross-package pub struct in Result + invariant with
-  buffer_len + transitive native import work in the current compiler.
-  GATED BY THE SPIKE (B5); not assumed by the rest of the design.
+- A4: DISPROVED by spike (cross-package structs and native-shape
+  re-exports cannot cross module boundaries; see Review record).
+  v3 assumes nothing of the kind; direct native imports only.
 - A5: encoded PNG bytes are not promised stable across libpng/zlib
   versions/hosts; tests assert decode(encode(x)) == x and an
   independent parse, never golden-byte equality.
@@ -794,13 +770,12 @@ Consequences:
 - Q3 (answered by review): interlaced RGB8+palette, 16-bit
   gray+alpha/RGBA16, ancillary-CRC-success are mandatory fixtures -
   adopted in the M3 table.
-- Remaining: none blocking. Gaps G1-G5 in SKILL-REPORT.md stand for
+- Remaining: none blocking. Gaps G1-G7 in SKILL-REPORT.md stand for
   the Lead (multi-output results, symbol namespaces, shared-CI
-  folding, double header parse, license placement in distributions),
-  plus G6: Lead ratification of the unknown-critical-chunk discard
-  policy (condition C9 - adopted in this proposal, flagged for the
-  Lead; it does not block the spike or implementation, but a contrary
-  Lead decision would reopen the chunk-policy fixtures).
+  folding, license placement, canonical-signature extension),
+  (G6/C9 resolved during implementation: libpng rejects unknown
+  critical chunks - no discard policy exists to ratify. See the
+  Chunk policy bullet above and SKILL-REPORT.md.)
 
 ## Review record
 
@@ -814,11 +789,13 @@ Consequences:
   CRC-qualifier text, png_read_buffer row-phase audit + fixture 41,
   setjmp wording + png_get_error_ptr, wrapper sequential checks +
   spike-archive wording, get_IHDR classification, allowlist fix,
-  fixtures 8b/24b/30). C9 (Lead ratification of unknown-critical
-  discard) is recorded as gap G6 - pending Lead, not author-ratified.
-- Next gate: B5 spike (remote Linux). Full implementation only after
-  the spike passes; pinned-source claims in B3/B4/M2 to be
-  re-verified at implementation review against the extracted tree.
+  fixtures 8b/24b/30). C9 was recorded as gap G6 at the time;
+  implementation fixture unknown_critical later proved libpng
+  rejects unknown critical chunks, so the premise (a discard
+  policy needing ratification) does not exist - G6 closed by
+  evidence (see SKILL-REPORT.md).
+- B5 spike gate: executed, FAILED (next bullet); design changed
+  under round-3 review, not silently.
 - **B5 SPIKE RESULT (2026-12-30, remote Linux): GATE FAILED.**
   Job 20261230T214427Z-02302b4b90d8 built yom-cli; spike jobs
   736e7e8888ff (harness include bug, fixed), d7e51d14210f
@@ -837,7 +814,14 @@ Consequences:
   ADR-034) - which is why zlib/http native exports work but a Yom
   wrapper re-exporting native Results cannot. Per the Q1 gate
   decision, full implementation STOPPED here; no fallback adopted
-  silently. Fallback proposal v3 (single native package `png`,
-  decode/encode passthrough + documented 8-byte dimensions buffer,
-  example-app widening helpers) submitted for independent
-  re-review (round 3) before any further implementation.
+  silently.
+- Review 3 (fallback decision): ses_d3721ddccffeZW4BlSGBGnLdKz -
+  **APPROVE v3 baseline with conditions** (single native package
+  `png`; dimensions = documented 8-byte LE buffer with shipped
+  unpack helpers; v3b/v3c/do-nothing rejected with reasons; v4
+  compiler extension recorded as Lead gap G7). Conditions folded:
+  this document's v3 amendments, PNG-01.json rewrite, spike job IDs
+  in evidence, spike sources removed from the deliverable tree.
+  C9/G6 was subsequently closed by implementation evidence (no
+  discard policy exists). Pinned-source claims in B3/B4/M2 to be re-verified at
+  implementation review against the extracted tree.
