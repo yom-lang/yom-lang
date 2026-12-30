@@ -33,6 +33,7 @@ pub fn lower_module(
         type_info,
         instance_locals: Default::default(),
         symbolic_locals: Default::default(),
+        invariant_instance: None,
         propagation_return: None,
     };
     let imports = module
@@ -220,6 +221,8 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
 }
 
 struct Lowerer<'a> {
+    /// Template and concrete receiver while lowering a struct invariant.
+    invariant_instance: Option<(SymbolId, SymbolId)>,
     instance_locals: std::collections::HashMap<SymbolId, SymbolId>,
     symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
@@ -367,13 +370,16 @@ impl Lowerer<'_> {
     }
 
     fn expr_type(&self, expr: &Expr) -> Result<Type, Box<Diagnostic>> {
-        match self.type_info.expr_type(expr.span) {
-            Some(ty) if !ty.is_error() => Ok(ty),
-            Some(_) => Err(self.internal(
+        match (self.type_info.expr_type(expr.span), self.invariant_instance) {
+            (Some(Type::Struct(id)), Some((template, instance))) if id == template => {
+                Ok(Type::Struct(instance))
+            }
+            (Some(ty), _) if !ty.is_error() => Ok(ty),
+            (Some(_), _) => Err(self.internal(
                 expr.span,
                 "cannot lower an expression with the error recovery type",
             )),
-            None => Err(self.internal(
+            (None, _) => Err(self.internal(
                 expr.span,
                 format!(
                     "missing checked type for expression at bytes {}..{}",
@@ -419,6 +425,7 @@ impl Lowerer<'_> {
             });
         }
         let mut invariants = Vec::with_capacity(structure.invariants.len());
+        self.invariant_instance = info.template.map(|template| (template, symbol));
         for invariant in &structure.invariants {
             let self_symbol = self.resolution.symbol_at(invariant.span);
             let expr = self.lower_expr(&invariant.expr)?;
@@ -428,6 +435,7 @@ impl Lowerer<'_> {
                 span: invariant.span,
             });
         }
+        self.invariant_instance = None;
         let mut methods = Vec::with_capacity(structure.methods.len());
         for method in &structure.methods {
             methods.push(self.symbol_at(&method.name, "method")?);
@@ -1366,10 +1374,7 @@ impl Lowerer<'_> {
         object: &Expr,
         field: &Ident,
     ) -> Result<(SymbolId, usize), Box<Diagnostic>> {
-        let object_ty = self
-            .type_info
-            .expr_type(object.span)
-            .ok_or_else(|| self.internal(object.span, "missing object type for member access"))?;
+        let object_ty = self.expr_type(object)?;
         let Type::Struct(struct_symbol) = object_ty else {
             return Err(self.internal(
                 object.span,

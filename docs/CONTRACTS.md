@@ -3,9 +3,12 @@
 [ADR-032](ADR-032.md#contracts-on-traits) defines the P4 effective contract:
 direct and generic calls share the implementation's checks. The current
 [P4.03 subset](TYPE_SYSTEM.md#first-executable-specializations-p403-in-progress)
-checks predicates over concrete primitive parameters and results. Unsupported
-clauses and generic struct invariants are rejected before lowering (`E2032`);
-a clause cannot be silently discarded.
+checks predicates over concrete primitive parameters and results. Private
+generic structs can use fixed primitive fields in invariants. The checker
+validates the predicate even for an unused declaration. Each specialization
+binds `self` to its own layout and preserves the original clause location.
+Using an unconstrained field or the whole generic receiver in an invariant
+is rejected before lowering (`E2032`).
 
 Status: adopted design direction; staged implementation, subject to phase-gate review. ADR-002 governs contracts; ADR-001 remains authoritative for ownership.
 

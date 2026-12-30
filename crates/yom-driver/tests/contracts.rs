@@ -178,6 +178,7 @@ fn assert_native_contract_failure(
     let expected_kind = match expected_category {
         "precondition" => TrapKind::PreconditionFailed,
         "postcondition" => TrapKind::PostconditionFailed,
+        "invariant" => TrapKind::InvariantFailed,
         other => panic!("unexpected category {other}"),
     };
     match interpreted.outcome {
@@ -433,6 +434,36 @@ fn private_generic_contracts_relocate_with_their_module() {
     assert_eq!(
         first_line(&output.stderr),
         "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
+    );
+}
+
+#[test]
+fn generic_invariant_uses_each_concrete_receiver_and_original_span() {
+    let source = concat!(
+        "struct Tagged[T]:\n    item: T\n    tag: int\n    invariant self.tag >= 0\n",
+        "struct Row:\n    first: Tagged[bool]\n",
+        "fn main():\n    let first = Tagged { item: true, tag: 7 }\n",
+        "    print(first.tag)\n",
+        "    let second = Tagged { item: [1, 2, 3], tag: -1 }\n",
+        "    print(second.tag)\n",
+    );
+    assert_native_contract_failure(
+        source,
+        "generic_invariant",
+        "7\n",
+        "invariant",
+        "main",
+        4,
+        5,
+    );
+    assert_native_contract_failure(
+        &source.replace("tag: 7", "tag: -1"),
+        "early_generic_invariant",
+        "",
+        "invariant",
+        "main",
+        4,
+        5,
     );
 }
 

@@ -52,7 +52,9 @@
     "Enum relocation, payload evaluation order and mixed layouts passed 83 focused debug tests 20261230T045222Z-2c7c8cd7671b and workspace gate 20261230T045222Z-7b5495061a9d. Sibling constructor inference passed 84 focused release tests 20261230T045403Z-c2d75dea62d0. Applied formatting from 20261230T045403Z-288fff92e9fd. Readability: one Choice[T] replaces separate number/text declarations. Unit variants supply no evidence, so use an ordinary annotation only where context is missing. Match and move rules are unchanged.",
     "Enum and sibling inference workspace gate passed 20261230T045746Z-2e5d9cd6d9c1. Native run 6b8c0479f91da573cfeaf401f466f7fa8f0dafc3 https://github.com/yom-lang/yom-lang/actions/runs/52691681074 dispatched.",
     "Aggregate arguments: 41 focused debug tests passed 20261230T060651Z-404d026f11d7. Applied formatting from 20261230T060651Z-ae8f91f24a36.",
-    "Remaining: general template bodies and type-growing recursion, symbolic contracts, generic invariants, dual-platform evidence for remaining changes and independent review."
+    "Aggregate arguments at 0f167d8: workspace check 20261230T060947Z-1b6c1a4e1e64 and 85 focused release tests 20261230T060947Z-10350683cf3d passed. Extended oversized layouts and nested Child clone diagnostics passed 20261230T061156Z-d9650322d11c. Pair[Point, Option[int]] replaces a one-off wrapper with the same ownership and layout rules.",
+    "Generic invariants: 42 focused debug tests passed 20261230T061422Z-95d1e256355c. Applied formatting from 20261230T061422Z-673ec986b0fd and extended early-layout trap and unused non-boolean predicate coverage. Tagged[T] replaces repeated concrete tag checks with one ordinary self.tag >= 0. Unbounded fields cannot assume an ordering.",
+    "Remaining: general template bodies and type-growing recursion, symbolic contracts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
     "P4.02"
@@ -95,6 +97,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Generic invariants: check self.tag >= 0 once on the fixed int field of a private Tagged[T] even without uses. Bind self to each concrete layout during HIR lowering. Compare construction success and failure after distinct substitutions and offsets, original invariant span and protected mutation. Reject operations on unconstrained self.item and bare self, missing fields and invalid unused predicates. Run driver generics/contracts debug and release, workspace and native gates.",
     "Reject an oversized nine-field specialization of an 8 MiB array both in a field and in a signature; reject cloning Child inside a generic struct and enum. Check driver diagnostics E2017 and E2005.",
     "Aggregate arguments: Box[Point] and Choice[Box[Point]] referenced before Point, inferred Box[Label] with owned string and nested non-Copy match, array and compiler Option arguments. Compare layout offsets and Copy flags. Reject Node -> Box[Node] and Cycle -> Choice[Box[Cycle]] by value, stale moves, and resource storage. Reuse declaration layout graph before bodies; keep template field syntax limited to slots/primitives. Validate driver generics/contracts debug and release, workspace check and native matrix.",
     "Nested nominal evidence: first(Choice.Empty, Choice.Value(7)) and reversed order, unit parentheses, later typed Choice[u8] and Box[u8] constrain earlier literal constructions. Check inferred result types and source evaluation order via driver parity.",

@@ -47,9 +47,23 @@ layout and ownership rules of its two fields. A declaration like
 space and is rejected. Resource types cannot be stored inside a wrapper.
 
 Declare each generic field or variant payload as a type parameter or
-primitive. Annotate the binding if a
-parameter cannot be inferred from the fields. Generic resources, defaults,
-invariants, methods and public declarations are rejected in this subset.
+primitive. Annotate the binding if a parameter cannot be inferred from
+the fields. Generic resources, defaults, methods and public declarations
+are rejected in this subset.
+
+An invariant can check a field with a fixed primitive type:
+
+```yom
+struct Tagged[T]:
+    item: T
+    tag: int
+    invariant self.tag >= 0
+```
+
+Both `Tagged[string]` and `Tagged[int]` check the same condition when
+constructed. Write `self.tag >= 0` rather than `self.item >= 0`: the
+compiler knows `tag` is an integer, but `T` could be a type with no ordering.
+As for ordinary structs with invariants, direct field updates are protected.
 
 Instead of repeating `NumberChoice` and `TextChoice`, use one private
 enum with a parameter for the payload:

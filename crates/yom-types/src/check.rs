@@ -6257,6 +6257,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::FloatLit(value) => self.infer_float_literal(*value, expected, expr.span),
             ExprKind::BoolLit(_) => Type::bool(),
             ExprKind::StringLit(_) => Type::Primitive(Primitive::String),
+            ExprKind::Name(_) if self.generic_self_template(expr).is_some() => {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "read a fixed primitive field of `self` in this generic invariant",
+                    expr.span,
+                );
+                Type::Error
+            }
             ExprKind::Name(ident) => self.resolve_name_value(ident),
             ExprKind::Unary { op, operand } => self.infer_unary(*op, operand, expected, expr.span),
             ExprKind::Binary { op, left, right } => {
@@ -6268,6 +6276,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 args,
             } => self.infer_call(callee, type_args.as_deref(), args, expr.span, expected),
             ExprKind::Member { object, field } => {
+                if let Some(template) = self.generic_self_template(object) {
+                    self.info.record_expr(object.span, Type::Struct(template));
+                    return self.invariant_field(template, field);
+                }
                 // `Enum.Variant` construction: the object is the enum
                 // type name itself, not a value, so it is never inferred
                 // as a name use (which would be `E2010`).
@@ -8170,6 +8182,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             );
         }
         target
+    }
+
+    fn generic_self_template(&self, expr: &Expr) -> Option<SymbolId> {
+        let symbol = self.current_self_struct?;
+        (self.struct_templates.contains_key(&symbol) && self.is_self_receiver(expr))
+            .then_some(symbol)
     }
 
     fn resolve_name_value(&mut self, ident: &Ident) -> Type {

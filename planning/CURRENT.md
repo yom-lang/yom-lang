@@ -11,8 +11,8 @@ primitive parameters and results. Conditional bodies support assertions,
 early returns and concrete expressions. Private generic structs and enums
 support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
-context. Predicates over symbolic values, general bodies and generic
-invariants remain gated.
+context. Generic struct invariants can read fixed primitive fields.
+Predicates over symbolic values and general bodies remain gated.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

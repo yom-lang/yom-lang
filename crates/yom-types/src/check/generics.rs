@@ -160,12 +160,11 @@ impl<'m> TypeChecker<'_, 'm> {
         if decl.is_pub
             || decl.is_resource
             || !decl.methods.is_empty()
-            || !decl.invariants.is_empty()
             || decl.fields.iter().any(|field| field.default.is_some())
         {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
-                "use a concrete struct for public types, resources, methods, invariants or defaults",
+                "use a concrete struct for public types, resources, methods or defaults",
                 decl.name.span,
             );
         }
@@ -186,6 +185,29 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
             }
         }
+    }
+
+    // The template has no layout. Only fields whose types are independent
+    // of the substitution can participate in an unbounded predicate.
+    pub(super) fn invariant_field(&mut self, template: SymbolId, field: &Ident) -> Type {
+        let decl = self.struct_templates[&template];
+        let Some(member) = decl.fields.iter().find(|f| f.name.name == field.name) else {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!("struct has no field `{}`", field.name),
+                field.span,
+            );
+            return Type::Error;
+        };
+        if let Some(GenericSlot::Fixed(primitive)) = field_slot(&member.ty, &decl.type_params) {
+            return Type::Primitive(primitive);
+        }
+        self.error(
+            DiagnosticCode::INVALID_GENERIC,
+            "use a field with a fixed primitive type in this generic invariant",
+            field.span,
+        );
+        Type::Error
     }
 
     pub(super) fn check_enum_template(&mut self, decl: &yom_ast::EnumDecl) {
@@ -496,7 +518,7 @@ impl<'m> TypeChecker<'_, 'm> {
             copyable: fields.iter().all(|field| self.info.is_copy_type(field.ty)),
             fields,
             methods: HashMap::new(),
-            has_invariants: false,
+            has_invariants: !decl.invariants.is_empty(),
             is_resource: false,
             close_symbol: None,
             layout,

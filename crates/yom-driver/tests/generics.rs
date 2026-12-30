@@ -475,8 +475,24 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
             "E2026",
         ),
         (
-            "struct Box[T]:\n    value: T\n    invariant true\nfn main():\n    print(0)\n",
+            "struct Box[T]:\n    value: T\n    invariant self.value == self.value\nfn main():\n    print(0)\n",
             "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    invariant self\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\n    invariant self.tag\nfn main():\n    print(0)\n",
+            "E2020",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    invariant self.missing\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\n    invariant self.tag > 0\nfn main():\n    var x = Box { value: true, tag: 1 }\n    x.tag = 0\n",
+            "E2018",
         ),
         (
             "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](x: A) -> B:\n    return id(id(x))\nfn main():\n    print(0)\n",
