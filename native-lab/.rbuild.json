@@ -1,8 +1,8 @@
 {
-  "project": "YomNI01",
+  "project": "YomNI02",
   "image": "rbuild-rust:1",
   "persistent": true,
-  "defaultCommand": ["python3", "bytecount/check.py"],
+  "defaultCommand": ["python3", "sdk/check.py"],
   "exclude": ["target/", "build/", ".git/", ".env*"],
   "volumes": [
     { "volume": "rbuild-{project_lc}-cargo", "path": "/cargo" },

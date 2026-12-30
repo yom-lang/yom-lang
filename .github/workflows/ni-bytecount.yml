@@ -1,17 +1,18 @@
-name: NI-01 native adapters
+name: Native adapters and binding SDK
 
 on:
   push:
     branches: [ni/phase4]
     paths:
       - native-lab/bytecount/**
+      - native-lab/sdk/**
       - .github/workflows/ni-bytecount.yml
 
 permissions:
   contents: read
 
 jobs:
-  bytecount:
+  bindings:
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +32,7 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
-          python native-lab/bytecount/check.py
+          python native-lab/sdk/check.py
       - name: Check both providers with GNU x64
         if: runner.os == 'Linux'
-        run: python3 native-lab/bytecount/check.py
+        run: python3 native-lab/sdk/check.py
