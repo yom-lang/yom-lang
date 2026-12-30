@@ -1,0 +1,16 @@
+{
+  "id":"YNI-06","phase":4,"status":"ready","required_phase_gate":"P3",
+  "title":"Reusable AI-assisted YNI package authoring skill",
+  "dependencies":["YNI-02","YNI-03","YNI-04","YNI-05"],
+  "specifications":["planning/native-integration.md","docs/ADR-034.md","docs/ADR-035.md","docs/ADR-036.md","docs/ADR-038.md","docs/CONTRACTS.md","docs/ADR-002.md"],
+  "scope":["Lead on ni/yni. Independent interface and implementation reviews. Author guidance and qualification only; no new ABI, compiler, package manager, implicit preparation or publication."],
+  "allowed_files":[".agents/skills/yom-yni/**","native-lab/sdk/yni/README.md",".github/workflows/ni-compiler.yml","planning/native/YNI-06.json","planning/CURRENT.md","planning/native-integration.md"],
+  "inputs":["SDK generate.py and fixtures, native-lab/http_body and native-lab/zlib pinned providers, their explicit check.py preparation and accepted dual-host evidence."],
+  "outputs":[".agents/skills/yom-yni/SKILL.md with portable front matter, repository-root usage, triggers, decision tree, handoffs and stop conditions; mapping.md fillable upstream/API/ownership/error/license template and worked C/Rust mappings; qualification.md reproducible preparation, negative cases, independent review and evidence template; examples/{http,zlib}.yom and check.py. SDK README links skill."],
+  "acceptance_criteria":[
+    "Clearly separate AI drafts, reviewed declarations, deterministic generator, thin provider, explicit packaging, offline consumption and independent approval. Specify schema 2 vs 3 limits, C/Rust types, errors, side effects, resource and contract obligations. Defer unsupported semantics. Preserve provenance, notices, GitHub-first approval boundary.",
+    "Re-use real reference descriptions and providers, no copied ABI code. Explicit skill check runs both example consumers separately against prepared archive-only dependencies using existing prepare helpers. HTTP loopback: exact NUL text and rejected HTTPS Err(1), one GET total and none during check/build. zlib: exact binary round trip and malformed Err(1). Include executable contract example, assert zero live Yom allocation delta, bounded processes and exact output.",
+    "Both ni-compiler hosts run python .agents/skills/yom-yni/check.py and trigger on skill changes, retaining SDK, HTTP, zlib and PM-01 checks. Guidance includes commands and evidence per target, including deterministic regeneration and failure paths. Review references and examples for consistency."
+  ],
+  "validation":["Isolated YomYNI01 staging including skill: rbuild cargo build --locked -p yom-cli; rbuild python3 .agents/skills/yom-yni/check.py","ni-compiler Actions Linux and Windows x64 MSVC on implementation SHA; record run URL and job IDs","Independent review before completion"]
+}

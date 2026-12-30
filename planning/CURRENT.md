@@ -9,7 +9,8 @@ both hosts at `add33e5`, independently accepted through `6d688dd`.
 [YNI-04](native/YNI-04.json) plain HTTP response bodies with `ureq` passed
 independent review and both hosts at `d393822`.
 [YNI-05](native/YNI-05.json) C zlib 1.4 compression passed independent review
-and both hosts at `1421070`. Next: YNI-06 AI-assisted package authoring guidance.
+and both hosts at `1421070`. [YNI-06](native/YNI-06.json) AI-assisted package
+authoring skill: interface review.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
