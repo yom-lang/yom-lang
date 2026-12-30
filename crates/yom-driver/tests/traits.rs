@@ -1,9 +1,13 @@
 //! Trait declaration checking (ADR-032, P4.04).
 
 use std::fs;
+use std::process::Command;
 
 use yom_diagnostics::DiagnosticCode;
+use yom_driver::build_file;
+use yom_hir::monomorphize;
 use yom_lexer::lex;
+use yom_mir::{ExecutionOutcome, Interpreter};
 use yom_parser::parse;
 use yom_resolve::resolve_module;
 use yom_source::{SourceFile, SourceId};
@@ -39,6 +43,56 @@ fn codes(result: &TypeCheckResult) -> Vec<String> {
         .iter()
         .map(|diagnostic| diagnostic.code.as_str().to_owned())
         .collect()
+}
+
+fn run_parity(label: &str, source: &str) -> String {
+    let file = SourceFile::new(SourceId::from_index(0), "trait.yom", source);
+    let lexed = lex(&file);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "lex diagnostics: {:?}",
+        lexed.diagnostics
+    );
+    let parsed = parse(&lexed.tokens);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    let resolved = resolve_module(&parsed.module);
+    assert!(
+        resolved.diagnostics.is_empty(),
+        "resolve diagnostics: {:?}",
+        resolved.diagnostics
+    );
+    let checked = check_module(&parsed.module, &resolved.resolution);
+    assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+    let mut module =
+        yom_hir::lower_module(&parsed.module, &resolved.resolution, &checked.info).unwrap();
+    monomorphize(&mut module).unwrap();
+    let mir = yom_mir::lower_module(&module).unwrap();
+    let errors = yom_ownership::validate_module(&mir);
+    assert!(errors.is_empty(), "{errors:?}");
+    let verified = yom_mir::verify_module(&mir).unwrap();
+    let interpreted = Interpreter::new().run_main(&verified);
+    assert!(matches!(
+        interpreted.outcome,
+        ExecutionOutcome::Exited { code: 0 }
+    ));
+
+    let dir = std::env::temp_dir().join(format!("yom-traits-{label}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("program.yom");
+    let exe = dir.join(if cfg!(windows) { "out.exe" } else { "out" });
+    fs::write(&path, source).unwrap();
+    let build = build_file(&path, &exe);
+    assert!(!build.has_errors(), "{:?}", build.diagnostics);
+    let output = Command::new(&exe).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, interpreted.stdout.as_bytes());
+    assert!(output.stderr.is_empty());
+    fs::remove_dir_all(dir).unwrap();
+    interpreted.stdout
 }
 
 #[test]
@@ -169,6 +223,120 @@ fn trait_supertraits_detect_cycles_and_conflicting_signatures() {
         "trait Same extends Base[string]:\n    fn value(self) -> string\n",
     ));
     assert!(!compatible.has_errors(), "{:?}", compatible.diagnostics);
+}
+
+#[test]
+fn trait_implementations_dispatch_concrete_methods() {
+    let source = concat!(
+        "trait Shape:\n",
+        "    fn area(self) -> int\n",
+        "    fn bump(mut self, delta: int) -> int\n",
+        "trait Named:\n",
+        "    fn label(self) -> int\n",
+        "trait Same:\n",
+        "    fn same(self, other: Self) -> bool\n",
+        "trait Convert[T]:\n",
+        "    fn convert(self) -> T\n",
+        "struct Circle:\n",
+        "    radius: int\n",
+        "struct Counter:\n",
+        "    n: int\n",
+        "impl Shape for Circle:\n",
+        "    fn area(self) -> int:\n",
+        "        return self.radius * self.radius\n",
+        "    fn bump(mut self, delta: int) -> int:\n",
+        "        self.radius = self.radius + delta\n",
+        "        return self.radius\n",
+        "impl Named for Circle:\n",
+        "    fn label(self) -> int:\n",
+        "        return self.radius + 1\n",
+        "impl Same for Circle:\n",
+        "    fn same(self, other: Self) -> bool:\n",
+        "        return self.radius == other.radius\n",
+        "impl Convert[int] for Counter:\n",
+        "    fn convert(self) -> int:\n",
+        "        return self.n\n",
+        "fn main():\n",
+        "    var c = Circle { radius: 3 }\n",
+        "    let other = Circle { radius: 4 }\n",
+        "    print(c.area())\n",
+        "    print(c.bump(2))\n",
+        "    print(c.label())\n",
+        "    print(c.same(other))\n",
+        "    print(c.same(Circle { radius: 5 }))\n",
+        "    let counter = Counter { n: 7 }\n",
+        "    print(counter.convert())\n",
+    );
+    assert_eq!(run_parity("dispatch", source), "9\n5\n6\nfalse\ntrue\n7\n");
+}
+
+#[test]
+fn trait_implementations_reject_mismatched_or_conflicting_methods() {
+    for (source, code) in [
+        (
+            "trait Shape:\n    fn area(self) -> int\n    fn bump(mut self) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 1\n    fn extra(self) -> int:\n        return 2\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(mut self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self, delta: int) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self, take delta: int) -> int:\n        return delta\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self) -> string:\n        return \"x\"\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 1\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 2\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\n    fn area(self) -> int:\n        return 1\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 2\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Circle:\n    radius: int\nimpl Missing for Circle:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_TRAIT_IMPL,
+        ),
+        (
+            "trait Shape[T]:\n    fn area(self) -> T\nstruct Circle:\n    radius: int\nimpl Shape for Circle:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_GENERIC,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nstruct Box[T]:\n    value: T\nimpl[T] Shape for Box[T]:\n    fn area(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_GENERIC,
+        ),
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "expected {code:?} for {source:?}, got {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn trait_implementations_report_ambiguous_method_calls() {
+    let result = checked(concat!(
+        "trait A:\n    fn value(self) -> int\n",
+        "trait B:\n    fn value(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl A for S:\n    fn value(self) -> int:\n        return 1\n",
+        "impl B for S:\n    fn value(self) -> int:\n        return 2\n",
+        "fn main():\n    let s = S { n: 0 }\n    print(s.value())\n",
+    ));
+    assert_eq!(codes(&result), ["E2031"]);
 }
 
 #[test]

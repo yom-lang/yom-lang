@@ -23,6 +23,9 @@ Predicates over symbolic values and general bodies remain gated.
 [P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
 resolver and checker accept method signatures, generic traits, supertraits
 and validate reserved names, cycles and conflicting inherited signatures.
+[P4.05](phase-04/P4.05.json) concrete trait implementations attach methods to
+concrete structs, validate method signatures and reject conflicts; generic
+implementation targets and bounds remain for P4.06.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

@@ -54,6 +54,30 @@ fn parses_trait_signatures_supertraits_and_contracts() {
 }
 
 #[test]
+fn parses_trait_implementation_blocks() {
+    let module = parse_ok(concat!(
+        "trait Shape:\n",
+        "    fn area(self) -> int\n",
+        "struct Circle:\n",
+        "    radius: int\n",
+        "impl Shape for Circle:\n",
+        "    fn area(self) -> int:\n",
+        "        return self.radius * self.radius\n",
+        "impl[T] Shape for Box[T]:\n",
+        "    fn area(self) -> int:\n",
+        "        return 1\n",
+    ));
+    assert_eq!(module.impls.len(), 2);
+    assert_eq!(module.impls[0].trait_ref.name.name, "Shape");
+    assert_eq!(module.impls[0].target.name.name, "Circle");
+    assert_eq!(module.impls[0].methods.len(), 1);
+    assert!(module.impls[0].methods[0].receiver.is_some());
+    assert_eq!(module.impls[1].type_params[0].name, "T");
+    assert_eq!(module.impls[1].target.name.name, "Box");
+    assert_eq!(module.impls[1].target.type_args.as_ref().unwrap().len(), 1);
+}
+
+#[test]
 fn trait_signatures_reject_bodies_with_a_trailing_colon() {
     let (_lexed, parsed) = parse_source(concat!(
         "trait Shape:\n",

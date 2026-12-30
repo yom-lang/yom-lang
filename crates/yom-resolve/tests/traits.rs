@@ -119,6 +119,39 @@ fn trait_supertrait_name_resolves_to_its_trait_symbol() {
 }
 
 #[test]
+fn trait_implementation_methods_resolve_their_bodies() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Circle:\n    radius: int\n",
+        "impl Shape for Circle:\n",
+        "    fn area(self) -> int:\n        return self.radius\n",
+    );
+    let output = resolve(source);
+    assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+    assert!(
+        output
+            .resolution
+            .symbols()
+            .symbols()
+            .iter()
+            .any(|symbol| { symbol.kind == SymbolKind::Method && symbol.name == "Circle.area" })
+    );
+    let self_start = source.rfind("self.radius").expect("self use");
+    let span =
+        SourceSpan::from_bounds(SourceId::from_index(0), self_start, self_start + 4).unwrap();
+    let symbol = output.resolution.symbol_at(span).expect("self resolved");
+    assert_eq!(
+        output
+            .resolution
+            .symbols()
+            .get(symbol)
+            .expect("symbol")
+            .kind,
+        SymbolKind::Parameter
+    );
+}
+
+#[test]
 fn trait_declarations_share_the_module_type_namespace() {
     let duplicate = resolve("trait Shape:\n    fn area(self) -> int\nstruct Shape:\n    n: int\n");
     assert_eq!(codes(&duplicate), ["E2003"]);

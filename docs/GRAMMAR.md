@@ -30,8 +30,18 @@ trait_method = "fn" IDENT "(" ( "self" | "mut self" )
 A trait body contains signatures only: no method body and no trailing colon.
 Contracts under a signature are indented one level further and use the same
 `requires`/`ensures` syntax as functions. Supertrait references use
-`extends` with `+` separators. `impl` blocks are reserved for the next
-implementation stage.
+`extends` with `+` separators.
+
+Trait implementations use the same keyword and ordinary method bodies:
+
+```ebnf
+impl_decl = "impl" [ type_params ] type "for" type ":" NEWLINE INDENT
+            { "fn" IDENT "(" ( "self" | "mut self" )
+              { "," param } ")" [ "->" type ] ":" block } DEDENT ;
+```
+
+`for` is contextual in this position (an identifier token), not a reserved
+keyword yet.
 
 ## Core EBNF (foundation subset)
 ```ebnf

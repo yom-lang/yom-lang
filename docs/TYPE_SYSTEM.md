@@ -420,6 +420,42 @@ exist. The compiler-known protocol names (`Copy`, `Clone`, `Transfer`,
 `ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`, `Display`) are
 reserved in the type namespace, while they may be named as supertraits.
 
+### Trait implementations (P4.05, in progress)
+
+Implement a trait for a concrete struct with `impl Trait for Type:`. The block
+defines exactly the trait's method set:
+
+```yom
+trait Shape:
+    fn area(self) -> int
+    fn bump(mut self, delta: int) -> int
+
+struct Circle:
+    radius: int
+
+impl Shape for Circle:
+    fn area(self) -> int:
+        return self.radius * self.radius
+    fn bump(mut self, delta: int) -> int:
+        self.radius = self.radius + delta
+        return self.radius
+
+fn main():
+    var c = Circle { radius: 3 }
+    print(c.area())
+    print(c.bump(2))
+```
+
+`c.area()` and `c.bump(2)` resolve to the trait implementation methods and run
+through the ordinary MIR path. `Self` may be used in trait or implementation
+signatures. Generic traits with concrete type arguments (for example
+`impl Convert[int] for Counter:`) and receiver/mode/return-type matching are
+supported. Missing, extra or mismatched methods, duplicate implementations,
+inherent method name collisions, and unknown traits are `E2029`. Two trait
+implementations providing the same method name for one type make the call
+ambiguous (`E2031`). Generic implementation targets/bounds are checked in
+`P4.06`.
+
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
 [ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte

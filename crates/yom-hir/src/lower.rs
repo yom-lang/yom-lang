@@ -130,6 +130,34 @@ pub fn lower_module(
             )?);
         }
     }
+    for implementation in &module.impls {
+        let target_symbol = lowerer
+            .resolution
+            .symbols()
+            .symbols()
+            .iter()
+            .find(|symbol| {
+                symbol.kind == SymbolKind::Struct && symbol.name == implementation.target.name.name
+            })
+            .map(|symbol| symbol.id)
+            .ok_or_else(|| {
+                lowerer.internal(
+                    implementation.target.span,
+                    format!(
+                        "missing concrete struct symbol for trait implementation type `{}`",
+                        implementation.target.name.name
+                    ),
+                )
+            })?;
+        let target_name = implementation.target.name.name.clone();
+        for method in &implementation.methods {
+            functions.push(lowerer.lower_function(
+                method,
+                Some(target_symbol),
+                Some(&target_name),
+            )?);
+        }
+    }
     let mut tests = Vec::with_capacity(module.tests.len());
     for test in &module.tests {
         tests.push(lowerer.lower_test(test)?);

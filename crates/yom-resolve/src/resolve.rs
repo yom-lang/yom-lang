@@ -515,6 +515,19 @@ impl Resolver {
                 self.resolution.record(method.name.span, symbol);
             }
         }
+        for implementation in &module.impls {
+            self.check_type_params(&implementation.type_params);
+            for method in &implementation.methods {
+                let symbol = self.resolution.symbols_mut().insert(
+                    format!("{}.{}", implementation.target.name.name, method.name.name),
+                    SymbolKind::Method,
+                    false,
+                    Some(method.name.span),
+                    self.scopes.depth(),
+                );
+                self.resolution.record(method.name.span, symbol);
+            }
+        }
         for function in &module.functions {
             self.check_type_params(&function.type_params);
             self.declare(&function.name, SymbolKind::Function, false, true);
@@ -550,6 +563,11 @@ impl Resolver {
         }
         for declaration in &module.traits {
             self.resolve_trait(declaration);
+        }
+        for implementation in &module.impls {
+            for method in &implementation.methods {
+                self.resolve_function(method);
+            }
         }
         for function in &module.functions {
             self.resolve_function(function);

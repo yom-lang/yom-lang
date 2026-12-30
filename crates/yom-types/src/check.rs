@@ -1464,6 +1464,8 @@ struct TypeChecker<'a, 'm> {
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     trait_symbols: HashMap<String, SymbolId>,
     trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
+    /// `(struct symbol, method name)` pairs made ambiguous by two trait impls.
+    ambiguous_methods: HashSet<(SymbolId, String)>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1563,6 +1565,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             enum_templates: HashMap::new(),
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
+            ambiguous_methods: HashSet::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
@@ -2334,6 +2337,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
             }
         }
+        self.validate_trait_implementations(module);
 
         // Checked predicate helper eligibility (P3.19, ADR-024
         // section C) is computed from the resolved declarations here,
@@ -2390,6 +2394,18 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             for method in &structure.methods {
                 self.check_function_body(method, Some(struct_symbol));
+            }
+        }
+        for implementation in &module.impls {
+            let Some(target_symbol) = self
+                .struct_symbols
+                .get(&implementation.target.name.name)
+                .copied()
+            else {
+                continue;
+            };
+            for method in &implementation.methods {
+                self.check_function_body(method, Some(target_symbol));
             }
         }
         for function in &module.functions {
@@ -8886,6 +8902,24 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
                     Type::Struct(struct_symbol) => {
+                        if self
+                            .ambiguous_methods
+                            .contains(&(struct_symbol, field.name.clone()))
+                        {
+                            self.error(
+                                DiagnosticCode::AMBIGUOUS_METHOD,
+                                format!(
+                                    "ambiguous call to method `{}` on `{}`; multiple trait implementations provide it",
+                                    field.name,
+                                    self.display_type(object_ty)
+                                ),
+                                span,
+                            );
+                            for arg in args {
+                                let _ = self.infer_expr(arg, None);
+                            }
+                            return Type::Error;
+                        }
                         let method = self
                             .info
                             .struct_by_symbol(struct_symbol)

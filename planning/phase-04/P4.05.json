@@ -2,7 +2,7 @@
   "id": "P4.05",
   "phase": 4,
   "title": "Trait implementations",
-  "status": "pending",
+  "status": "in_progress",
   "dependencies": [
     "P4.04"
   ],
@@ -37,6 +37,14 @@
     "cargo clippy --workspace --all-targets -- -D warnings",
     "cargo test --workspace",
     "cargo build --workspace"
+  ],
+  "fixtures": [
+    "Concrete trait implementations: parse `impl [type_params] Trait[type_args] for Type:` with method bodies; resolve impl method symbols and bodies. Validate exact trait method set, receiver/parameter-mode/type/return match after `Self` and trait type argument substitution, duplicate impls, inherent collisions, unknown traits, wrong trait type argument count, generic impl rejection, and ambiguous calls across two traits (`E2031`). Execute concrete `self`/`mut self` dispatch and generic trait concrete arguments through interpreter and native builds.",
+    "Remaining P4.05/P4.06 follow-ups: generic implementation targets and bounds, trait contract inheritance (P4.19-P4.20), and whole-program cross-package coherence (Stage 2b)."
+  ],
+  "evidence": [
+    "Concrete trait implementation slice: focused trait tests passed in 20261230T130022Z-e470f90557af (7 driver tests including interpreter/native dispatch, 4 parser tests, 4 resolver tests). Clippy passed 20261230T130626Z-4c4a32336bcd. Full remote `rbuild --profile check` passed 20261230T130823Z-e5aede6fdb58 (build_exit=0, job=passed). Focused release tests passed 20261230T131549Z-31a514373c5d (all trait parser/resolver/driver tests plus 20 resolution tests).",
+    "Trait dispatch is attached to concrete StructInfo methods and lowered as ordinary MIR functions; positive parity test covers read/mut receivers, Self parameters, generic trait concrete arguments and interpreter/native output. Negative fixtures cover missing/extra/mismatched methods, receiver and mode mismatches, duplicate impls, inherent collisions, unknown traits, wrong trait arity, generic target rejection and E2031 ambiguity."
   ],
   "review_required": true
 }

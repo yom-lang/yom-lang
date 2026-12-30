@@ -2,9 +2,9 @@
 
 use yom_ast::{
     AssignOp, Block, ContractClause, ContractKind, EnumDecl, EnumVariant, Expr, ExprKind, Field,
-    Function, Ident, Import, InvariantClause, MatchArm, Module, Param, ParamMode, Receiver,
-    ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TraitDecl, TraitMethod,
-    TypeExpr,
+    Function, Ident, ImplDecl, Import, InvariantClause, MatchArm, Module, Param, ParamMode,
+    Receiver, ReceiverMode, ResultSelector, Stmt, StmtKind, StructDecl, Test, TraitDecl,
+    TraitMethod, TypeExpr,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_lexer::{Keyword, Token, TokenKind};
@@ -309,6 +309,7 @@ impl<'a> Parser<'a> {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut traits = Vec::new();
+        let mut impls = Vec::new();
         let mut functions = Vec::new();
         let mut tests = Vec::new();
 
@@ -356,6 +357,9 @@ impl<'a> Parser<'a> {
                 TokenKind::Keyword(Keyword::Trait) => {
                     traits.push(self.parse_trait(false, self.current().span));
                 }
+                TokenKind::Keyword(Keyword::Impl) => {
+                    impls.push(self.parse_impl(self.current().span));
+                }
                 TokenKind::Keyword(Keyword::Fn) => {
                     functions.push(self.parse_function(false));
                 }
@@ -401,6 +405,7 @@ impl<'a> Parser<'a> {
             structs,
             enums,
             traits,
+            impls,
             functions,
             tests,
             span: module_end,
@@ -891,6 +896,92 @@ impl<'a> Parser<'a> {
             params,
             return_type,
             contracts,
+            span: self.join(start, end),
+        }
+    }
+
+    fn parse_impl(&mut self, start: SourceSpan) -> ImplDecl {
+        self.expect_keyword(Keyword::Impl);
+        let type_params = self.parse_type_params();
+        let trait_ref = self.parse_type_expr();
+        if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "for") {
+            self.bump();
+        } else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::SYNTAX_ERROR,
+                "expected `for` between the trait and implementing type",
+                span,
+            );
+        }
+        let target = self.parse_type_expr();
+        self.expect_kind(&TokenKind::Colon, "`:` before trait implementation body");
+        let mut methods = Vec::new();
+        if self.eat(&TokenKind::Newline).is_none() {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected a newline and indented trait implementation body after `:`",
+                span,
+            );
+            return ImplDecl {
+                type_params,
+                trait_ref,
+                target,
+                methods,
+                span: self.join(start, self.current().span),
+            };
+        }
+        let Some(indent) = self.eat(&TokenKind::Indent) else {
+            let span = self.current().span;
+            self.diagnostic(
+                DiagnosticCode::EXPECTED_BLOCK,
+                "expected an indented trait implementation body after `:`",
+                span,
+            );
+            return ImplDecl {
+                type_params,
+                trait_ref,
+                target,
+                methods,
+                span: self.join(start, self.current().span),
+            };
+        };
+        let mut end = indent.span;
+        while !self.at_eof() && !self.check(&TokenKind::Dedent) {
+            let before = self.pos;
+            if self.check(&TokenKind::Newline) {
+                self.bump();
+                continue;
+            }
+            match self.current().kind.clone() {
+                TokenKind::Keyword(Keyword::Fn) => {
+                    let method = self.parse_method(false, self.current().span);
+                    end = method.span;
+                    methods.push(method);
+                }
+                _ => {
+                    let span = self.current().span;
+                    self.error_here(
+                        DiagnosticCode::SYNTAX_ERROR,
+                        "expected a trait implementation method `fn name(self, ...)`",
+                    );
+                    self.sync_to_line_end();
+                    end = span;
+                }
+            }
+            if self.pos == before && !self.at_eof() && !self.check(&TokenKind::Dedent) {
+                self.bump();
+            }
+        }
+        if self.check(&TokenKind::Dedent) {
+            self.bump();
+        }
+        ImplDecl {
+            type_params,
+            trait_ref,
+            target,
+            methods,
             span: self.join(start, end),
         }
     }

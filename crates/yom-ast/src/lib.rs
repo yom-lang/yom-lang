@@ -103,6 +103,8 @@ pub struct Module {
     pub enums: Vec<EnumDecl>,
     /// Trait declarations in source order (ADR-032).
     pub traits: Vec<TraitDecl>,
+    /// Trait implementations in source order (ADR-032).
+    pub impls: Vec<ImplDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -118,6 +120,7 @@ impl Module {
             && self.structs.is_empty()
             && self.enums.is_empty()
             && self.traits.is_empty()
+            && self.impls.is_empty()
             && self.functions.is_empty()
             && self.tests.is_empty()
     }
@@ -213,6 +216,21 @@ pub struct TraitMethod {
     /// Contract clauses in source order.
     pub contracts: Vec<ContractClause>,
     /// The full signature span.
+    pub span: SourceSpan,
+}
+
+/// A trait implementation block (`impl Trait for Type:`) (ADR-032).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplDecl {
+    /// Type parameters in declaration order (generic implementations).
+    pub type_params: Vec<Ident>,
+    /// The implemented trait, optionally with type arguments.
+    pub trait_ref: TypeExpr,
+    /// The implementing type.
+    pub target: TypeExpr,
+    /// Trait method implementations in declaration order.
+    pub methods: Vec<Function>,
+    /// The full declaration span.
     pub span: SourceSpan,
 }
 
@@ -828,6 +846,7 @@ mod tests {
             structs: Vec::new(),
             enums: Vec::new(),
             traits: Vec::new(),
+            impls: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -865,6 +884,7 @@ mod tests {
             structs: Vec::new(),
             enums: Vec::new(),
             traits: Vec::new(),
+            impls: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),
