@@ -428,32 +428,47 @@ impl Lowerer<'_> {
                     let scrutinee = self.template_value(scrutinee, request)?;
                     let mut lowered = Vec::with_capacity(arms.len());
                     for arm in arms {
-                        let enum_template = self
-                            .resolution
-                            .symbol_at(arm.enum_name.span)
-                            .ok_or_else(|| {
-                                self.internal(arm.enum_name.span, "missing generic enum qualifier")
-                            })?;
-                        let declaration = self
-                            .module
-                            .enums
-                            .iter()
-                            .find(|decl| {
-                                self.resolution.symbol_at(decl.name.span) == Some(enum_template)
-                            })
-                            .ok_or_else(|| {
-                                self.internal(
-                                    arm.enum_name.span,
-                                    "missing generic enum declaration",
-                                )
-                            })?;
-                        let variant_index = declaration
-                            .variants
-                            .iter()
-                            .position(|variant| variant.name.name == arm.variant.name)
-                            .ok_or_else(|| {
-                                self.internal(arm.variant.span, "missing generic match variant")
-                            })?;
+                        let variant_index = if let Some(enum_template) =
+                            self.resolution.symbol_at(arm.enum_name.span)
+                        {
+                            let declaration = self
+                                .module
+                                .enums
+                                .iter()
+                                .find(|decl| {
+                                    self.resolution.symbol_at(decl.name.span) == Some(enum_template)
+                                })
+                                .ok_or_else(|| {
+                                    self.internal(
+                                        arm.enum_name.span,
+                                        "missing generic enum declaration",
+                                    )
+                                })?;
+                            declaration
+                                .variants
+                                .iter()
+                                .position(|variant| variant.name.name == arm.variant.name)
+                                .ok_or_else(|| {
+                                    self.internal(arm.variant.span, "missing generic match variant")
+                                })?
+                        } else {
+                            let names: &[&str] = match arm.enum_name.name.as_str() {
+                                "Option" => &["None", "Some"],
+                                "Result" => &["Ok", "Err"],
+                                _ => {
+                                    return Err(self.internal(
+                                        arm.enum_name.span,
+                                        "missing generic enum qualifier",
+                                    ));
+                                }
+                            };
+                            names
+                                .iter()
+                                .position(|name| *name == arm.variant.name)
+                                .ok_or_else(|| {
+                                    self.internal(arm.variant.span, "missing generic match variant")
+                                })?
+                        };
                         let mut bindings = Vec::with_capacity(arm.bindings.len());
                         for binding in &arm.bindings {
                             let source = self.symbol_at(binding, "match binding")?;

@@ -142,6 +142,67 @@ fn generic_contract_fields_use_the_layout_of_each_binding() {
 }
 
 #[test]
+fn generic_option_and_result_signatures_match_compiler_types() {
+    let source = concat!(
+        "fn forward[T](take x: Option[T]) -> Option[T]:\n    return x\n",
+        "fn pick[T](take x: Option[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Option.None:\n            return fallback\n",
+        "        case Option.Some(v):\n            return v\n",
+        "fn value[T, E](take x: Result[T, E], take fallback: T) -> T:\n",
+        "    match x:\n        case Result.Ok(v):\n            return v\n",
+        "        case Result.Err(e):\n            return fallback\n",
+        "fn main():\n",
+        "    let first = Option.Some(\"owned\")\n",
+        "    let kept = forward(move first)\n",
+        "    match kept:\n        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let second = Option.Some(7)\n    let fallback = 0\n",
+        "    print(pick(move second, move fallback))\n",
+        "    let ok: Result[int, string] = Result.Ok(9)\n    let spare = 0\n",
+        "    print(value(move ok, move spare))\n",
+        "    let err: Result[int, string] = Result.Err(\"bad\")\n",
+        "    let spare2 = 3\n    print(value(move err, move spare2))\n",
+    );
+    parity("generic_option_result", source, 3, "owned\n7\n9\n3\n");
+}
+
+#[test]
+fn generic_option_and_result_constructions_use_expected_types() {
+    let source = concat!(
+        "fn wrap[T](take x: T) -> Option[T]:\n    return Option.Some(x)\n",
+        "fn empty[T](x: T) -> Option[T]:\n    return Option.None\n",
+        "fn make[T](take x: T, flag: bool) -> Result[T, string]:\n",
+        "    if flag:\n        return Result.Ok(x)\n",
+        "    return Result.Err(\"bad\")\n",
+        "fn unit[T](x: T, flag: bool) -> Result[void, string]:\n",
+        "    if flag:\n        return Result.Ok\n",
+        "    return Result.Err(\"failed\")\n",
+        "fn main():\n    let a = \"owned\"\n",
+        "    match wrap(move a):\n        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let b = empty(true)\n    match b:\n",
+        "        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let c = \"good\"\n    match make(move c, true):\n",
+        "        case Result.Ok(v):\n            print(v)\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    let d = \"ignored\"\n    match make(move d, false):\n",
+        "        case Result.Ok(v):\n            print(v)\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    match unit(true, true):\n        case Result.Ok:\n            print(\"ok\")\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    match unit(false, false):\n        case Result.Ok:\n            print(\"ok\")\n",
+        "        case Result.Err(e):\n            print(e)\n",
+    );
+    parity(
+        "generic_option_result_build",
+        source,
+        4,
+        "owned\nnone\ngood\nbad\nok\nfailed\n",
+    );
+}
+
+#[test]
 fn template_match_returns_owned_payloads_for_both_arms() {
     let source = concat!(
         "enum Choice[T]:\n    Empty = 4\n    Value(T) = 9\n",
@@ -897,6 +958,42 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]):\n    requires x.tag\n    return\nfn main():\n    print(0)\n",
             "E2012",
+        ),
+        (
+            "fn bad[T](take x: T):\n    let y = Option.None\n    return\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "fn bad[T](x: T) -> Option[T]:\n    return Option.Some(x, x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Some(move x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Missing(x)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Some(true)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Ok(x, x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Err(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](take x: Option[T]):\n    match x:\n        case Option.Some(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](take x: Option[T]):\n    match x:\n        case Result.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
+            "E2022",
         ),
         (
             "fn bad[T](x: T):\n    match x:\n        case Option.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",

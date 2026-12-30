@@ -14,6 +14,7 @@ early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
 Private functions accept, forward and return user-defined `Box[T]`-style types,
 construct generic structs and enum variants, match generic enums, and read struct fields.
+Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`.
 Generic structs and enums support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.

@@ -162,6 +162,28 @@ needs to consume a caller's `Choice[string]`, declare `take` and pass
 `move text`. User enums named
 `Option` or `Result` shadow the built-ins and retain their own identity.
 
+Compiler `Option[T]` and `Result[T, E]` work the same way in generic
+parameters, results, constructors and `match`:
+
+```yom
+fn wrap[T](take x: T) -> Option[T]:
+    return Option.Some(x)
+
+fn unwrap_or[T](take x: Option[T], take fallback: T) -> T:
+    match x:
+        case Option.Some(v):
+            return v
+        case Option.None:
+            return fallback
+```
+
+`Option.None`, `Result.Ok` and `Result.Err` use the expected type from the
+binding, return, field or call parameter. For example, `Result.Ok(x)` inside
+a function returning `Result[T, string]` needs no annotation on the call.
+If that context cannot determine the type, add an annotation such as
+`let empty: Option[T] = Option.None`. A user enum named `Option` or `Result`
+is never confused with the compiler type.
+
 Private generic functions can also omit the return type. Use a bare
 `return` for an early exit or let the body finish. Both paths check
 postconditions. For example, instead of returning a dummy integer to
