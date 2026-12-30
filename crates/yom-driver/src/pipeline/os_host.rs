@@ -42,7 +42,7 @@ fn os_host_native_and_injected_interpreter_agree() {
     for (input, first) in [
         (None, "missing"),
         (Some(vec![0xff]), "invalid text"),
-        (Some(vec![0]), "invalid text"),
+        (Some(vec![0]), "read"),
         (Some(vec![b'a'; limit]), "read"),
         (Some(vec![0xff; limit + 1]), "too large"),
         (None, "invalid path"),

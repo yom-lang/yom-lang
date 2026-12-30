@@ -9,6 +9,14 @@ fn show(data: buffer):
         case Option.None:
             print("invalid")
 
+fn check_decoded(data: buffer, expected: string):
+    match bytes.decode_utf8(data):
+        case Option.Some(text):
+            assert text == expected
+            print(string_len(text))
+        case Option.None:
+            print("invalid")
+
 fn exercise():
     let data = bytes.encode_utf8("caba")
     let ordered = sort.sorted(data)
@@ -44,7 +52,7 @@ fn exercise():
     show(bytes.slice(utf, 0, 1))
     show(bytes.concat(utf, utf))
     buffer_push(utf, 0)
-    show(utf)
+    check_decoded(utf, "é😀\0")
     let bad = buffer_new()
     buffer_push(bad, 255)
     show(bad)
@@ -65,7 +73,7 @@ fn exercise():
     buffer_push(nul, 97)
     buffer_push(nul, 0)
     buffer_push(nul, 98)
-    show(nul)
+    check_decoded(nul, "a\0b")
 
 fn main():
     let before = live_allocations()
