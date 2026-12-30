@@ -1,0 +1,22 @@
+{
+  "id": "NI-01",
+  "phase": 4,
+  "title": "Standalone C and Rust adapter boundary",
+  "status": "ready",
+  "required_phase_gate": "P3",
+  "dependencies": [],
+  "specifications": ["docs/ADR-033.md", "docs/INTEROP.md", "planning/native-integration.md"],
+  "parallel_scope": "Independent interface review first. Implement only the isolated ABI fixture after interface approval.",
+  "allowed_files": ["native-lab/bytecount/**"],
+  "scope": ["Link the same C consumer separately against the C and Rust providers on each host."],
+  "out_of_scope": ["Yom lowering, compiler or runtime edits, public ABI stabilization"],
+  "inputs": ["yom_bytecount_v1_count signature and pointer contract in planning/native-integration.md"],
+  "outputs": ["Separate provider binaries and matching machine-readable case results"],
+  "fixtures": ["Empty, abc, UTF-8 café, embedded zero, null empty input, null nonempty input, null output, mismatched symbol version"],
+  "unresolved_semantics": ["Approve the target calling convention, panic policy and fixture status codes before coding."],
+  "deliverables": ["Header, C harness, C provider, Rust staticlib, remote runner and evidence"],
+  "acceptance_criteria": ["Counts 0, 3, 5, 3; null empty succeeds; invalid null cases return 1 without output writes; missing v1 symbol fails linking.", "Independent review accepts both-host results and unsafe invariants."],
+  "validation_commands": ["rbuild --print-config", "rbuild --dry-run", "rbuild python3 native-lab/bytecount/check.py", "Windows Actions: python native-lab/bytecount/check.py"],
+  "review_required": true,
+  "evidence": ["Owner approved parallel Phase 4 scope on 2026-12-30. P3 approved. Interface review pending."]
+}

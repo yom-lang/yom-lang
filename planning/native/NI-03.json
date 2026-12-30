@@ -1,0 +1,18 @@
+{
+  "id": "NI-03",
+  "phase": 4,
+  "title": "SQLite resource adapter exercise",
+  "status": "pending",
+  "required_phase_gate": "P3",
+  "dependencies": ["NI-02"],
+  "specifications": ["docs/ADR-033.md", "docs/CONTRACTS.md", "planning/native-integration.md"],
+  "allowed_files": ["native-lab/sqlite/**"],
+  "scope": ["Use the accepted SDK to wrap a native SQLite connection and statement."],
+  "out_of_scope": ["Public SQLite package, shared runtime changes, P5.21 acceptance"],
+  "inputs": ["Read-only NI-02 SDK and reviewed SQLite provider"],
+  "fixtures": ["In-memory create/insert/select 42, malformed SQL, conversion failure after statement creation"],
+  "deliverables": ["Native adapter, exact release counters and remote runner"],
+  "acceptance_criteria": ["Read 42 without a helper process. On both hosts finalize every acquired statement before closing its connection exactly once on success and recoverable errors."],
+  "validation_commands": ["rbuild python3 native-lab/sqlite/check.py", "Windows Actions: python native-lab/sqlite/check.py"],
+  "review_required": true
+}

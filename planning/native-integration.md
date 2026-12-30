@@ -1,11 +1,38 @@
 # Native integration workstream
 
-**Design stage · Lead owns interfaces and dependency reconciliation.**
-[ADR-033](../docs/ADR-033.md) sets the direction. NI labels below identify
-design milestones, not additional completed or authorized ledger tasks.
-Alpha 5 continues with P4.03. P5.01 requires P4.20 and the approved P4 gate.
+**Owner approved parallel Phase 4 delivery on 2026-12-30.**
+[ADR-033](../docs/ADR-033.md) sets the direction. P3 approval unlocks
+this isolated track. The [roadmap](roadmap.json) indexes separate suborders;
+these are not additional phase-exit tasks or completion credits.
 
-## Delivery order
+## Phase 4 dispatch and isolation
+
+| Suborder | Start after | Independent acceptance |
+|---|---|---|
+| [NI-01](native/NI-01.json) | P3 gate; interface review before code | Same native harness against C and Rust |
+| [NI-02](native/NI-02.json) | NI-01 | Adapter SDKs and deterministic generation |
+| [NI-03](native/NI-03.json) | NI-02 | Native SQLite ownership fixture |
+| [NI-04](native/NI-04.json) | NI-02 | Offline package consumer fixture; parallel with NI-03 |
+
+- Base `1d2cac2`, integration branch `ni/phase4`, sibling worktree
+  `Yom-native-phase4`. One worktree per writer. Only the Lead integrates
+  shared plans, records reviews and changes statuses. Freeze reviewed
+  interfaces before dependent work; a change goes back for joint review.
+- Use standalone manifests with their own workspace and lockfile under
+  `native-lab/`. Do not touch compiler crates, runtime, root Cargo files,
+  CI, shared tests, editor, Alpha 5 examples or P4 language orders. Route
+  necessary shared edits to a separate Lead-owned integration proposal.
+- Before remote sync, inspect `rbuild --print-config` and `rbuild --dry-run`
+  with a worktree-local configuration. Require a distinct `YomNI01` project
+  (substitute the order number per writer), remote source, container, Cargo
+  home and target volume. Never use the default Yom profile for this track.
+  If isolation or capacity is unavailable, pause NI; language work goes first.
+- Refine each order and independently review its interface before dispatch.
+  Apply normal status transitions and record both-host evidence and verdicts
+  in the suborder. Only a completed predecessor unlocks the next order.
+  A native harness cannot establish Yom safety or interpreter parity.
+
+## Production handoffs (existing gates)
 
 | Milestone | Existing work to coordinate | Deliverable and acceptance |
 |---|---|---|
@@ -15,19 +42,15 @@ Alpha 5 continues with P4.03. P5.01 requires P4.20 and the approved P4 gate.
 | NI-04 · Distribution | NI-02, P5.17–20, P8.17–18 | Resolve a local native package, verify its artifact and rebuild offline from locked inputs. Demonstrate a clean consumer install on both hosts. |
 | NI-05 · Callbacks and tasks | P5.07, P6.01–17, P6.25–26 | Establish callback context lifetime and thread affinity first. Then test shutdown during a pending completion, with no callback after release. |
 
-These are integration checkpoints, not a new dependency chain. P5.07 still
-precedes P5.08. Before dispatch, independently review the combined design,
-map each deliverable to a refined or new JSON work order, and obtain approval
-for changed dependencies. Track SDK and generator effort separately from
-acceptance of the existing C fixtures.
+P5.01 still requires P4.20 and P4 approval. P5.07 still precedes P5.08.
+NI-05 is reserved for later work. Before a shared merge, the Lead reconciles
+the existing orders and reruns integrated checks on the current language base.
 
 ## First work order to refine: NI-01
 
-**Inputs:** the `bytecount` application in ADR-033, a local package, a C
-header and provider, and a Rust static library exposing the same symbol.
-Proposed fixture paths: `tests/native/bytecount/{app,package,c,rust}/`.
-Design scope is this plan and ADR-033; select compiler files only after
-review of the wrapper and linker interfaces.
+**Inputs:** a C harness and provider and a Rust static library exposing
+the same symbol in `native-lab/bytecount/`. Reserve the `bytecount` Yom
+application in ADR-033 and checked-wrapper cases below for P5 integration.
 
 Proposed C fixture signature:
 
@@ -51,8 +74,8 @@ nothing. Reject lengths outside the Yom result range before conversion.
 | Raw call outside unsafe; borrowed pointer retained by declared interface | Reject the raw call and refuse safe-wrapper generation respectively. |
 | Consumer switches provider | Identical application source and imports. No provider-specific compiler branch. |
 
-**Validation for implementation:** `rbuild --profile check` plus the focused
-fixture command to be pinned in the work order before dispatch. Run native
+**Validation for implementation:** isolated suborder commands first;
+`rbuild --profile check` at the Lead-owned production join. Run native
 Windows x64 MSVC and Linux x86-64 fixtures in approved Actions; compare
 output, status and cleanup evidence. Record SHA, job IDs, run URLs, rbuild
 job and independent verdict. Test the interpreter path or its explicit

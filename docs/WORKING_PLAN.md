@@ -21,11 +21,11 @@ correctness. Record genuine platform limits separately from policy defaults.
 
 ## Native library reuse
 
-Design [Rust and C integration](ADR-033.md) alongside Alpha 5. The
-[dedicated workstream](../planning/native-integration.md) starts with one
-unchanged Yom application tested against both providers, then exercises
-resource ownership with SQLite. Prioritize a reusable adapter over a new
-compiler intrinsic per library. Implementation follows the existing gates.
+Build [Rust and C integration](ADR-033.md) alongside Alpha 5 in the
+[isolated Phase 4 track](../planning/native-integration.md). Start with
+one native harness against both providers. Exercise SQLite ownership and
+offline consumption independently after the SDK. The unchanged Yom consumer
+is the production integration test once the language boundary is approved.
 
 ## Windows-first delivery
 

@@ -1,0 +1,18 @@
+{
+  "id": "NI-02",
+  "phase": 4,
+  "title": "Rust and C adapter SDKs and generator",
+  "status": "pending",
+  "required_phase_gate": "P3",
+  "dependencies": ["NI-01"],
+  "specifications": ["docs/ADR-033.md", "planning/native-integration.md"],
+  "allowed_files": ["native-lab/sdk/**"],
+  "scope": ["Generate C and Rust declarations and checked conversion helpers from one reviewed binding description."],
+  "out_of_scope": ["Public CLI, Yom syntax, async, automatic safe wrappers for arbitrary headers"],
+  "inputs": ["Read-only accepted NI-01 fixtures"],
+  "fixtures": ["Bytecount v1, missing borrow duration, missing allocator, unsupported layout, out-of-range count, unwritten output on failure"],
+  "deliverables": ["Standalone SDKs, generator, fixtures and remote runner"],
+  "acceptance_criteria": ["Two generation runs produce identical bytes. Generated adapters pass NI-01 on both hosts. Reject invalid declarations and conversions before use."],
+  "validation_commands": ["rbuild python3 native-lab/sdk/check.py", "Windows Actions: python native-lab/sdk/check.py"],
+  "review_required": true
+}

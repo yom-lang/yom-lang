@@ -1,0 +1,18 @@
+{
+  "id": "NI-04",
+  "phase": 4,
+  "title": "Offline native package consumer exercise",
+  "status": "pending",
+  "required_phase_gate": "P3",
+  "dependencies": ["NI-02"],
+  "specifications": ["docs/ADR-010.md", "docs/ADR-033.md", "planning/native-integration.md"],
+  "allowed_files": ["native-lab/distribution/**"],
+  "scope": ["Resolve and link a local prebuilt adapter from pinned target metadata in a standalone consumer."],
+  "out_of_scope": ["Production package resolver, root manifests, registry and publishing"],
+  "inputs": ["Read-only NI-02 SDK and bytecount fixtures"],
+  "fixtures": ["Clean offline consumer, missing artifact, changed digest, wrong ABI major, wrong target"],
+  "deliverables": ["Fixture manifest, lock, consumer, negative cases and remote runner"],
+  "acceptance_criteria": ["Both hosts reproduce NI-01 counts offline. Reject all invalid artifacts before link without fetching or executing package scripts."],
+  "validation_commands": ["rbuild python3 native-lab/distribution/check.py", "Windows Actions: python native-lab/distribution/check.py"],
+  "review_required": true
+}
