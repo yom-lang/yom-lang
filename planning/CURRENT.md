@@ -9,12 +9,16 @@ is completed and independently accepted at `d4d9d51` after both hosts passed
 at `ced813c`; see [the SQLite design](native/NI-03.md). [NI-04](native/NI-04.json)
 is completed and independently accepted at `f476d58` after both hosts passed
 at `98c4dbd`; see [the offline package design](native/NI-04.md). [YC-01](native/YC-01.json)
-is completed and independently accepted at `0437e82` after both hosts passed
+is completed and independently accepted at `163cfe3` after both hosts passed
 at `811dba7`; the [first Yom consumer](native/yom-consumer.md) now compiles and
-runs the unchanged `import bytecount` example in the isolated branch. The
-current `dx/alpha5` tip `e24d92e` merges cleanly (merge-tree tree
-`6567a9788cd04410ebb49166df1f3ff344d7134c`). Alpha 5/P4.03 retains priority
-and has no NI dependency.
+runs the unchanged `import bytecount` example in the isolated branch.
+[PM-01](native/PM-01.json) is completed and independently accepted: the
+independent `ureq` 3.6.1 package in
+[`native-lab/http_demo`](../../native-lab/http_demo/README.md) prints a real
+loopback HTTP `204` on Windows and Linux, and optional validated
+`system_libraries` metadata is specified in [ADR-035](../docs/ADR-035.md).
+The [package-manager seed](native/package-manager.md) records the next design
+questions. Alpha 5/P4.03 retains priority and has no NI dependency.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
