@@ -24,8 +24,9 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 YNI-01 independently accepted through `70d2858`, YNI-02 through `3e6f6d2`.
 [STR-01](native/STR-01.json) counted UTF-8 accepted through `fb2a3c3`
 after both hosts and the full workspace passed.
-YNI-03 independently accepted through `6d688dd`. Qualify HTTP response
-bodies first, then zlib round trips, before writing the authoring skill.
+YNI-03 independently accepted through `6d688dd`. YNI-04 plain HTTP bodies
+accepted at `d393822` on both hosts. Next: qualify zlib round trips before
+writing the authoring skill.
 
 ## AI-assisted package authoring
 

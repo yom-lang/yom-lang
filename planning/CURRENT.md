@@ -6,8 +6,8 @@ signatures passed Linux and Windows qualification and independent review.
 counted UTF-8 passed independent review and both hosts.
 [YNI-03](native/YNI-03.json) owned outputs passed the full workspace and
 both hosts at `add33e5`, independently accepted through `6d688dd`.
-[YNI-04](native/YNI-04.json) HTTP response bodies with `ureq`: Linux loopback,
-workspace and standalone formatting passed. Dual-host qualification and review pending.
+[YNI-04](native/YNI-04.json) plain HTTP response bodies with `ureq` passed
+independent review and both hosts at `d393822`.
 Next: compression with zlib.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
