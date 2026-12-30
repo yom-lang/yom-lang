@@ -2818,13 +2818,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
             if bindings.validate_only {
-                self.validate_nominal_bindings(
+                if !self.validate_nominal_bindings(
                     &decl.name,
                     decl.type_params.len(),
                     false,
                     ty,
                     bindings,
-                );
+                ) {
+                    return Type::Error;
+                }
                 return Type::Struct(symbol);
             }
             return self.resolve_nominal_instance(
@@ -2839,13 +2841,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
         {
             if bindings.validate_only {
-                self.validate_nominal_bindings(
+                if !self.validate_nominal_bindings(
                     &decl.name,
                     decl.type_params.len(),
                     true,
                     ty,
                     bindings,
-                );
+                ) {
+                    return Type::Error;
+                }
                 return Type::Enum(symbol);
             }
             return self.resolve_nominal_instance(
@@ -3022,7 +3026,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_input_error(ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_input_error(ty.span)
+            };
         }
         // Compiler-provided OS enums (ADR-029): available in type
         // position everywhere, even without imports, and reserved
@@ -3047,7 +3055,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_os_enum(os, ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_os_enum(os, ty.span)
+            };
         }
         // Compiler-provided `JsonError` (ADR-030): available in type
         // position everywhere, even without imports, and reserved
@@ -3070,7 +3082,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            return self.intern_json_error(ty.span);
+            return if bindings.validate_only {
+                Self::validation_enum_type()
+            } else {
+                self.intern_json_error(ty.span)
+            };
         }
         // Sealed owned types (ADR-029/ADR-030/ADR-031):
         // `Arguments`, `ProcessOutput`, `JsonValue` and `Child`
@@ -3406,11 +3422,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
             });
         }
-        if ty.name.name == "InputError"
-            || ty.name.name == "JsonError"
-            || os_enum_from_name(&ty.name.name).is_some()
-        {
-            return Some(Ok(Layout { size: 8, align: 8 }));
+        if let Some(layout) = compiler_enum_layout(&ty.name.name) {
+            return Some(layout);
         }
         sealed_type_from_name(&ty.name.name).map(|_| Ok(Layout { size: 8, align: 8 }))
     }
@@ -3422,7 +3435,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         is_enum: bool,
         ty: &TypeExpr,
         bindings: &TypeBindings<'_>,
-    ) {
+    ) -> bool {
         let args = ty.type_args.as_deref().unwrap_or_default();
         if args.len() != arity {
             self.error(
@@ -3435,12 +3448,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 ),
                 ty.span,
             );
-            return;
+            return false;
         }
+        let mut valid = true;
         for arg in args {
             let resolved = self.resolve_type_with(arg, false, bindings);
             if self.is_resource_ty(resolved) {
                 self.error_resource_storage(resolved, arg.span, "a generic type argument");
+                valid = false;
             }
         }
         if let Some(layout) = self.validation_layout(ty, bindings) {
@@ -3462,6 +3477,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                             ty.span,
                         );
                     }
+                    valid = false;
                 }
                 Ok(_) => {}
                 Err(message) => {
@@ -3471,9 +3487,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         DiagnosticCode::STRUCT_ERROR
                     };
                     self.error(code, message, ty.span);
+                    valid = false;
                 }
             }
         }
+        valid
     }
 
     fn validate_array_layout(
@@ -10295,6 +10313,29 @@ fn enum_layout_from_payloads(
         )));
     }
     Ok((Layout { size, align }, payload_offset, all_offsets))
+}
+
+/// Physical layout of a compiler-provided enum without interning metadata.
+fn compiler_enum_layout(name: &str) -> Option<Result<Layout, String>> {
+    let payloads: Vec<Vec<Type>> = if name == "InputError" {
+        vec![Vec::new(); INPUT_ERROR_VARIANTS.len()]
+    } else if name == "JsonError" {
+        (0..JSON_ERROR_VARIANTS.len())
+            .map(json_error_variant_payload)
+            .collect()
+    } else {
+        let os = os_enum_from_name(name)?;
+        (0..os.variants().len())
+            .map(|tag| os_variant_payload(os, tag))
+            .collect()
+    };
+    Some(match enum_layout_from_payloads(&payloads) {
+        Ok((layout, _, _)) => Ok(layout),
+        Err(LayoutCheckError::Layout(message)) => Err(message),
+        Err(LayoutCheckError::Cycle { name }) => {
+            Err(format!("enum layout cycle involving `{name}`"))
+        }
+    })
 }
 
 fn type_layout_and_copy(

@@ -486,6 +486,14 @@ fn trait_declarations_validate_storage_types_without_impls() {
             "struct Big9[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\ntrait Weird:\n    fn take(self, values: [Big9[Option[int]]; 1048576])\nfn main():\n    print(0)\n",
             DiagnosticCode::LITERAL_OUT_OF_RANGE,
         ),
+        (
+            "struct Big5[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\ntrait Weird:\n    fn take(self, values: [Big5[JsonError]; 1048576])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
+        (
+            "struct Big5[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\ntrait Weird:\n    fn take(self, values: [Big5[Termination]; 1048576])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
     ] {
         let result = checked(source);
         assert!(
@@ -511,6 +519,18 @@ fn trait_declarations_validate_storage_types_without_impls() {
     assert_eq!(
         resource_array.diagnostics[0].code,
         DiagnosticCode::INVALID_RESOURCE
+    );
+    let valid_unit_enums = checked(concat!(
+        "struct Big9[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\n",
+        "trait Weird:\n",
+        "    fn first(self, values: [Big9[InputError]; 1048576])\n",
+        "    fn second(self, values: [Big9[FileError]; 1048576])\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        !valid_unit_enums.has_errors(),
+        "{:?}",
+        valid_unit_enums.diagnostics
     );
 }
 
