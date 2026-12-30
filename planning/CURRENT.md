@@ -8,7 +8,8 @@ counted UTF-8 passed independent review and both hosts.
 both hosts at `add33e5`, independently accepted through `6d688dd`.
 [YNI-04](native/YNI-04.json) plain HTTP response bodies with `ureq` passed
 independent review and both hosts at `d393822`.
-[YNI-05](native/YNI-05.json) C zlib 1.4 compression: interface accepted, qualification underway.
+[YNI-05](native/YNI-05.json) C zlib 1.4 compression: remote Linux interop,
+archive-only consumer and workspace passed. Independent review and dual-host CI pending.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
