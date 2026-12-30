@@ -1,0 +1,18 @@
+{
+  "id":"YNI-05","phase":4,"status":"ready","required_phase_gate":"P3",
+  "title":"Qualify C zlib through generated owned-buffer adapters",
+  "dependencies":["YNI-03","PM-01"],
+  "specifications":["docs/ADR-038.md","docs/ADR-035.md","docs/CONTRACTS.md","docs/ADR-002.md","planning/native-integration.md"],
+  "scope":["Lead on ni/yni only. Independent interface and implementation reviews. No compiler, SDK or implicit build changes."],
+  "allowed_files":["native-lab/zlib/**",".github/workflows/ni-compiler.yml","planning/native/YNI-05.json","planning/native-integration.md","planning/CURRENT.md"],
+  "inputs":["native-lab/zlib/{zlib.json,provider.h,provider.c,probe.c,main.yom,check.py,README.md}. Explicit preparation only: https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz SHA256 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584 (remote download 20261230T201605Z-591944cf51f8, digest 20261230T201618Z-052bf9b528b0). Verify before reading selected regular source/header members, preserve upstream notices, document license."],
+  "outputs":["import zlib; zlib.compress(data: buffer) and zlib.decompress(data: buffer) -> Result[buffer,int]. Schema 3 read_call_only, abort, yni3_zlib_v1_compress and yni3_zlib_v1_decompress, 65536 bytes output each. Strict provider.h maps generated C call names to package-prefixed provider functions to avoid collisions with upstream compress."],
+  "semantics":["One RFC1950 stream, compress2 default level including empty payload. inflate with checksum verification, no dictionary, require stream end and no unused bytes. Probe at most one extra output byte on same stream at capacity; always inflateEnd after init. Err(1) empty compressed input, malformed, checksum failure, truncated, dictionary, raw, gzip, trailing or concatenated data. Err(2) input above UINT32_MAX before narrowing or reading, compression output too large or observed 65537th inflated byte (takes precedence over later stream errors). Err(3) unexpected zlib/internal/cleanup failure. Never retry, truncate, retain or expose partial output."],
+  "deliverables":["Generate SDK glue in temporary tree, compile upstream C and provider and adapter into one static host archive (cc/ar or cl/lib), no host libz. Assemble native.json from generated exports, target, archive path/SHA256 and empty system_libraries. Delete build tree before Yom check, build and binary execution; dependency only yom.toml, native.json and archive. Document API, limitations and provenance."],
+  "acceptance_criteria":[
+    "Both hosts: bounded subprocesses. Raw generated ABI probe with Python zlib interop in both directions, exact bytes for empty, binary, 65536 repeated bytes; reject 65537 expansion and deterministic incompressible compression overflow with 2. Test input width guards on both exports, unchanged written sentinel on errors. Reject corrupted source digest.",
+    "Yom: round trip empty, NUL and all byte values, known independent stream, exact 65536 decoded bytes and 65537 Err(2), Err(1) for each invalid class above (probe may cover dictionary/raw/gzip). Assert input reuse, exact content and zero live_allocations delta after matched, forwarded, discarded success and errors. Document Yom accounting scope.",
+    "Add native-lab/zlib/** push trigger and python native-lab/zlib/check.py on both ni-compiler hosts retaining SDK, HTTP and PM-01."
+  ],
+  "validation":["Isolated YomYNI01 rbuild cargo build --locked -p yom-cli","rbuild python3 native-lab/zlib/check.py","rbuild python3 native-lab/sdk/yni/check.py","rbuild --profile check","ni-compiler Actions Linux and Windows x64 MSVC"]
+}
