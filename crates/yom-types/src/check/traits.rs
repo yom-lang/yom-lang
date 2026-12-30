@@ -530,18 +530,24 @@ impl<'m> TypeChecker<'_, 'm> {
         bounds: &[Vec<TypeExpr>],
         types: &[Type],
         span: SourceSpan,
-    ) {
+    ) -> bool {
         if types.iter().any(|ty| ty.is_error()) {
-            return;
+            return true;
         }
+        let mut satisfied = true;
         for (index, param) in type_params.iter().enumerate() {
             let Some(&target) = types.get(index) else {
                 continue;
             };
             let bounds = bounds.get(index).map(Vec::as_slice).unwrap_or_default();
+            let mut seen_protocols: HashSet<String> = HashSet::new();
+            let mut seen_traits: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
             for bound in bounds {
                 let name = bound.name.name.as_str();
                 if is_protocol_trait_name(name) {
+                    if !seen_protocols.insert(name.to_owned()) {
+                        continue;
+                    }
                     self.error(
                         DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
                         format!(
@@ -550,6 +556,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         ),
                         span,
                     );
+                    satisfied = false;
                     continue;
                 }
                 let Some(&trait_symbol) = self.trait_symbols.get(name) else {
@@ -568,23 +575,40 @@ impl<'m> TypeChecker<'_, 'm> {
                     .iter()
                     .map(|arg| self.resolve_type_with(arg, false, &bindings))
                     .collect::<Vec<_>>();
-                let satisfied = self.trait_implementations.iter().any(|record| {
+                if !seen_traits.insert((trait_symbol, bound_args.clone())) {
+                    continue;
+                }
+                let implemented = self.trait_implementations.iter().any(|record| {
                     record.trait_symbol == trait_symbol
                         && record.trait_args == bound_args
                         && record.target == target
                 });
-                if !satisfied {
+                if !implemented {
+                    let required = if bound_args.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!(
+                            "{name}[{}]",
+                            bound_args
+                                .iter()
+                                .map(|ty| self.display_type(*ty))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
                     self.error(
                         DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
                         format!(
-                            "`{}` does not implement trait `{name}` required by type parameter `{}` of `{}`",
+                            "`{}` does not implement trait `{required}` required by type parameter `{}` of `{}`",
                             self.display_type(target), param.name, owner
                         ),
                         span,
                     );
+                    satisfied = false;
                 }
             }
         }
+        satisfied
     }
 
     fn resolve_impl_method_signature(
@@ -730,6 +754,7 @@ impl<'m> TypeChecker<'_, 'm> {
     pub(super) fn validate_trait_implementations(&mut self, module: &Module) {
         struct ImplementationHeader {
             trait_symbol: SymbolId,
+            trait_ref_span: SourceSpan,
             declaration: yom_ast::TraitDecl,
             trait_args: Vec<Type>,
             target_symbol: SymbolId,
@@ -830,18 +855,47 @@ impl<'m> TypeChecker<'_, 'm> {
                 .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
             declared_impls.insert((trait_symbol, trait_args.clone(), target_symbol));
-            self.trait_implementations.push(TraitImplementationRecord {
-                trait_symbol,
-                trait_args: trait_args.clone(),
-                target: target_type,
-            });
             headers.push(Some(ImplementationHeader {
                 trait_symbol,
+                trait_ref_span: implementation.trait_ref.span,
                 declaration,
                 trait_args,
                 target_symbol,
                 target_type,
             }));
+        }
+        let record_base = self.trait_implementations.len();
+        for header in headers.iter().flatten() {
+            self.trait_implementations.push(TraitImplementationRecord {
+                trait_symbol: header.trait_symbol,
+                trait_args: header.trait_args.clone(),
+                target: header.target_type,
+            });
+        }
+        let mut valid_headers = vec![false; headers.len()];
+        for (index, header) in headers.iter().enumerate() {
+            let Some(header) = header else {
+                continue;
+            };
+            valid_headers[index] = self.check_bounds_for(
+                &header.declaration.name.name,
+                &header.declaration.type_params,
+                &header.declaration.type_param_bounds,
+                &header.trait_args,
+                header.trait_ref_span,
+            );
+        }
+        self.trait_implementations.truncate(record_base);
+        for (index, header) in headers.iter().enumerate() {
+            if let Some(header) = header
+                && valid_headers[index]
+            {
+                self.trait_implementations.push(TraitImplementationRecord {
+                    trait_symbol: header.trait_symbol,
+                    trait_args: header.trait_args.clone(),
+                    target: header.target_type,
+                });
+            }
         }
         let mut seen_impls: HashMap<(SymbolId, Vec<Type>, SymbolId), SourceSpan> = HashMap::new();
         let mut attached: HashSet<(SymbolId, String)> = HashSet::new();
@@ -849,6 +903,9 @@ impl<'m> TypeChecker<'_, 'm> {
             let Some(header) = &headers[index] else {
                 continue;
             };
+            if !valid_headers[index] {
+                continue;
+            }
             let trait_name = &header.declaration.name.name;
             let key = (
                 header.trait_symbol,

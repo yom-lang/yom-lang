@@ -52,6 +52,18 @@ enum ForwardType {
     Option(GenericSlot),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum BoundKind {
+    Trait(SymbolId),
+    Protocol(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct BoundKey {
+    kind: BoundKind,
+    args: Vec<Pattern>,
+}
+
 #[derive(Clone, Copy)]
 enum CompilerConstructor {
     Option,
@@ -165,7 +177,7 @@ pub(super) struct Signature<'m> {
     output: Pattern,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Pattern {
     Known(Type),
     Parameter(usize),
@@ -176,6 +188,35 @@ enum Pattern {
 }
 
 impl Pattern {
+    fn is_concrete(&self) -> bool {
+        match self {
+            Self::Parameter(_) => false,
+            Self::Known(ty) => !ty.is_error(),
+            Self::Nominal(_, args) => args.iter().all(Self::is_concrete),
+            Self::Option(inner) | Self::Array(inner, _) => inner.is_concrete(),
+            Self::Result(ok, err) => ok.is_concrete() && err.is_concrete(),
+        }
+    }
+
+    fn substitute(&self, actual: &[Pattern]) -> Option<Self> {
+        Some(match self {
+            Self::Parameter(index) => actual.get(*index)?.clone(),
+            Self::Known(ty) => Self::Known(*ty),
+            Self::Nominal(id, args) => Self::Nominal(
+                *id,
+                args.iter()
+                    .map(|arg| arg.substitute(actual))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Self::Option(inner) => Self::Option(Box::new(inner.substitute(actual)?)),
+            Self::Result(ok, err) => Self::Result(
+                Box::new(ok.substitute(actual)?),
+                Box::new(err.substitute(actual)?),
+            ),
+            Self::Array(inner, length) => Self::Array(Box::new(inner.substitute(actual)?), *length),
+        })
+    }
+
     fn from_forward(value: ForwardType, layouts: &[Pattern]) -> Option<Self> {
         match value {
             ForwardType::Direct(GenericSlot::Parameter(i)) => Some(Self::Parameter(i)),
@@ -1714,6 +1755,241 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(actual)
     }
 
+    fn template_bound_key(&mut self, bound: &TypeExpr, params: &[Ident]) -> Option<BoundKey> {
+        let kind = if is_protocol_trait_name(&bound.name.name) {
+            BoundKind::Protocol(bound.name.name.clone())
+        } else {
+            BoundKind::Trait(self.trait_symbols.get(&bound.name.name).copied()?)
+        };
+        let args = bound
+            .type_args
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|arg| self.pattern(arg, params, false))
+            .collect();
+        Some(BoundKey { kind, args })
+    }
+
+    fn caller_bound_keys(&mut self, function: &Function, param_index: usize) -> Vec<BoundKey> {
+        const MAX_BOUND_ANCESTORS: usize = 4096;
+        let mut keys = Vec::new();
+        let mut seen: HashSet<BoundKey> = HashSet::new();
+        let bounds = function
+            .type_param_bounds
+            .get(param_index)
+            .cloned()
+            .unwrap_or_default();
+        for bound in &bounds {
+            let Some(base) = self.template_bound_key(bound, &function.type_params) else {
+                continue;
+            };
+            if seen.insert(base.clone()) {
+                keys.push(base.clone());
+            }
+            let BoundKind::Trait(root) = base.kind else {
+                continue;
+            };
+            let mut pending = vec![(root, base.args.clone())];
+            let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
+            let mut steps = 0usize;
+            while let Some((trait_symbol, args)) = pending.pop() {
+                steps += 1;
+                if steps > MAX_BOUND_ANCESTORS {
+                    break;
+                }
+                if !visited.insert((trait_symbol, args.clone())) {
+                    continue;
+                }
+                let Some(ancestor) = self.trait_declarations.get(&trait_symbol).copied().cloned()
+                else {
+                    continue;
+                };
+                for supertrait in &ancestor.supertraits {
+                    let mut next_args = Vec::new();
+                    for arg in supertrait.type_args.as_deref().unwrap_or_default() {
+                        let parsed = self.pattern(arg, &ancestor.type_params, false);
+                        next_args.push(
+                            parsed
+                                .substitute(&args)
+                                .unwrap_or(Pattern::Known(Type::Error)),
+                        );
+                    }
+                    let key = if is_protocol_trait_name(&supertrait.name.name) {
+                        BoundKey {
+                            kind: BoundKind::Protocol(supertrait.name.name.clone()),
+                            args: next_args.clone(),
+                        }
+                    } else if let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) {
+                        BoundKey {
+                            kind: BoundKind::Trait(symbol),
+                            args: next_args.clone(),
+                        }
+                    } else {
+                        continue;
+                    };
+                    if seen.insert(key.clone()) {
+                        keys.push(key.clone());
+                    }
+                    if let BoundKind::Trait(symbol) = key.kind {
+                        pending.push((symbol, next_args));
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    fn explain_bound_key(&self, key: &BoundKey, f: &Function) -> String {
+        let name = match &key.kind {
+            BoundKind::Trait(symbol) => self
+                .trait_declarations
+                .get(symbol)
+                .map(|decl| decl.name.name.clone())
+                .unwrap_or_else(|| "<unknown>".to_owned()),
+            BoundKind::Protocol(name) => name.clone(),
+        };
+        if key.args.is_empty() {
+            name
+        } else {
+            format!(
+                "{name}[{}]",
+                key.args
+                    .iter()
+                    .map(|arg| self.describe_pattern(arg, f))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+
+    fn bound_is_proven(
+        &mut self,
+        caller: &Function,
+        actual: &Pattern,
+        required: &BoundKey,
+        caller_bounds: &mut HashMap<usize, Vec<BoundKey>>,
+        span: SourceSpan,
+    ) -> bool {
+        if let Pattern::Parameter(index) = actual {
+            if !caller_bounds.contains_key(index) {
+                let keys = self.caller_bound_keys(caller, *index);
+                caller_bounds.insert(*index, keys);
+            }
+            return caller_bounds
+                .get(index)
+                .is_some_and(|keys| keys.contains(required));
+        }
+        if !actual.is_concrete() {
+            return false;
+        }
+        match &required.kind {
+            BoundKind::Protocol(_) => false,
+            BoundKind::Trait(trait_symbol) => {
+                if !required.args.iter().all(Pattern::is_concrete) {
+                    return false;
+                }
+                let empty = Bindings {
+                    names: &[],
+                    values: Vec::new(),
+                };
+                let Some(target) = self.substitute(actual, &empty, span) else {
+                    return false;
+                };
+                if target.is_error() {
+                    return false;
+                }
+                let mut resolved_args = Vec::with_capacity(required.args.len());
+                for arg in &required.args {
+                    let Some(ty) = self.substitute(arg, &empty, span) else {
+                        return false;
+                    };
+                    if ty.is_error() {
+                        return false;
+                    }
+                    resolved_args.push(ty);
+                }
+                self.trait_implementations.iter().any(|record| {
+                    record.trait_symbol == *trait_symbol
+                        && record.trait_args == resolved_args
+                        && record.target == target
+                })
+            }
+        }
+    }
+
+    fn check_forwarded_bounds(
+        &mut self,
+        caller: &Function,
+        callee: &Function,
+        slots: &[Option<ForwardType>],
+        body: &TemplateBody,
+        span: SourceSpan,
+    ) {
+        if callee.type_param_bounds.is_empty() {
+            return;
+        }
+        let mut actual_patterns = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let Some(slot) = *slot else {
+                actual_patterns.push(Pattern::Known(Type::Error));
+                continue;
+            };
+            actual_patterns.push(
+                Pattern::from_forward(slot, &body.layouts).unwrap_or(Pattern::Known(Type::Error)),
+            );
+        }
+        let mut caller_bounds: HashMap<usize, Vec<BoundKey>> = HashMap::new();
+        for (index, bounds) in callee.type_param_bounds.iter().enumerate() {
+            let Some(actual) = actual_patterns.get(index) else {
+                continue;
+            };
+            if matches!(actual, Pattern::Known(ty) if ty.is_error()) {
+                continue;
+            }
+            let Some(param) = callee.type_params.get(index) else {
+                continue;
+            };
+            let mut seen: HashSet<BoundKey> = HashSet::new();
+            for bound in bounds {
+                let Some(base) = self.template_bound_key(bound, &callee.type_params) else {
+                    continue;
+                };
+                let Some(args) = base
+                    .args
+                    .iter()
+                    .map(|arg| arg.substitute(&actual_patterns))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                let required = BoundKey {
+                    kind: base.kind,
+                    args,
+                };
+                if !seen.insert(required.clone()) {
+                    continue;
+                }
+                if self.bound_is_proven(caller, actual, &required, &mut caller_bounds, span) {
+                    continue;
+                }
+                let actual_display = self.describe_pattern(actual, caller);
+                let bound_display = self.explain_bound_key(&required, caller);
+                let message = match required.kind {
+                    BoundKind::Protocol(_) => format!(
+                        "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{}`; protocol trait bounds are not implemented yet",
+                        param.name, callee.name.name
+                    ),
+                    BoundKind::Trait(_) => format!(
+                        "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{}`",
+                        param.name, callee.name.name
+                    ),
+                };
+                self.error(DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED, message, span);
+            }
+        }
+    }
+
     fn describe_pattern(&self, pattern: &Pattern, f: &Function) -> String {
         match pattern {
             Pattern::Parameter(i) => f.type_params[*i].name.clone(),
@@ -1760,23 +2036,24 @@ impl<'m> TypeChecker<'_, 'm> {
         let template = self.resolution.symbol_at(name.span)?;
         let sig = self.generics.get(&template)?;
         let out = sig.output.clone();
-        if sig.inputs.len() != args.len() {
+        let params = sig.declaration.params.clone();
+        let callee_decl = sig.declaration.clone();
+        let inputs = sig.inputs.clone();
+        if inputs.len() != args.len() {
             self.error(
                 DiagnosticCode::INVALID_CALL,
                 format!(
                     "`{}` expects {} argument(s), found {}",
                     name.name,
-                    sig.inputs.len(),
+                    inputs.len(),
                     args.len()
                 ),
                 value.span,
             );
             return None;
         }
-        let params = &sig.declaration.params;
-        let mut slots = vec![None; sig.declaration.type_params.len()];
-        let inputs = sig.inputs.clone();
-        for (arg, param) in args.iter().zip(params) {
+        let mut slots = vec![None; callee_decl.type_params.len()];
+        for (arg, param) in args.iter().zip(&params) {
             self.check_argument_mode(arg, param.mode, &param.name.name, &name.name);
         }
         if let Some(explicit) = type_args {
@@ -1859,6 +2136,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
+        self.check_forwarded_bounds(f, &callee_decl, &slots, body, value.span);
         let actual =
             Pattern::to_slot(out.forwarded(&slots, &mut body.layouts)?, &mut body.layouts)?;
         body.calls.push(TemplateCall {

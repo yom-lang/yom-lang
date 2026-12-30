@@ -496,8 +496,10 @@ Multiple bounds use `+`, for example `fn describe[T: Shape + Named](x: T) -> int
 Bounds may also name a generic trait instantiation such as `[T: Convert[int]]`.
 Calls check every bound after type inference; a missing implementation is
 `E2030` at the call. Unknown bound traits and wrong trait argument counts are
-`E2032`. Bounds are parsed on functions, structs, enums, traits and implementations;
-generic implementation targets and bound-driven method calls are the next slice.
+`E2032`. Bounds are parsed and name/arity-validated on functions, structs,
+enums, traits and implementations. Bound-driven method calls and bounds on
+generic struct/enum construction and generic implementation targets are the
+next slice.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

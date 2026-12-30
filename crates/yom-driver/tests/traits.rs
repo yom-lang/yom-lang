@@ -611,6 +611,138 @@ fn self_is_reserved_in_type_declarations_and_type_parameters() {
 }
 
 #[test]
+fn generic_bound_proofs_check_unused_and_forwarded_templates() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Circle:\n    radius: int\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius\n",
+        "fn needs_shape[T: Shape](x: T) -> int:\n    return 1\n",
+        "fn forward[T: Shape](x: T) -> int:\n    return needs_shape(x)\n",
+        "fn explicit[T: Shape](x: T) -> int:\n    return needs_shape[T](x)\n",
+        "fn main():\n    let c = Circle { radius: 2 }\n",
+        "    print(forward(c))\n    print(explicit(c))\n",
+    );
+    assert_eq!(run_parity("forward_bounds", source), "1\n1\n");
+
+    let preamble = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "fn needs_shape[T: Shape](x: T) -> int:\n    return 1\n",
+    );
+    for (source, code) in [
+        (
+            format!(
+                "{preamble}fn unused[U](x: U, n: int) -> int:\n    return needs_shape(n)\nfn main():\n    print(0)\n"
+            ),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            format!(
+                "{preamble}fn outer[U](x: U) -> int:\n    return needs_shape(x)\nfn main():\n    print(0)\n"
+            ),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            "trait Shape:\n    fn area(self) -> int\nfn needs_eq[T: Equatable](x: T) -> int:\n    return 1\nfn unused[U](x: U) -> int:\n    return needs_eq(x)\nfn main():\n    print(0)\n"
+                .to_owned(),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+    ] {
+        let result = checked(&source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "expected {code:?} for {source:?}, got {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn trait_parameter_bounds_are_checked_at_implementations() {
+    let invalid = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Convert[T: Shape]:\n    fn convert(self) -> T\n",
+        "struct Plain:\n    n: int\n",
+        "struct S:\n    x: int\n",
+        "impl Convert[Plain] for S:\n    fn convert(self) -> Plain:\n",
+        "        return Plain { n: self.x }\n",
+        "fn use_bound[U: Convert[Plain]](u: U) -> int:\n    return 1\n",
+        "fn main():\n    let s = S { x: 1 }\n    print(use_bound(s))\n",
+    ));
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        invalid.diagnostics
+    );
+    assert!(
+        invalid
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("Plain")),
+        "{:?}",
+        invalid.diagnostics
+    );
+
+    let valid = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Named:\n    fn name(self) -> int\n",
+        "trait Convert[T: Shape]:\n    fn convert(self) -> T\n",
+        "struct Plain:\n    n: int\n",
+        "struct S:\n    x: int\n",
+        "impl Shape for Plain:\n    fn area(self) -> int:\n        return self.n\n",
+        "impl Named for Plain:\n    fn name(self) -> int:\n        return self.n\n",
+        "impl Convert[Plain] for S:\n    fn convert(self) -> Plain:\n        return Plain { n: self.x }\n",
+        "fn use_bound[U: Convert[Plain]](u: U) -> int:\n    return 1\n",
+        "fn main():\n    let s = S { x: 1 }\n    print(use_bound(s))\n",
+    );
+    assert_eq!(run_parity("trait_param_bound", valid), "1\n");
+
+    let missing_named = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Named:\n    fn name(self) -> int\n",
+        "trait Convert[T: Shape + Named]:\n    fn convert(self) -> T\n",
+        "struct Plain:\n    n: int\n",
+        "struct S:\n    x: int\n",
+        "impl Shape for Plain:\n    fn area(self) -> int:\n        return self.n\n",
+        "impl Convert[Plain] for S:\n    fn convert(self) -> Plain:\n        return Plain { n: self.x }\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        missing_named
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        missing_named.diagnostics
+    );
+}
+
+#[test]
+fn bound_declarations_validate_trait_names_and_arity() {
+    for source in [
+        "struct Box[T: Missing]:\n    value: T\n",
+        "enum Choice[T: Missing]:\n    Value(T)\n",
+        "trait Marker[T: Missing]:\n    fn m(self) -> T\n",
+        "trait Shape:\n    fn area(self) -> int\ntrait Convert[T: Shape]:\n    fn c(self) -> T\nstruct S:\n    n: int\nimpl[T: Missing] Convert[T] for S:\n    fn c(self) -> T:\n        return self.n\n",
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::INVALID_GENERIC),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
 fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
     let preamble = concat!(
         "trait Shape:\n    fn area(self) -> int\n",
