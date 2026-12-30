@@ -1214,6 +1214,63 @@ fn trait_headers_validate_generic_template_bounds() {
 }
 
 #[test]
+fn self_dependent_trait_parameter_bounds_are_not_rejected() {
+    let declarations = concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived[T: Base[Self]]:\n    fn child(self) -> T\n",
+        "trait Holder[V: Derived[S]]:\n    fn holder(self) -> int\n",
+        "struct S:\n    n: int\n",
+    );
+    let result = checked(declarations);
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.message.contains("unknown type `Self`")),
+        "{:?}",
+        result.diagnostics
+    );
+
+    let source = concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived[T: Base[Self]]:\n    fn child(self) -> T\n",
+        "trait Other[U]:\n    fn other(self) -> U\n",
+        "trait Strict[T: Other[Self]]:\n    fn strict(self) -> T\n",
+        "trait Combined extends Strict[Self] + Other[Self]:\n    fn combined(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Base[S] for S:\n    fn base(self) -> S:\n        return self\n",
+        "impl Derived[S] for S:\n    fn child(self) -> S:\n        return self\n",
+        "impl Other[S] for S:\n    fn other(self) -> S:\n        return self\n",
+        "impl Strict[S] for S:\n    fn strict(self) -> S:\n        return self\n",
+        "impl Combined for S:\n    fn combined(self) -> int:\n        return self.n\n",
+        "fn needs[U: Derived[S]](x: U) -> int:\n    return 1\n",
+        "fn needs_combined[U: Combined](x: U) -> int:\n    return 2\n",
+        "fn main():\n    let s = S { n: 3 }\n",
+        "    print(needs(s))\n    print(needs_combined(s))\n",
+    );
+    assert_eq!(run_parity("self_dependent_bounds", source), "1\n2\n");
+
+    let bad = checked(concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Derived[T: Base[Self]]:\n    fn child(self) -> T\n",
+        "struct S:\n    n: int\n",
+        "struct Plain:\n    n: int\n",
+        "impl Base[S] for S:\n    fn base(self) -> S:\n        return self\n",
+        "impl Derived[S] for S:\n    fn child(self) -> S:\n        return self\n",
+        "fn needs[U: Derived[S]](x: U) -> int:\n    return 1\n",
+        "fn main():\n    let p = Plain { n: 1 }\n    print(needs(p))\n",
+    ));
+    assert!(
+        bad.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
 fn recursive_generic_bounds_report_without_overflow() {
     let result = checked(concat!(
         "trait Show[U]:\n    fn show(self) -> int\n",

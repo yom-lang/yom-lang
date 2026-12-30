@@ -211,6 +211,22 @@ pub(super) enum Pattern {
     Array(Box<Pattern>, usize),
 }
 
+fn type_expr_contains_self(ty: &TypeExpr) -> bool {
+    if ty.name.name == "Self" {
+        return true;
+    }
+    if let Some(array) = &ty.array
+        && type_expr_contains_self(&array.element)
+    {
+        return true;
+    }
+    ty.type_args
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(type_expr_contains_self)
+}
+
 impl Pattern {
     fn is_concrete(&self) -> bool {
         match self {
@@ -2445,20 +2461,32 @@ impl<'m> TypeChecker<'_, 'm> {
             && !declaration.type_param_bounds.is_empty()
             && type_args.len() == declaration.type_params.len()
         {
-            let patterns = type_args
+            let bounds = declaration
+                .type_param_bounds
                 .iter()
-                .map(|arg| {
-                    self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                .map(|list| {
+                    list.iter()
+                        .filter(|bound| !type_expr_contains_self(bound))
+                        .cloned()
+                        .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            self.check_bound_patterns(
-                context,
-                &declaration.name.name,
-                &declaration.type_params,
-                &declaration.type_param_bounds,
-                &patterns,
-                span,
-            );
+            if bounds.iter().any(|list| !list.is_empty()) {
+                let patterns = type_args
+                    .iter()
+                    .map(|arg| {
+                        self.trait_pattern(arg, context.type_params, &identity, self_pattern, false)
+                    })
+                    .collect::<Vec<_>>();
+                self.check_bound_patterns(
+                    context,
+                    &declaration.name.name,
+                    &declaration.type_params,
+                    &bounds,
+                    &patterns,
+                    span,
+                );
+            }
         }
     }
 
