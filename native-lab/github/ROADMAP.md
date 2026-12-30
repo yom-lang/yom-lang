@@ -3,6 +3,8 @@
 Parallel lab only, based on `ni/phase4` at `b50e5cd`. No change to the
 phase ledger, ADR-010, compiler syntax or release policy. No registry,
 mandatory proxy, account with Yom, or central name allocation.
+See the [compiler integration proposal](COMPILER.md) for the Alpha 5
+generics/traits dependencies, shared identities and regression matrix.
 
 ```text
  Maintainer                                Consumer
