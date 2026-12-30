@@ -1467,6 +1467,8 @@ struct TypeChecker<'a, 'm> {
     /// borrowed read/`mut` one when a value is moved or mutated through.
     current_param_modes: HashMap<SymbolId, ParamMode>,
     symbolic_roots: HashSet<SymbolId>,
+    /// Template field projections whose concrete type depends on a parameter.
+    symbolic_projections: HashSet<SourceSpan>,
     /// Resolved symbols introduced by `with` bindings in the current
     /// function (P3.12, ADR-023). A use resolving to one of these
     /// symbols is a whole-owner use of a scoped owner, which the
@@ -1547,6 +1549,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
             symbolic_roots: HashSet::new(),
+            symbolic_projections: HashSet::new(),
             scoped_symbols: HashSet::new(),
             current_return: Type::void(),
             loop_depth: 0,
@@ -2377,6 +2380,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     .symbol_at(function.name.span)
                     .and_then(|symbol| self.generics.get(&symbol))
                     .is_none_or(|sig| sig.checked_body.is_none())
+                && !self.diagnostics.iter().any(|diagnostic| {
+                    diagnostic.severity == Severity::Error
+                        && diagnostic.span.is_some_and(|span| {
+                            span.file() == function.span.file()
+                                && span.start() >= function.span.start()
+                                && span.end() <= function.span.end()
+                        })
+                })
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
@@ -2392,6 +2403,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.local_types.clear();
         self.current_param_modes.clear();
         self.symbolic_roots.clear();
+        self.symbolic_projections.clear();
         self.scoped_symbols.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
@@ -5718,19 +5730,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         operand_index: usize,
         out: &mut Vec<(SymbolId, SourceSpan, usize)>,
     ) {
-        fn is_handle(ty: Type) -> bool {
-            matches!(
-                ty,
-                Type::Struct(_)
-                    | Type::Enum(_)
-                    | Type::Arguments
-                    | Type::ProcessOutput
-                    | Type::JsonValue
-                    | Type::Child
-                    | Type::Array { .. }
-                    | Type::Primitive(Primitive::String | Primitive::Buffer)
-            )
-        }
         match &expr.kind {
             ExprKind::Name(ident) => {
                 if let Some(symbol) = self.resolution.symbol_at(ident.span)
@@ -5746,8 +5745,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 // computed indices inside the object chain always
                 // count as reads (review R3.1), even when the whole
                 // projection is a completed scalar load.
-                if let Some(ty) = self.info.expr_type(expr.span)
-                    && is_handle(ty)
+                if self.is_handle_projection(expr)
                     && let Some(root) = self.place_root(expr)
                 {
                     out.push((root, expr.span, operand_index));
@@ -5755,8 +5753,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 self.collect_place_indices(object, operand_index, out);
             }
             ExprKind::Index { object, index } => {
-                if let Some(ty) = self.info.expr_type(expr.span)
-                    && is_handle(ty)
+                if self.is_handle_projection(expr)
                     && let Some(root) = self.place_root(expr)
                 {
                     out.push((root, expr.span, operand_index));
@@ -5956,18 +5953,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     return Some(root);
                 }
                 let ty = self.place_type(operand)?;
-                let is_handle = matches!(
-                    ty,
-                    Type::Struct(_)
-                        | Type::Enum(_)
-                        | Type::Arguments
-                        | Type::ProcessOutput
-                        | Type::JsonValue
-                        | Type::Child
-                        | Type::Array { .. }
-                        | Type::Primitive(Primitive::String | Primitive::Buffer)
-                );
-                if is_handle || argument_mode(expr) == ParamMode::Mut {
+                if is_handle_type(ty) || argument_mode(expr) == ParamMode::Mut {
                     Some(root)
                 } else {
                     None
@@ -5986,27 +5972,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
             return None;
         }
-        let Some(ty) = self.info.expr_type(expr.span) else {
-            // A symbolic field may remain borrowed until the call completes.
-            return self
-                .place_root(expr)
-                .filter(|id| self.symbolic_roots.contains(id));
-        };
-        let is_handle = matches!(
-            ty,
-            Type::Struct(_)
-                | Type::Enum(_)
-                | Type::Arguments
-                | Type::ProcessOutput
-                | Type::JsonValue
-                | Type::Child
-                | Type::Array { .. }
-                | Type::Primitive(Primitive::String | Primitive::Buffer)
-        );
-        if !is_handle {
+        if !self.is_handle_projection(expr) {
             return None;
         }
         self.place_root(expr)
+    }
+
+    fn is_handle_projection(&self, expr: &Expr) -> bool {
+        self.symbolic_projections.contains(&expr.span)
+            || self.info.expr_type(expr.span).is_some_and(is_handle_type)
     }
 
     /// Returns the root binding symbol of a place expression, following
@@ -9707,6 +9681,21 @@ fn argument_mode(expr: &Expr) -> ParamMode {
 /// "`void` is only valid as a function return type" error.
 fn is_bare_void_type(ty: &yom_ast::TypeExpr) -> bool {
     ty.array.is_none() && ty.type_args.is_none() && ty.name.name == "void"
+}
+
+/// Types whose value is a live handle for borrow-overlap purposes.
+fn is_handle_type(ty: Type) -> bool {
+    matches!(
+        ty,
+        Type::Struct(_)
+            | Type::Enum(_)
+            | Type::Arguments
+            | Type::ProcessOutput
+            | Type::JsonValue
+            | Type::Child
+            | Type::Array { .. }
+            | Type::Primitive(Primitive::String | Primitive::Buffer)
+    )
 }
 
 /// The operand expression under an explicit `mut`/`move` argument

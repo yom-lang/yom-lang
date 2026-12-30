@@ -177,12 +177,15 @@ fn unwrap_or[T](take x: Option[T], take fallback: T) -> T:
             return fallback
 ```
 
-`Option.None`, `Result.Ok` and `Result.Err` use the expected type from the
-binding, return, field or call parameter. For example, `Result.Ok(x)` inside
-a function returning `Result[T, string]` needs no annotation on the call.
-If that context cannot determine the type, add an annotation such as
-`let empty: Option[T] = Option.None`. A user enum named `Option` or `Result`
-is never confused with the compiler type.
+`Option.None`, `Result.Ok` and `Result.Err` use the expected type from a
+binding annotation, a return type, or a call argument whose type is already
+known. For example, `Result.Ok(x)` inside a function returning
+`Result[T, string]` needs no annotation on the call. If that context cannot
+determine the type, add an annotation such as
+`let empty: Option[T] = Option.None`. Generic struct fields and variant
+payloads in this subset still accept only type parameters or primitives.
+A user enum named `Option` or `Result` is never confused with the compiler
+type.
 
 Private generic functions can also omit the return type. Use a bare
 `return` for an early exit or let the body finish. Both paths check
@@ -237,8 +240,9 @@ fn wrap[T](x: T) -> T:
     return identity(x)
 ```
 
-The helper may be declared later. Its parameters must use read mode in
-this slice. The ordinary call spelling infers `T`; `identity[T](x)` is
+The helper may be declared later. Helper parameters may use read, `mut` or
+`take` modes; the call uses the same modifiers and overlap rules as a
+concrete call. The ordinary call spelling infers `T`; `identity[T](x)` is
 also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.

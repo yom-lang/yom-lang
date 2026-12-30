@@ -1127,14 +1127,22 @@ impl<'m> TypeChecker<'_, 'm> {
                     ("Some".to_string(), vec![*inner]),
                 ],
             ),
-            Pattern::Result(ok, err) => (
-                "Result".to_string(),
-                None,
-                vec![
-                    ("Ok".to_string(), vec![*ok]),
-                    ("Err".to_string(), vec![*err]),
-                ],
-            ),
+            Pattern::Result(ok, err) => {
+                let ok_payload = if matches!(&*ok, Pattern::Known(Type::Primitive(Primitive::Void)))
+                {
+                    Vec::new()
+                } else {
+                    vec![*ok]
+                };
+                (
+                    "Result".to_string(),
+                    None,
+                    vec![
+                        ("Ok".to_string(), ok_payload),
+                        ("Err".to_string(), vec![*err]),
+                    ],
+                )
+            }
             _ => {
                 self.error(
                     DiagnosticCode::TYPE_MISMATCH,
@@ -1665,6 +1673,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 fixed => fixed,
             };
             body.projections.insert(value.span, (index, slot));
+            if let Some(ty) = slot.resolve(&[]) {
+                self.info.record_expr(value.span, ty);
+            } else {
+                self.symbolic_projections.insert(value.span);
+            }
             slot
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
@@ -1771,9 +1784,7 @@ impl<'m> TypeChecker<'_, 'm> {
             for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
                 let pattern = self.pattern(ty, &f.type_params, false);
                 *slot = Some(match &pattern {
-                    Pattern::Option(inner) => {
-                        ForwardType::Option(GenericSlot::from_pattern(inner)?)
-                    }
+                    Pattern::Option(inner) => ForwardType::Option(inner.slot(&mut body.layouts)?),
                     _ => ForwardType::Direct(pattern.slot(&mut body.layouts)?),
                 });
             }
@@ -1810,14 +1821,14 @@ impl<'m> TypeChecker<'_, 'm> {
                 && self.option_fallback_ident(object).is_some()
                 && let [payload] = args.as_slice()
                 && argument_mode(payload) == ParamMode::Read
+                && !matches!(context, Some(ForwardType::Direct(_)))
             {
                 let Pattern::Parameter(i) = pattern else {
                     return None;
                 };
                 let inner = match context {
                     Some(ForwardType::Option(inner)) => Some(inner),
-                    Some(ForwardType::Direct(_)) => return None,
-                    None => None,
+                    None | Some(ForwardType::Direct(_)) => None,
                 };
                 constructors.push((arg.span, i));
                 ForwardType::Option(self.template_operand(f, body, payload, inner)?)
@@ -1837,9 +1848,8 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             }
         }
-        let ForwardType::Direct(actual) = out.forwarded(&slots, &mut body.layouts)? else {
-            return None;
-        };
+        let actual =
+            Pattern::to_slot(out.forwarded(&slots, &mut body.layouts)?, &mut body.layouts)?;
         body.calls.push(TemplateCall {
             template,
             constructors,
