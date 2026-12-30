@@ -85,6 +85,14 @@ the skill as written fails, misleads, or cannot be completed.
   precedence; the skill text does not generalise it. Recommend
   stating the precedence-pair requirement explicitly.
 
+- D8 (missing constraint, SKILL.md §1): see L6. The skill implies a
+  Yom-side wrapper/composition layer is available ("Keep generics
+  and traits on the Yom side"); in fact source packages cannot
+  export native Result shapes or user aggregates, so composition
+  must happen inside the native provider or not at all. The spike
+  that proved this cost three remote jobs; the skill should state
+  the canonical-shape restriction up front.
+
 ## Decisions that required reading beyond the skill
 
 - libpng API selection (low-level vs simplified): required png.h
@@ -140,6 +148,33 @@ the skill as written fails, misleads, or cannot be completed.
   archive (ADR-036: matching declarations cannot prove archive
   contents). The `png_*` symbol namespace is therefore collision-free
   only by convention (gap G2).
+- L6 (spike-proven, jobs d916f2e2ac8e/cb85f1d1f2c1): a Yom SOURCE
+  package cannot re-export native-style signatures across a module
+  boundary. canonical_external_signature
+  (crates/yom-driver/src/pipeline.rs:1814-1909) admits only
+  primitives, Option[int|string], and catalog Result shapes whose
+  error type is a compiler enum (InputError, FileError, EnvError,
+  ProcessError, JsonError); user structs have no canonical form
+  (crates/yom-types/src/check.rs canonical_type_of, Type::Struct
+  => None). So `Result[buffer,int]`, `Result[int,int]` and any
+  user-struct result from a wrapper module all fail with E2024,
+  while the identical signatures on a NATIVE package work (the
+  descriptor path constructs them directly, ADR-034). The skill's
+  advice to "keep generics and traits on the Yom side" (SKILL.md)
+  never warns that Yom-side packaging cannot wrap native exports
+  at all today. This is the single most likely trap for the next
+  author; it belongs in SKILL.md §1 as a hard constraint with the
+  native-package-only consequence. (Defect D8.)
+- L5 (spike-proven, job 20261230T214634Z-d7e51d14210f): invariant
+  expressions reject builtin calls (E2020) and checked predicate
+  helpers accept only int/bool parameters with comparison-only
+  bodies (CONTRACTS.md). A wrapper struct therefore cannot carry
+  `buffer_len(pixels) == width*height*4` as an invariant; the
+  property is enforced procedurally in decode/encode instead. This
+  is a Yom language limitation encountered through YNI packaging,
+  not a libpng issue. Skill implication: mapping.md's Contracts
+  paragraph should warn that length invariants over buffers are
+  inexpressible today.
 
 ## Ordinary Yom API naturalness
 

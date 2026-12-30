@@ -56,7 +56,15 @@ Yom import, call, signature and example success/error:
   png.dimensions(data: buffer) -> Result[Size, int]
   png.encode(pixels: buffer, width: int, height: int) -> Result[buffer, int]
   Image { width: int, height: int, pixels: buffer }  (invariants:
-    width >= 1, height >= 1, buffer_len(pixels) == width*height*4)
+    width >= 1, height >= 1 ONLY - SPIKE FINDING: a buffer_len(...)
+    conjunct is rejected by invariant purity (E2020) and predicate
+    helpers cannot take buffers or do arithmetic (CONTRACTS.md
+    checked-predicate rules), so the exact-length property is
+    enforced procedurally: decode() verifies it before construction
+    (Err(3)) and encode() re-validates per call in the provider
+    (Err(1)). A hand-constructed inconsistent Image is therefore a
+    recoverable encode error, never memory-unsafe. Recorded as
+    skill-report limitation L5.)
   Size  { width: int, height: int }                  (invariants: w,h >= 1)
   Errors are recoverable Result.Err(code), never contract aborts; see
   the error table below. The illustrative png.decode(data) shape and
@@ -489,10 +497,15 @@ Wrapper (png/png.yom) algorithms:
 - `encode(pixels,w,h)`: single forwarding call to
   png_native.encode - the provider is the sole validation source;
   the wrapper adds no rules of its own.
-- Struct invariants as tabled. Invariant predicates use only field
-  reads, comparisons and buffer_len(self.pixels) - no calls to
-  foreign functions (buffer_len is a compiler builtin, as in stdlib
-  invariants; to be spike-proven).
+- Struct invariants: width/height >= 1 only. SPIKE RESULT: an
+  invariant conjunct calling buffer_len(self.pixels) is rejected
+  (E2020, "invariant expressions must be pure; calls are not
+  allowed in invariants", rbuild job 20261230T214634Z-d7e51d14210f),
+  and checked predicate helpers cannot accept buffers, call
+  builtins, or do arithmetic - so the pixel-length property cannot
+  be an invariant in current Yom. It is enforced by decode()
+  procedurally (exact_length check -> Err(3)) and by encode() in
+  the provider (-> Err(1)); see limitation L5 in SKILL-REPORT.md.
 
 SPIKE GATE (before full provider implementation): a minimal stub
 native provider (fixed 300x1 pattern image; dimensions/decode/
@@ -806,3 +819,25 @@ Consequences:
 - Next gate: B5 spike (remote Linux). Full implementation only after
   the spike passes; pinned-source claims in B3/B4/M2 to be
   re-verified at implementation review against the extracted tree.
+- **B5 SPIKE RESULT (2026-12-30, remote Linux): GATE FAILED.**
+  Job 20261230T214427Z-02302b4b90d8 built yom-cli; spike jobs
+  736e7e8888ff (harness include bug, fixed), d7e51d14210f
+  (E2020: buffer_len call rejected in invariant), d916f2e2ac8e
+  (E2024: `pub fn dimensions -> Result[Size,int]` - user struct
+  cannot cross a module boundary), cb85f1d1f2c1 (E2024:
+  `pub fn decode -> Result[buffer,int]` likewise cannot cross).
+  Root cause verified in compiler source: source-package exported
+  signatures are canonicalised by canonical_external_signature
+  (crates/yom-driver/src/pipeline.rs:1814-1909), which admits only
+  primitive/Option[int|string]/specific catalog Result shapes
+  (error types InputError/FileError/EnvError/ProcessError/
+  JsonError); Type::Struct has no canonical form
+  (crates/yom-types/src/check.rs canonical_type_of). Native
+  packages bypass this layer (descriptor-constructed signatures,
+  ADR-034) - which is why zlib/http native exports work but a Yom
+  wrapper re-exporting native Results cannot. Per the Q1 gate
+  decision, full implementation STOPPED here; no fallback adopted
+  silently. Fallback proposal v3 (single native package `png`,
+  decode/encode passthrough + documented 8-byte dimensions buffer,
+  example-app widening helpers) submitted for independent
+  re-review (round 3) before any further implementation.

@@ -1,0 +1,39 @@
+import png_native
+
+fn byte_value(b: u8) -> int:
+    var candidate: u8 = 0
+    var n = 0
+    while candidate != b:
+        candidate += 1
+        n += 1
+    return n
+
+fn u32le(data: buffer, offset: int) -> int:
+    return byte_value(buffer_get(data, offset)) + byte_value(buffer_get(data, offset + 1)) * 256 + byte_value(buffer_get(data, offset + 2)) * 65536 + byte_value(buffer_get(data, offset + 3)) * 16777216
+
+fn dimension(data: buffer, high: bool) -> Result[int, int]:
+    match png_native.dimensions(data):
+        case Result.Ok(raw):
+            if buffer_len(raw) != 8:
+                return Result.Err(3)
+            let w = u32le(raw, 0)
+            let h = u32le(raw, 4)
+            if w < 1 or h < 1:
+                return Result.Err(3)
+            if high:
+                return Result.Ok(h)
+            return Result.Ok(w)
+        case Result.Err(code):
+            return Result.Err(code)
+
+pub fn width(data: buffer) -> Result[int, int]:
+    return dimension(data, false)
+
+pub fn height(data: buffer) -> Result[int, int]:
+    return dimension(data, true)
+
+pub fn decode(data: buffer) -> Result[buffer, int]:
+    return png_native.decode(data)
+
+pub fn encode(pixels: buffer, width: int, height: int) -> Result[buffer, int]:
+    return png_native.encode(pixels, width, height)
