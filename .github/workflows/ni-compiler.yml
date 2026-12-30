@@ -1,0 +1,61 @@
+name: NI compiler qualification
+
+on:
+  push:
+    branches: [ni/phase4]
+    paths:
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/ni-compiler.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+          - os: windows-2025
+            triple: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      HOST_TRIPLE: ${{ matrix.triple }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          toolchain="stable-${HOST_TRIPLE}"
+          rustup toolchain install "${toolchain}" --profile minimal
+          rustup default "${toolchain}"
+          echo "RUSTUP_TOOLCHAIN=${toolchain}" >> "$GITHUB_ENV"
+          rustc -vV
+          cargo -V
+      - name: Format and targeted tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo test --locked -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
+      - name: Targeted tests (Windows x64 MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cargo test --locked -p yom-diagnostics -p yom-hir -p yom-mir -p yom-ownership -p yom-codegen -p yom-driver -p yom-cli --no-fail-fast
