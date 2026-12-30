@@ -32,6 +32,7 @@ pub fn lower_module(
         resolution,
         type_info,
         instance_locals: Default::default(),
+        symbolic_locals: Default::default(),
         propagation_return: None,
     };
     let imports = module
@@ -129,9 +130,13 @@ pub fn lower_module(
             .get(&request.template)
             .ok_or_else(|| lowerer.internal(request.span, "missing generic declaration"))?;
         lowerer.instance_locals.clear();
-        lowerer
-            .instance_locals
-            .extend(request.locals.iter().copied());
+        lowerer.symbolic_locals.clear();
+        for (index, &(id, fresh, slot)) in request.locals.iter().enumerate() {
+            lowerer.instance_locals.insert(id, fresh);
+            if slot.is_some() {
+                lowerer.symbolic_locals.insert(id, index);
+            }
+        }
         for (param, fresh) in function.params.iter().zip(&request.params) {
             let id = lowerer.symbol_at(&param.name, "parameter")?;
             lowerer.instance_locals.insert(id, fresh.symbol);
@@ -202,6 +207,7 @@ fn collect_result_symbol(expr: &Expr, resolution: &Resolution) -> Option<SymbolI
 
 struct Lowerer<'a> {
     instance_locals: std::collections::HashMap<SymbolId, SymbolId>,
+    symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
     resolution: &'a Resolution,
     type_info: &'a TypeInfo,
@@ -215,12 +221,29 @@ struct Lowerer<'a> {
 }
 
 impl Lowerer<'_> {
+    fn symbolic_local(&self, name: &Ident) -> Option<usize> {
+        let id = self.resolution.symbol_at(name.span)?;
+        self.symbolic_locals.get(&id).copied()
+    }
+
     fn template_value(
         &mut self,
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::Call { args, .. } = &expr.kind
+            && request.targets.contains_key(&expr.span)
+        {
+            let args = args
+                .iter()
+                .map(|arg| self.template_value(arg, request))
+                .collect::<Result<_, _>>()?;
+            return Ok(crate::TemplateValue::Call(expr.span, args));
+        }
         if let ExprKind::Name(name) = &expr.kind {
+            if let Some(index) = self.symbolic_local(name) {
+                return Ok(crate::TemplateValue::Local(index, expr.span));
+            }
             let id = self.symbol_at(name, "template parameter")?;
             if let Some(index) = request
                 .params
@@ -242,6 +265,26 @@ impl Lowerer<'_> {
         let mut statements = Vec::new();
         for stmt in &block.statements {
             let kind = match &stmt.kind {
+                StmtKind::Let {
+                    name,
+                    mutable,
+                    value: Some(value),
+                    ..
+                } if let Some(index) = self.symbolic_local(name) => TemplateStmt::Bind(
+                    index,
+                    name.name.clone(),
+                    *mutable,
+                    self.template_value(value, request)?,
+                ),
+                StmtKind::Assign {
+                    target,
+                    op: yom_ast::AssignOp::Assign,
+                    value,
+                } if let ExprKind::Name(name) = &target.kind
+                    && let Some(index) = self.symbolic_local(name) =>
+                {
+                    TemplateStmt::Assign(index, self.template_value(value, request)?)
+                }
                 StmtKind::Let { .. } | StmtKind::Assign { .. } => {
                     let mut local = self.lower_statement(stmt)?;
                     let symbol = match &mut local.kind {
@@ -259,17 +302,7 @@ impl Lowerer<'_> {
                     TemplateStmt::Local(Box::new(local))
                 }
                 StmtKind::Return { value: Some(expr) } => {
-                    if let ExprKind::Call { args, .. } = &expr.kind
-                        && request.targets.contains_key(&expr.span)
-                    {
-                        let args = args
-                            .iter()
-                            .map(|arg| self.template_value(arg, request))
-                            .collect::<Result<_, _>>()?;
-                        TemplateStmt::Call(expr.span, args)
-                    } else {
-                        TemplateStmt::Return(self.template_value(expr, request)?)
-                    }
+                    TemplateStmt::Return(self.template_value(expr, request)?)
                 }
                 StmtKind::Assert { condition } => TemplateStmt::Assert(self.lower_expr(condition)?),
                 StmtKind::If {

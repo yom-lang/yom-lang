@@ -2633,16 +2633,23 @@ fn build_canonical_enum(
 
 fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> SymbolId) {
     use yom_hir::{TemplateStmt, TemplateValue};
-    let remap_value = |value: &mut TemplateValue| {
-        if let TemplateValue::Fixed(expr) = value {
-            remap_expr(expr, map);
+    fn remap_value(value: &mut TemplateValue, map: &dyn Fn(SymbolId) -> SymbolId) {
+        match value {
+            TemplateValue::Fixed(expr) => remap_expr(expr, map),
+            TemplateValue::Call(_, args) => {
+                for arg in args {
+                    remap_value(arg, map);
+                }
+            }
+            TemplateValue::Local(..) | TemplateValue::Parameter(..) => {}
         }
-    };
+    }
     for (_, stmt) in &mut block.statements {
         match stmt {
             TemplateStmt::Local(local) => remap_stmt(local, map),
-            TemplateStmt::Return(value) => remap_value(value),
-            TemplateStmt::Call(_, args) => args.iter_mut().for_each(remap_value),
+            TemplateStmt::Bind(_, _, _, value)
+            | TemplateStmt::Assign(_, value)
+            | TemplateStmt::Return(value) => remap_value(value, map),
             TemplateStmt::Assert(expr) => remap_expr(expr, map),
             TemplateStmt::If(condition, yes, no) => {
                 remap_expr(condition, map);
@@ -2659,7 +2666,7 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
     for pending in &mut module.instances {
         let instance = &mut pending.request;
         remap_template(&mut pending.block, map);
-        for (original, fresh) in &mut instance.locals {
+        for (original, fresh, _) in &mut instance.locals {
             *original = map(*original);
             *fresh = map(*fresh);
         }

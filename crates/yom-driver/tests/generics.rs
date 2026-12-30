@@ -122,6 +122,37 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_call_results_feed_local_bindings_and_reassignment() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn count[T](x: T, n: int) -> int:\n    return n + 1\n",
+        "fn walk[T](x: T, n: int) -> T:\n",
+        "    var item = id(x)\n    if n > 0:\n",
+        "        let next: T = walk(item, n - 1)\n        item = id(next)\n",
+        "    return item\n",
+        "fn total[T](x: T) -> int:\n    var n = count(x, 2)\n    n += 1\n    return n\n",
+        "fn main():\n    print(walk(7, 3))\n    print(walk(true, 1))\n    print(total(true))\n",
+    );
+    parity("call_locals", source, 6, "7\ntrue\n4\n");
+}
+
+#[test]
+fn symbolic_locals_preserve_copy_and_move_semantics() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn copy_twice[T](x: T) -> T:\n    let a = x\n    var b: T = a\n",
+        "    b = x\n    return id(b)\n",
+        "fn select[T](take x: T, take y: T, replace: bool) -> T:\n",
+        "    var item = x\n    if replace:\n        item = y\n",
+        "    let saved: T = item\n    return saved\n",
+        "fn main():\n    print(copy_twice(5))\n    print(copy_twice(true))\n",
+        "    let a = \"a\"\n    let b = \"b\"\n    print(select(move a, move b, true))\n",
+        "    let c = \"c\"\n    let d = \"d\"\n    print(select(move c, move d, false))\n",
+    );
+    parity("symbolic", source, 5, "5\ntrue\nb\nc\n");
+}
+
+#[test]
 fn concrete_locals_are_scoped_per_generic_instance() {
     let source = concat!(
         "fn count[T](x: T, n: int) -> int:\n",
@@ -182,6 +213,30 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](x: A) -> A:\n    let y: B = id(x)\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[A, B](x: A) -> A:\n    let y: B = x\n    return y\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[A, B](x: A, y: B) -> A:\n    var z = x\n    z = y\n    return z\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](x: T) -> T:\n    let y = x\n    y = x\n    return y\nfn main():\n    print(0)\n",
+            "E2004",
+        ),
+        (
+            "fn bad[T](x: T) -> T:\n    let y = x\n    return y\nfn main():\n    let s = \"s\"\n    print(bad(s))\n",
+            "E2001",
+        ),
+        (
+            "fn bad[T](take x: T) -> T:\n    let y = x\n    return x\nfn main():\n    let s = \"s\"\n    print(bad(move s))\n",
+            "E2001",
+        ),
         (
             "fn bad[T](x: T) -> T:\n    let n: int = true\n    return x\nfn main():\n    print(0)\n",
             "E2005",

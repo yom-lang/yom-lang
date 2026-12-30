@@ -76,8 +76,8 @@ pub struct GenericInstance {
     pub result_symbol: Option<SymbolId>,
     /// Direct targets by call site, specific to this substitution.
     pub targets: HashMap<SourceSpan, SymbolId>,
-    /// Declaration symbols and their fresh bindings for this instance.
-    pub locals: Vec<(SymbolId, SymbolId)>,
+    /// Declaration, fresh binding and optional substitution-dependent type.
+    pub locals: Vec<(SymbolId, SymbolId, Option<GenericSlot>)>,
     /// Original declaration span.
     pub span: SourceSpan,
     /// First demanding call, for expansion diagnostics.
@@ -87,6 +87,7 @@ pub struct GenericInstance {
 #[derive(Clone)]
 pub(super) struct TemplateBody {
     locals: Vec<SymbolId>,
+    slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
@@ -241,14 +242,17 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    fn formal_index(&self, f: &Function, expr: &Expr) -> Option<usize> {
+    fn binding_slot(&self, body: &TemplateBody, expr: &Expr) -> Option<GenericSlot> {
         let ExprKind::Name(name) = &expr.kind else {
             return None;
         };
         let id = self.resolution.symbol_at(name.span)?;
-        f.params
-            .iter()
-            .position(|p| self.resolution.symbol_at(p.name.span) == Some(id))
+        body.slots.get(&id).copied().or_else(|| {
+            let Type::Primitive(p) = self.info.symbol_type(id)? else {
+                return None;
+            };
+            Some(GenericSlot::Fixed(p))
+        })
     }
 
     fn check_template_block(
@@ -268,35 +272,63 @@ impl<'m> TypeChecker<'_, 'm> {
                     self.check_statement(statement);
                     body.locals.push(id);
                 }
+                StmtKind::Let {
+                    name,
+                    ty,
+                    value: Some(value),
+                    ..
+                } => {
+                    let id = self.resolution.symbol_at(name.span)?;
+                    let expected = match ty {
+                        Some(annotation) => {
+                            let pattern = self.pattern(annotation, &f.type_params, false);
+                            Some(GenericSlot::from_pattern(&pattern)?)
+                        }
+                        None => None,
+                    };
+                    let slot = self.template_operand(f, body, value, expected)?;
+                    if let Some(ty) = slot.resolve(&[]) {
+                        self.local_types.insert(id, ty);
+                        self.info.record_symbol(id, ty);
+                    }
+                    body.slots.insert(id, slot);
+                    body.locals.push(id);
+                }
+                StmtKind::Assign { target, op, value }
+                    if let ExprKind::Name(name) = &target.kind
+                        && let Some(id) = self.resolution.symbol_at(name.span)
+                        && let Some(&slot) = body.slots.get(&id)
+                        && self.resolution.symbols().get(id)?.kind == SymbolKind::Local
+                        && !(slot.resolve(&[]).is_some() && self.fixed_expression(value, None)) =>
+                {
+                    if *op != AssignOp::Assign {
+                        return None;
+                    }
+                    if !self.resolution.symbols().get(id)?.mutable {
+                        self.error(
+                            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                            "use `var` for a binding that is reassigned",
+                            target.span,
+                        );
+                    }
+                    self.template_operand(f, body, value, Some(slot))?;
+                }
                 StmtKind::Assign { target, value, .. }
-                    if matches!(&target.kind, ExprKind::Name(name)
-                        if self.resolution.symbol_at(name.span).is_some_and(|id| body.locals.contains(&id)))
+                    if let ExprKind::Name(name) = &target.kind
+                        && let Some(id) = self.resolution.symbol_at(name.span)
+                        && self.resolution.symbols().get(id)?.kind == SymbolKind::Local
                         && self.fixed_expression(value, None) =>
                 {
                     self.check_statement(statement);
                 }
                 StmtKind::Return { value: Some(expr) } => {
-                    if let ExprKind::Call { callee, .. } = &expr.kind
-                        && !self.is_checked_predicate_helper_call(callee)
-                    {
-                        let call = self.check_forwarding(f, body, expr)?;
-                        body.calls.push(call);
-                        continue;
-                    }
                     if let Some(ty) = body.result.resolve(&[])
                         && self.fixed_expression(expr, None)
                     {
                         self.infer_expr(expr, Some(ty));
                         continue;
                     }
-                    let i = self.formal_index(f, expr)?;
-                    if body.inputs[i] != body.result {
-                        self.error(
-                            DiagnosticCode::TYPE_MISMATCH,
-                            "return a parameter matching the declared result type",
-                            expr.span,
-                        );
-                    }
+                    self.template_operand(f, body, expr, Some(body.result))?;
                 }
                 StmtKind::Assert { condition } | StmtKind::If { condition, .. } => {
                     if !self.fixed_expression(condition, None) {
@@ -340,6 +372,12 @@ impl<'m> TypeChecker<'_, 'm> {
         self.begin_template(f, &indices, result);
         let mut body = TemplateBody {
             locals: Vec::new(),
+            slots: f
+                .params
+                .iter()
+                .zip(&indices)
+                .filter_map(|(p, &slot)| Some((self.resolution.symbol_at(p.name.span)?, slot)))
+                .collect(),
             calls: Vec::new(),
             result,
             inputs: indices,
@@ -355,12 +393,45 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(body)
     }
 
+    fn template_operand(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        value: &Expr,
+        expected: Option<GenericSlot>,
+    ) -> Option<GenericSlot> {
+        let actual = if matches!(value.kind, ExprKind::Call { .. }) {
+            self.check_forwarding(f, body, value, expected)?
+        } else {
+            self.binding_slot(body, value)?
+        };
+        if let Some(expected) = expected
+            && expected != actual
+        {
+            let describe = |slot| match slot {
+                GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
+                GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
+            };
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!(
+                    "expected `{}`, found `{}`",
+                    describe(expected),
+                    describe(actual)
+                ),
+                value.span,
+            );
+        }
+        Some(actual)
+    }
+
     fn check_forwarding(
         &mut self,
         f: &Function,
-        body: &TemplateBody,
+        body: &mut TemplateBody,
         value: &Expr,
-    ) -> Option<TemplateCall> {
+        expected: Option<GenericSlot>,
+    ) -> Option<GenericSlot> {
         let ExprKind::Call {
             callee,
             args,
@@ -409,7 +480,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.infer_expr(arg, Some(Type::Primitive(p)));
                 continue;
             }
-            let input = body.inputs[self.formal_index(f, arg)?];
+            let input = self.binding_slot(body, arg)?;
             let expected = match slot {
                 GenericSlot::Parameter(i) => slots[i].replace(input),
                 fixed => Some(fixed),
@@ -430,30 +501,18 @@ impl<'m> TypeChecker<'_, 'm> {
             }
         }
         let actual = match out {
-            GenericSlot::Parameter(i) => *slots[i].get_or_insert(body.result),
+            GenericSlot::Parameter(i) => {
+                slots[i] = slots[i].or(expected);
+                slots[i]?
+            }
             fixed => fixed,
         };
-        if actual != body.result {
-            let describe = |slot| match slot {
-                GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
-                GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
-            };
-            self.error(
-                DiagnosticCode::TYPE_MISMATCH,
-                format!(
-                    "expected `{}`, found `{}`",
-                    describe(body.result),
-                    describe(actual)
-                ),
-                value.span,
-            );
-            return None;
-        }
-        Some(TemplateCall {
+        body.calls.push(TemplateCall {
             template,
             substitution: slots.into_iter().collect::<Option<_>>()?,
             span: value.span,
-        })
+        });
+        Some(actual)
     }
 
     fn request_instance(&mut self, symbol: SymbolId, types: &[Type], span: SourceSpan) {
@@ -542,7 +601,7 @@ impl<'m> TypeChecker<'_, 'm> {
             .map(|&id| {
                 let fresh = SymbolId::from_index(self.next_synthetic);
                 self.next_synthetic += 1;
-                (id, fresh)
+                (id, fresh, body.slots.get(&id).copied())
             })
             .collect();
         self.info.instances.push(GenericInstance {

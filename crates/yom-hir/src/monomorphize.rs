@@ -14,7 +14,20 @@ fn specialize_block(
     result: yom_types::Type,
 ) -> Option<HirBlock> {
     use crate::{TemplateStmt, TemplateValue};
+    let binding = |index: usize| {
+        let &(_, symbol, slot) = instance.locals.get(index)?;
+        Some((symbol, slot?.resolve(&instance.arguments)?))
+    };
     let operand = |value: &TemplateValue| match value {
+        TemplateValue::Call(..) => None,
+        TemplateValue::Local(index, span) => {
+            let (symbol, ty) = binding(*index)?;
+            Some(HirExpr {
+                kind: HirExprKind::Local(symbol),
+                ty,
+                span: *span,
+            })
+        }
         TemplateValue::Fixed(expr) => Some(expr.clone()),
         TemplateValue::Parameter(index, span) => {
             let p = params.get(*index)?;
@@ -25,22 +38,42 @@ fn specialize_block(
             })
         }
     };
+    let expression = |value: &TemplateValue, ty| match value {
+        TemplateValue::Call(site, args) => Some(HirExpr {
+            kind: HirExprKind::Call {
+                target: CallTarget::Function(*instance.targets.get(site)?),
+                args: args.iter().map(operand).collect::<Option<_>>()?,
+            },
+            ty,
+            span: *site,
+        }),
+        _ => operand(value).filter(|expr| expr.ty == ty),
+    };
     let mut statements = Vec::with_capacity(block.statements.len());
     for (span, stmt) in &block.statements {
         let kind = match stmt {
+            TemplateStmt::Bind(index, name, mutable, value) => {
+                let (symbol, ty) = binding(*index)?;
+                HirStmtKind::Let {
+                    symbol,
+                    name: name.clone(),
+                    mutable: *mutable,
+                    ty,
+                    value: Some(expression(value, ty)?),
+                }
+            }
+            TemplateStmt::Assign(index, value) => {
+                let (symbol, target_ty) = binding(*index)?;
+                HirStmtKind::Assign {
+                    target: crate::HirLValue::Local(symbol),
+                    target_ty,
+                    op: crate::AssignOp::Assign,
+                    value: expression(value, target_ty)?,
+                }
+            }
             TemplateStmt::Local(local) => local.kind.clone(),
             TemplateStmt::Return(value) => HirStmtKind::Return {
-                value: Some(operand(value).filter(|expr| expr.ty == result)?),
-            },
-            TemplateStmt::Call(site, args) => HirStmtKind::Return {
-                value: Some(HirExpr {
-                    kind: HirExprKind::Call {
-                        target: CallTarget::Function(*instance.targets.get(site)?),
-                        args: args.iter().map(operand).collect::<Option<_>>()?,
-                    },
-                    ty: result,
-                    span: *site,
-                }),
+                value: Some(expression(value, result)?),
             },
             TemplateStmt::Assert(condition) => HirStmtKind::Assert {
                 condition: condition.clone(),

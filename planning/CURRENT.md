@@ -4,8 +4,9 @@
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
 at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference independently accepted
 at `2a81cd1`. [P4.03](phase-04/P4.03.json) is in progress. Private templates
-can return a parameter or forward parameters to a read-only generic call.
-Recursive calls reuse reserved instances. Contracts can check concrete
+support inferred and annotated locals, reassignment, and direct read-only
+generic calls in initializers and returns. Each specialization checks
+ownership. Recursive calls reuse reserved instances. Contracts can check concrete
 primitive parameters and results. Conditional bodies support assertions,
 early returns and concrete expressions. Predicates over symbolic values,
 general bodies and nominal generic layouts remain gated.

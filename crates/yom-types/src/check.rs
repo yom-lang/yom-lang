@@ -2315,7 +2315,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             {
                 self.error(
                     DiagnosticCode::INVALID_GENERIC,
-                    "generic execution supports private functions with parameter returns, concrete expressions, conditions or a forwarding call; use a concrete function here",
+                    "generic execution supports private functions with local bindings, returns, concrete expressions, conditions or forwarding calls; use a concrete function here",
                     first.span,
                 );
             }

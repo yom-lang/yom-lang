@@ -96,6 +96,27 @@ Generic bodies can use initialized `let` and `var` bindings for concrete
 primitive expressions. Each specialization has its own local bindings.
 As in concrete functions, only `var` allows reassignment.
 
+The initializer can also be a parameter or local of type `T`. For example:
+
+```yom
+fn select[T](take x: T, take y: T, replace: bool) -> T:
+    var item = x
+    if replace:
+        item = y
+    let saved: T = item
+    return saved
+```
+
+`item` has type `T` even without an annotation. For `string`, initializing
+`item` moves `x`; using `x` again would be an ownership error. An `int`
+can be copied. A binding of type `T` cannot receive a different type
+parameter `U`, even if one call happens to use `int` for both.
+
+A generic call with read parameters can initialize a binding or supply
+a new value for a mutable binding. For example, `let next: T = walk(x, n)`
+stores the result of one call. The callee's contracts run at that call,
+before the caller uses `next`.
+
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check
 for every type of item, keep the check on its concrete quantity:

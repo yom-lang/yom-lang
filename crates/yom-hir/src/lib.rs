@@ -53,6 +53,10 @@ pub struct TemplateBlock {
 pub enum TemplateValue {
     /// Formal by declaration index, at the indicated use site.
     Parameter(usize, SourceSpan),
+    /// Substitution-dependent binding by declaration index.
+    Local(usize, SourceSpan),
+    /// Direct call identified by its expression span.
+    Call(SourceSpan, Vec<TemplateValue>),
     /// A checked expression independent of the substitution.
     Fixed(HirExpr),
 }
@@ -60,12 +64,14 @@ pub enum TemplateValue {
 /// A statement in a checked template.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateStmt {
+    /// Local index, source name, mutability and initializer.
+    Bind(usize, String, bool, TemplateValue),
+    /// Reassign an existing symbolic local.
+    Assign(usize, TemplateValue),
     /// A checked local declaration or assignment with concrete types.
     Local(Box<HirStmt>),
     /// Return a parameter or a concrete expression.
     Return(TemplateValue),
-    /// Return the result of a direct call identified by its expression span.
-    Call(SourceSpan, Vec<TemplateValue>),
     /// Check an assertion.
     Assert(HirExpr),
     /// Conditional control flow.
