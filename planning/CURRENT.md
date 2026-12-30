@@ -20,12 +20,14 @@ support inferred and annotated locals, reassignment, and nested generic
 calls with read, `mut` and `move` arguments. Procedures
 check postconditions on bare return and fallthrough. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
-primitive parameters and results. Generic bodies support assertions,
+primitive parameters and results, including fixed fields on generic structs
+and scalar entry captures such as `old(input.tag)`. Generic bodies support assertions,
 early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
-Private functions accept and return user-defined `Box[T]`-style types
-and can read fields from named struct bindings. Generic structs and enums
-support primitive and aggregate arguments, inference from fields or variant
+Private functions accept, forward and return user-defined `Box[T]`-style types,
+construct generic structs and enum variants, match generic enums, and read struct fields.
+Compiler `Option[T]`/`Result[T, E]` work in signatures, constructors and `match`.
+Generic structs and enums support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.
 Predicates over symbolic values and general bodies remain gated.

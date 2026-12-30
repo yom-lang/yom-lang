@@ -126,6 +126,249 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_contract_fields_use_the_layout_of_each_binding() {
+    let source = concat!(
+        "struct Tagged[T]:\n    item: T\n    tag: int\n",
+        "fn carry[A, B](take x: Tagged[A], y: Tagged[B]) -> Tagged[A]:\n",
+        "    requires x.tag < y.tag\n    ensures result.tag == old(x.tag)\n",
+        "    ensures result.tag < y.tag\n    return x\n",
+        "fn main():\n    let a = Tagged { item: \"keep\", tag: 1 }\n",
+        "    let b = Tagged { item: true, tag: 2 }\n",
+        "    let first = carry(move a, b)\n    print(first.item)\n",
+        "    let c = Tagged { item: \"last\", tag: 3 }\n",
+        "    let second = carry(move b, c)\n    print(second.tag)\n",
+    );
+    parity("contract_receivers", source, 2, "keep\n2\n");
+}
+
+#[test]
+fn generic_option_and_result_signatures_match_compiler_types() {
+    let source = concat!(
+        "fn forward[T](take x: Option[T]) -> Option[T]:\n    return x\n",
+        "fn pick[T](take x: Option[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Option.None:\n            return fallback\n",
+        "        case Option.Some(v):\n            return v\n",
+        "fn value[T, E](take x: Result[T, E], take fallback: T) -> T:\n",
+        "    match x:\n        case Result.Ok(v):\n            return v\n",
+        "        case Result.Err(e):\n            return fallback\n",
+        "fn main():\n",
+        "    let first = Option.Some(\"owned\")\n",
+        "    let kept = forward(move first)\n",
+        "    match kept:\n        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let second = Option.Some(7)\n    let fallback = 0\n",
+        "    print(pick(move second, move fallback))\n",
+        "    let ok: Result[int, string] = Result.Ok(9)\n    let spare = 0\n",
+        "    print(value(move ok, move spare))\n",
+        "    let err: Result[int, string] = Result.Err(\"bad\")\n",
+        "    let spare2 = 3\n    print(value(move err, move spare2))\n",
+    );
+    parity("generic_option_result", source, 3, "owned\n7\n9\n3\n");
+}
+
+#[test]
+fn generic_option_and_result_constructions_use_expected_types() {
+    let source = concat!(
+        "fn wrap[T](take x: T) -> Option[T]:\n    return Option.Some(x)\n",
+        "fn empty[T](x: T) -> Option[T]:\n    return Option.None\n",
+        "fn make[T](take x: T, flag: bool) -> Result[T, string]:\n",
+        "    if flag:\n        return Result.Ok(x)\n",
+        "    return Result.Err(\"bad\")\n",
+        "fn unit[T](x: T, flag: bool) -> Result[void, string]:\n",
+        "    if flag:\n        return Result.Ok\n",
+        "    return Result.Err(\"failed\")\n",
+        "fn main():\n    let a = \"owned\"\n",
+        "    match wrap(move a):\n        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let b = empty(true)\n    match b:\n",
+        "        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(\"none\")\n",
+        "    let c = \"good\"\n    match make(move c, true):\n",
+        "        case Result.Ok(v):\n            print(v)\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    let d = \"ignored\"\n    match make(move d, false):\n",
+        "        case Result.Ok(v):\n            print(v)\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    match unit(true, true):\n        case Result.Ok:\n            print(\"ok\")\n",
+        "        case Result.Err(e):\n            print(e)\n",
+        "    match unit(false, false):\n        case Result.Ok:\n            print(\"ok\")\n",
+        "        case Result.Err(e):\n            print(e)\n",
+    );
+    parity(
+        "generic_option_result_build",
+        source,
+        4,
+        "owned\nnone\ngood\nbad\nok\nfailed\n",
+    );
+}
+
+#[test]
+fn template_match_returns_owned_payloads_for_both_arms() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty = 4\n    Value(T) = 9\n",
+        "fn get[T](take x: Choice[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Choice.Empty:\n            return fallback\n",
+        "        case Choice.Value(v):\n            return v\n",
+        "fn main():\n    let first = Choice.Value(\"owned\")\n",
+        "    let unused = \"unused\"\n    print(get(move first, move unused))\n",
+        "    let blank: Choice[string] = Choice.Empty\n    let fallback = \"fallback\"\n",
+        "    print(get(move blank, move fallback))\n",
+        "    let seven = Choice.Value(7)\n    let zero = 0\n    print(get(move seven, move zero))\n",
+        "    let e = Choice.Value(\"local\")\n    let other = \"other\"\n",
+        "    print(get(move e, move other))\n",
+    );
+    parity("template_match", source, 2, "owned\nfallback\n7\nlocal\n");
+}
+
+#[test]
+fn template_match_binds_fixed_fields_and_reads_call_results() {
+    let source = concat!(
+        "enum Event[T]:\n    Ping = 1\n    Update(T, int) = 2\n",
+        "fn pick[T](take x: T, flag: bool) -> Event[T]:\n",
+        "    if flag:\n        return Event.Update(x, 5)\n",
+        "    let idle: Event[T] = Event.Ping\n    return idle\n",
+        "fn direct[T](take x: T, flag: bool) -> int:\n",
+        "    match pick(move x, flag):\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            return n + 1\n",
+        "fn code[T](take x: T, flag: bool) -> int:\n",
+        "    let picked = pick(move x, flag)\n    match picked:\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            print(n)\n            return n + 1\n",
+        "fn read_code[T](x: Event[T]) -> int:\n    match x:\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            return n\n",
+        "fn main():\n    let text = \"owned\"\n    print(code(move text, true))\n",
+        "    let n = 1\n    print(direct(move n, false))\n",
+        "    let event = Event.Update(2, 9)\n    print(read_code(event))\n",
+    );
+    parity("template_match_fields", source, 5, "5\n6\n0\n9\n");
+}
+
+#[test]
+fn template_match_keeps_user_option_nominal() {
+    let source = concat!(
+        "enum Option[T]:\n    None = 8\n    Some(T) = 12\n",
+        "fn total[T](take x: Option[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Option.None:\n            return fallback\n",
+        "        case Option.Some(v):\n            return v\n",
+        "fn main():\n    let first = Option.Some(\"value\")\n",
+        "    let unused = \"unused\"\n    print(total(move first, move unused))\n",
+        "    let none: Option[string] = Option.None\n    let fallback = \"fallback\"\n",
+        "    print(total(move none, move fallback))\n",
+    );
+    parity("template_match_option", source, 1, "value\nfallback\n");
+}
+
+#[test]
+fn template_enum_literals_preserve_owned_payloads_and_unit_context() {
+    let source = concat!(
+        "enum Event[A, B]:\n    Empty = 4\n    Pair(B, A) = 9\n",
+        "fn pack[X, Y](take x: X, y: Y) -> Event[Y, X]:\n",
+        "    let item = Event.Pair(x, y)\n    return item\n",
+        "fn empty[T](x: T) -> Event[int, T]:\n    return Event.Empty\n",
+        "fn show(take e: Event[int, string]):\n    match e:\n",
+        "        case Event.Empty:\n            print(0)\n",
+        "        case Event.Pair(s, n):\n            print(s)\n            print(n)\n",
+        "fn main():\n    let s = \"owned\"\n    let full = pack(move s, 7)\n",
+        "    let blank = empty(\"unused\")\n    show(move full)\n    show(move blank)\n",
+    );
+    parity("template_enum", source, 2, "owned\n7\n0\n");
+}
+
+#[test]
+fn template_enum_literals_infer_unit_type_from_later_argument() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty\n    Value(T)\n",
+        "fn first[A](x: A, y: A) -> A:\n    return x\n",
+        "fn infer[T](x: T) -> Choice[T]:\n",
+        "    let choice = first(Choice.Empty, Choice.Value(x))\n    return choice\n",
+        "fn main():\n    match infer(3):\n        case Choice.Empty:\n            print(0)\n",
+        "        case Choice.Value(n):\n            print(n)\n",
+    );
+    parity("template_enum_context", source, 2, "0\n");
+}
+
+#[test]
+fn template_enum_literals_keep_user_option_nominal() {
+    let source = concat!(
+        "enum Option[T]:\n    None = 8\n    Some(T) = 12\n",
+        "fn choose[T](x: T, flag: bool) -> Option[T]:\n",
+        "    if flag:\n        return Option.Some(x)\n",
+        "    let nothing: Option[T] = Option.None\n    return nothing\n",
+        "fn main():\n    match choose(5, true):\n",
+        "        case Option.None:\n            print(0)\n",
+        "        case Option.Some(n):\n            print(n)\n",
+        "    match choose(6, false):\n        case Option.None:\n            print(0)\n",
+        "        case Option.Some(n):\n            print(n)\n",
+    );
+    parity("template_user_option", source, 1, "5\n0\n");
+}
+
+#[test]
+fn template_struct_literals_infer_and_preserve_owned_fields() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "struct Tag[T]:\n    n: int\n",
+        "fn wrap[T](take x: T) -> Box[T]:\n    let saved = Box { value: x }\n    return saved\n",
+        "fn mark[T](x: T) -> Tag[T]:\n    let t: Tag[T] = Tag { n: 8 }\n    return t\n",
+        "fn main():\n    let s = \"owned\"\n    let b = wrap(move s)\n",
+        "    print(b.value)\n    let t = mark(b)\n    print(t.n)\n",
+    );
+    parity("template_struct", source, 2, "owned\n8\n");
+}
+
+#[test]
+fn nominal_forwarding_reports_both_type_arguments() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "fn read[T](x: Box[T]) -> T:\n    return x.value\n",
+        "fn bad[A, B](x: Box[A]) -> B:\n    return read(x)\n",
+        "fn main():\n    print(0)\n",
+    );
+    let path = std::env::temp_dir().join(format!("yom-box-{}.yom", std::process::id()));
+    fs::write(&path, source).unwrap();
+    let result = check_file(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].code.as_str(), "E2005");
+    assert_eq!(
+        result.diagnostics[0].message,
+        "expected `Box[B]`, found `Box[A]`"
+    );
+}
+
+#[test]
+fn nominal_forwarding_maps_callee_slots_into_the_caller() {
+    let source = concat!(
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "fn second[X, Y](p: Pair[Y, X]) -> X:\n    return p.right\n",
+        "fn pass[T](x: T) -> T:\n    return x\n",
+        "fn relay[A, B](p: Pair[A, B]) -> B:\n    return second(pass(p))\n",
+        "fn main():\n    let p = Pair { left: true, right: 7 }\n",
+        "    print(relay(p))\n    print(second(p))\n",
+    );
+    parity("nominal_forward", source, 3, "7\n7\n");
+}
+
+#[test]
+fn nominal_forwarding_preserves_owned_results() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "enum Choice[T]:\n    Value(T)\n",
+        "fn carry[T](take x: Box[T]) -> Box[T]:\n    return x\n",
+        "fn send[T](take x: Choice[T]) -> Choice[T]:\n    return x\n",
+        "fn relay[T](take x: Box[T]) -> Box[T]:\n    return carry(move x)\n",
+        "fn route[T](take x: Choice[T]) -> Choice[T]:\n    let y = send(move x)\n    return y\n",
+        "fn main():\n    let b = Box { value: \"owned\" }\n",
+        "    let result_box = relay(move b)\n    print(result_box.value)\n",
+        "    let c = Choice.Value(\"enum\")\n    match route(move c):\n",
+        "        case Choice.Value(v):\n            print(v)\n",
+    );
+    parity("nominal_owned", source, 4, "owned\nenum\n");
+}
+
+#[test]
 fn nominal_signatures_project_and_reuse_concrete_layouts() {
     let source = concat!(
         "struct Box[T]:\n    tag: int\n    value: T\n",
@@ -698,6 +941,142 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         ),
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    requires x.value == x.value\n    return\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    requires x.missing > 0\n    return\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]) -> Box[T]:\n    ensures old(result.tag) > 0\n    return x\nfn main():\n    print(0)\n",
+            "E2019",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]):\n    requires x.tag\n    return\nfn main():\n    print(0)\n",
+            "E2012",
+        ),
+        (
+            "fn bad[T](take x: T):\n    let y = Option.None\n    return\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "fn bad[T](x: T) -> Option[T]:\n    return Option.Some(x, x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Some(move x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Missing(x)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](take x: T) -> Option[T]:\n    return Option.Some(true)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Ok(x, x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn bad[T](take x: T) -> Result[T, string]:\n    return Result.Err(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](take x: Option[T]):\n    match x:\n        case Option.Some(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](take x: Option[T]):\n    match x:\n        case Result.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "fn bad[T](x: T):\n    match x:\n        case Option.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    match x:\n        case Box.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nenum Other[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Other.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value(v):\n            return\n        case Choice.Value(w):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value:\n            return\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T], Choice: int):\n    match x:\n        case Choice.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Event[T]:\n    Ping\n    Update(T, int)\nfn bad[T](x: Event[T]) -> int:\n    match x:\n        case Event.Ping:\n            return 0\n        case Event.Update(item, n):\n            return n\nfn main():\n    print(bad(Event.Update(\"borrowed\", 1)))\n",
+            "E2001",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Missing(x)\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Value()\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: T) -> Choice[T]:\n    return Choice.Value(move x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Value(true)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nenum Other[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Other.Value(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\nfn bad[T](x: T):\n    let y = Choice.Empty\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: T) -> T:\n    let y = Choice.Value(x)\n    return x\nfn main():\n    let s = \"s\"\n    print(bad(move s))\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: T) -> Box[T]:\n    return Box { value: x, value: x }\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: T) -> Box[T]:\n    return Box { value: true }\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](take x: T) -> T:\n    let b = Box { value: x }\n    return x\nfn main():\n    let s = \"owned\"\n    print(bad(move s))\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nstruct Other[T]:\n    value: T\nfn read[T](x: Box[T]) -> T:\n    return x.value\nfn bad[T](x: Other[T]) -> T:\n    return read(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Pair[A, B]:\n    a: A\n    b: B\nfn check_pair[T](x: Pair[T, T]):\n    return\nfn bad[A, B](x: Pair[A, B]):\n    check_pair(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn consume[T](take x: Box[T]):\n    return\nfn bad[T](take x: Box[T]) -> Box[T]:\n    consume(move x)\n    return x\nfn main():\n    let b = Box { value: \"str\" }\n    let y = bad(move b)\n",
             "E2001",
         ),
         (

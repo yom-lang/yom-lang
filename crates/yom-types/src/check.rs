@@ -6297,7 +6297,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ExprKind::Member { object, field } => {
                 if let Some(template) = self.generic_self_template(object) {
                     self.info.record_expr(object.span, Type::Struct(template));
-                    return self.invariant_field(template, field);
+                    return self.predicate_field(template, field);
                 }
                 // `Enum.Variant` construction: the object is the enum
                 // type name itself, not a value, so it is never inferred
@@ -6366,6 +6366,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
                 let object_ty = self.infer_expr(object, None);
                 match object_ty {
+                    Type::Struct(symbol) if self.struct_templates.contains_key(&symbol) => {
+                        self.predicate_field(symbol, field)
+                    }
                     Type::Struct(symbol) => {
                         let field_ty = self
                             .info
@@ -6668,6 +6671,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     );
                     return None;
                 };
+                if self.struct_templates.contains_key(&struct_symbol) {
+                    let ty = self.predicate_field(struct_symbol, field);
+                    self.info.record_expr(expr.span, ty);
+                    return (!ty.is_error()).then_some(ty);
+                }
                 let field_ty = self
                     .info
                     .struct_by_symbol(struct_symbol)

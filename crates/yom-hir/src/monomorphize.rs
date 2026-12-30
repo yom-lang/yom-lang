@@ -17,6 +17,24 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Struct(span, fields) => {
+            let ty = instance.resolve(*instance.literals.get(span)?)?;
+            let Type::Struct(struct_symbol) = ty else {
+                return None;
+            };
+            let fields = fields
+                .iter()
+                .map(|(i, value)| Some((*i, specialize_value(value, instance, params, results)?)))
+                .collect::<Option<_>>()?;
+            Some(HirExpr {
+                kind: HirExprKind::StructLit {
+                    struct_symbol,
+                    fields,
+                },
+                ty,
+                span: *span,
+            })
+        }
         TemplateValue::Member(span, field, object) => {
             let &(field_index, slot) = instance.projections.get(span)?;
             let object = Box::new(specialize_value(object, instance, params, results)?);
@@ -46,13 +64,16 @@ fn specialize_value(
                 },
             })
         }
-        TemplateValue::Variant(site, variant_index, payload) => {
-            let enum_symbol = *instance.constructors.get(site)?;
+        TemplateValue::Variant(site, variant_index, args) => {
+            let enum_symbol = instance.constructor(*site)?;
             Some(HirExpr {
                 kind: HirExprKind::EnumLit {
                     enum_symbol,
                     variant_index: *variant_index,
-                    args: vec![specialize_value(payload, instance, params, results)?],
+                    args: args
+                        .iter()
+                        .map(|arg| specialize_value(arg, instance, params, results))
+                        .collect::<Option<_>>()?,
                 },
                 ty: Type::Enum(enum_symbol),
                 span: *site,
@@ -155,6 +176,27 @@ fn specialize_block(
                     None => None,
                 },
             },
+            TemplateStmt::Match(scrutinee, arms) => {
+                let scrutinee = specialize_value(scrutinee, instance, params, results)?;
+                let Type::Enum(enum_symbol) = scrutinee.ty else {
+                    return None;
+                };
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        Some(crate::HirMatchArm {
+                            enum_symbol,
+                            variant_index: arm.variant_index,
+                            variant_name: arm.variant_name.clone(),
+                            bindings: arm.bindings.clone(),
+                            body: specialize_block(&arm.body, instance, params, result, results)?,
+                            pattern_span: arm.pattern_span,
+                            span: arm.span,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                HirStmtKind::Match { scrutinee, arms }
+            }
         };
         statements.push(HirStmt { kind, span: *span });
     }

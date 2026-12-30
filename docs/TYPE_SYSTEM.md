@@ -70,6 +70,24 @@ fn unwrap[T](box: Box[T]) -> T:
 `print(box.value)` at the call site, or transfer the entire box with
 `take` and `move` when the next function needs ownership.
 
+When one helper passes a box to another, the compiler matches arguments
+by their positions in the declared type. For example, `second[X, Y]`
+with a parameter `p: Pair[Y, X]` infers `X` as `int` and `Y` as `bool`
+from `Pair[bool, int]`. Write `second(p)` inside a generic function
+just as you would at a concrete call site.
+
+To store an owned input, construct the box inside the function:
+
+```yom
+fn wrap[T](take x: T) -> Box[T]:
+    return Box { value: x }
+```
+
+Instead of repeating a struct literal at every call site, use
+`let b = wrap(move text)`. The function transfers the string into
+`b.value`. Initializers run in written order, followed by the struct's
+invariant checks.
+
 An invariant can check a field with a fixed primitive type:
 
 ```yom
@@ -106,12 +124,65 @@ fn main():
 information, so write the type on the binding when the surrounding code
 cannot supply it. For example, `first(Choice.Empty, Choice.Value(7))`
 needs no annotation if `first[T]` takes two values of the same type.
+Inside a generic function, the declared result can provide the same
+context. For example, one helper covers both numbers and owned strings:
+
+```yom
+fn choose[T](take item: T, keep: bool) -> Choice[T]:
+    if keep:
+        return Choice.Value(item)
+    return Choice.Empty
+```
+
+Call `choose(move text, true)` to transfer ownership. Write the plain
+payload `Choice.Value(item)` inside the helper. On the empty path the
+helper drops the owned input.
+
+A generic helper can also use `match` to read its enum input, for example:
+
+```yom
+fn unwrap_or[T](take value: Choice[T], take fallback: T) -> T:
+    match value:
+        case Choice.Empty:
+            return fallback
+        case Choice.Value(item):
+            return item
+```
+
+Use `take` and `move` when the match needs ownership of a non-Copy enum.
+Matching a borrowed enum is allowed when its concrete type is Copy, such
+as `Choice[int]`, and rejected with `E2001` for `Choice[string]`.
+Duplicate, missing, wrong-qualifier and non-exhaustive arms are rejected
+even if the generic function has no callers.
+
 Match arms use the same qualifier as construction. The
 whole enum copies only if **every** possible payload copies. For example,
 matching `text` consumes it even when it holds `Empty`. If a function
 needs to consume a caller's `Choice[string]`, declare `take` and pass
 `move text`. User enums named
 `Option` or `Result` shadow the built-ins and retain their own identity.
+
+Compiler `Option[T]` and `Result[T, E]` work the same way in generic
+parameters, results, constructors and `match`:
+
+```yom
+fn wrap[T](take x: T) -> Option[T]:
+    return Option.Some(x)
+
+fn unwrap_or[T](take x: Option[T], take fallback: T) -> T:
+    match x:
+        case Option.Some(v):
+            return v
+        case Option.None:
+            return fallback
+```
+
+`Option.None`, `Result.Ok` and `Result.Err` use the expected type from the
+binding, return, field or call parameter. For example, `Result.Ok(x)` inside
+a function returning `Result[T, string]` needs no annotation on the call.
+If that context cannot determine the type, add an annotation such as
+`let empty: Option[T] = Option.None`. A user enum named `Option` or `Result`
+is never confused with the compiler type.
 
 Private generic functions can also omit the return type. Use a bare
 `return` for an early exit or let the body finish. Both paths check
@@ -286,10 +357,26 @@ fn checked_quantity[T](item: T, quantity: int) -> int:
 ```
 
 No extra call syntax is needed: `checked_quantity(true, 3)` infers `T`.
+If the quantity is already a fixed field on a generic struct, check it
+directly instead of passing it separately:
+
+```yom
+struct Batch[T]:
+    item: T
+    quantity: int
+
+fn keep[T](take batch: Batch[T]) -> Batch[T]:
+    requires batch.quantity >= 0
+    ensures result.quantity == old(batch.quantity)
+    return batch
+```
+
+`old(batch.quantity)` captures the integer at entry, even when the
+batch contains an owned string. It does not copy the batch.
 The usual purity and `bool` rules apply, including checked predicate helpers.
 Failures point to the original clause and function. A predicate using
 `item > 0` cannot assume that every `T` supports ordering, even when the
-only caller passes an integer. Predicates using symbolic values and guarded
+only caller passes an integer. Predicates using unconstrained values and guarded
 outcome clauses remain gated in this slice.
 
 Other generic bodies, public templates and generic `main` still produce

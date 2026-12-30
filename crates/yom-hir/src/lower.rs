@@ -32,6 +32,7 @@ pub fn lower_module(
         resolution,
         type_info,
         instance_locals: Default::default(),
+        contract_receivers: Default::default(),
         symbolic_locals: Default::default(),
         invariant_instance: None,
         propagation_return: None,
@@ -155,14 +156,21 @@ pub fn lower_module(
         for (param, fresh) in function.params.iter().zip(&request.params) {
             let id = lowerer.symbol_at(&param.name, "parameter")?;
             lowerer.instance_locals.insert(id, fresh.symbol);
+            if let Some(Type::Struct(symbol)) = request.resolve(fresh.slot) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
         }
         if let Some(id) = lowerer.result_symbol(function) {
             let fresh = request
                 .result_symbol
                 .ok_or_else(|| lowerer.internal(request.span, "missing generic result binding"))?;
             lowerer.instance_locals.insert(id, fresh);
+            if let Some(Type::Struct(symbol)) = request.resolve(request.result) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
         }
         let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        lowerer.contract_receivers.clear();
         let block = lowerer.template_block(&function.body, request)?;
         instances.push(crate::HirInstance {
             request: request.clone(),
@@ -224,6 +232,9 @@ struct Lowerer<'a> {
     /// Template and concrete receiver while lowering a struct invariant.
     invariant_instance: Option<(SymbolId, SymbolId)>,
     instance_locals: std::collections::HashMap<SymbolId, SymbolId>,
+    /// Key by binding, since two parameters may use different layouts of
+    /// the same generic struct in one contract.
+    contract_receivers: std::collections::HashMap<SymbolId, SymbolId>,
     symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
     resolution: &'a Resolution,
@@ -265,6 +276,27 @@ impl Lowerer<'_> {
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::StructLit { fields, .. } = &expr.kind
+            && let Some(&slot) = request.literals.get(&expr.span)
+        {
+            let Some(Type::Struct(symbol)) = request.resolve(slot) else {
+                return Err(self.internal(expr.span, "missing generic struct layout"));
+            };
+            let info = self
+                .type_info
+                .struct_by_symbol(symbol)
+                .ok_or_else(|| self.internal(expr.span, "missing generic struct metadata"))?;
+            let mut ordered = Vec::with_capacity(fields.len());
+            for field in fields {
+                let index = info
+                    .fields
+                    .iter()
+                    .position(|f| f.name == field.name.name)
+                    .ok_or_else(|| self.internal(field.name.span, "missing generic field"))?;
+                ordered.push((index, self.template_value(&field.value, request)?));
+            }
+            return Ok(crate::TemplateValue::Struct(expr.span, ordered));
+        }
         if let ExprKind::Member { object, field } = &expr.kind
             && request.projections.contains_key(&expr.span)
         {
@@ -286,19 +318,22 @@ impl Lowerer<'_> {
                 Box::new(self.template_value(inner, request)?),
             ));
         }
-        if let Some(&symbol) = request.constructors.get(&expr.span)
-            && let ExprKind::Call { callee, args, .. } = &expr.kind
-            && let ExprKind::Member { object, field } = &callee.kind
-            && let [payload] = args.as_slice()
-        {
+        if let Some(symbol) = request.constructor(expr.span) {
+            let (callee, args) = match &expr.kind {
+                ExprKind::Call { callee, args, .. } => (callee.as_ref(), args.as_slice()),
+                _ => (expr, &[][..]),
+            };
+            let ExprKind::Member { object, field } = &callee.kind else {
+                return Err(self.internal(expr.span, "invalid generic constructor"));
+            };
             let (_, variant) = self
                 .enum_construction(object, field, Type::Enum(symbol))
                 .ok_or_else(|| self.internal(expr.span, "missing generic constructor"))??;
-            return Ok(crate::TemplateValue::Variant(
-                expr.span,
-                variant,
-                Box::new(self.template_value(payload, request)?),
-            ));
+            let args = args
+                .iter()
+                .map(|arg| self.template_value(arg, request))
+                .collect::<Result<_, _>>()?;
+            return Ok(crate::TemplateValue::Variant(expr.span, variant, args));
         }
         if let ExprKind::Call { args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
@@ -389,6 +424,84 @@ impl Lowerer<'_> {
                         .map(|b| self.template_block(b, request))
                         .transpose()?,
                 ),
+                StmtKind::Match { scrutinee, arms } => {
+                    let scrutinee = self.template_value(scrutinee, request)?;
+                    let mut lowered = Vec::with_capacity(arms.len());
+                    for arm in arms {
+                        let variant_index = if let Some(enum_template) =
+                            self.resolution.symbol_at(arm.enum_name.span)
+                        {
+                            let declaration = self
+                                .module
+                                .enums
+                                .iter()
+                                .find(|decl| {
+                                    self.resolution.symbol_at(decl.name.span) == Some(enum_template)
+                                })
+                                .ok_or_else(|| {
+                                    self.internal(
+                                        arm.enum_name.span,
+                                        "missing generic enum declaration",
+                                    )
+                                })?;
+                            declaration
+                                .variants
+                                .iter()
+                                .position(|variant| variant.name.name == arm.variant.name)
+                                .ok_or_else(|| {
+                                    self.internal(arm.variant.span, "missing generic match variant")
+                                })?
+                        } else {
+                            let names: &[&str] = match arm.enum_name.name.as_str() {
+                                "Option" => &["None", "Some"],
+                                "Result" => &["Ok", "Err"],
+                                _ => {
+                                    return Err(self.internal(
+                                        arm.enum_name.span,
+                                        "missing generic enum qualifier",
+                                    ));
+                                }
+                            };
+                            names
+                                .iter()
+                                .position(|name| *name == arm.variant.name)
+                                .ok_or_else(|| {
+                                    self.internal(arm.variant.span, "missing generic match variant")
+                                })?
+                        };
+                        let mut bindings = Vec::with_capacity(arm.bindings.len());
+                        for binding in &arm.bindings {
+                            let source = self.symbol_at(binding, "match binding")?;
+                            let (fresh, slot) = request
+                                .locals
+                                .iter()
+                                .find(|(id, _, _)| *id == source)
+                                .map(|(_, fresh, slot)| (*fresh, *slot))
+                                .ok_or_else(|| {
+                                    self.internal(binding.span, "missing generic match binding")
+                                })?;
+                            let ty =
+                                slot.and_then(|slot| request.resolve(slot)).ok_or_else(|| {
+                                    self.internal(binding.span, "unresolved match binding type")
+                                })?;
+                            bindings.push(crate::HirBinding {
+                                symbol: fresh,
+                                name: binding.name.clone(),
+                                ty,
+                                span: binding.span,
+                            });
+                        }
+                        lowered.push(crate::TemplateMatchArm {
+                            variant_index,
+                            variant_name: arm.variant.name.clone(),
+                            bindings,
+                            body: self.template_block(&arm.body, request)?,
+                            pattern_span: arm.pattern_span,
+                            span: arm.span,
+                        });
+                    }
+                    TemplateStmt::Match(scrutinee, lowered)
+                }
                 _ => return Err(self.internal(stmt.span, "unexpected generic statement")),
             };
             statements.push((stmt.span, kind));
@@ -425,6 +538,13 @@ impl Lowerer<'_> {
     }
 
     fn expr_type(&self, expr: &Expr) -> Result<Type, Box<Diagnostic>> {
+        if !self.contract_receivers.is_empty()
+            && let ExprKind::Name(name) = &expr.kind
+            && let Some(id) = self.resolution.symbol_at(name.span)
+            && let Some(&symbol) = self.contract_receivers.get(&id)
+        {
+            return Ok(Type::Struct(symbol));
+        }
         match (self.type_info.expr_type(expr.span), self.invariant_instance) {
             (Some(Type::Struct(id)), Some((template, instance))) if id == template => {
                 Ok(Type::Struct(instance))

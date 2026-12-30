@@ -1,4 +1,4 @@
-//! Inference for executable projections and still-gated template forms.
+//! Inference across executable generic signatures and still-gated template forms.
 
 use yom_diagnostics::DiagnosticCode;
 use yom_lexer::lex;
@@ -106,14 +106,14 @@ fn partially_known_result_slots_survive_payload_inference() {
     ] {
         let call = format!("accept({value})");
         let source = format!("fn accept[T](x: {pattern}):\n    print(1)\nfn main():\n    {call}\n");
-        inferred(&source, &call, &[ty], 1);
+        inferred(&source, &call, &[ty], 0);
     }
     let source = "fn pair[T, E](a: Result[T, E], b: Result[T, E]):\n    print(1)\nfn main():\n    pair(Result.Ok(1), Result.Err(true))\n";
     inferred(
         source,
         "pair(Result.Ok(1), Result.Err(true))",
         &[Type::int(), Type::bool()],
-        1,
+        0,
     );
 }
 
@@ -188,7 +188,7 @@ fn nested_types_and_parameter_order() {
         "fn inspect[E, T](x: Option[Result[T, E]]) -> bool:\n    return true\n",
         "fn use_it(x: Option[Result[u8, bool]]):\n    let ok = inspect(x)\n",
     );
-    inferred(source, "inspect(x)", &[Type::bool(), BYTE], 1);
+    inferred(source, "inspect(x)", &[Type::bool(), BYTE], 0);
     let source =
         "fn first[T](a: [T; 2]) -> T:\n    return a[0]\nfn f(a: [u8; 2]):\n    let n = first(a)\n";
     inferred(source, "first(a)", &[BYTE], 1);

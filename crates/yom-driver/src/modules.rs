@@ -2637,10 +2637,15 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     fn remap_value(value: &mut TemplateValue, map: &dyn Fn(SymbolId) -> SymbolId) {
         match value {
             TemplateValue::Fixed(expr) => remap_expr(expr, map),
-            TemplateValue::Variant(_, _, payload)
-            | TemplateValue::Argument(_, _, payload)
-            | TemplateValue::Member(_, _, payload) => remap_value(payload, map),
-            TemplateValue::Call(_, args) => {
+            TemplateValue::Struct(_, fields) => {
+                for (_, value) in fields {
+                    remap_value(value, map);
+                }
+            }
+            TemplateValue::Argument(_, _, payload) | TemplateValue::Member(_, _, payload) => {
+                remap_value(payload, map)
+            }
+            TemplateValue::Variant(_, _, args) | TemplateValue::Call(_, args) => {
                 for arg in args {
                     remap_value(arg, map);
                 }
@@ -2671,6 +2676,16 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
                 remap_template(yes, map);
                 if let Some(no) = no {
                     remap_template(no, map);
+                }
+            }
+            TemplateStmt::Match(scrutinee, arms) => {
+                remap_value(scrutinee, map);
+                for arm in arms {
+                    for binding in &mut arm.bindings {
+                        binding.symbol = map(binding.symbol);
+                        remap_type(&mut binding.ty, map);
+                    }
+                    remap_template(&mut arm.body, map);
                 }
             }
         }
