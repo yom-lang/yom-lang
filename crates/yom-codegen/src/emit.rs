@@ -6888,7 +6888,8 @@ mod tests {
     #[test]
     fn foreign_result_shell_reads_canonical_int_result() {
         let (module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 0, 1);
-        let shell = resolve_foreign_result_shell(&module, dest_ty).expect("shell resolves");
+        let signature = yom_mir::ForeignSignature::LegacyCount;
+        let shell = resolve_foreign_result_shell(&module, dest_ty, signature).unwrap();
         assert_eq!(shell.layout, Layout { size: 16, align: 8 });
         assert_eq!(shell.ok_discriminant, 0);
         assert_eq!(shell.ok_offset, 8);
@@ -6897,13 +6898,26 @@ mod tests {
     }
 
     #[test]
+    fn foreign_owned_shell_must_match_the_granted_owner() {
+        let text = Primitive::String;
+        let (mut module, dest) = foreign_result_module(Type::primitive(text), Type::int(), 0, 1);
+        let signature = yom_mir::ForeignSignature::owned(&[text], text, 4).unwrap();
+        assert!(resolve_foreign_result_shell(&module, dest, signature).is_err());
+        module.enums[0].copyable = false;
+        assert!(resolve_foreign_result_shell(&module, dest, signature).is_ok());
+        let binary = yom_mir::ForeignSignature::owned(&[text], Primitive::Buffer, 4).unwrap();
+        assert!(resolve_foreign_result_shell(&module, dest, binary).is_err());
+    }
+
+    #[test]
     fn foreign_result_shell_rejects_forged_shapes() {
+        let signature = yom_mir::ForeignSignature::LegacyCount;
         // Negative: non-enum destination, wrong payload types,
         // swapped discriminants, and a non-copyable shell are all
         // rejected before emission.
         let (module, _) = foreign_result_module(Type::int(), Type::int(), 0, 1);
         for bad_dest in [Type::int(), Type::primitive(Primitive::String)] {
-            let error = resolve_foreign_result_shell(&module, bad_dest)
+            let error = resolve_foreign_result_shell(&module, bad_dest, signature)
                 .expect_err("non-enum destination must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         }
@@ -6912,18 +6926,18 @@ mod tests {
             (Type::int(), Type::primitive(Primitive::String)),
         ] {
             let (module, dest_ty) = foreign_result_module(ok_ty, err_ty, 0, 1);
-            let error = resolve_foreign_result_shell(&module, dest_ty)
+            let error = resolve_foreign_result_shell(&module, dest_ty, signature)
                 .expect_err("wrong payload type must be rejected");
             assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
         }
         let (module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 1, 0);
-        let error = resolve_foreign_result_shell(&module, dest_ty)
+        let error = resolve_foreign_result_shell(&module, dest_ty, signature)
             .expect_err("swapped discriminants must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
 
         let (mut module, dest_ty) = foreign_result_module(Type::int(), Type::int(), 0, 1);
         module.enums[0].copyable = false;
-        let error = resolve_foreign_result_shell(&module, dest_ty)
+        let error = resolve_foreign_result_shell(&module, dest_ty, signature)
             .expect_err("non-copyable shell must be rejected");
         assert!(matches!(error, CodegenError::Unsupported(_)), "{error}");
     }
