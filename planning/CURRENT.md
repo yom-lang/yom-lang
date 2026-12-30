@@ -5,8 +5,8 @@
 after both hosts passed at `c877799`. [NI-02](native/NI-02.json) is
 completed and independently accepted at `1788760` after both hosts passed
 at `c7581ca`; see [the binding design](native/NI-02.md). [NI-03](native/NI-03.json)
-is ready for independent design review: native SQLite resource ownership,
-described in [NI-03.md](native/NI-03.md). Use YomNI03 isolation.
+is in progress after independent [design acceptance](native/NI-03.md) at
+`e2236a5`. Use YomNI03 isolation.
 P4.03 and the language track have priority and no NI dependency.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.

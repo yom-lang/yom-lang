@@ -6,6 +6,7 @@ on:
     paths:
       - native-lab/bytecount/**
       - native-lab/sdk/**
+      - native-lab/sqlite/**
       - .github/workflows/ni-bytecount.yml
 
 permissions:
@@ -33,6 +34,11 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           python native-lab/sdk/check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python native-lab/sqlite/check.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check both providers with GNU x64
         if: runner.os == 'Linux'
-        run: python3 native-lab/sdk/check.py
+        run: |
+          python3 native-lab/sdk/check.py
+          python3 native-lab/sqlite/check.py
