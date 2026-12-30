@@ -1,6 +1,9 @@
 {
   "id":"YNI-02","phase":4,"status":"testing","required_phase_gate":"P3",
-  "evidence":["YomYNI01 rbuild CLI build 20261230T163932Z-1063de79a8fd and initial check.py 20261230T164032Z-dbb77a36c880 passed; both archives produced -7,2,34,1,3. Subsequently isolated C helper prefix from all possible package names."],
+  "implementation_review":"ses_d382b3907ffefflndykdt6ixUW requested rejection of C11 non-prototypes and uniform helper/local naming. Require -Wstrict-prototypes or /w14255 under warnings-as-errors, an offset() rejection fixture and positive Rust metadata control.",
+  "qualification":"52e4194c107a4b995d5daa0879373aae0e25a2da passed workspace check 20261230T164146Z-d1072a30a935 and https://github.com/yom-lang/yom-lang/actions/runs/52794222977 Windows 163415052688 Linux 163415053014.",
+  "evidence":["YomYNI01 rbuild CLI build 20261230T163932Z-1063de79a8fd and initial check.py 20261230T164032Z-dbb77a36c880 passed; both archives produced -7,2,34,1,3. Subsequently isolated C helper prefix from all possible package names.",
+    "Linux check.py 20261230T164141Z-4648b95ecba1 passed at 52e4194c107a4b995d5daa0879373aae0e25a2da: deterministic generation, invalid descriptions and provider signatures, raw ABI including embedded NUL and failure sentinels, source-free Yom check/build. C and Rust results both -7,2,34,1,3."],
   "predispatch":"Revised contract ACCEPT ses_d383cf1a8ffeBMZK16sPzabgRZ. P3 and both dependencies satisfied.",
   "interface_review":"ses_d383cf1a8ffeBMZK16sPzabgRZ requested precision on provider signatures, boundary behavior, type enforcement, identifiers, publication and qualification. Revised contract below.",
   "title":"Generate synchronous C and Rust adapters from shared ADR-036 exports",

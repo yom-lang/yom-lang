@@ -106,8 +106,8 @@ def rust_adapter(name, symbol, profile):
         if {size} > isize::MAX as u64 {{ return 2; }}
         if {arg}.is_null() {{ return 1; }}
         // SAFETY: caller guarantees a stable readable range; checked non-null and size.
-        let bytes = unsafe {{ core::slice::from_raw_parts({arg}, {size} as usize) }};
-        match core::str::from_utf8(bytes) {{ Ok(s) => s, Err(_) => return 1 }}
+        let _bytes = unsafe {{ core::slice::from_raw_parts({arg}, {size} as usize) }};
+        match core::str::from_utf8(_bytes) {{ Ok(_s) => _s, Err(_) => return 1 }}
     }};""")
     params.append("_out: *mut i64")
     return f"""
@@ -118,15 +118,15 @@ def rust_adapter(name, symbol, profile):
 #[no_mangle]
 pub unsafe extern "C" fn {symbol}({', '.join(params)}) -> i32 {{
 {chr(10).join(checks)}
-    let call: fn({', '.join(types)}) -> Result<i64, i32> = provider::{name};
-    match call({', '.join(args)}) {{
-        Ok(value) => {{
+    let _call: fn({', '.join(types)}) -> Result<i64, i32> = provider::{name};
+    match _call({', '.join(args)}) {{
+        Ok(_value) => {{
             // SAFETY: checked non-null; alignment, exclusivity and space are caller obligations.
-            unsafe {{ _out.write(value) }};
+            unsafe {{ _out.write(_value) }};
             0
         }}
         Err(0) => 3,
-        Err(code) => code,
+        Err(_code) => _code,
     }}
 }}
 """

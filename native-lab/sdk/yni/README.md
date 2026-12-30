@@ -23,7 +23,9 @@ to suppress a mismatch. For `["string"]`:
 * C: `int32_t offset(const uint8_t *p, uint64_t n, int64_t *out);` in
   `provider.h`. Expand strings in place as above and pass integers as `int64_t`.
   Compile the generated C11 source against the header with warnings as errors
-  (`-Wall -Wextra -Werror` or `/W4 /WX`); combine both objects with `ar` or
+  (`-Wall -Wextra -Wstrict-prototypes -Werror` or `/W4 /w14255 /WX`).
+  Reject declarations like `int32_t offset();` that leave parameter types
+  unspecified. Combine both objects with `ar` or
   MSVC `lib`. A matching declaration cannot prove that an archive implements it.
 * Rust: `pub fn offset(s: &str) -> Result<i64, i32>` at the `provider`
   crate root. Integers are `i64`. Example Linux preparation from this directory:
@@ -55,7 +57,7 @@ embedded NUL. Do not use `strlen` on borrowed inputs.
 
 Success writes a signed result and returns zero. Failure leaves caller output
 untouched. Rust `Err(0)` becomes status 3. Other errors pass through; Yom maps
-1 and 2 to the same code and other nonzero statuses to `Err(3)`.
+1 to `Err(1)`, 2 to `Err(2)` and other nonzero statuses to `Err(3)`.
 
 On the approved remote hosts run `cargo build --locked -p yom-cli` then
 `python3 native-lab/sdk/yni/check.py` from the workspace root. The check builds

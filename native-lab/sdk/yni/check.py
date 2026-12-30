@@ -14,8 +14,8 @@ WIN = os.name == "nt"
 EXE = ".exe" if WIN else ""
 TARGET = "x86_64-pc-windows-msvc" if WIN else "x86_64-unknown-linux-gnu"
 LIBS = ["synchronization", "ws2_32", "ntdll", "userenv"] if WIN else []
-CC = (["cl", "/nologo", "/std:c11", "/W4", "/WX", "/MD", "/c"] if WIN else
-      ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c"])
+CC = (["cl", "/nologo", "/std:c11", "/W4", "/w14255", "/WX", "/MD", "/c"] if WIN else
+      ["cc", "-std=c11", "-Wall", "-Wextra", "-Wstrict-prototypes", "-Werror", "-c"])
 RUST = ["rustc", "--edition=2021", "-D", "warnings", "-C", "panic=abort"]
 RLIB = RUST + ["--crate-name", "provider", "--crate-type", "rlib", "provider.rs"]
 STATIC = RUST + ["--crate-type", "staticlib", "adapter.rs", "--extern", "provider=libprovider.rlib"]
@@ -104,7 +104,7 @@ def providers(work, package):
 
     header = (work / "provider.h").read_text()
     prototype = header.splitlines()[1]
-    for wrong in ["", "int32_t offset(const uint8_t *, int64_t *);",
+    for wrong in ["", "int32_t offset();", "int32_t offset(const uint8_t *, int64_t *);",
                   "int32_t offset(uint64_t, const uint8_t *, int64_t *);",
                   prototype.replace("uint64_t", "uint32_t"),
                   prototype.replace("int64_t *", "int32_t *"),
@@ -112,6 +112,7 @@ def providers(work, package):
         (work / "provider.h").write_text(header.replace(prototype, wrong))
         run(work, *CC, "adapter.c", reject=True)
     src = (work / "provider.rs").read_text()
+    run(work, *STATIC, "--emit=metadata")
     for signature in ["(_: i64) -> Result<i64, i32> { Ok(0) }", "(_: &str) -> i64 { 0 }"]:
         replacement = src[:src.index("pub fn offset")] + "pub fn offset" + signature
         (work / "provider.rs").write_text(replacement + "\n" + src[src.index("pub fn mix"):])
