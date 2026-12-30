@@ -126,6 +126,19 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_control_flow_calls_boolean_helpers_at_each_use() {
+    let source = concat!(
+        "fn below[T](x: T, i: int) -> bool:\n    return i < 3\n",
+        "fn steps[T](x: T) -> int:\n    var i = 0\n",
+        "    assert below(x, i)\n    while below(x, i):\n",
+        "        invariant i <= 3\n        i += 1\n",
+        "    if below(x, i):\n        return 0\n    return i\n",
+        "fn main():\n    print(steps(true))\n    print(steps(\"read\"))\n",
+    );
+    parity("boolean_helpers", source, 4, "3\n3\n");
+}
+
+#[test]
 fn generic_loops_preserve_symbolic_bindings_and_owned_exits() {
     let source = concat!(
         "fn id[T](x: T) -> T:\n    return x\n",
@@ -416,6 +429,14 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[T](x: T) -> T:\n    assert x\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn size[T](x: T) -> int:\n    return 1\nfn bad[T](x: T) -> T:\n    if size(x):\n        return x\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
         (
             "fn bad[T](x: T) -> T:\n    break\n    return x\nfn main():\n    print(0)\n",
             "E2011",

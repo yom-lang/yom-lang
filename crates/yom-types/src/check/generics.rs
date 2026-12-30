@@ -732,14 +732,14 @@ impl<'m> TypeChecker<'_, 'm> {
                     invariants,
                     body: loop_body,
                 } => {
-                    if !self.fixed_expression(condition, None)
-                        || invariants
-                            .iter()
-                            .any(|i| !self.fixed_expression(&i.expr, None))
+                    self.template_condition(f, body, condition)?;
+                    if invariants
+                        .iter()
+                        .any(|i| !self.fixed_expression(&i.expr, None))
                     {
                         return None;
                     }
-                    self.check_loop_header(condition, invariants);
+                    self.check_loop_invariants(invariants);
                     self.loop_depth += 1;
                     let checked = self.check_template_block(loop_body, f, body);
                     self.loop_depth -= 1;
@@ -747,10 +747,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 StmtKind::Break | StmtKind::Continue => self.check_statement(statement),
                 StmtKind::Assert { condition } | StmtKind::If { condition, .. } => {
-                    if !self.fixed_expression(condition, None) {
-                        return None;
-                    }
-                    self.infer_expr(condition, Some(Type::bool()));
+                    self.template_condition(f, body, condition)?;
                     if let StmtKind::If {
                         then_block,
                         else_block,
@@ -765,6 +762,25 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 _ => return None,
             }
+        }
+        Some(())
+    }
+
+    fn template_condition(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        condition: &Expr,
+    ) -> Option<()> {
+        if self.fixed_expression(condition, None) {
+            self.infer_expr(condition, Some(Type::bool()));
+        } else {
+            self.template_operand(
+                f,
+                body,
+                condition,
+                Some(GenericSlot::Fixed(Primitive::Bool)),
+            )?;
         }
         Some(())
     }

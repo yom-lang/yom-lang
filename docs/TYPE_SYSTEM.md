@@ -169,8 +169,11 @@ the second and drops the first. Nested `if`/`else`, `assert` and early
 returns use the same spelling as in concrete functions. A `while` loop can
 use `break`, `continue` and loop invariants. For example, a loop that
 increments `i` can check `invariant i >= 0` on every entry, including
-after `continue`. Moving an owned input on one iteration makes it
-unavailable on the next unless it has been replaced. Conditions and
+after `continue`. An `if`, `while` or `assert` can call a read-only
+generic helper that returns `bool` directly, as in `while below(x, i):`.
+Each evaluation runs the helper's contract checks. Moving an owned input
+on one iteration makes it unavailable on the next unless it has been
+replaced. Conditions and
 computed return expressions currently use concrete primitive types. The
 checker verifies every branch before specialization, even in an unused
 function. An early return still runs the function's postconditions.

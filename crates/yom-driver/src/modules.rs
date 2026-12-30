@@ -2650,7 +2650,7 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
         match stmt {
             TemplateStmt::Fixed(stmt) => remap_stmt(stmt, map),
             TemplateStmt::While(condition, invariants, body) => {
-                remap_expr(condition, map);
+                remap_value(condition, map);
                 for invariant in invariants {
                     remap_expr(&mut invariant.expr, map);
                 }
@@ -2658,10 +2658,10 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
             }
             TemplateStmt::Bind(_, _, _, value)
             | TemplateStmt::Assign(_, value)
-            | TemplateStmt::Return(value) => remap_value(value, map),
-            TemplateStmt::Assert(expr) => remap_expr(expr, map),
+            | TemplateStmt::Return(value)
+            | TemplateStmt::Assert(value) => remap_value(value, map),
             TemplateStmt::If(condition, yes, no) => {
-                remap_expr(condition, map);
+                remap_value(condition, map);
                 remap_template(yes, map);
                 if let Some(no) = no {
                     remap_template(no, map);

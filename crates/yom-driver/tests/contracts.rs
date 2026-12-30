@@ -438,6 +438,16 @@ fn private_generic_contracts_relocate_with_their_module() {
 }
 
 #[test]
+fn generic_loop_condition_rechecks_the_callee_contract() {
+    let source = concat!(
+        "fn below[T](x: T, i: int) -> bool:\n    requires i < 2\n    return i < 3\n",
+        "fn advance[T](x: T) -> T:\n    var i = 0\n    while below(x, i):\n",
+        "        i += 1\n    return x\nfn main():\n    print(advance(true))\n",
+    );
+    assert_native_contract_failure(source, "loop_call", "", "precondition", "below", 2, 5);
+}
+
+#[test]
 fn generic_loop_checks_invariant_on_continue() {
     let source = concat!(
         "fn advance[T](x: T) -> T:\n    var i = 0\n    while i < 2:\n",

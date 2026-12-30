@@ -75,11 +75,11 @@ pub enum TemplateStmt {
     /// Return a parameter or a concrete expression.
     Return(TemplateValue),
     /// Check an assertion.
-    Assert(HirExpr),
+    Assert(TemplateValue),
     /// Conditional control flow.
-    If(HirExpr, TemplateBlock, Option<TemplateBlock>),
-    /// Loop with concrete condition and checked invariants.
-    While(HirExpr, Vec<HirInvariant>, TemplateBlock),
+    If(TemplateValue, TemplateBlock, Option<TemplateBlock>),
+    /// Loop with a boolean condition and checked invariants.
+    While(TemplateValue, Vec<HirInvariant>, TemplateBlock),
 }
 
 /// A module in typed HIR form.

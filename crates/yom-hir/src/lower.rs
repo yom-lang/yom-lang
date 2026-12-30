@@ -340,20 +340,22 @@ impl Lowerer<'_> {
                     invariants,
                     body,
                 } => TemplateStmt::While(
-                    self.lower_expr(condition)?,
+                    self.template_value(condition, request)?,
                     self.lower_loop_invariants(invariants)?,
                     self.template_block(body, request)?,
                 ),
                 StmtKind::Return { value: Some(expr) } => {
                     TemplateStmt::Return(self.template_value(expr, request)?)
                 }
-                StmtKind::Assert { condition } => TemplateStmt::Assert(self.lower_expr(condition)?),
+                StmtKind::Assert { condition } => {
+                    TemplateStmt::Assert(self.template_value(condition, request)?)
+                }
                 StmtKind::If {
                     condition,
                     then_block,
                     else_block,
                 } => TemplateStmt::If(
-                    self.lower_expr(condition)?,
+                    self.template_value(condition, request)?,
                     self.template_block(then_block, request)?,
                     else_block
                         .as_ref()
