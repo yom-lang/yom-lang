@@ -1,5 +1,7 @@
 {
   "id":"YNI-04","phase":4,"status":"review","required_phase_gate":"P3",
+  "initial_ci":"https://github.com/yom-lang/yom-lang/actions/runs/52828665767 at 02bf352d416dab8566549524f4533e732a6aefbd Linux 163532492327 passed. Windows 163532491795 rejected rustc's /defaultlib:msvcrt before HTTP consumption. Normalize only this MSVC directive to msvcrt.",
+  "implementation_review":"Conditional ACCEPT ses_d3777a4e3ffeipaD8yUFVl9Pxm through b5cf125 pending both hosts. Request re-review of MSVC preparation correction.",
   "workspace":"rbuild --no-sync --profile check 20261230T195745Z-b6d0e9a9a86b passed the compiler workspace. The standalone HTTP crate is qualified separately.",
   "format":"Standalone HTTP crate cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check passed on rbuild 20261230T195814Z-ff31c7518885 after the line wrap.",
   "lock":"Generated on rbuild 20261230T195422Z-72c6f123e12f; verified download 20261230T195546Z-27e469d2c6e4. Diff from PM-01 lock changes only the root crate name.",

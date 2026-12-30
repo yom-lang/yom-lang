@@ -38,7 +38,12 @@ def system_libraries(output):
         raise ValueError(f"missing native-static-libs note: {output}")
     names = []
     for token in notes[-1].split():
-        name = token.removeprefix("-l").removesuffix(".lib")
+        # Rust's MSVC target reports the CRT as a default-library directive.
+        # Only its bare library name belongs in an ADR-035 descriptor.
+        if WIN and token.lower() == "/defaultlib:msvcrt":
+            name = "msvcrt"
+        else:
+            name = token.removeprefix("-l").removesuffix(".lib")
         if not re.fullmatch("[A-Za-z][A-Za-z0-9_]*", name):
             raise ValueError(f"unsupported linker input {token!r}")
         if name not in names:
