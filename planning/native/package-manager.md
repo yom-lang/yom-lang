@@ -65,6 +65,26 @@ http_demo = { path = "../http_demo" }
 the platform linker's `native-static-libs` output). Yom validates all of them
 before linking and stages the exact verified bytes.
 
+## First verified package result
+
+The `http_demo` adapter using `ureq` 3.6.1 (`default-features = false`, plain
+HTTP; 10 locked Rust packages) was built through Cargo, packaged with a
+SHA-256 descriptor and Cargo-derived `system_libraries`, and linked into an
+unchanged Yom program on both hosts:
+
+```text
+Linux rbuild focused test: 20261230T134515Z-31492c56cc88   passed
+Linux rbuild full workspace: 20261230T134740Z-8cd2dbec0986 passed
+GitHub Actions run 52764509983:
+  Windows MSVC job 163313385338  passed
+  Linux GNU job 163313385758     passed
+```
+
+The Yom program printed `204` from the loopback server on both hosts, and an
+empty URL printed `request failed`. Cargo was run only by the package test to
+prepare the prebuilt static library; Yom itself validated and linked the
+artifact. TLS/HTTPS is not enabled in this first package.
+
 ## Proposed package-manager separation
 
 1. **Declare** application dependencies in `yom.toml` (currently local path

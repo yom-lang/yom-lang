@@ -1,0 +1,78 @@
+{
+  "id": "PM-01",
+  "phase": 4,
+  "title": "First request-library native package (ureq http_demo)",
+  "status": "review",
+  "required_phase_gate": "P3",
+  "dependencies": ["YC-01"],
+  "specifications": [
+    "docs/ADR-034.md",
+    "docs/ADR-035.md",
+    "planning/native/package-manager.md",
+    "native-lab/http_demo/README.md"
+  ],
+  "allowed_files": [
+    ".github/workflows/ni-compiler.yml",
+    "crates/yom-driver/src/native.rs",
+    "crates/yom-driver/src/linker.rs",
+    "crates/yom-driver/tests/http_package.rs",
+    "docs/ADR-035.md",
+    "planning/native/package-manager.md",
+    "planning/native/PM-01.json",
+    "native-lab/http_demo/**"
+  ],
+  "scope": [
+    "Create an independent Rust native library adapter around the existing ureq 3.6.1 crate.",
+    "Add optional validated system_libraries metadata to native.json and append it to the host linker command.",
+    "Prove an ordinary Yom program can import http_demo and obtain a real loopback HTTP status."
+  ],
+  "out_of_scope": [
+    "Production package registry, version solver, lockfile or package publishing.",
+    "TLS/HTTPS, async/await, callbacks, native handles or general FFI."
+  ],
+  "inputs": [
+    "Existing ureq 3.6.1 crate through Cargo with a pinned Cargo.lock",
+    "YC-01 checked native import compiler",
+    "native.json system_libraries derived from cargo rustc --print native-static-libs"
+  ],
+  "outputs": [
+    "native-lab/http_demo adapter crate and package manifest",
+    "Optional system_libraries in NativePackage/NativeLinkInput and linker argv",
+    "End-to-end loopback HTTP integration test and package-manager seed design"
+  ],
+  "fixtures": [
+    "Yom http_demo.get_status(url) prints 204 from a local 204 No Content server.",
+    "Empty URL returns Result.Err and prints request failed.",
+    "Descriptor system_libraries rejects duplicates, invalid names, >64 entries and wrong types.",
+    "Linker accepts validated names, deduplicates in first-occurrence order, and rejects invalid input before linking."
+  ],
+  "deliverables": [
+    "native-lab/http_demo adapter with pinned Cargo.lock",
+    "ADR-035 and planning/native/package-manager.md",
+    "crates/yom-driver/tests/http_package.rs",
+    "dual-host CI and remote Linux evidence"
+  ],
+  "acceptance_criteria": [
+    "The unchanged Yom program imports http_demo through the ordinary compiler pipeline and prints 204 on Windows and Linux.",
+    "Yom never invokes Cargo or package scripts during check/build/run/test.",
+    "system_libraries names are validated at load and defensively at link; no arbitrary flags or search paths are accepted.",
+    "Independent reviewer accepts the implementation and evidence."
+  ],
+  "validation_commands": [
+    "rbuild --profile invariants cargo fmt --all -- --check",
+    "rbuild --profile invariants cargo test -p yom-driver --lib native::tests --locked",
+    "rbuild --profile invariants cargo test -p yom-driver --lib linker::tests --locked",
+    "rbuild --profile invariants cargo test -p yom-driver --test http_package --locked -- --nocapture",
+    "rbuild --profile invariants cargo test --workspace --locked --no-fail-fast",
+    "Actions ni-compiler.yml on x86_64-pc-windows-msvc and x86_64-unknown-linux-gnu"
+  ],
+  "review_required": true,
+  "evidence": [
+    "Linux fmt check passed: rbuild 20261230T135753Z-6d402879a5af.",
+    "Linux native::tests 12 passed (20261230T134055Z-24123fec3e02).",
+    "Linux linker::tests 19 passed (20261230T134055Z-194d34e2fb9a).",
+    "Linux http_package test passed: http_demo_ureq_package_round_trips_loopback_status, rbuild 20261230T134515Z-31492c56cc88.",
+    "Linux full workspace passed: rbuild 20261230T134740Z-8cd2dbec0986.",
+    "Both-host CI run https://github.com/yom-lang/yom-lang/actions/runs/52764509983 at 663a41d6e297f4f908edb74646b9dd8ad12c2fd2 passed: Windows MSVC job 163313385338 and Linux GNU job 163313385758. The http_demo loopback test printed 204 on both hosts."
+  ]
+}

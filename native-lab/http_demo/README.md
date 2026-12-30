@@ -47,6 +47,11 @@ int32_t yom_http_status_v1_count(
    artifact on Linux) with no search paths or extra flags. Yom never invokes
    Cargo or executes a package script.
 
-`check.py` performs this packaging flow in a temporary directory and runs an
-end-to-end Yom program against a loopback HTTP server. It is a fixture, not the
-production Yom package manager.
+The implementation test is
+`crates/yom-driver/tests/http_package.rs`; it performs this packaging flow in
+temporary directories and runs an end-to-end Yom program against a loopback
+HTTP server. It is a fixture, not the production Yom package manager.
+On Linux `cargo rustc ... -- --print native-static-libs` reports the system
+link inputs (for example `gcc_s`, `util`, `rt`, `pthread`, `m`, `dl`, `c`);
+on Windows it reports the corresponding `.lib` names. These names are written
+into `native.json` and appended after the staged artifact by the linker.
