@@ -1,5 +1,11 @@
 {
   "id": "PM-GH1",
+  "status": "review",
+  "evidence": [
+    "Independent interface re-review ACCEPT (ses_d389b5a49ffePvFWs04g1xgVS3) after specifying isolation, fixtures, file formats and Linux scope at 511b499.",
+    "Isolated Linux rbuild YomNIPMGH1: 10 tests passed 20261230T144635Z-460d51f51397; after locked-path validation and mixed restore cases, all 12 passed 20261230T144720Z-92369e121f46 (implementation de21d09).",
+    "Fake transport and fixture archive only. No live GitHub fetch, real provider build, Windows qualification, combined compiler or phase-gate claim."
+  ],
   "title": "Registry-free GitHub package preparation lab",
   "required_phase_gate": "P3",
   "dependencies": ["PM-01"],
