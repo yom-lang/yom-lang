@@ -146,11 +146,20 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Avoid a crash reporter per intentional abort (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Piped core handlers ignore RLIMIT_CORE. Use file mode on this
+          # disposable hosted VM so the zero limits below take effect.
+          sudo sysctl -w kernel.core_pattern=core
+
       - name: Debug build and test (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
+          ulimit -c 0
           cargo build --workspace --locked
           # Identify surviving test processes without logging command arguments.
           process_sample() {
@@ -195,6 +204,7 @@ jobs:
           CARGO_BUILD_JOBS: '2'
         run: |
           set -euo pipefail
+          ulimit -c 0
           # Keep a resource sample in the log even if the runner terminates the step.
           sample() {
             date -u
@@ -245,6 +255,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ulimit -c 0
           python scripts/conformance/native.py --output observations.json
 
       - name: Native conformance observations (Windows x64 MSVC)
