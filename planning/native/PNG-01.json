@@ -1,0 +1,51 @@
+{
+  "id": "PNG-01",
+  "phase": 4,
+  "status": "in_progress",
+  "required_phase_gate": "P3",
+  "title": "Integrate C libpng 1.6.59 through generated YNI adapters with a Yom wrapper package",
+  "baseline": "ni/yni c29a20490f11d8882f187126dc812b457d438396 in dedicated worktree/branch ni/png-libpng. Independent AI author; no compiler, runtime, SDK or specification changes.",
+  "dependencies": ["YNI-03", "YNI-05", "YNI-06"],
+  "specifications": ["docs/ADR-034.md", "docs/ADR-035.md", "docs/ADR-036.md", "docs/ADR-038.md", "docs/ADR-010.md", "docs/CONTRACTS.md", "docs/ADR-002.md", "planning/native-integration.md"],
+  "scope": ["Independent author on branch ni/png-libpng only. Interface review before implementation; implementation review after. New branch-scoped CI only; shared ni-compiler.yml untouched without Lead approval. No package publication."],
+  "allowed_files": ["native-lab/png/**", "planning/native/PNG-01.json", "planning/native-integration.md", "planning/CURRENT.md", ".github/workflows/ni-png-libpng.yml"],
+  "inputs": [
+    "native-lab/png/INTERFACE.md (mapping proposal, filled mapping.md worksheet)",
+    "Pinned libpng 1.6.59: https://download.sourceforge.net/libpng/libpng-1.6.59.tar.gz SHA256 86a3e4b501f7f50e392c4e456ea158893e9a595b1c63eb88c7bb9f6cf8772dad (libpng.org current-version checksums; signed tag cd952f49f95bb27154ae77dbb103032d95f6e580; GitHub release has no file assets). Verify before extraction; compile upstream scripts/pnglibconf.h.prebuilt verbatim and the 15 upstream units from scripts/makefile.std.",
+    "Pinned zlib 1.4 (existing YNI-05 pin): https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz SHA256 02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584. PNG archive compiles the same units with -DZ_PREFIX so png+zlib packages never collide."
+  ],
+  "outputs": [
+    "import png; png.decode(data: buffer) -> Result[Image,int]; png.dimensions(data: buffer) -> Result[Size,int]; png.encode(pixels: buffer, width: int, height: int) -> Result[buffer,int]. Image{width,height,pixels} is RGBA8 row-major; Size{width,height}.",
+    "Native layer png_native schema 3 read_call_only abort: yni3_png_native_v1_decode(buffer)->buffer cap 16777216; yni3_png_native_v1_dimensions(buffer)->buffer cap 8 (little-endian u32 pair); yni3_png_native_v1_encode(buffer,int,int)->buffer cap 16777216. Generated adapter is the only ABI glue; provider.h maps short names to package_png_native_* exactly as YNI-05."
+  ],
+  "semantics": [
+    "Decode: low-level libpng sequential API, in-memory read callback; transforms png_set_expand + png_set_strip_16 + png_set_gray_to_rgb + png_set_add_alpha(0xff, PNG_FILLER_AFTER) + png_set_interlace_handling pass loop; no gamma/background/alpha-mode conversion and no premultiplication, so sample values (including colour bytes of alpha=0 pixels) are preserved. All ancillary chunks except PLTE/tRNS are ignored via png_set_keep_unknown_chunks(NEVER,NULL,-1) (never stored/decompressed; chunk_malloc_max 1048576; user limits raised to 2^31-1). Overflow-safe capacity check w*h*4 <= 16777216 after png_read_info and before row allocation, else Err(2); libpng data errors (bad signature, corrupt/truncated IDAT, critical CRC, trailing bytes after IEND) Err(1); create/protocol failures Err(3). No message-string matching.",
+    "Dimensions: signature + png_read_info + png_get_IHDR only; reports any spec-valid size 1..2^31-1 (zero -> Err(1)); does not decode pixel data and ignores trailing data by design.",
+    "Encode: RGBA8 rows via png_set_IHDR/PNG_COLOR_TYPE_RGBA, bounded in-memory writer; precedence: dims<1 ->1, pixel-length mismatch ->1, dims>UINT32_MAX ->2, encoded size>capacity ->2, other libpng write errors ->3. No ancillary chunks are written; encoded bytes are not promised byte-stable across libpng/zlib versions.",
+    "Wrapper png (ordinary Yom source package depending on png_native) owns the 8-byte dimensions unpacking, struct invariants (width,height >= 1; buffer_len(pixels) == width*height*4), and protocol re-verification mapped to Err(3). No C type, pointer, callback, allocator or linker detail crosses into Yom."
+  ],
+  "deliverables": [
+    "native-lab/png/{INTERFACE.md,README.md,SKILL-REPORT.md,png_native.json,provider.h,provider.c,probe.c,check.py,main.yom,png/yom.toml,png/png.yom,png_native/yom.toml}",
+    "check.py explicitly prepares source-free native package (yom.toml + native.json merged from generated exports with host target, archive path/SHA256 and empty system_libraries, + archive only), generates adapters twice and byte-compares, compiles pinned libpng+zlib(Z_PREFIX)+provider+adapter with -Werror equivalents, runs raw ABI probe against independently constructed PNG fixtures, then removes the build tree and builds/runs archive-only Yom consumers (png wrapper, and png+zlib coexistence) asserting zero net live_allocations delta.",
+    "Remote evidence: rbuild Linux jobs and GitHub Actions Windows/Linux jobs at the tested SHA recorded in this file; no local builds."
+  ],
+  "acceptance_criteria": [
+    "Fixtures with independently known pixels: RGBA8 (alpha 0 and partial, colours preserved), RGB8, gray8, gray+alpha8, palette8, palette+tRNS partial alpha, gray+tRNS, gray1 and palette1 packed bits, RGB16/gray16/gray+alpha16/RGBA16 high-byte strip, RGB16+tRNS, interlaced RGB8 and interlaced palette+tRNS (asymmetric 5x3); 2048x2048 exact-capacity decode (SHA-256 of expected), 2049x2048 over capacity Err(2).",
+    "Negative/precedence: invalid signature, empty input, truncated IDAT (dimensions still Ok), corrupt IHDR/PLTE CRC, corrupt IDAT, missing IEND, trailing byte after IEND, zero-dimension IHDR -> Err(1); corrupt gAMA/tEXt CRC and oversized iCCP/zTXt decompression bombs and 10000-chunk file -> Ok (ignored chunks, bounded); 100000x100000 and (2^31-1)x1 IHDRs: dimensions Ok with true size, decode Err(2) without decoding; over-capacity+corrupt-IDAT -> Err(2); encode precedence (dims<1, length mismatch, INT64_MAX dims) -> Err(1) per INTERFACE.md order; incompressible 2048x2048 encode -> Err(2); damaged upstream tarball digest rejected; adapter width guard (len > INT64_MAX) -> Err(2) with written sentinel untouched; raw-ABI sentinel checks on all failures; repeat-loop native leak check (RSS or ASan/LSan fallback recorded in check.py).",
+    "Gate: B5 spike (stub png_native + real wrapper + consumer, remote Linux via rbuild) must pass cross-package Result[Image,int], struct invariants with buffer_len, u8 widening >255, forwarded/discarded results and archive-only two-package layout before full provider implementation; failure returns to Lead without adopting a bytes-level fallback.",
+    "Yom consumer: decode/encode round trip verified again by an independent Python PNG parse (chunks + inflate + unfilter), input reuse after calls, forwarded and discarded results, cleanup on success and failure, zero net live Yom allocation delta, one integer-contract helper exercised in the skill pattern.",
+    "Coexistence: one consumer binary imports both png and zlib YNI packages (proves -DZ_PREFIX composition); archive-only consumer directory for png_native contains exactly yom.toml, native.json and the archive.",
+    "Both hosts at the same revision through approved infrastructure; interface and implementation each receive an independent review verdict recorded here."
+  ],
+  "validation": [
+    "rbuild cargo build --locked -p yom-cli",
+    "rbuild python3 native-lab/png/check.py",
+    "rbuild python3 native-lab/sdk/yni/check.py",
+    "rbuild --profile check",
+    "ni-png-libpng Actions Linux x86-64 GNU and Windows x64 MSVC (new branch-scoped workflow; shared ni-compiler.yml untouched pending Lead decision)"
+  ],
+  "review_required": true,
+  "interface_review": "Review 1 ses_d3721ddccffeZW4BlSGBGnLdKz: CHANGES_REQUESTED (B1 interlace, B2 budget caps, B3 ancillary allocation audit, B4 setjmp spec, B5 wrapper algorithms+spike gate, B6 error mapping, M1-M3). INTERFACE.md revised with dedicated B/M sections and fixture table; re-review PENDING. Spike gate must pass before full implementation.",
+  "implementation_review": "PENDING",
+  "evidence": []
+}

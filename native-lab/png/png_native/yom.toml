@@ -1,0 +1,6 @@
+schema_version = 1
+[package]
+name = "png_native"
+version = "0.1.0"
+[native]
+descriptor = "native.json"
