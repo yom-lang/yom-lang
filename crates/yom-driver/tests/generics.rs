@@ -126,6 +126,36 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn aggregate_arguments_follow_forward_layouts_and_owned_moves() {
+    let source = concat!(
+        "struct Row:\n    cell: Choice[Box[Point]]\n",
+        "struct Box[T]:\n    tag: u8\n    value: T\n",
+        "enum Choice[T]:\n    Value(T)\n",
+        "struct Point:\n    x: int\n    y: int\n",
+        "struct Label:\n    text: string\n",
+        "fn main():\n    let p = Point { x: 3, y: 4 }\n",
+        "    let b = Box { tag: 1, value: p }\n",
+        "    let row = Row { cell: Choice.Value(b) }\n    let other = row\n",
+        "    match row.cell:\n        case Choice.Value(v):\n            print(v.value.y)\n",
+        "    let label = Box { tag: 2, value: Label { text: \"ok\" } }\n",
+        "    let item = Choice.Value(label)\n    match item:\n",
+        "        case Choice.Value(v):\n            print(v.value.text)\n",
+        "    let a: Box[[int; 2]] = Box { tag: 3, value: [5, 6] }\n",
+        "    print(a.value[1])\n",
+        "    let n: Box[Option[int]] = Box { tag: 4, value: Option.Some(8) }\n",
+        "    match n.value:\n        case Option.Some(k):\n            print(k)\n",
+        "        case Option.None:\n            print(0)\n",
+    );
+    let module = hir(source);
+    let find = |name: &str| module.structs.iter().find(|s| s.name == name).unwrap();
+    assert!(find("Row").copyable);
+    assert_eq!(find("Box[Point]").fields[1].offset, 8);
+    assert_eq!(find("Box[Point]").layout.size, 24);
+    assert!(!find("Box[Label]").copyable);
+    parity("aggregate_arguments", source, 0, "4\nok\n6\n8\n");
+}
+
+#[test]
 fn nominal_constructors_use_sibling_evidence_before_defaulting() {
     let source = concat!(
         "enum Choice[T]:\n    Empty\n    Value(T)\n",
@@ -340,6 +370,30 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "struct Wide[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\nstruct Row:\n    data: Wide[[int; 1048576]]\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Wide[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\nfn bad(x: Wide[[int; 1048576]]):\n    print(0)\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    item: T\nenum Choice[T]:\n    Value(T)\nfn bad(x: Choice[Box[Child]]):\n    let duplicate = clone(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Node:\n    next: Box[Node]\nstruct Box[T]:\n    value: T\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "enum Cycle:\n    Next(Choice[Box[Cycle]])\nenum Choice[T]:\n    Value(T)\nstruct Box[T]:\n    item: T\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "struct Box[T]:\n    item: T\nstruct Label:\n    text: string\nfn main():\n    let a = Box { item: Label { text: \"moved\" } }\n    let b = a\n    print(a.item.text)\n",
+            "E2001",
+        ),
         (
             "enum Choice[T]:\n    A = 4\n    B(T) = 4\nfn main():\n    print(0)\n",
             "E2022",

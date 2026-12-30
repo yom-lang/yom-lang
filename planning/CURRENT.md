@@ -9,10 +9,10 @@ generic calls in initializers and returns. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
 primitive parameters and results. Conditional bodies support assertions,
 early returns and concrete expressions. Private generic structs and enums
-support primitive arguments, inference from fields or variant payloads,
-concrete layouts and ordinary ownership. Unit variants need type context.
-Predicates over symbolic values, general bodies, generic invariants and
-nonprimitive arguments for user-defined generic layouts remain gated.
+support primitive and aggregate arguments, inference from fields or variant
+payloads, concrete layouts and ordinary ownership. Unit variants need type
+context. Predicates over symbolic values, general bodies and generic
+invariants remain gated.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

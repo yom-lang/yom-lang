@@ -1443,6 +1443,9 @@ struct TypeChecker<'a, 'm> {
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
+    // During declaration resolution, fields may refer to incomplete types.
+    // Drain these instances into the ordinary by-value layout graph.
+    pending_structs: Option<Vec<(SymbolId, SymbolId, Vec<Type>)>>,
     enum_symbols: HashMap<String, SymbolId>,
     /// Symbols of all `resource` declarations in this module (ADR-021),
     /// collected before any field/payload type is resolved so forward
@@ -1533,6 +1536,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             struct_templates: HashMap::new(),
             enum_templates: HashMap::new(),
             nominal_instances: HashMap::new(),
+            pending_structs: Some(Vec::new()),
             enum_symbols: HashMap::new(),
             resource_symbols: HashSet::new(),
             resource_hook_symbols: HashSet::new(),
@@ -1958,7 +1962,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     .insert(symbol, (enumeration, discriminants));
             }
         }
-        let field_types_by_symbol = self.resolve_fields(module);
+        let mut field_types_by_symbol = self.resolve_fields(module);
         for enumeration in &module.enums {
             let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) else {
                 continue;
@@ -2002,18 +2006,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             nominal_names.entry(*symbol).or_insert_with(|| name.clone());
         }
         let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
-        // Specializations referenced by ordinary fields already have checked layouts.
-        for info in &self.info.structs {
-            layout_cache.insert(info.symbol, (info.layout, info.copyable));
+        let mut declarations = Vec::new();
+        for (symbol, template, fields) in self.pending_structs.take().unwrap_or_default() {
+            field_types_by_symbol.insert(symbol, fields);
+            declarations.push((symbol, Some(template), self.struct_templates[&template]));
+        }
+        for structure in &module.structs {
+            if structure.type_params.is_empty()
+                && let Some(symbol) = self.resolution.symbol_at(structure.name.span)
+            {
+                declarations.push((symbol, None, structure));
+            }
         }
         let mut struct_infos = Vec::new();
-        for structure in &module.structs {
-            if !structure.type_params.is_empty() {
-                continue;
-            }
-            let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
-                continue;
-            };
+        for (symbol, template, structure) in declarations {
             let (layout, copyable, layout_ok) = match type_layout_and_copy(
                 Type::Struct(symbol),
                 &field_types_by_symbol,
@@ -2089,9 +2095,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 checked_align_up(offset, align).unwrap_or(0)
             };
             struct_infos.push(StructInfo {
-                template: None,
+                template,
                 symbol,
-                name: structure.name.name.clone(),
+                name: nominal_names[&symbol].clone(),
                 fields,
                 methods: HashMap::new(),
                 // Resource invariants use the same invariant machinery
@@ -2224,6 +2230,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // field and enum payload types above: assigning the declared
         // enums must not drop their metadata (later interns of the same
         // payload return the existing symbol without re-pushing it).
+        // A nested specialization can depend on a forward declaration.
+        // Use the graph result before any outer enum reads its Copy flag.
+        for info in &mut self.info.enums {
+            if let Some(&(_, copyable)) = layout_cache.get(&info.symbol) {
+                info.copyable = copyable;
+            }
+        }
         enum_infos.append(&mut self.info.enums);
         self.info.enums = enum_infos;
         // Struct/enum copyability is complete now, so provisional

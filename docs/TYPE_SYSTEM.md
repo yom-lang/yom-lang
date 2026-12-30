@@ -40,8 +40,14 @@ different types. As with ordinary structs, `let other = numbers` copies
 the value, while `let other = label` moves it because it owns a string.
 After that move, read `other.left` instead of `label.left`.
 
-This first subset supports private data structs with primitive arguments
-and fields typed as parameters or primitives. Annotate the binding if a
+Private generic structs and enums accept value types, including structs,
+enums and fixed arrays. For example, `Pair[Point, Option[int]]` uses the
+layout and ownership rules of its two fields. A declaration like
+`struct Node:` with a field `next: Pair[Node, int]` would need infinite
+space and is rejected. Resource types cannot be stored inside a wrapper.
+
+Declare each generic field or variant payload as a type parameter or
+primitive. Annotate the binding if a
 parameter cannot be inferred from the fields. Generic resources, defaults,
 invariants, methods and public declarations are rejected in this subset.
 
@@ -71,7 +77,7 @@ Match arms use the same qualifier as construction. The
 whole enum copies only if **every** possible payload copies. For example,
 matching `text` consumes it even when it holds `Empty`. If a function
 needs to consume a caller's `Choice[string]`, declare `take` and pass
-`move text`. This subset accepts primitive arguments. User enums named
+`move text`. User enums named
 `Option` or `Result` shadow the built-ins and retain their own identity.
 
 Private module functions can return one parameter directly. Parameters

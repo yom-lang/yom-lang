@@ -382,11 +382,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.error_resource_storage(actual, origin, "a generic field or payload");
                 return Type::Error;
             }
-            if !matches!(actual, Type::Primitive(_)) || actual.is_void() {
+            if actual.is_error() || actual.is_void() {
                 if !actual.is_error() {
                     self.error(
                         DiagnosticCode::INVALID_GENERIC,
-                        "use a primitive type argument for this declaration",
+                        "use a value type instead of `void` for this declaration",
                         origin,
                     );
                 }
@@ -410,7 +410,11 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return Type::Error;
         }
-        let names: Vec<_> = key.1.iter().map(|ty| ty.name()).collect();
+        let names: Vec<_> = key
+            .1
+            .iter()
+            .map(|ty| self.display_with_nominal(*ty))
+            .collect();
         let name = format!("{}[{}]", self.nominal_names[&template], names.join(", "));
         if let Some(&(decl, ref tags)) = self.enum_templates.get(&template) {
             let mut variants = Vec::with_capacity(decl.variants.len());
@@ -441,25 +445,25 @@ impl<'m> TypeChecker<'_, 'm> {
             return result;
         }
         let decl = self.struct_templates[&template];
-        let mut fields = Vec::with_capacity(decl.fields.len());
-        let mut layouts = Vec::with_capacity(decl.fields.len());
+        let mut types = Vec::with_capacity(decl.fields.len());
         for field in &decl.fields {
-            let Some(Type::Primitive(p)) =
-                field_slot(&field.ty, &decl.type_params).and_then(|s| s.resolve(&key.1))
+            let Some(ty) = field_slot(&field.ty, &decl.type_params).and_then(|s| s.resolve(&key.1))
             else {
                 return Type::Error; // Diagnosed on the declaration.
             };
-            layouts.push(p.layout());
-            fields.push(StructFieldInfo {
-                name: field.name.name.clone(),
-                ty: Type::Primitive(p),
-                offset: 0,
-                has_default: false,
-                span: field.span,
-            });
+            types.push(ty);
         }
-        let Some((layout, offsets)) = crate::layout::struct_layout(&layouts)
-            .ok()
+        let symbol = SymbolId::from_index(self.next_synthetic);
+        if let Some(pending) = &mut self.pending_structs {
+            self.next_synthetic += 1;
+            self.nominal_instances.insert(key, symbol);
+            self.nominal_names.insert(symbol, name);
+            pending.push((symbol, template, types));
+            return Type::Struct(symbol);
+        }
+        let layouts: Option<Vec<_>> = types.iter().map(|ty| self.info.layout_of(*ty)).collect();
+        let Some((layout, offsets)) = layouts
+            .and_then(|layouts| crate::layout::struct_layout(&layouts).ok())
             .filter(|(layout, _)| layout.size <= MAX_AGGREGATE_BYTES)
         else {
             self.error(
@@ -469,10 +473,19 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return Type::Error;
         };
-        for (field, offset) in fields.iter_mut().zip(offsets) {
-            field.offset = offset;
-        }
-        let symbol = SymbolId::from_index(self.next_synthetic);
+        let fields: Vec<_> = decl
+            .fields
+            .iter()
+            .zip(types)
+            .zip(offsets)
+            .map(|((field, ty), offset)| StructFieldInfo {
+                name: field.name.name.clone(),
+                ty,
+                offset,
+                has_default: false,
+                span: field.span,
+            })
+            .collect();
         self.next_synthetic += 1;
         self.nominal_instances.insert(key, symbol);
         self.nominal_names.insert(symbol, name.clone());

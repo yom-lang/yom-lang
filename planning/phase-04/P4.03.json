@@ -50,7 +50,9 @@
     "Native debug/release and comparison passed (Linux, Windows, comparison IDs): 7dcb29f73ef0cc4b12ee11e64e8f45cffae5f269 https://github.com/yom-lang/yom-lang/actions/runs/52678170925 163025503287, 163025502931, 163032185006; 23f13b16142d7bd0a46337cba00d73f11edffdef https://github.com/yom-lang/yom-lang/actions/runs/52679640601 163030360560, 163030360882, 163035450340; b3da4cdd441de913005bfb50eaba440e27bc33a6 https://github.com/yom-lang/yom-lang/actions/runs/52680223409 163032254248, 163032254426, 163037306870. Shared checking also passed release workspace 20261230T043510Z-42ddf6776443.",
     "Private enum specialization: applied formatting from 20261230T044307Z-b19e874af040 and 20261230T045044Z-3d92001e9001. Initial clippy passed 20261230T044453Z-0e959aaa400d; 81 focused debug tests passed 20261230T044813Z-1c7747379a45 including nominal Result shadowing.",
     "Enum relocation, payload evaluation order and mixed layouts passed 83 focused debug tests 20261230T045222Z-2c7c8cd7671b and workspace gate 20261230T045222Z-7b5495061a9d. Sibling constructor inference passed 84 focused release tests 20261230T045403Z-c2d75dea62d0. Applied formatting from 20261230T045403Z-288fff92e9fd. Readability: one Choice[T] replaces separate number/text declarations. Unit variants supply no evidence, so use an ordinary annotation only where context is missing. Match and move rules are unchanged.",
-    "Remaining: general template bodies and type-growing recursion, symbolic contracts, nonprimitive nominal arguments, generic invariants, dual-platform evidence for remaining changes and independent review."
+    "Enum and sibling inference workspace gate passed 20261230T045746Z-2e5d9cd6d9c1. Native run 6b8c0479f91da573cfeaf401f466f7fa8f0dafc3 https://github.com/yom-lang/yom-lang/actions/runs/52691681074 dispatched.",
+    "Aggregate arguments: 41 focused debug tests passed 20261230T060651Z-404d026f11d7. Applied formatting from 20261230T060651Z-ae8f91f24a36.",
+    "Remaining: general template bodies and type-growing recursion, symbolic contracts, generic invariants, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
     "P4.02"
@@ -93,6 +95,8 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Reject an oversized nine-field specialization of an 8 MiB array both in a field and in a signature; reject cloning Child inside a generic struct and enum. Check driver diagnostics E2017 and E2005.",
+    "Aggregate arguments: Box[Point] and Choice[Box[Point]] referenced before Point, inferred Box[Label] with owned string and nested non-Copy match, array and compiler Option arguments. Compare layout offsets and Copy flags. Reject Node -> Box[Node] and Cycle -> Choice[Box[Cycle]] by value, stale moves, and resource storage. Reuse declaration layout graph before bodies; keep template field syntax limited to slots/primitives. Validate driver generics/contracts debug and release, workspace check and native matrix.",
     "Nested nominal evidence: first(Choice.Empty, Choice.Value(7)) and reversed order, unit parentheses, later typed Choice[u8] and Box[u8] constrain earlier literal constructions. Check inferred result types and source evaluation order via driver parity.",
     "Forward references to user Option[u8] nested in ordinary struct/enum, canonical-key exclusion for Option and Result, private enum relocation across modules, duplicate tags, qualifier shadowing, and source-order contract failure for inferred variant payloads. Run focused debug/release, workspace gate and native matrix.",
     "Shadowing: a private enum Result[T, E] with Ok/Err must stay nominal, never export a compiler canonical key or trigger compiler Result must-handle checks. Preserve existing builtin Result diagnostics; test same-spelled user types via generic driver parity.",
