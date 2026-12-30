@@ -906,6 +906,97 @@ fn bounded_type_parameters_call_trait_methods() {
 }
 
 #[test]
+fn bounded_methods_support_void_and_result_void_returns() {
+    let source = concat!(
+        "trait Counter:\n    fn bump(mut self)\n    fn reset(mut self) -> void\n    fn fail(self) -> Result[void, string]\n",
+        "struct C:\n    n: int\n",
+        "impl Counter for C:\n",
+        "    fn bump(mut self):\n        self.n = self.n + 1\n",
+        "    fn reset(mut self) -> void:\n        self.n = 0\n",
+        "    fn fail(self) -> Result[void, string]:\n        return Result.Err(\"bad\")\n",
+        "fn step[T: Counter](mut x: T):\n    x.bump()\n",
+        "fn clear[T: Counter](mut x: T):\n    x.reset()\n",
+        "fn check[T: Counter](x: T) -> string:\n",
+        "    match x.fail():\n        case Result.Ok:\n            return \"ok\"\n",
+        "        case Result.Err(e):\n            return e\n",
+        "fn main():\n    var c = C { n: 0 }\n    step(mut c)\n    print(c.n)\n",
+        "    clear(mut c)\n    print(c.n)\n    print(check(c))\n",
+    );
+    assert_eq!(run_parity("void_methods", source), "1\n0\nbad\n");
+
+    let result = checked(concat!(
+        "trait Counter:\n    fn bump(mut self)\n",
+        "struct C:\n    n: int\n",
+        "impl Counter for C:\n    fn bump(mut self):\n        self.n = self.n + 1\n",
+        "fn bad[T: Counter](mut x: T) -> int:\n    return x.bump()\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        result.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::TYPE_MISMATCH
+                && diagnostic.message.contains("void function as a statement")
+        }),
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn bounded_method_calls_participate_in_borrow_overlap_checks() {
+    let merge = checked(concat!(
+        "trait Combine:\n    fn merge(mut self, other: Self) -> int\n",
+        "struct C:\n    n: int\n",
+        "impl Combine for C:\n    fn merge(mut self, other: Self) -> int:\n",
+        "        self.n = self.n + other.n\n        return self.n\n",
+        "fn bad[T: Combine](mut x: T) -> int:\n    return x.merge(x)\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        merge
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::CONFLICTING_BORROW),
+        "{:?}",
+        merge.diagnostics
+    );
+
+    let nested = checked(concat!(
+        "trait Shape:\n    fn bump(mut self, delta: int) -> int\n",
+        "struct C:\n    n: int\n",
+        "impl Shape for C:\n    fn bump(mut self, delta: int) -> int:\n",
+        "        self.n = self.n + delta\n        return self.n\n",
+        "fn combine[A, B](a: A, b: B) -> int:\n    return 1\n",
+        "fn bad[T: Shape](mut x: T) -> int:\n    return combine(x, x.bump(1))\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        nested
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::CONFLICTING_BORROW),
+        "{:?}",
+        nested.diagnostics
+    );
+}
+
+#[test]
+fn bounded_method_calls_accept_field_receivers() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Maker:\n    fn remade(self) -> Self\n",
+        "struct C:\n    n: int\n",
+        "impl Shape for C:\n    fn area(self) -> int:\n        return self.n\n",
+        "impl Maker for C:\n    fn remade(self) -> Self:\n        return C { n: self.n + 1 }\n",
+        "struct Holder[T]:\n    item: T\n",
+        "fn area_of[T: Shape](h: Holder[T]) -> int:\n    return h.item.area()\n",
+        "fn chained[T: Maker + Shape](x: T) -> int:\n    return x.remade().area()\n",
+        "fn main():\n    let h = Holder { item: C { n: 4 } }\n    print(area_of(h))\n",
+        "    let c = C { n: 4 }\n    print(chained(c))\n",
+    );
+    assert_eq!(run_parity("field_receiver", source), "4\n5\n");
+}
+
+#[test]
 fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
     let preamble = concat!(
         "trait Shape:\n    fn area(self) -> int\n",

@@ -1470,6 +1470,8 @@ struct TypeChecker<'a, 'm> {
     trait_implementations: Vec<TraitImplementationRecord>,
     /// Concrete trait implementation methods for bound-driven dispatch.
     trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
+    /// Receiver modes of trait methods called through bounded type parameters.
+    template_method_receivers: HashMap<(SourceSpan, String), yom_ast::ReceiverMode>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1609,6 +1611,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
             trait_method_symbols: HashMap::new(),
+            template_method_receivers: HashMap::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
@@ -2502,6 +2505,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.current_param_modes.clear();
         self.symbolic_roots.clear();
         self.symbolic_projections.clear();
+        self.template_method_receivers.clear();
         self.scoped_symbols.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
@@ -6139,19 +6143,30 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let mut operand_base = 0usize;
         match &callee.kind {
             ExprKind::Member { object, field } => {
-                let Some(Type::Struct(symbol)) = self.place_type(object) else {
-                    return;
-                };
-                let Some(method) = self
-                    .info
-                    .struct_by_symbol(symbol)
-                    .and_then(|info| info.methods.get(&field.name))
-                else {
-                    return;
-                };
-                let mode = match method.receiver {
-                    Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
-                    _ => ParamMode::Read,
+                let mode = if let Some(receiver_mode) = self
+                    .template_method_receivers
+                    .get(&(object.span, field.name.clone()))
+                    .copied()
+                {
+                    match receiver_mode {
+                        yom_ast::ReceiverMode::Mut => ParamMode::MutReceiver,
+                        yom_ast::ReceiverMode::Value => ParamMode::Read,
+                    }
+                } else {
+                    let Some(Type::Struct(symbol)) = self.place_type(object) else {
+                        return;
+                    };
+                    let Some(method) = self
+                        .info
+                        .struct_by_symbol(symbol)
+                        .and_then(|info| info.methods.get(&field.name))
+                    else {
+                        return;
+                    };
+                    match method.receiver {
+                        Some(yom_ast::ReceiverMode::Mut) => ParamMode::MutReceiver,
+                        _ => ParamMode::Read,
+                    }
                 };
                 operand_base = 1;
                 self.collect_read_roots(object, 0, &mut read_roots);
@@ -6634,6 +6649,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn is_mut_method_receiver(&self, object: &Expr, field: &str) -> bool {
+        if let Some(receiver_mode) = self
+            .template_method_receivers
+            .get(&(object.span, field.to_owned()))
+        {
+            return *receiver_mode == yom_ast::ReceiverMode::Mut;
+        }
         let Some(Type::Struct(symbol)) = self.place_type(object) else {
             return false;
         };

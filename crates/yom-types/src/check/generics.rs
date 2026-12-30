@@ -1696,7 +1696,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     .unwrap_or_default()
                     .iter()
                     .map(|arg| {
-                        self.trait_pattern(arg, &declaration.type_params, &args, &self_pattern)
+                        self.trait_pattern(
+                            arg,
+                            &declaration.type_params,
+                            &args,
+                            &self_pattern,
+                            false,
+                        )
                     })
                     .collect::<Vec<_>>();
                 pending.push((next, next_args));
@@ -1714,11 +1720,20 @@ impl<'m> TypeChecker<'_, 'm> {
         field: &Ident,
         args: &[Expr],
     ) -> Option<GenericSlot> {
-        let Some(GenericSlot::Parameter(param_index)) = self.binding_slot(body, object) else {
+        let receiver_slot = self.template_operand(f, body, object, None)?;
+        let GenericSlot::Parameter(param_index) = receiver_slot else {
+            let found = match receiver_slot {
+                GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
+                GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
+                GenericSlot::Layout(i) => self.describe_pattern(
+                    body.layouts.get(i).unwrap_or(&Pattern::Known(Type::Error)),
+                    f,
+                ),
+            };
             self.error(
                 DiagnosticCode::INVALID_CALL,
                 format!(
-                    "method `{}` requires a type-parameter receiver in a generic body",
+                    "method `{}` requires a type-parameter receiver in a generic body, found `{found}`",
                     field.name
                 ),
                 value.span,
@@ -1755,6 +1770,13 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         let candidate = candidates.into_iter().next().expect("one candidate");
         let method = candidate.method.clone();
+        self.template_method_receivers.insert(
+            (object.span, field.name.clone()),
+            method
+                .receiver
+                .map(|receiver| receiver.mode)
+                .unwrap_or(yom_ast::ReceiverMode::Value),
+        );
         if method
             .receiver
             .is_some_and(|receiver| receiver.mode == yom_ast::ReceiverMode::Mut)
@@ -1790,6 +1812,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 &candidate.declaration_params,
                 &candidate.trait_args,
                 &self_pattern,
+                false,
             ));
         }
         for ((arg, param), pattern) in args.iter().zip(&method.params).zip(&param_patterns) {
@@ -1803,10 +1826,12 @@ impl<'m> TypeChecker<'_, 'm> {
                 &candidate.declaration_params,
                 &candidate.trait_args,
                 &self_pattern,
+                true,
             ),
             None => Pattern::Known(Type::void()),
         };
-        let result_slot = result_pattern.slot(&mut body.layouts)?;
+        let result_slot = GenericSlot::from_result(&result_pattern)
+            .or_else(|| result_pattern.slot(&mut body.layouts))?;
         body.method_calls.push(TemplateMethodCall {
             span: value.span,
             trait_symbol: candidate.trait_symbol,
@@ -1983,10 +2008,17 @@ impl<'m> TypeChecker<'_, 'm> {
         params: &[Ident],
         param_args: &[Pattern],
         self_pattern: &Pattern,
+        allow_void: bool,
     ) -> Pattern {
         if let Some(array) = &ty.array {
             return Pattern::Array(
-                Box::new(self.trait_pattern(&array.element, params, param_args, self_pattern)),
+                Box::new(self.trait_pattern(
+                    &array.element,
+                    params,
+                    param_args,
+                    self_pattern,
+                    false,
+                )),
                 array.length,
             );
         }
@@ -2024,7 +2056,7 @@ impl<'m> TypeChecker<'_, 'm> {
             {
                 let args = args
                     .iter()
-                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern))
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
                     .collect();
                 return Pattern::Nominal(symbol, args);
             }
@@ -2034,7 +2066,7 @@ impl<'m> TypeChecker<'_, 'm> {
             {
                 let args = args
                     .iter()
-                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern))
+                    .map(|arg| self.trait_pattern(arg, params, param_args, self_pattern, false))
                     .collect();
                 return Pattern::Nominal(symbol, args);
             }
@@ -2047,16 +2079,17 @@ impl<'m> TypeChecker<'_, 'm> {
                     params,
                     param_args,
                     self_pattern,
+                    false,
                 )));
             }
             if ty.name.name == "Result" && args.len() == 2 && !shadowed("Result", self) {
                 return Pattern::Result(
-                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern)),
-                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern)),
+                    Box::new(self.trait_pattern(&args[0], params, param_args, self_pattern, true)),
+                    Box::new(self.trait_pattern(&args[1], params, param_args, self_pattern, false)),
                 );
             }
         }
-        self.pattern(ty, params, false)
+        self.pattern(ty, params, allow_void)
     }
 
     fn caller_bound_keys(
@@ -2106,6 +2139,7 @@ impl<'m> TypeChecker<'_, 'm> {
                             &ancestor.type_params,
                             &args,
                             self_pattern,
+                            false,
                         ));
                     }
                     let key = if is_protocol_trait_name(&supertrait.name.name) {
