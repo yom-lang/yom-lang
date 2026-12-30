@@ -357,6 +357,12 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
             absolute_path_value.display()
         ));
     }
+    if native_descriptor.is_some() && !dependencies.is_empty() {
+        return Err(format!(
+            "`{}`: schema 1 native packages cannot declare [dependencies]",
+            absolute_path_value.display()
+        ));
+    }
     let entry = match entry {
         Some(entry_text) => Some(
             resolve_package_relative(&root, &entry_text, "[package] entry")
