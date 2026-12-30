@@ -451,10 +451,10 @@ pub(crate) fn load_project_modules(
                 if let Ok(canonical_manifest) = fs::canonicalize(&manifest.path) {
                     state.module_identities.insert(
                         manifest.package_name.clone(),
-                        ProjectIdentity {
+                        ModuleIdentity::Project(ProjectIdentity {
                             manifest: canonical_manifest,
                             entry: canonical.clone(),
-                        },
+                        }),
                     );
                 }
                 state.stack.push((canonical, manifest.package_name.clone()));
@@ -479,9 +479,51 @@ fn record_protected_path(paths: &mut Vec<PathBuf>, path: &Path) {
 struct LoadState {
     loaded: Vec<LoadedModule>,
     loaded_by_identity: HashMap<ModuleIdentity, usize>,
-    module_identities: HashMap<String, ProjectIdentity>,
+    module_identities: HashMap<String, ModuleIdentity>,
     protected_paths: Vec<PathBuf>,
     stack: Vec<(PathBuf, String)>,
+}
+
+fn register_module_identity(
+    state: &mut LoadState,
+    name: &str,
+    identity: ModuleIdentity,
+    import_span: yom_source::SourceSpan,
+) -> Result<(), Vec<Diagnostic>> {
+    if let Some(existing) = state.module_identities.get(name) {
+        if *existing != identity {
+            let describe = |module: &ModuleIdentity| -> String {
+                match module {
+                    ModuleIdentity::Project(project) => format!(
+                        "`{}` (manifest `{}`)",
+                        project.entry.display(),
+                        project.manifest.display()
+                    ),
+                    ModuleIdentity::Native(native) => format!(
+                        "native package `{name}` (manifest `{}`)",
+                        native.manifest.display()
+                    ),
+                    ModuleIdentity::Bundled(key) => format!("bundled module `{key}`"),
+                }
+            };
+            let mut resolutions = [describe(existing), describe(&identity)];
+            resolutions.sort();
+            return Err(vec![
+                Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "ambiguous local module `{name}`: it resolves to both {} and {}; \
+                     each dependency name must identify one package",
+                        resolutions[0], resolutions[1]
+                    ),
+                )
+                .with_span(import_span),
+            ]);
+        }
+    } else {
+        state.module_identities.insert(name.to_owned(), identity);
+    }
+    Ok(())
 }
 
 fn load_imports(
@@ -621,6 +663,7 @@ fn load_imports(
                 manifest: canonical_manifest.clone(),
                 descriptor: canonical_descriptor.clone(),
             });
+            register_module_identity(state, name, key.clone(), import.span)?;
             if state.loaded_by_identity.contains_key(&key) {
                 continue;
             }
@@ -711,38 +754,8 @@ fn load_imports(
             manifest: canonical_manifest.clone(),
             entry: canonical.clone(),
         };
-        if let Some(existing) = state.module_identities.get(name) {
-            if *existing != project_identity {
-                let mut resolutions = [
-                    format!(
-                        "`{}` (manifest `{}`)",
-                        existing.entry.display(),
-                        existing.manifest.display()
-                    ),
-                    format!(
-                        "`{}` (manifest `{}`)",
-                        canonical.display(),
-                        canonical_manifest.display()
-                    ),
-                ];
-                resolutions.sort();
-                return Err(vec![
-                    Diagnostic::error(
-                        DiagnosticCode::UNKNOWN_MODULE,
-                        format!(
-                            "ambiguous local module `{name}`: it resolves to both {} and {}; \
-                         each dependency name must identify one package",
-                            resolutions[0], resolutions[1]
-                        ),
-                    )
-                    .with_span(import.span),
-                ]);
-            }
-        } else {
-            state
-                .module_identities
-                .insert(name.clone(), project_identity.clone());
-        }
+        let key = ModuleIdentity::Project(project_identity);
+        register_module_identity(state, name, key.clone(), import.span)?;
         if let Some(position) = state.stack.iter().position(|(path, _)| *path == canonical) {
             let mut cycle: Vec<String> = state.stack[position..]
                 .iter()
@@ -758,7 +771,6 @@ fn load_imports(
             )
             .with_span(import.span)]);
         }
-        let key = ModuleIdentity::Project(project_identity);
         if state.loaded_by_identity.contains_key(&key) {
             continue;
         }
