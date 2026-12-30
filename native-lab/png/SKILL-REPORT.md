@@ -195,6 +195,10 @@ Optional improvements:
 - G5: Real distribution must bundle libpng + zlib license texts with
   the native package; decide where notices live for archive-only
   packages (currently: repository README only).
+- G6 (from interface re-review condition C9): ratify or overturn the
+  unknown-critical-chunk discard policy (libpng NEVER keep mode).
+  The author cannot self-ratify a semantic deviation; a contrary
+  decision reopens chunk-policy fixtures 27/28/35.
 
 (No architectural gaps were found in libpng itself for the target
 operations; the low-level API covers decode-to-RGBA8 and

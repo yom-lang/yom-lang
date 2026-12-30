@@ -16,7 +16,7 @@
   ],
   "outputs": [
     "import png; png.decode(data: buffer) -> Result[Image,int]; png.dimensions(data: buffer) -> Result[Size,int]; png.encode(pixels: buffer, width: int, height: int) -> Result[buffer,int]. Image{width,height,pixels} is RGBA8 row-major; Size{width,height}.",
-    "Native layer png_native schema 3 read_call_only abort: yni3_png_native_v1_decode(buffer)->buffer cap 16777216; yni3_png_native_v1_dimensions(buffer)->buffer cap 8 (little-endian u32 pair); yni3_png_native_v1_encode(buffer,int,int)->buffer cap 16777216. Generated adapter is the only ABI glue; provider.h maps short names to package_png_native_* exactly as YNI-05."
+    "Native layer png_native schema 3 read_call_only abort: yni3_png_native_v1_decode(buffer)->buffer cap 16777216; yni3_png_native_v1_dimensions(buffer)->buffer cap 8 (little-endian u32 pair); yni3_png_native_v1_encode(buffer,int,int)->buffer cap 16777216. Generated adapter is the only ABI glue; provider.h maps short names to package_png_* exactly as YNI-05."
   ],
   "semantics": [
     "Decode: low-level libpng sequential API, in-memory read callback; transforms png_set_expand + png_set_strip_16 + png_set_gray_to_rgb + png_set_add_alpha(0xff, PNG_FILLER_AFTER) + png_set_interlace_handling pass loop; no gamma/background/alpha-mode conversion and no premultiplication, so sample values (including colour bytes of alpha=0 pixels) are preserved. All ancillary chunks except PLTE/tRNS are ignored via png_set_keep_unknown_chunks(NEVER,NULL,-1) (never stored/decompressed; chunk_malloc_max 1048576; user limits raised to 2^31-1). Overflow-safe capacity check w*h*4 <= 16777216 after png_read_info and before row allocation, else Err(2); libpng data errors (bad signature, corrupt/truncated IDAT, critical CRC, trailing bytes after IEND) Err(1); create/protocol failures Err(3). No message-string matching.",
@@ -45,7 +45,7 @@
     "ni-png-libpng Actions Linux x86-64 GNU and Windows x64 MSVC (new branch-scoped workflow; shared ni-compiler.yml untouched pending Lead decision)"
   ],
   "review_required": true,
-  "interface_review": "Review 1 ses_d3721ddccffeZW4BlSGBGnLdKz: CHANGES_REQUESTED (B1 interlace, B2 budget caps, B3 ancillary allocation audit, B4 setjmp spec, B5 wrapper algorithms+spike gate, B6 error mapping, M1-M3). INTERFACE.md revised with dedicated B/M sections and fixture table; re-review PENDING. Spike gate must pass before full implementation.",
+  "interface_review": "ACCEPT WITH CONDITIONS C1-C9 at re-review ses_d3721ddccffeZW4BlSGBGnLdKz (first round CHANGES_REQUESTED B1-B6/M1-M3/O1-O4). C1-C8 folded into INTERFACE.md revision; C9 (Lead ratification of unknown-critical discard policy) recorded as gap G6 pending Lead. B5 spike gate must pass before full implementation.",
   "implementation_review": "PENDING",
   "evidence": []
 }

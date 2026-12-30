@@ -1,9 +1,9 @@
 # PNG package interface proposal (PNG-01)
 
-Status: **REVISED after independent review CHANGES_REQUESTED; awaiting
-re-review.** No provider code is committed with this proposal.
-Implementation (beyond the B5 spike gate below) starts only after the
-re-review verdict recorded at the end of this document.
+Status: **ACCEPT WITH CONDITIONS (C1-C9) at independent re-review;
+conditions folded into this revision.** No provider code is
+committed with this proposal. The B5 spike gate below may now run;
+full implementation follows a passing spike.
 
 This document follows `.agents/skills/yom-yni/mapping.md`. Verified
 facts were checked against the pinned upstream sources (libpng
@@ -147,8 +147,11 @@ Export -> exact upstream declaration(s), source links and prerequisites:
     dst + row*(w*4), NULL); png_read_end; require reader offset ==
     input length (else 1); single cleanup exit.
   * dimensions(buffer) -> buffer, capacity 8.
-    Signature check, create/setjmp/bounds-settings as above,
-    png_read_info, png_get_IHDR, w/h >= 1 else 1, write w,h as
+    Signature check, create/setjmp, then explicitly
+    png_set_chunk_malloc_max(png_ptr, 1048576),
+    png_set_user_limits(png_ptr, 2147483647, 2147483647),
+    png_set_keep_unknown_chunks(png_ptr, PNG_HANDLE_CHUNK_NEVER,
+    NULL, -1); png_read_info, png_get_IHDR, w/h >= 1 else 1, write w,h as
     little-endian uint32. No IDAT pixel data is read; trailing bytes
     after the first IDAT are not examined (documented asymmetry).
   * encode(buffer,int,int) -> buffer, capacity 16777216.
@@ -183,9 +186,11 @@ Each input: units, encoding, NUL policy, range before conversion, aliasing:
   encode pixels: RGBA8, 4 bytes/pixel, row-major, no padding.
   width/height: Yom int (int64_t) pixels; checked <1, then exact
   length, then >UINT32_MAX, all before narrowing (B2 order).
-  Expected pixel length is computed overflow-safely: after the <1
-  check, if width > UINT64_MAX/(4*height) the length cannot match any
-  resident buffer, reported as 1 (length mismatch).
+  Expected pixel length is computed overflow-safely, division-first:
+  after the <1 check, if width > (UINT64_MAX/4)/height the length
+  cannot match any resident buffer, reported as 1 (length mismatch).
+  (Writing UINT64_MAX/(4*height) would itself wrap for height >
+  2^62-1 - condition C1.)
 Output: owner, initialization, empty value, overflow detection:
   Runtime-owned initialized scratch; provider writes exactly the
   reported prefix. Success is never empty (decode >= 4 bytes,
@@ -233,6 +238,8 @@ Upstream return/exception -> exact Yom Result for every case:
   Status 3 (provider/protocol failure):
    - png_create_read/write_struct or png_create_info_struct NULL;
      provider state malloc NULL.
+   - png_get_IHDR returns 0 after a successful png_read_info
+     (protocol inconsistency; unreachable if libpng behaved).
    - decode: png_get_rowbytes != w*4 after png_read_update_info.
    - encode: any libpng png_error after validation (png_set_IHDR,
      png_write_info/row/end) except writer-overflow (2). Encode
@@ -244,6 +251,8 @@ Upstream return/exception -> exact Yom Result for every case:
      value < 1; decode pixel length not exactly w*h*4 (checked
      division-first, B5).
   Validation precedence (encode, first failure wins):
+  (0) adapter guard: pixel-buffer length > INT64_MAX -> 2 (generated
+  adapter, before the provider runs - same as decode);
   (i) w<1 or h<1 -> 1; (ii) len != w*h*4 -> 1; (iii) w or h >
   UINT32_MAX -> 2; (iv) writer overflow -> 2; (v) other libpng
   write error -> 3. (Decode precedence: adapter length guard (2),
@@ -346,10 +355,19 @@ capacity check, audited in pngrutil.c/pngset.c/pngread.c:
   mechanism libpng's own simplified reader uses
   (png_image_skip_unused_chunks calls the identical API).
   Documented deviation: unknown *critical* chunks are likewise
-  discarded rather than rejected (libpng default for NEVER); the
-  README states the package's chunk policy plainly.
-- PLTE: stack buffer <= 768 bytes, then two 768-byte palette copies
-  (png_set_PLTE) - fixed.
+  discarded rather than rejected (libpng default for NEVER; their
+  CRC is still computed by png_crc_finish, and a CRC mismatch on a
+  critical chunk surfaces as a chunk error under libpng's
+  critical-CRC default, i.e. decode Err(1) - the discard policy
+  applies to well-formed unknown chunks); the README states the
+  package's chunk policy plainly. No allocation occurs for IDAT
+  during png_read_info: it breaks at the first IDAT header
+  (pngread.c dispatch) without reading IDAT data.
+- PLTE: transient storage bounded by 768 bytes (png_handle_PLTE
+  validates length <= 3*256 first; a PLTE in a non-palette image
+  runs the same bounded handler and is benign-errored/discarded),
+  then two 768-byte palette copies (png_set_PLTE) - fixed bound,
+  regardless of mechanism details.
 - tRNS: two 256-byte copies - fixed.
 - png_read_buffer (the only path that allocates chunk-sized buffers,
   pngrutil.c) returns NULL when requested > png_chunk_max(), i.e.
@@ -358,6 +376,14 @@ capacity check, audited in pngrutil.c/pngset.c/pngread.c:
   provider sets `png_set_chunk_malloc_max(png_ptr, 1048576)` before
   png_read_info (still >> PLTE/tRNS needs, caps any future path).
   png_decompress_chunk likewise caps at png_chunk_max.
+  Row-phase audit (condition C2, verified in png_read_IDAT_data,
+  pngrutil.c): the IDAT input buffer request is
+  min(IDAT_read_size=PNG_ZBUF_SIZE=8192, png_chunk_max, remaining
+  idat_size) - never above 8192 bytes, so the 1 MiB chunk cap cannot
+  spuriously fail wide or large-single-IDAT images. (Fixture 41
+  still pins a large single-IDAT decode behaviourally.) The
+  progressive reader (pngpread) is not used: the provider only calls
+  the sequential API, so pngpread.o stays unpulled from the archive.
 - Cumulative-count attack surface that remains: number of chunks is
   bounded by input length (each chunk costs >= 12 resident bytes) and
   per-chunk work for ignored chunks is O(chunk length) streaming -
@@ -366,6 +392,12 @@ Row phase (after capacity check): row buffers sized by the checked
 rowbytes (<= 16 MiB), zlib window 32 KiB fixed. Encode phase: libpng
 allocates row/zlib buffers proportional to the *already resident*
 input row width; output goes to the bounded writer.
+Post-IDAT phase (png_read_end, condition C2): the same keep-list
+dispatch applies (pngread.c png_read_end): ignored chunks are
+discarded in fixed-size steps, remaining IDAT bytes are inflated
+through a fixed 1024-byte tmpbuf (bounded memory, CPU proportional
+to input), and post-IDAT PLTE/tRNS handlers run bounded as above
+(errors there are decode Err(1) via the error handler).
 Rewritten bounded-memory claim: "Allocations before the capacity
 check are fixed-size (structs, 20-entry keep list, <= 2 KiB palette/
 transparency copies) plus one chunk buffer capped at 1 MiB; the
@@ -378,13 +410,14 @@ rowbytes (<= 16 MiB)."
 One heap-allocated provider state struct per call (malloc before
 create; NULL -> 3; freed after destroy). Fields: `active` (int),
 `failed` (int), reader {src,len,offset} or writer {dst,cap,used,
-overflow}. error_fn: records failed=1; if active, png_longjmp;
-if !active, returns (png_error then falls through to libpng's
-default handler, whose longjmp target during the create phase is
-libpng's own temporary create_jmp_buf - verified in png.c
-png_create_png_struct, which installs its own setjmp and allocates
-with png_malloc_warn, returning NULL on failure; png_create_info_
-struct likewise uses png_malloc_base and returns NULL). Sequence:
+overflow}. error_fn retrieves the state via
+png_get_error_ptr(png_ptr), records failed=1; if active,
+png_longjmp; if !active, returns - and it is png_error itself that
+then longjmps (into libpng's temporary create_jmp_buf during the
+create phase - verified in png.c png_create_png_struct, which
+installs its own setjmp and allocates with png_malloc_warn,
+returning NULL on failure; png_create_info_struct likewise uses
+png_malloc_base and returns NULL). Sequence:
   1. state = malloc; zero; active=0.
   2. png_ptr = png_create_*_struct(PNG_LIBPNG_VER_STRING, state,
      png_err, png_warn); NULL -> {free(state); return 3;}
@@ -408,10 +441,13 @@ state pointer (heap, so not subject to indeterminate-automatic
 rules); width/height locals are written after setjmp but only read
 on the success path (a longjmp goes to cleanup, which does not read
 them); `status` is assigned after the setjmp return in both paths.
-Destroy uses the default allocator free(), which cannot fail, so no
-error path is expected inside destroy; active=0 makes any surprise
-png_error there take the default-handler path rather than longjmp
-into a stale frame. Reader EOF: read_fn calls png_error(png_ptr,
+Destroy safety rests solely on the default allocator free() never
+erroring (no custom png_malloc/png_free functions are installed,
+and png_free with the default allocator cannot png_error): with
+active=0 a hypothetical png_error inside destroy would still
+longjmp via png_error's own mechanism, so the design does not rely
+on the flag for destroy safety, only on that allocator fact.
+Reader EOF: read_fn calls png_error(png_ptr,
 "truncated PNG") when offset==len but more is requested -> error_fn
 -> decode status 1. Writer: never calls png_error; overflow is a
 flag read at cleanup (2), so no longjmp originates in a callback
@@ -423,7 +459,7 @@ pattern (cf. png_image_memory_read in pngread.c).
 Native package manifest (native-lab/png/png_native/yom.toml):
 schema_version=1, [package] name="png_native" version="0.1.0",
 [native] descriptor="native.json" (no entry).
-Wrapper package manifest (native-lab/png/png/png.yom's yom.toml):
+Wrapper package manifest (native-lab/png/png/yom.toml):
 schema_version=1, [package] name="png" version="0.1.0",
 entry="png.yom", [dependencies] png_native={path="../png_native"}.
 Consumer tree (temp, archive-only): app/yom.toml depends only on
@@ -438,7 +474,10 @@ Wrapper (png/png.yom) algorithms:
   != b, so it reaches b <= 255 at most.) `u32le(data, off)` sums
   byte_value(buffer_get(data,off+i)) * 256^i for i in 0..3.
 - `dimensions(data)`: match png_native.dimensions(data): Ok(raw)
-  -> len(raw)!=8 or w<1 or h<1 => Err(3), else Ok(Size{w,h});
+  -> FIRST check buffer_len(raw) != 8 => Err(3) (sequentially, before
+  any buffer_get - an out-of-range buffer_get would trap, not
+  return); only then read w=u32le(raw,0), h=u32le(raw,4);
+  w<1 or h<1 => Err(3); else Ok(Size{w,h});
   Err(code) -> Err(code) unchanged.
 - `decode(data)`: match dimensions(data): Err(code) -> Err(code)
   (short-circuit; code wins over any later decode error - stated
@@ -457,7 +496,11 @@ Wrapper (png/png.yom) algorithms:
 
 SPIKE GATE (before full provider implementation): a minimal stub
 native provider (fixed 300x1 pattern image; dimensions/decode/
-encode coherent stubs) + the real wrapper + a consumer exercising
+encode coherent stubs) compiled through the real pipeline - the
+deterministic generator's adapter.c plus the stub provider compiled
+into a genuine source-free png_native archive (native.json + archive
++ yom.toml), NOT a hand-written Yom stand-in - + the real wrapper +
+a consumer exercising
 cross-package Result[Image,int] construction/match/field access,
 u8 widening on values > 255 (width 300 => bytes 44,1,0,0), forwarded
 and discarded results, and archive-only two-package layout - run
@@ -495,7 +538,7 @@ expands to ptr+len, ints pass through, tail appended).
 Exact preparer URL + digest + allowlist in the worksheet. Member
 allowlist (regular files only, by basename pattern like YNI-05):
 libpng-1.6.59/{png.h,pngconf.h,pnglibconf.h.prebuilt,LICENSE,
-pnglibconf.dfa(not needed),pngpriv.h,pngstruct.h,pnginfo.h,
+pngpriv.h,pngstruct.h,pnginfo.h,
 pngdebug.h} + the 15 units from scripts/makefile.std OBJS:
 png pngerror pngget pngmem pngpread pngread pngrio pngrtran
 pngrutil pngset pngtrans pngwio pngwrite pngwtran pngwutil (.c).
@@ -534,6 +577,9 @@ generated adapter - covered by SDK check suite pattern):
  6. Palette8+tRNS alphas [0,128,255] (partial).
  7. Gray8+tRNS: sample 127 transparent, 128 opaque.
  8. Gray1 8x1 packed 0b10101010 -> 255/0 replicated.
+ 8b. Gray2 4x1 (values 0,1,2,3 packed -> 0,85,170,255) and Gray4 2x1
+    (0x0F -> 0,255 replicated per nibble), Palette2 4x1 packed
+    indices (condition C8; same expand path, pinned behaviourally).
  9. Palette1 (2-entry PLTE, packed bits).
 10. RGB16 2x1 -> high bytes only (strip, not scale).
 11. Gray16, GrayAlpha16, RGBA16 1-2px each -> high bytes.
@@ -555,6 +601,8 @@ generated adapter - covered by SDK check suite pattern):
 23. Truncated IDAT (half the zlib stream): decode Err(1);
     dimensions Ok (A2 pair - dimensions stops at first IDAT header).
 24. Corrupt IDAT data byte: decode Err(1).
+24b. Valid IDAT data with its chunk CRC flipped: decode Err(1)
+    (critical-chunk CRC path, distinct from 24's zlib-data path).
 25. Corrupt IHDR CRC: 1/1 (critical).
 26. Corrupt PLTE CRC (palette image): decode Err(1) (critical).
 27. Corrupt ancillary CRC (gAMA chunk, CRC flipped): decode Ok -
@@ -562,7 +610,8 @@ generated adapter - covered by SDK check suite pattern):
     probe asserts success; documented policy).
 28. Corrupt tEXt CRC: decode Ok (ignored chunk).
 29. Missing IEND (EOF after IDAT): decode Err(1).
-30. Trailing byte after IEND: decode Err(1).
+30. Trailing byte after IEND: decode Err(1); dimensions Ok (it stops
+    at the first IDAT header - pinned asymmetry, condition C8).
 31. Over-capacity + corrupt IDAT precedence: Err(2) (case 17 with
     garbled IDAT payload).
 32. Oversized iCCP: valid IHDR + iCCP chunk whose zlib stream
@@ -594,6 +643,10 @@ generated adapter - covered by SDK check suite pattern):
     the probe in check.py. Decision recorded in check.py comments.)
 40. Adapter width guard: decode with len=UINT64_MAX -> 2, sentinel
     untouched (generated symbol level, zlib probe pattern).
+41. Large single IDAT: 1024x1024 deterministic pseudo-random RGB8
+    pixels (seeded in check.py) in ONE IDAT chunk (~3 MiB compressed):
+    decode -> exact bytes, SHA-256 compared (pins the C2
+    png_read_buffer/chunk-cap audit behaviourally).
 Yom consumer cases (archive-only, via wrapper; solid-colour large
 image built by a Yom loop, not per-byte generated source):
  - decode known 2x2 RGBA fixture (generated byte literals), assert
@@ -730,11 +783,26 @@ Consequences:
   adopted in the M3 table.
 - Remaining: none blocking. Gaps G1-G5 in SKILL-REPORT.md stand for
   the Lead (multi-output results, symbol namespaces, shared-CI
-  folding, double header parse, license placement in distributions).
+  folding, double header parse, license placement in distributions),
+  plus G6: Lead ratification of the unknown-critical-chunk discard
+  policy (condition C9 - adopted in this proposal, flagged for the
+  Lead; it does not block the spike or implementation, but a contrary
+  Lead decision would reopen the chunk-policy fixtures).
 
 ## Review record
 
 - Review 1: ses_d3721ddccffeZW4BlSGBGnLdKz - CHANGES_REQUESTED
   (B1-B6, M1-M3, O1-O4) against the first INTERFACE.md draft.
-- This revision (B1-B6/M1-M3/O1-O4 addressed in dedicated sections
-  above) - re-review requested before implementation/spike.
+- Review 2 (re-review): ses_d3721ddccffeZW4BlSGBGnLdKz -
+  **ACCEPT WITH CONDITIONS C1-C9** (B1/O1/O2/O4 closed; B2-B6/M1-M3
+  minor residuals). Conditions C1-C8 are folded into this revision
+  (division-first encode formula, adapter-guard precedence,
+  explicit user-limits in dimensions, read_end/progressive/PLTE/
+  CRC-qualifier text, png_read_buffer row-phase audit + fixture 41,
+  setjmp wording + png_get_error_ptr, wrapper sequential checks +
+  spike-archive wording, get_IHDR classification, allowlist fix,
+  fixtures 8b/24b/30). C9 (Lead ratification of unknown-critical
+  discard) is recorded as gap G6 - pending Lead, not author-ratified.
+- Next gate: B5 spike (remote Linux). Full implementation only after
+  the spike passes; pinned-source claims in B3/B4/M2 to be
+  re-verified at implementation review against the extracted tree.
