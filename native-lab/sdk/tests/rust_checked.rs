@@ -17,9 +17,14 @@ fn show(name: &str, result: Result<i64, binding::Error>) {
 }
 
 fn main() {
-    show("empty", unsafe { binding::binding_count(&[]) });
-    show("abc", unsafe { binding::binding_count(b"abc") });
-    // UTF-8 for "café": 63 61 66 C3 A9 (e-acute is two bytes).
-    show("cafe_utf8", unsafe { binding::binding_count(&[0x63, 0x61, 0x66, 0xC3, 0xA9]) });
-    show("embedded_zero", unsafe { binding::binding_count(&[0x61, 0x00, 0x62]) });
+    for (name, bytes) in [
+        ("empty", &[][..]),
+        ("abc", b"abc"),
+        ("cafe_utf8", "café".as_bytes()),
+        ("embedded_zero", b"a\0b"),
+    ] {
+        // SAFETY: the runner links only the fixture providers. They
+        // borrow for this call, write only on success and cannot unwind.
+        show(name, unsafe { binding::binding_count(bytes) });
+    }
 }

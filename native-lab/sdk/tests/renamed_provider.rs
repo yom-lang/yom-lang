@@ -22,6 +22,9 @@ fn ni02_terminal_panic(_info: &core::panic::PanicInfo) -> ! {
     unsafe { abort() }
 }
 
+/// # Safety
+/// Non-null output must be aligned, exclusively writable for one u64 and
+/// disjoint from the input throughout the call. No pointers are retained.
 #[export_name = "yom_wordcount_v1_count"]
 pub unsafe extern "C" fn yom_wordcount_v1_count(
     data: *const u8,

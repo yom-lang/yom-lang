@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 /*
  * NI-02 controlled C provider for checked-caller tests. The mode is
@@ -18,10 +19,9 @@
 
 int32_t yom_bytecount_v1_count(const uint8_t *data, uint64_t len, uint64_t *out)
 {
-    (void)data;
-    (void)len;
-    if (out == NULL) {
-        return 1;
+    /* A rejected caller argument must never reach the provider. */
+    if (out == NULL || (data == NULL && len != 0) || len > INT64_MAX) {
+        abort();
     }
 #if CONTROL_MODE == 1
     return 1;

@@ -49,6 +49,12 @@ int main(void)
                 (uint64_t)sizeof(embedded_zero_bytes));
     report_case("null_empty", NULL, UINT64_C(0));
     report_case("null_nonempty", NULL, UINT64_C(3));
+    /* Null checks take priority over range checks, even in combination. */
+    if (binding_count(NULL, UINT64_MAX, &control) != 1 ||
+        binding_count(abc_bytes, UINT64_MAX, NULL) != 1 ||
+        control != NI02_SENTINEL) {
+        return 1;
+    }
 
     /* Null destination: the control slot is not passed to the wrapper. */
     status = binding_count(abc_bytes, (uint64_t)sizeof(abc_bytes), NULL);

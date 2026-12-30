@@ -20,8 +20,14 @@ fn report(name: &str, status: i32, out: u64) {
     }
 }
 
-fn run_case(name: &str, data: *const u8, len: u64) {
+fn run_case(name: &str, input: Result<&[u8], u64>) {
+    let (data, len) = match input {
+        Ok(bytes) => (bytes.as_ptr(), bytes.len() as u64),
+        Err(null_len) => (ptr::null(), null_len),
+    };
     let mut out = SENTINEL;
+    // SAFETY: the local output is aligned and disjoint from the live
+    // slice. Both providers check null inputs and retain no pointers.
     let status = unsafe { binding::yom_bytecount_v1_count(data, len, &mut out) };
     report(name, status, out);
 }
@@ -33,15 +39,19 @@ fn main() {
     let cafe = [0x63u8, 0x61, 0x66, 0xC3, 0xA9];
     let embedded_zero = [0x61u8, 0x00, 0x62];
 
-    run_case("empty", empty.as_ptr(), 0);
-    run_case("abc", abc.as_ptr(), abc.len() as u64);
-    run_case("cafe_utf8", cafe.as_ptr(), cafe.len() as u64);
-    run_case("embedded_zero", embedded_zero.as_ptr(), embedded_zero.len() as u64);
-    run_case("null_empty", ptr::null(), 0);
-    run_case("null_nonempty", ptr::null(), 3);
+    run_case("empty", Ok(&empty[..0]));
+    run_case("abc", Ok(&abc));
+    run_case("cafe_utf8", Ok(&cafe));
+    run_case("embedded_zero", Ok(&embedded_zero));
+    run_case("null_empty", Err(0));
+    run_case("null_nonempty", Err(3));
 
     // Null output: the sentinel control slot is not passed along.
     let control = SENTINEL;
-    let status = unsafe { binding::yom_bytecount_v1_count(abc.as_ptr(), abc.len() as u64, ptr::null_mut()) };
+    // SAFETY: the array lives through the call and null output is
+    // explicitly handled by the NI-01 providers without a write.
+    let status = unsafe {
+        binding::yom_bytecount_v1_count(abc.as_ptr(), abc.len() as u64, ptr::null_mut())
+    };
     report("null_output", status, control);
 }
