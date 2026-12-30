@@ -42,6 +42,7 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52669660928/attempts/2 at bd6c26f083a93cf944e8c4ffc153ceaabb6318de: Linux 163008712648 exited 143 during release build before test compilation, Windows success carried over as 163008715367. Comparison 163011941998 skipped. No diagnostic establishing cause.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52674366310/attempts/1 at 3c8dd4cbf9baa0ae8049aca2159c17904cda4b2b passed debug and release: Linux 163012998037 (12m08s, two Cargo release jobs), Windows 163012997702 (15m29s), matching observations 163019647283 (7s). Earlier SIGTERM cause remains unconfirmed.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52674366310/attempts/2 at 3c8dd4cbf9baa0ae8049aca2159c17904cda4b2b: comparison-only retry 163020121398 passed in 7s reusing both original artifacts, with Linux 163020122707 and Windows 163020123093 carried forward.",
+    "Nested calls: initial 55 focused debug tests passed 20261230T041520Z-9697428f64e9. Applied formatting from 20261230T041553Z-f1ab5558dfd5. Shared operand checking and left-to-right failing contract regression passed all 56 focused debug tests 20261230T041836Z-72a63c229311. Ordinary call syntax replaces an intermediate binding; no new spelling or ownership rule.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
@@ -85,6 +86,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Nested read calls: first(id(1), x) with later u8 evidence, mixed symbolic and explicit primitive arguments, contextual literals, recursive reuse and differently typed inner results. Reject conflicting slots and out-of-range literals in unused bodies. Verify relocated nested contract failure at its original clause and interpreter/native parity via the focused debug/release suites and workspace gate.",
     "Repeated Linux Actions SIGTERM: bound Cargo release compilation to two jobs and capture runner pressure during release. Retain locked workspace build, all tests, both native observations and comparison. Validate via windows-native.yml and record the run and job IDs.",
     "Native CI retry: keep one artifact per platform per workflow run. A retried job replaces only its own observations. Run the full matrix and retry comparison alone to verify unchanged platform outputs remain downloadable without relaxing SHA or observation checks.",
     "Call-valued locals: initialize and reassign symbolic bindings from direct read-mode generic calls, infer arguments from inputs and annotated destination, reject conflicting slots even without a caller, check reuse, recursion and execution of the callee's contracts.",

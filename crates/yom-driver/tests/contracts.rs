@@ -402,7 +402,8 @@ fn private_generic_contracts_relocate_with_their_module() {
             "fn checked[T](x: T, n: int) -> int:\n",
             "    requires positive(n)\n    ensures result == old(n)\n",
             "    ensures result < 10\n    var total = n - 1\n    total = total + 1\n    return total\n",
-            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = checked(local, arg)\n    return answer\n",
+            "fn id[T](x: T) -> T:\n    return x\n",
+            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(local, id(arg)))\n    return answer\n",
             "pub fn count(n: int) -> int:\n    return forward(true, n)\n",
         ),
     )
@@ -427,6 +428,19 @@ fn private_generic_contracts_relocate_with_their_module() {
         first_line(&output.stderr),
         "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
     );
+}
+
+#[test]
+fn nested_generic_arguments_run_in_source_order_despite_inference_order() {
+    let source = concat!(
+        "fn left[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn right[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn first[T](x: T, y: T) -> T:\n    return x\n",
+        "fn wrap[T](x: T) -> T:\n",
+        "    let a = first(left(1, 0), right[u8](2, 0))\n    return x\n",
+        "fn main():\n    print(wrap(true))\n",
+    );
+    assert_native_contract_failure(source, "nested_order", "", "precondition", "left", 2, 5);
 }
 
 #[test]

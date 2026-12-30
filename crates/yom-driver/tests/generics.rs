@@ -122,6 +122,21 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn nested_calls_keep_independent_results_and_contextual_literals() {
+    let source = concat!(
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn first[T](x: T, y: T) -> T:\n    return x\n",
+        "fn pick[A, B](x: A, y: B) -> B:\n    return y\n",
+        "fn wrap[T](x: T, n: u8) -> T:\n",
+        "    let a = first(id(1), n)\n",
+        "    let b: u8 = id(id(2))\n",
+        "    return pick[u8, T](first(id[u8](a), b), id(id(x)))\n",
+        "fn main():\n    print(wrap(true, 3))\n    print(wrap(42, 4))\n",
+    );
+    parity("nested", source, 8, "true\n42\n");
+}
+
+#[test]
 fn generic_call_results_feed_local_bindings_and_reassignment() {
     let source = concat!(
         "fn id[T](x: T) -> T:\n    return x\n",
@@ -213,6 +228,14 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](x: A) -> B:\n    return id(id(x))\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn id[T](x: T) -> T:\n    return x\nfn bad[T](x: T) -> u8:\n    return id(id(256))\nfn main():\n    print(0)\n",
+            "E2008",
+        ),
         (
             "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](x: A) -> A:\n    let y: B = id(x)\n    return x\nfn main():\n    print(0)\n",
             "E2005",

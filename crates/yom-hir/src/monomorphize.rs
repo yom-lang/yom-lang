@@ -4,27 +4,38 @@ use crate::CallTarget;
 use crate::{
     HirBlock, HirExpr, HirExprKind, HirFunction, HirModule, HirParam, HirStmt, HirStmtKind,
 };
+use std::collections::HashMap;
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
-use yom_types::{GenericInstance, MAX_GENERIC_INSTANCES};
+use yom_resolve::SymbolId;
+use yom_types::{GenericInstance, MAX_GENERIC_INSTANCES, Type};
 
-fn specialize_block(
-    block: &crate::TemplateBlock,
+fn specialize_value(
+    value: &crate::TemplateValue,
     instance: &GenericInstance,
     params: &[HirParam],
-    result: yom_types::Type,
-) -> Option<HirBlock> {
-    use crate::{TemplateStmt, TemplateValue};
-    let binding = |index: usize| {
-        let &(_, symbol, slot) = instance.locals.get(index)?;
-        Some((symbol, slot?.resolve(&instance.arguments)?))
-    };
-    let operand = |value: &TemplateValue| match value {
-        TemplateValue::Call(..) => None,
+    results: &HashMap<SymbolId, Type>,
+) -> Option<HirExpr> {
+    use crate::TemplateValue;
+    match value {
+        TemplateValue::Call(site, args) => {
+            let target = *instance.targets.get(site)?;
+            Some(HirExpr {
+                kind: HirExprKind::Call {
+                    target: CallTarget::Function(target),
+                    args: args
+                        .iter()
+                        .map(|arg| specialize_value(arg, instance, params, results))
+                        .collect::<Option<_>>()?,
+                },
+                ty: *results.get(&target)?,
+                span: *site,
+            })
+        }
         TemplateValue::Local(index, span) => {
-            let (symbol, ty) = binding(*index)?;
+            let &(_, symbol, slot) = instance.locals.get(*index)?;
             Some(HirExpr {
                 kind: HirExprKind::Local(symbol),
-                ty,
+                ty: slot?.resolve(&instance.arguments)?,
                 span: *span,
             })
         }
@@ -37,18 +48,23 @@ fn specialize_block(
                 span: *span,
             })
         }
+    }
+}
+
+fn specialize_block(
+    block: &crate::TemplateBlock,
+    instance: &GenericInstance,
+    params: &[HirParam],
+    result: Type,
+    results: &HashMap<SymbolId, Type>,
+) -> Option<HirBlock> {
+    use crate::TemplateStmt;
+    let binding = |index: usize| {
+        let &(_, symbol, slot) = instance.locals.get(index)?;
+        Some((symbol, slot?.resolve(&instance.arguments)?))
     };
-    let expression = |value: &TemplateValue, ty| match value {
-        TemplateValue::Call(site, args) => Some(HirExpr {
-            kind: HirExprKind::Call {
-                target: CallTarget::Function(*instance.targets.get(site)?),
-                args: args.iter().map(operand).collect::<Option<_>>()?,
-            },
-            ty,
-            span: *site,
-        }),
-        _ => operand(value).filter(|expr| expr.ty == ty),
-    };
+    let expression =
+        |value, ty| specialize_value(value, instance, params, results).filter(|expr| expr.ty == ty);
     let mut statements = Vec::with_capacity(block.statements.len());
     for (span, stmt) in &block.statements {
         let kind = match stmt {
@@ -80,9 +96,9 @@ fn specialize_block(
             },
             TemplateStmt::If(condition, yes, no) => HirStmtKind::If {
                 condition: condition.clone(),
-                then_block: specialize_block(yes, instance, params, result)?,
+                then_block: specialize_block(yes, instance, params, result, results)?,
                 else_block: match no {
-                    Some(no) => Some(specialize_block(no, instance, params, result)?),
+                    Some(no) => Some(specialize_block(no, instance, params, result, results)?),
                     None => None,
                 },
             },
@@ -108,6 +124,13 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         ));
     }
     let count = module.instances.len();
+    // Recursive and forward calls can reference targets not yet emitted.
+    let results: HashMap<_, _> = module
+        .instances
+        .iter()
+        .map(|pending| &pending.request)
+        .filter_map(|r| Some((r.target, r.result.resolve(&r.arguments)?)))
+        .collect();
     let mut emitted = Vec::with_capacity(count);
     for pending in &module.instances {
         let instance = &pending.request;
@@ -134,11 +157,9 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
                 span: p.span,
             });
         }
-        let ty = instance
-            .result
-            .resolve(&instance.arguments)
+        let ty = *results.get(&instance.target).ok_or_else(malformed)?;
+        let body = specialize_block(&pending.block, instance, &params, ty, &results)
             .ok_or_else(malformed)?;
-        let body = specialize_block(&pending.block, instance, &params, ty).ok_or_else(malformed)?;
         emitted.push(HirFunction {
             symbol: instance.target,
             name: format!("{}${}", instance.name, instance.target.index()),

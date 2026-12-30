@@ -61,6 +61,13 @@ also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.
 
+Instead of `let y = identity(x)` followed by `return identity(y)`, a
+wrapper can write `return identity(identity(x))`. Each call keeps its
+own result type and contract checks. In `first(identity(1), n)` with
+`first[T](a: T, b: T) -> T` and `n: u8`, the literal is checked as `u8`.
+Writing `identity[u8](1)` is also valid. Arguments still run once, left
+to right, regardless of where the compiler finds the type information.
+
 Instead of writing a separate selection function for each type, use
 ordinary branches and return a parameter on each path:
 

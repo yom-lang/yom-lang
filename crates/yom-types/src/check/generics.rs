@@ -383,6 +383,8 @@ impl<'m> TypeChecker<'_, 'm> {
             inputs: indices,
         };
         self.check_template_block(&f.body, f, &mut body)?;
+        // Inference visits stronger evidence first; expansion follows source order.
+        body.calls.sort_by_key(|call| call.span.start());
         if !block_always_returns(&f.body) {
             self.error(
                 DiagnosticCode::MISSING_RETURN,
@@ -400,7 +402,10 @@ impl<'m> TypeChecker<'_, 'm> {
         value: &Expr,
         expected: Option<GenericSlot>,
     ) -> Option<GenericSlot> {
-        let actual = if matches!(value.kind, ExprKind::Call { .. }) {
+        let actual = if self.fixed_expression(value, None) {
+            let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
+            GenericSlot::from_pattern(&Pattern::Known(ty))?
+        } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
             self.binding_slot(body, value)?
@@ -456,55 +461,49 @@ impl<'m> TypeChecker<'_, 'm> {
             return None;
         }
         let mut slots = vec![None; sig.declaration.type_params.len()];
-        if let Some(explicit) = type_args {
-            if explicit.len() != slots.len() {
-                return None;
-            }
-            for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
-                if ty.array.is_some() || ty.type_args.is_some() {
-                    return None;
-                }
-                let i = f.type_params.iter().position(|p| p.name == ty.name.name)?;
-                *slot = Some(GenericSlot::Parameter(i));
-            }
-        }
         let inputs = sig
             .inputs
             .iter()
             .map(GenericSlot::from_pattern)
             .collect::<Option<Vec<_>>>()?;
-        for (slot, arg) in inputs.into_iter().zip(args) {
-            if let GenericSlot::Fixed(p) = slot
-                && self.fixed_expression(arg, None)
-            {
-                self.infer_expr(arg, Some(Type::Primitive(p)));
-                continue;
-            }
-            let input = self.binding_slot(body, arg)?;
-            let expected = match slot {
-                GenericSlot::Parameter(i) => slots[i].replace(input),
-                fixed => Some(fixed),
-            };
-            if let Some(previous) = expected
-                && previous != input
-            {
-                let name = match previous {
-                    GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
-                    GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
-                };
+        if let Some(explicit) = type_args {
+            if explicit.len() != slots.len() {
                 self.error(
-                    DiagnosticCode::TYPE_MISMATCH,
-                    format!("expected `{name}`"),
-                    arg.span,
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "expected {} type arguments for `{}`",
+                        slots.len(),
+                        name.name
+                    ),
+                    callee.span,
                 );
                 return None;
             }
+            for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
+                *slot = Some(GenericSlot::from_pattern(&self.pattern(
+                    ty,
+                    &f.type_params,
+                    false,
+                ))?);
+            }
+        }
+        if let GenericSlot::Parameter(i) = out {
+            slots[i] = slots[i].or(expected);
+        }
+        let mut operands: Vec<_> = inputs.into_iter().zip(args).collect();
+        operands.sort_by_cached_key(|(_, arg)| self.evidence_priority(arg));
+        for (slot, arg) in operands {
+            let context = match slot {
+                GenericSlot::Parameter(i) => slots[i],
+                fixed => Some(fixed),
+            };
+            let input = self.template_operand(f, body, arg, context)?;
+            if let GenericSlot::Parameter(i) = slot {
+                slots[i].get_or_insert(input);
+            }
         }
         let actual = match out {
-            GenericSlot::Parameter(i) => {
-                slots[i] = slots[i].or(expected);
-                slots[i]?
-            }
+            GenericSlot::Parameter(i) => slots[i]?,
             fixed => fixed,
         };
         body.calls.push(TemplateCall {
