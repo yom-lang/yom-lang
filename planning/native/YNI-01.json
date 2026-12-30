@@ -1,5 +1,6 @@
 {
-  "id":"YNI-01","status":"review","required_phase_gate":"P3",
+  "id":"YNI-01","status":"completed","required_phase_gate":"P3",
+  "review":"Independent ACCEPT ses_d38470822ffe5sfNfnA5FjWffU through 70d2858, no blockers. Lead accepted 2026-12-30. Workspace scope and final dual-host fixture coverage accepted. Carry sole-string schema 2 regression and parse_descriptor comment cleanup to YNI-02.",
   "requalification":"https://github.com/yom-lang/yom-lang/actions/runs/52788959891 at 70d2858d32ecafdb19c3c23e6f1c9255891a87a2 passed Linux GNU 163396901223 and Windows x64 MSVC 163396901723 after correcting the fixture descriptor.",
   "evidence":["Interface ACCEPT ses_d38636602ffec1s6WQfj10ham0 after explicit flavor and verifier scope. Baseline build 20261230T154310Z-5394ac946e4f and release foreign_calls 20261230T154645Z-7f78faef6584 passed after early no-sync attempted before staging completed.",
     "Linux initial typed implementation: 20261230T155208Z-6a4e22701f83 foreign_calls 6 passed, manual timing ignored; 20261230T155415Z-8c67a7c59282 native_packages 14 passed. Workspace check 20261230T155459Z-797ad8e39cdb passed formatting, locked clippy -D warnings, build and tests before marker scratch reuse, reverse-order regression and final symbol scan.",

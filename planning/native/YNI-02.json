@@ -1,0 +1,20 @@
+{
+  "id":"YNI-02","phase":4,"status":"pending","required_phase_gate":"P3",
+  "title":"Generate synchronous C and Rust adapters from shared ADR-036 exports",
+  "dependencies":["YNI-01","NI-02"],
+  "specifications":["docs/ADR-036.md","docs/ADR-035.md","planning/native/NI-02.md","docs/CONTRACTS.md"],
+  "scope":["Explicit package-author command; compile generated wrappers against independent C header and Rust rlib fixtures. Preserve NI-02 schema 1 tooling."],
+  "out_of_scope":["Compiler behavior changes, implicit builds, arbitrary header parsing, callbacks, retained pointers, owned buffers, publishing, caching and Alpha 5 merge."],
+  "allowed_files":["native-lab/sdk/yni/**",".github/workflows/ni-compiler.yml","crates/yom-driver/src/native.rs (parse_descriptor comment only)","planning/native/YNI-02.json","planning/native-integration.md","planning/CURRENT.md"],
+  "inputs":["python native-lab/sdk/yni/generate.py DESCRIPTION NEW_DIRECTORY. Strict UTF-8 JSON: schema 2, abi_major 1, package, exports (exact ADR-036 symbol/profile pairs), ownership 'read_call_only', panic 'abort'. Fixed provider.h and provider crate, function names identical to export keys. Reject duplicate/unknown keys, malformed profiles and symbols, unsafe identifiers and unsupported policies before writing."],
+  "outputs":["Deterministic adapter.c, adapter.rs and exports.json (package, schema, abi_major, exports for descriptor assembly). Package author supplies target, verified archive digest/path and system libraries after compilation."],
+  "deliverables":["Documented standalone generator, positive and negative fixtures, dual-host evidence and review."],
+  "acceptance_criteria":[
+    "C provider returns int32_t status with ordered expanded inputs and private signed output; publish output only on success. Rust provider accepts i64 and borrowed &str, returns Result<i64,i32>; Err(0) becomes provider failure. Validate null, length and UTF-8 before Rust references, document pointer validity and aliasing preconditions and every unsafe invariant. No unwinding or retention.",
+    "Compile adapters against separate provider.h and provider rlib; incompatible provider signatures must fail compilation. Generate twice and compare bytes. Reject unsupported profiles, retention, malformed symbols and duplicate keys with no partial outputs.",
+    "Same ordinary Yom app against each archive: sole string signed -7 and status 2 -> Err(2), mixed int/string/int/string with café and embedded NUL, status 1 and unknown provider failure. Check and build after removing provider sources. Existing legacy status 2 -> Err(3) regression stays green.",
+    "No new verifier or compiler paths; retain YNI-01 paired benchmark baseline. Independent review and both hosts required."
+  ],
+  "validation_commands":["Extend ni-compiler.yml paths and both existing initialized host steps: cargo build --locked -p yom-cli then python native-lab/sdk/yni/check.py. Retain existing targeted compiler tests. Run equivalent commands via isolated YomYNI01 rbuild staging plus rbuild --profile check; record jobs, SHA and Actions URL."],
+  "review_required":true
+}
