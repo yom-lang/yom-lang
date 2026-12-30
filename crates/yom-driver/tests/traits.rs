@@ -474,6 +474,18 @@ fn trait_declarations_validate_storage_types_without_impls() {
             "struct Big[T]:\n    value: T\ntrait Weird:\n    fn take(self, values: [Big[[int; 1048576]]; 9])\nfn main():\n    print(0)\n",
             DiagnosticCode::LITERAL_OUT_OF_RANGE,
         ),
+        (
+            "struct Big:\n    a: int\n    b: int\n    c: int\n    d: int\n    e: int\n    f: int\n    g: int\n    h: int\n    i: int\ntrait Weird:\n    fn take(self, values: [Big; 1048576])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
+        (
+            "struct Big9[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\ntrait Weird:\n    fn take(self, value: Big9[[int; 1048576]])\nfn main():\n    print(0)\n",
+            DiagnosticCode::STRUCT_ERROR,
+        ),
+        (
+            "struct Big9[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\ntrait Weird:\n    fn take(self, values: [Big9[Option[int]]; 1048576])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
     ] {
         let result = checked(source);
         assert!(
@@ -485,6 +497,21 @@ fn trait_declarations_validate_storage_types_without_impls() {
             result.diagnostics
         );
     }
+    let resource_array = checked(concat!(
+        "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\n",
+        "trait Weird:\n    fn take(self, values: [Result[Ticket, int]; 2])\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert_eq!(
+        resource_array.diagnostics.len(),
+        1,
+        "{:?}",
+        resource_array.diagnostics
+    );
+    assert_eq!(
+        resource_array.diagnostics[0].code,
+        DiagnosticCode::INVALID_RESOURCE
+    );
 }
 
 #[test]

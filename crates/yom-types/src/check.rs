@@ -1899,7 +1899,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         for (name, symbol) in &self.enum_symbols {
             self.nominal_names.insert(*symbol, name.clone());
         }
-        self.validate_trait_declarations(module);
         self.check_nominal_layouts_and_bodies(module);
     }
 
@@ -2311,6 +2310,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // `Option[T]` copyable flags (computed while some payload layout
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
+        self.validate_trait_declarations(module);
 
         for function in &module.functions {
             if function.type_params.is_empty() {
@@ -2818,7 +2818,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
             if bindings.validate_only {
-                self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
+                self.validate_nominal_bindings(
+                    &decl.name,
+                    decl.type_params.len(),
+                    false,
+                    ty,
+                    bindings,
+                );
                 return Type::Struct(symbol);
             }
             return self.resolve_nominal_instance(
@@ -2833,7 +2839,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
         {
             if bindings.validate_only {
-                self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
+                self.validate_nominal_bindings(
+                    &decl.name,
+                    decl.type_params.len(),
+                    true,
+                    ty,
+                    bindings,
+                );
                 return Type::Enum(symbol);
             }
             return self.resolve_nominal_instance(
@@ -2957,13 +2969,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
             let err_ty = self.resolve_type_with(err_arg, false, bindings);
             if bindings.validate_only {
+                let mut resource_payload = false;
                 if self.is_resource_ty(ok_ty) {
                     self.error_resource_storage(ok_ty, ok_arg.span, "a `Result` success payload");
+                    resource_payload = true;
                 }
                 if self.is_resource_ty(err_ty) {
                     self.error_resource_storage(err_ty, err_arg.span, "a `Result` error payload");
+                    resource_payload = true;
                 }
-                return Self::validation_enum_type();
+                return if resource_payload {
+                    Type::Error
+                } else {
+                    Self::validation_enum_type()
+                };
             }
             if ok_ty.is_error() || err_ty.is_error() {
                 return Type::Error;
@@ -3180,11 +3199,17 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         };
         let element_layout = match array_element {
             ArrayElement::Primitive(primitive) => Some(primitive.layout()),
-            ArrayElement::Struct(symbol) => self
-                .info
-                .struct_by_symbol(symbol)
-                .map(|info| info.layout)
-                .or_else(|| self.validation_nominal_layout(element_expr, bindings)),
+            ArrayElement::Struct(symbol) => match self.info.struct_by_symbol(symbol) {
+                Some(info) => Some(info.layout),
+                None => match self.validation_layout(element_expr, bindings) {
+                    Some(Ok(layout)) => Some(layout),
+                    Some(Err(message)) => {
+                        self.error(DiagnosticCode::LITERAL_OUT_OF_RANGE, message, span);
+                        return Type::Error;
+                    }
+                    None => None,
+                },
+            },
         };
         if !self.validate_array_layout_value(element_layout, length, span) {
             return Type::Error;
@@ -3195,17 +3220,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
     }
 
-    fn validation_nominal_layout(
-        &self,
-        ty: &TypeExpr,
-        bindings: &TypeBindings<'_>,
-    ) -> Option<Layout> {
+    fn validation_type(&self, ty: &TypeExpr, bindings: &TypeBindings<'_>) -> Option<Type> {
         if let Some(array) = &ty.array {
-            let element = self.validation_nominal_layout(&array.element, bindings)?;
-            return array_layout(element, array.length).ok();
+            return Some(Type::Array {
+                element: ArrayElement::Primitive(Primitive::Bool),
+                length: array.length,
+            });
         }
         if ty.name.name == "Self" {
-            return bindings.self_type.and_then(|ty| self.info.layout_of(ty));
+            return bindings.self_type.filter(|ty| !ty.is_error());
         }
         if let Some(index) = bindings
             .params
@@ -3216,10 +3239,61 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 .args
                 .get(index)
                 .copied()
-                .and_then(|ty| self.info.layout_of(ty));
+                .filter(|ty| !ty.is_error());
         }
         if let Some(primitive) = Primitive::from_name(&ty.name.name) {
-            return Some(primitive.layout());
+            return Some(Type::Primitive(primitive));
+        }
+        if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
+            return Some(Type::Struct(symbol));
+        }
+        if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
+            return Some(Type::Enum(symbol));
+        }
+        if ty.name.name == "Option"
+            || ty.name.name == "Result"
+            || ty.name.name == "InputError"
+            || ty.name.name == "JsonError"
+            || os_enum_from_name(&ty.name.name).is_some()
+        {
+            return Some(Self::validation_enum_type());
+        }
+        sealed_type_from_name(&ty.name.name)
+    }
+
+    fn validation_layout(
+        &self,
+        ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
+    ) -> Option<Result<Layout, String>> {
+        if let Some(array) = &ty.array {
+            let element = match self.validation_layout(&array.element, bindings)? {
+                Ok(layout) => layout,
+                Err(message) => return Some(Err(message)),
+            };
+            return Some(
+                array_layout(element, array.length)
+                    .map_err(|_| "array layout overflows the target size".to_owned()),
+            );
+        }
+        if ty.name.name == "Self" {
+            let ty = bindings.self_type.filter(|ty| !ty.is_error())?;
+            return self.info.layout_of(ty).map(Ok);
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            let ty = bindings
+                .args
+                .get(index)
+                .copied()
+                .filter(|ty| !ty.is_error())?;
+            return self.info.layout_of(ty).map(Ok);
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return Some(Ok(primitive.layout()));
         }
         if let Some(symbol) = self.struct_symbols.get(&ty.name.name).copied() {
             if let Some(decl) = self.struct_templates.get(&symbol).copied() {
@@ -3234,7 +3308,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         .iter()
                         .position(|param| param.name == field.ty.name.name)
                     {
-                        self.validation_nominal_layout(&args[index], bindings)?
+                        match self.validation_layout(&args[index], bindings)? {
+                            Ok(layout) => layout,
+                            Err(message) => return Some(Err(message)),
+                        }
                     } else if field.ty.array.is_none() && field.ty.type_args.is_none() {
                         Primitive::from_name(&field.ty.name.name)?.layout()
                     } else {
@@ -3242,22 +3319,107 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     };
                     layouts.push(layout);
                 }
-                return crate::layout::struct_layout(&layouts)
-                    .ok()
-                    .map(|(layout, _)| layout);
+                return Some(
+                    crate::layout::struct_layout(&layouts)
+                        .map(|(layout, _)| layout)
+                        .map_err(|_| "struct size overflows the target".to_owned()),
+                );
             }
-            return self.info.struct_by_symbol(symbol).map(|info| info.layout);
+            return self
+                .info
+                .struct_by_symbol(symbol)
+                .map(|info| Ok(info.layout));
         }
         if let Some(symbol) = self.enum_symbols.get(&ty.name.name).copied() {
-            return self.info.enum_by_symbol(symbol).map(|info| info.layout);
+            if let Some((decl, _)) = self.enum_templates.get(&symbol).cloned() {
+                let args = ty.type_args.as_deref().unwrap_or_default();
+                if args.len() != decl.type_params.len() {
+                    return None;
+                }
+                let mut payloads = Vec::with_capacity(decl.variants.len());
+                for variant in &decl.variants {
+                    let mut payload = Vec::with_capacity(variant.payload.len());
+                    for payload_ty in &variant.payload {
+                        let resolved = if let Some(index) = decl
+                            .type_params
+                            .iter()
+                            .position(|param| param.name == payload_ty.name.name)
+                        {
+                            self.validation_type(&args[index], bindings)?
+                        } else {
+                            self.validation_type(payload_ty, bindings)?
+                        };
+                        payload.push(resolved);
+                    }
+                    payloads.push(payload);
+                }
+                return Some(match enum_layout_from_payloads(&payloads) {
+                    Ok((layout, _, _)) => Ok(layout),
+                    Err(LayoutCheckError::Layout(message)) => Err(message),
+                    Err(LayoutCheckError::Cycle { name }) => {
+                        Err(format!("enum layout cycle involving `{name}`"))
+                    }
+                });
+            }
+            return self.info.enum_by_symbol(symbol).map(|info| Ok(info.layout));
         }
-        sealed_type_from_name(&ty.name.name).map(|_| Layout { size: 8, align: 8 })
+        if ty.name.name == "Option"
+            && !self.struct_symbols.contains_key("Option")
+            && !self.enum_symbols.contains_key("Option")
+        {
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            let [payload] = args else {
+                return None;
+            };
+            let payload = self.validation_type(payload, bindings)?;
+            if payload == Type::Primitive(Primitive::Void) {
+                return None;
+            }
+            return Some(match enum_layout_from_payloads(&[vec![], vec![payload]]) {
+                Ok((layout, _, _)) => Ok(layout),
+                Err(LayoutCheckError::Layout(message)) => Err(message),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    Err(format!("enum layout cycle involving `{name}`"))
+                }
+            });
+        }
+        if ty.name.name == "Result"
+            && !self.struct_symbols.contains_key("Result")
+            && !self.enum_symbols.contains_key("Result")
+        {
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            let [ok, err] = args else {
+                return None;
+            };
+            let ok = self.validation_type(ok, bindings)?;
+            let err = self.validation_type(err, bindings)?;
+            let ok_payload = if ok == Type::Primitive(Primitive::Void) {
+                Vec::new()
+            } else {
+                vec![ok]
+            };
+            return Some(match enum_layout_from_payloads(&[ok_payload, vec![err]]) {
+                Ok((layout, _, _)) => Ok(layout),
+                Err(LayoutCheckError::Layout(message)) => Err(message),
+                Err(LayoutCheckError::Cycle { name }) => {
+                    Err(format!("enum layout cycle involving `{name}`"))
+                }
+            });
+        }
+        if ty.name.name == "InputError"
+            || ty.name.name == "JsonError"
+            || os_enum_from_name(&ty.name.name).is_some()
+        {
+            return Some(Ok(Layout { size: 8, align: 8 }));
+        }
+        sealed_type_from_name(&ty.name.name).map(|_| Ok(Layout { size: 8, align: 8 }))
     }
 
     fn validate_nominal_bindings(
         &mut self,
         name: &Ident,
         arity: usize,
+        is_enum: bool,
         ty: &TypeExpr,
         bindings: &TypeBindings<'_>,
     ) {
@@ -3279,6 +3441,37 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let resolved = self.resolve_type_with(arg, false, bindings);
             if self.is_resource_ty(resolved) {
                 self.error_resource_storage(resolved, arg.span, "a generic type argument");
+            }
+        }
+        if let Some(layout) = self.validation_layout(ty, bindings) {
+            match layout {
+                Ok(layout) if layout.size > MAX_AGGREGATE_BYTES => {
+                    if is_enum {
+                        self.error(
+                            DiagnosticCode::ENUM_ERROR,
+                            format!(
+                                "enum size {} exceeds the Phase 2 limit of {MAX_AGGREGATE_BYTES} bytes",
+                                layout.size
+                            ),
+                            ty.span,
+                        );
+                    } else {
+                        self.error(
+                            DiagnosticCode::STRUCT_ERROR,
+                            "generic struct exceeds the maximum layout size",
+                            ty.span,
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(message) => {
+                    let code = if is_enum {
+                        DiagnosticCode::ENUM_ERROR
+                    } else {
+                        DiagnosticCode::STRUCT_ERROR
+                    };
+                    self.error(code, message, ty.span);
+                }
             }
         }
     }
