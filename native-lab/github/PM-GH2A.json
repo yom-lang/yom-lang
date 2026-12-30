@@ -1,10 +1,12 @@
 {
   "id": "PM-GH2A",
-  "status": "testing",
+  "status": "completed",
   "evidence": [
+    "Independent implementation review ACCEPT ses_d388dc4f0ffeshYYMF4Y9oUVIy: no blocking findings. Reviewer confirmed both published tags and fixture bytes; CI outcomes taken from recorded evidence. Scope is the standalone package lab only.",
     "Independent interface review ACCEPT ses_d388dc4f0ffeshYYMF4Y9oUVIy for the owner-approved public two-repo scope.",
     "Published https://github.com/yom-lang/fixture-arithmetic/tree/v1.0.0 and https://github.com/yom-lang/fixture-stock/tree/v1.0.0 as source fixtures only.",
-    "At 89e8be19308b675a61d27b803b1a6b34a48ccb94 https://github.com/yom-lang/yom-lang/actions/runs/52775536419 Linux job 163351007444 passed; Windows 163351006867 failed four tests because Python 3.11 platform.machine invoked a subprocess. Scope extended to package_files.py host detection only; retain the subprocess audit."
+    "At 89e8be19308b675a61d27b803b1a6b34a48ccb94 https://github.com/yom-lang/yom-lang/actions/runs/52775536419 Linux job 163351007444 passed; Windows 163351006867 failed four tests because Python 3.11 platform.machine invoked a subprocess. Scope extended to package_files.py host detection only; retain the subprocess audit.",
+    "At 73d702cd3e9a4f5f197ada2da1827cc4e481a48c https://github.com/yom-lang/yom-lang/actions/runs/52775882520 Windows MSVC job 163352145565 and Linux GNU job 163352146186 passed the GH1 suite and live GH2A qualification including restored output 5,5,0 and offline tampering rejection."
   ],
   "title": "Dual-host GitHub root packages and compiler qualification",
   "required_phase_gate": "P3",
