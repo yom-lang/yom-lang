@@ -1,0 +1,608 @@
+//! Strict `native.json` descriptor validation for local native
+//! packages (ADR-034).
+//!
+//! Schema 1 is fixture-private: it defines exactly the fields below
+//! and nothing else. Parsing rejects duplicate keys at every level
+//! through a custom visitor, so serde's default last-value-wins
+//! object handling cannot hide a repeated field. Validation never
+//! executes provider code or package scripts; it only reads the
+//! descriptor and the artifact bytes to check the recorded SHA-256.
+//! Every failure is a field-specific `String` error that the loader
+//! reports as `E2024` at the importer's `import` span.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
+use sha2::{Digest, Sha256};
+use yom_source::{SourceId, SourceMap, SourceSpan};
+
+/// The one reviewed export profile of schema 1 (ADR-034):
+/// `fn(string) -> Result[int, int]` borrowed for the call.
+pub(crate) const NATIVE_PROFILE: &str = "borrowed_bytes_to_int_v1";
+
+/// The checked physical form of one native artifact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeArtifactKind {
+    /// A single relocatable object (`.obj`/`.o`).
+    Object,
+    /// A static library archive (`.lib`/`.a`).
+    Staticlib,
+}
+
+/// One validated native export: its Yom name, exact C symbol, and
+/// compiler-private virtual symbol span.
+#[derive(Clone, Debug)]
+pub(crate) struct NativeExport {
+    /// Yom export name (`[a-z][a-z0-9_]*`).
+    pub name: String,
+    /// Virtual source span whose text is exactly the C symbol.
+    pub symbol_span: SourceSpan,
+}
+
+/// One validated native package: descriptor facts plus the virtual
+/// export spans minted for codegen.
+#[derive(Clone, Debug)]
+pub(crate) struct NativePackage {
+    /// Package name (equal to `[package] name`).
+    pub package: String,
+    /// Strictly resolved artifact file inside the package root.
+    pub artifact_file: PathBuf,
+    /// Recorded (and verified) artifact SHA-256, lowercase hex.
+    pub artifact_sha256: String,
+    /// Physical artifact kind for linker staging.
+    pub artifact_kind: NativeArtifactKind,
+    /// Exports in descriptor order.
+    pub exports: Vec<NativeExport>,
+}
+
+/// One linker input an analysis must supply for a native package:
+/// the exact artifact bytes location, digest, and kind.
+#[derive(Clone, Debug)]
+pub(crate) struct NativeLinkInput {
+    /// Package name.
+    pub package: String,
+    /// Resolved artifact path.
+    pub path: PathBuf,
+    /// Expected SHA-256, lowercase hex.
+    pub sha256: String,
+    /// Physical artifact kind.
+    pub kind: NativeArtifactKind,
+}
+
+/// Computes the lowercase hex SHA-256 digest of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut text = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// The raw descriptor document, before cross-field validation.
+#[derive(Debug)]
+struct RawDescriptor {
+    schema: serde_json::Value,
+    package: serde_json::Value,
+    abi_major: serde_json::Value,
+    target: serde_json::Value,
+    artifact: RawArtifact,
+    exports: Exports,
+}
+
+#[derive(Debug)]
+struct RawArtifact {
+    path: serde_json::Value,
+    sha256: serde_json::Value,
+}
+
+#[derive(Debug)]
+struct RawExport {
+    symbol: serde_json::Value,
+    profile: serde_json::Value,
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+fn expect_integer(value: &serde_json::Value, field: &str) -> Result<i64, String> {
+    match value {
+        serde_json::Value::Number(number) => number.as_i64().ok_or_else(|| {
+            format!(
+                "field `{field}` must be an integer, found {}",
+                json_type_name(value)
+            )
+        }),
+        _ => Err(format!(
+            "field `{field}` must be an integer, found {}",
+            json_type_name(value)
+        )),
+    }
+}
+
+fn expect_string<'a>(value: &'a serde_json::Value, field: &str) -> Result<&'a str, String> {
+    value.as_str().ok_or_else(|| {
+        format!(
+            "field `{field}` must be a string, found {}",
+            json_type_name(value)
+        )
+    })
+}
+
+fn is_ascii_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    chars.all(|character| {
+        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+    })
+}
+
+fn is_valid_symbol(text: &str) -> bool {
+    let Some(middle) = text
+        .strip_prefix("yom_")
+        .and_then(|rest| rest.strip_suffix("_v1_count"))
+    else {
+        return false;
+    };
+    is_ascii_identifier(middle)
+}
+
+fn is_lower_hex_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Validates the descriptor-relative artifact path spelling and
+/// resolves it strictly inside `package_root`.
+fn resolve_artifact_path(
+    package_root: &Path,
+    relative: &str,
+) -> Result<(PathBuf, NativeArtifactKind), String> {
+    if relative.is_empty() || relative.contains('\\') || relative.starts_with('/') {
+        return Err(format!(
+            "field `artifact.path` must be a relative /-separated path, got {relative:?}"
+        ));
+    }
+    let mut components = relative.split('/');
+    if components.any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(format!(
+            "field `artifact.path` must not contain empty, `.` or `..` components, got {relative:?}"
+        ));
+    }
+    let file_name = relative.rsplit('/').next().unwrap_or_default();
+    let kind = if file_name.ends_with(".obj") || file_name.ends_with(".o") {
+        NativeArtifactKind::Object
+    } else if file_name.ends_with(".lib") || file_name.ends_with(".a") {
+        NativeArtifactKind::Staticlib
+    } else {
+        return Err(format!(
+            "field `artifact.path` must name a .obj/.o object or .lib/.a static library, got {relative:?}"
+        ));
+    };
+    let candidate = package_root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let resolved = candidate
+        .canonicalize()
+        .map_err(|error| format!("field `artifact.path` cannot be resolved: {error}"))?;
+    let root = package_root
+        .canonicalize()
+        .map_err(|error| format!("package root cannot be resolved: {error}"))?;
+    if !resolved.starts_with(&root) {
+        return Err("field `artifact.path` escapes the package directory".to_owned());
+    }
+    if !resolved.is_file() {
+        return Err("field `artifact.path` is not a regular file".to_owned());
+    }
+    Ok((resolved, kind))
+}
+
+impl<'de> Deserialize<'de> for RawDescriptor {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RawVisitor;
+
+        impl<'de> Visitor<'de> for RawVisitor {
+            type Value = RawDescriptor;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("native descriptor object")
+            }
+
+            fn visit_map<A>(self, mut access: A) -> Result<RawDescriptor, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                const REQUIRED: &[&str] = &[
+                    "schema",
+                    "package",
+                    "abi_major",
+                    "target",
+                    "artifact",
+                    "exports",
+                ];
+                let mut seen: Vec<String> = Vec::new();
+                let mut schema = None;
+                let mut package = None;
+                let mut abi_major = None;
+                let mut target = None;
+                let mut artifact = None;
+                let mut exports = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    if seen.contains(&key) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate key `{key}` in native descriptor object"
+                        )));
+                    }
+                    seen.push(key.clone());
+                    match key.as_str() {
+                        "schema" => schema = Some(access.next_value()?),
+                        "package" => package = Some(access.next_value()?),
+                        "abi_major" => abi_major = Some(access.next_value()?),
+                        "target" => target = Some(access.next_value()?),
+                        "artifact" => artifact = Some(access.next_value()?),
+                        "exports" => exports = Some(access.next_value()?),
+                        other => {
+                            return Err(de::Error::custom(format!(
+                                "field `{other}` is unknown in native descriptor object"
+                            )));
+                        }
+                    }
+                }
+                for key in REQUIRED {
+                    if !seen.iter().any(|seen_key| seen_key == key) {
+                        return Err(de::Error::custom(format!(
+                            "field `{key}` is missing in native descriptor object"
+                        )));
+                    }
+                }
+                Ok(RawDescriptor {
+                    schema: schema.expect("checked above"),
+                    package: package.expect("checked above"),
+                    abi_major: abi_major.expect("checked above"),
+                    target: target.expect("checked above"),
+                    artifact: artifact.expect("checked above"),
+                    exports: exports.expect("checked above"),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(RawVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawArtifact {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RawVisitor;
+
+        impl<'de> Visitor<'de> for RawVisitor {
+            type Value = RawArtifact;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("native artifact object")
+            }
+
+            fn visit_map<A>(self, mut access: A) -> Result<RawArtifact, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen: Vec<String> = Vec::new();
+                let mut path = None;
+                let mut sha256 = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    if seen.contains(&key) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate key `{key}` in artifact object"
+                        )));
+                    }
+                    seen.push(key.clone());
+                    match key.as_str() {
+                        "path" => path = Some(access.next_value()?),
+                        "sha256" => sha256 = Some(access.next_value()?),
+                        other => {
+                            return Err(de::Error::custom(format!(
+                                "field `artifact.{other}` is unknown"
+                            )));
+                        }
+                    }
+                }
+                for key in ["path", "sha256"] {
+                    if !seen.iter().any(|seen_key| seen_key == key) {
+                        return Err(de::Error::custom(format!(
+                            "field `artifact.{key}` is missing"
+                        )));
+                    }
+                }
+                Ok(RawArtifact {
+                    path: path.expect("checked above"),
+                    sha256: sha256.expect("checked above"),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(RawVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for RawExport {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RawVisitor;
+
+        impl<'de> Visitor<'de> for RawVisitor {
+            type Value = RawExport;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("native export object")
+            }
+
+            fn visit_map<A>(self, mut access: A) -> Result<RawExport, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen: Vec<String> = Vec::new();
+                let mut symbol = None;
+                let mut profile = None;
+                while let Some(key) = access.next_key::<String>()? {
+                    if seen.contains(&key) {
+                        return Err(de::Error::custom(format!(
+                            "duplicate key `{key}` in export object"
+                        )));
+                    }
+                    seen.push(key.clone());
+                    match key.as_str() {
+                        "symbol" => symbol = Some(access.next_value()?),
+                        "profile" => profile = Some(access.next_value()?),
+                        other => {
+                            return Err(de::Error::custom(format!(
+                                "field `exports.<name>.{other}` is unknown"
+                            )));
+                        }
+                    }
+                }
+                for key in ["symbol", "profile"] {
+                    if !seen.iter().any(|seen_key| seen_key == key) {
+                        return Err(de::Error::custom(format!(
+                            "field `exports.<name>.{key}` is missing"
+                        )));
+                    }
+                }
+                Ok(RawExport {
+                    symbol: symbol.expect("checked above"),
+                    profile: profile.expect("checked above"),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(RawVisitor)
+    }
+}
+
+/// Strictly parses the duplicate-rejecting exports object: duplicate
+/// export keys are reported with the exports field, never merged.
+fn deserialize_exports<'de, D>(deserializer: D) -> Result<Vec<(String, RawExport)>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ExportsVisitor;
+
+    impl<'de> Visitor<'de> for ExportsVisitor {
+        type Value = Vec<(String, RawExport)>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("native exports object")
+        }
+
+        fn visit_map<A>(self, mut access: A) -> Result<Vec<(String, RawExport)>, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut entries: Vec<(String, RawExport)> = Vec::new();
+            while let Some(key) = access.next_key::<String>()? {
+                if entries.iter().any(|(seen, _)| seen == &key) {
+                    return Err(de::Error::custom(format!(
+                        "duplicate key `{key}` in exports object"
+                    )));
+                }
+                let value = access.next_value()?;
+                entries.push((key, value));
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(ExportsVisitor)
+}
+
+/// The duplicate-rejecting exports object as a serde value.
+#[derive(Debug)]
+struct Exports(Vec<(String, RawExport)>);
+
+impl<'de> Deserialize<'de> for Exports {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserialize_exports(deserializer).map(Exports)
+    }
+}
+
+/// Parses `text` as a strict schema-1 descriptor document without
+/// cross-field validation. Duplicate keys at any level and
+/// non-JSON constants are rejected with field-specific messages.
+fn parse_descriptor(text: &str) -> Result<RawDescriptor, String> {
+    let mut stream = serde_json::Deserializer::from_str(text);
+    let raw = RawDescriptor::deserialize(&mut stream)
+        .map_err(|error| format!("invalid native descriptor JSON: {error}"))?;
+    stream
+        .end()
+        .map_err(|error| format!("invalid native descriptor JSON: {error}"))?;
+    Ok(raw)
+}
+
+/// Validates one `native.json` descriptor for the package rooted at
+/// `package_root`, minting one compiler-private virtual source file
+/// per export in `sources` and returning the validated package.
+///
+/// `expected_package` is the manifest `[package] name`; the host
+/// target is `yom_codegen::Target::DEFAULT`'s triple. The artifact
+/// bytes are read once to verify the recorded SHA-256; nothing is
+/// executed.
+pub(crate) fn validate_native_package(
+    package_root: &Path,
+    descriptor_path: &Path,
+    expected_package: &str,
+    sources: &mut SourceMap,
+) -> Result<NativePackage, String> {
+    let text = fs::read_to_string(descriptor_path)
+        .map_err(|error| format!("cannot read native descriptor: {error}"))?;
+    let raw = parse_descriptor(&text)?;
+
+    if expect_integer(&raw.schema, "schema")? != 1 {
+        return Err("field `schema` must be integer 1".to_owned());
+    }
+    let package = expect_string(&raw.package, "package")?;
+    if package != expected_package {
+        return Err(format!(
+            "field `package` must equal the manifest package name `{expected_package}`, got `{package}`"
+        ));
+    }
+    if expect_integer(&raw.abi_major, "abi_major")? != 1 {
+        return Err("field `abi_major` must be integer 1".to_owned());
+    }
+    let host_target = crate::target::DEFAULT_TARGET.triple();
+    let target = expect_string(&raw.target, "target")?;
+    if target != host_target {
+        return Err(format!(
+            "field `target` must equal the host target `{host_target}`, got `{target}`"
+        ));
+    }
+
+    let artifact_path = expect_string(&raw.artifact.path, "artifact.path")?;
+    let (artifact_file, artifact_kind) = resolve_artifact_path(package_root, artifact_path)?;
+    let artifact_sha256 = expect_string(&raw.artifact.sha256, "artifact.sha256")?;
+    if !is_lower_hex_digest(artifact_sha256) {
+        return Err(
+            "field `artifact.sha256` must be exactly 64 lowercase hexadecimal digits".to_owned(),
+        );
+    }
+    let artifact_bytes = fs::read(&artifact_file)
+        .map_err(|error| format!("cannot read native artifact: {error}"))?;
+    let actual_sha256 = sha256_hex(&artifact_bytes);
+    if actual_sha256 != artifact_sha256 {
+        return Err(format!(
+            "field `artifact.sha256` mismatch: descriptor records {artifact_sha256}, \
+             artifact bytes hash to {actual_sha256}"
+        ));
+    }
+
+    if raw.exports.0.is_empty() {
+        return Err("field `exports` must be a nonempty object".to_owned());
+    }
+    let mut exports = Vec::with_capacity(raw.exports.0.len());
+    for (name, export) in &raw.exports.0 {
+        if !is_ascii_identifier(name) {
+            return Err(format!(
+                "field `exports.{name}` is not a valid export name ([a-z][a-z0-9_]*)"
+            ));
+        }
+        let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
+        if !is_valid_symbol(symbol) {
+            return Err(format!(
+                "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
+            ));
+        }
+        let profile = expect_string(&export.profile, &format!("exports.{name}.profile"))?;
+        if profile != NATIVE_PROFILE {
+            return Err(format!(
+                "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`, got `{profile}`"
+            ));
+        }
+        let virtual_name = format!("__native_{package}_{name}_{}", exports.len());
+        let file_id: SourceId = sources.add_file(virtual_name, symbol.to_owned());
+        let symbol_span = SourceSpan::from_bounds(file_id, 0, symbol.len())
+            .ok_or_else(|| "virtual native symbol span is out of range".to_owned())?;
+        exports.push(NativeExport {
+            name: name.clone(),
+            symbol_span,
+        });
+    }
+
+    Ok(NativePackage {
+        package: package.to_owned(),
+        artifact_file,
+        artifact_sha256: artifact_sha256.to_owned(),
+        artifact_kind,
+        exports,
+    })
+}
+
+/// Builds the linker input for one validated native package.
+pub(crate) fn native_link_input(package: &NativePackage) -> NativeLinkInput {
+    NativeLinkInput {
+        package: package.package.clone(),
+        path: package.artifact_file.clone(),
+        sha256: package.artifact_sha256.clone(),
+        kind: package.artifact_kind,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_hex_matches_the_standard_empty_and_abc_vectors() {
+        // FIPS 180-4 example digests.
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn duplicate_top_level_keys_are_rejected() {
+        let text = r#"{"schema": 1, "schema": 1}"#;
+        let error = parse_descriptor(text).expect_err("duplicate key must reject");
+        assert!(error.contains("duplicate key `schema`"), "{error}");
+    }
+
+    #[test]
+    fn duplicate_export_keys_are_rejected() {
+        let text = r#"{
+            "schema": 1, "package": "bytecount", "abi_major": 1,
+            "target": "x86_64-unknown-linux-gnu",
+            "artifact": {"path": "lib/x.o", "sha256": "00"},
+            "exports": {
+                "count": {"symbol": "yom_bytecount_v1_count", "profile": "borrowed_bytes_to_int_v1"},
+                "count": {"symbol": "yom_bytecount_v1_count", "profile": "borrowed_bytes_to_int_v1"}
+            }
+        }"#;
+        let error = parse_descriptor(text).expect_err("duplicate export must reject");
+        assert!(error.contains("duplicate key `count`"), "{error}");
+    }
+}

@@ -175,6 +175,16 @@ pub(crate) struct ProjectIdentity {
     pub entry: PathBuf,
 }
 
+/// Canonical identity of one native package: the pair of its
+/// canonical manifest path and canonical descriptor path (ADR-034).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct NativeIdentity {
+    /// Canonical path of the package's `yom.toml`.
+    pub manifest: PathBuf,
+    /// Canonical path of the package's native descriptor.
+    pub descriptor: PathBuf,
+}
+
 /// Stable identity of a loaded module, used to load each distinct
 /// module once and to key merged-symbol offsets in the pipeline.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -183,6 +193,20 @@ pub(crate) enum ModuleIdentity {
     Bundled(String),
     /// Project module, keyed by its canonical manifest+entry pair.
     Project(ProjectIdentity),
+    /// Native package module, keyed by its canonical
+    /// manifest+descriptor pair (ADR-034).
+    Native(NativeIdentity),
+}
+
+/// The body of one loaded module: an ordinary parsed Yom source
+/// module, or a validated native package with no Yom source at all
+/// (ADR-034).
+#[derive(Debug)]
+pub(crate) enum LoadedBody {
+    /// Ordinary Yom source module.
+    Source(ParseResult),
+    /// Validated native package (no resolution/type info exists).
+    Native(crate::native::NativePackage),
 }
 
 /// A bundled module loaded from the catalog into the shared source map.
@@ -194,9 +218,9 @@ pub(crate) struct LoadedModule {
     /// bundled modules, or the canonical manifest+entry pair for
     /// project modules.
     pub identity: ModuleIdentity,
-    /// Its parse result (the driver depends on the parser, not directly
-    /// on the AST crate, so the parsed module travels inside it).
-    pub parsed: ParseResult,
+    /// Its body (the driver depends on the parser, not directly on
+    /// the AST crate, so the parsed module travels inside it).
+    pub body: LoadedBody,
     /// Its distinct source-map identity.
     pub source_id: SourceId,
     /// Catalog trusted-operation capability for this module (ADR-020).
@@ -216,6 +240,15 @@ impl LoadedModule {
     /// Returns the dotted path spelling.
     pub fn dotted_path(&self) -> String {
         self.path.join(".")
+    }
+
+    /// Returns the parse result of a source module, or `None` for a
+    /// native module.
+    pub fn parsed(&self) -> Option<&ParseResult> {
+        match &self.body {
+            LoadedBody::Source(parsed) => Some(parsed),
+            LoadedBody::Native(_) => None,
+        }
     }
 }
 
@@ -373,7 +406,7 @@ fn load_bundled_module_with_id(
             .map(|part| (*part).to_owned())
             .collect(),
         identity: ModuleIdentity::Bundled(format!("std:{dotted}")),
-        parsed,
+        body: LoadedBody::Source(parsed),
         source_id,
         trusted_ops: source_module.trusted_ops,
         bundled: true,
@@ -550,7 +583,99 @@ fn load_imports(
             )
             .with_span(import.span)]);
         }
-        let canonical = match fs::canonicalize(&dependency_manifest.entry) {
+        if let Some(descriptor_path) = &dependency_manifest.native_descriptor {
+            // ADR-034: a native package contributes no Yom source,
+            // no recursion and no merge symbols. Its descriptor and
+            // artifact are validated (including the artifact digest)
+            // and protected from output overwrite; any failure is
+            // E2024 at this import.
+            let canonical_manifest = match fs::canonicalize(&dependency_manifest.path) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: manifest `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            dependency_manifest.path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            let canonical_descriptor = match fs::canonicalize(descriptor_path) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: native descriptor `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            let key = ModuleIdentity::Native(NativeIdentity {
+                manifest: canonical_manifest.clone(),
+                descriptor: canonical_descriptor.clone(),
+            });
+            if state.loaded_by_identity.contains_key(&key) {
+                continue;
+            }
+            let package = match crate::native::validate_native_package(
+                &dependency_manifest.root,
+                descriptor_path,
+                &dependency_manifest.package_name,
+                sources,
+            ) {
+                Ok(package) => package,
+                Err(message) => {
+                    return Err(vec![
+                        Diagnostic::error(
+                            DiagnosticCode::UNKNOWN_MODULE,
+                            format!(
+                                "invalid native package `{name}` declared in `{}`: {message}",
+                                manifest.path.display()
+                            ),
+                        )
+                        .with_span(import.span),
+                    ]);
+                }
+            };
+            record_protected_path(&mut state.protected_paths, &canonical_manifest);
+            record_protected_path(&mut state.protected_paths, &canonical_descriptor);
+            record_protected_path(&mut state.protected_paths, &package.artifact_file);
+            let source_id = package
+                .exports
+                .first()
+                .map(|export| export.symbol_span.file())
+                .expect("validated native package has exports");
+            state
+                .loaded_by_identity
+                .insert(key.clone(), state.loaded.len());
+            state.loaded.push(LoadedModule {
+                path: vec![name.clone()],
+                identity: key,
+                body: LoadedBody::Native(package),
+                source_id,
+                trusted_ops: &[],
+                bundled: false,
+            });
+            continue;
+        }
+        let Some(entry_path) = dependency_manifest.entry.clone() else {
+            return Err(vec![Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "local dependency `{name}` declared in `{}` has neither a [package] entry nor a [native] descriptor",
+                    manifest.path.display()
+                ),
+            )
+            .with_span(import.span)]);
+        };
+        let canonical = match fs::canonicalize(&entry_path) {
             Ok(path) => path,
             Err(error) => {
                 return Err(vec![
@@ -559,7 +684,7 @@ fn load_imports(
                         format!(
                             "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
                             manifest.path.display(),
-                            dependency_manifest.entry.display()
+                            entry_path.display()
                         ),
                     )
                     .with_span(import.span),
@@ -639,7 +764,7 @@ fn load_imports(
         }
         record_protected_path(&mut state.protected_paths, &canonical_manifest);
         record_protected_path(&mut state.protected_paths, &canonical);
-        let source_id = match sources.load_file(&dependency_manifest.entry) {
+        let source_id = match sources.load_file(&entry_path) {
             Ok(id) => id,
             Err(error) => {
                 return Err(vec![
@@ -676,7 +801,7 @@ fn load_imports(
         state.loaded.push(LoadedModule {
             path: vec![name.clone()],
             identity: key,
-            parsed: parsed_dependency,
+            body: LoadedBody::Source(parsed_dependency),
             source_id,
             trusted_ops: &[],
             bundled: false,
@@ -1056,7 +1181,27 @@ fn process_trusted_import(
         ]);
         return Ok(TrustedFlow::Stop);
     }
-    let canonical_entry = match fs::canonicalize(&dependency_manifest.entry) {
+    if dependency_manifest.native_descriptor.is_some() {
+        // ADR-034: editor queries do not support native packages
+        // yet. Report E2024 at the import span without reading or
+        // executing any provider code, and never try to load the
+        // (absent) source entry.
+        state.diagnose(vec![
+            Diagnostic::error(
+                DiagnosticCode::UNKNOWN_MODULE,
+                format!(
+                    "native package `{name}` is not supported by editor queries yet; \
+                 remove the native dependency or use `yom check`/`yom build`"
+                ),
+            )
+            .with_span(span),
+        ]);
+        return Ok(TrustedFlow::Stop);
+    }
+    let Some(entry_path) = dependency_manifest.entry.clone() else {
+        return Err(TrustedGraphDenied);
+    };
+    let canonical_entry = match fs::canonicalize(&entry_path) {
         Ok(path) => path,
         Err(error) => {
             state.diagnose(vec![
@@ -1065,7 +1210,7 @@ fn process_trusted_import(
                     format!(
                         "cannot load local dependency `{name}` declared in `{}`: entry `{}` cannot be read: {error}",
                         manifest.path.display(),
-                        dependency_manifest.entry.display()
+                        entry_path.display()
                     ),
                 )
                 .with_span(span),
@@ -1276,7 +1421,7 @@ fn finalize_trusted_graph(
             modules.push(LoadedModule {
                 path: info.path.clone(),
                 identity: event.clone(),
-                parsed,
+                body: LoadedBody::Source(parsed),
                 source_id: info.source_id,
                 trusted_ops: &[],
                 bundled: false,
@@ -1404,7 +1549,10 @@ pub(crate) fn load_trusted_graph(
     }
     let manifest =
         crate::project::load_manifest(&canonical_manifest).map_err(|_| TrustedGraphDenied)?;
-    let canonical_entry = fs::canonicalize(&manifest.entry).map_err(|_| TrustedGraphDenied)?;
+    let Some(entry_path) = manifest.entry.clone() else {
+        return Err(TrustedGraphDenied);
+    };
+    let canonical_entry = fs::canonicalize(&entry_path).map_err(|_| TrustedGraphDenied)?;
     if canonical_entry != canonical_target || !canonical_entry.starts_with(&package_dir) {
         return Err(TrustedGraphDenied);
     }

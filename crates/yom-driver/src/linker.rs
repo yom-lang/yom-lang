@@ -12,7 +12,7 @@ use yom_source::SourceMap;
 
 use crate::pipeline::{internal_diagnostic, output_alias_diagnostic};
 use crate::target::{
-    DEFAULT_TARGET, check_runtime_matches, ensure_native_emission_supported, runtime_build_triple,
+    check_runtime_matches, ensure_native_emission_supported, runtime_build_triple,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -112,24 +112,7 @@ fn default_compiler_for(target: Target, cc_env: Option<OsString>) -> OsString {
     }
 }
 
-pub(crate) fn link_entry_for_source(
-    sources: &SourceMap,
-    verified: &VerifiedMir,
-    entry: EntryPoint,
-    output: &Path,
-    protected_sources: &[PathBuf],
-) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
-    link_entry_inner(
-        sources,
-        verified,
-        entry,
-        output,
-        DEFAULT_TARGET,
-        protected_sources,
-        LinkEnvironment::production(),
-    )
-}
-
+#[cfg(test)]
 pub(crate) fn link_entry_for_target(
     sources: &SourceMap,
     verified: &VerifiedMir,
@@ -144,10 +127,38 @@ pub(crate) fn link_entry_for_target(
         output,
         target,
         &[],
+        &[],
         LinkEnvironment::production(),
     )
 }
 
+/// Links for `target` with validated native-package inputs
+/// (ADR-034): each artifact is re-read and re-verified against its
+/// descriptor digest immediately before staging, so a changed or
+/// missing artifact fails before any linker invocation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn link_entry_for_target_with_native(
+    sources: &SourceMap,
+    verified: &VerifiedMir,
+    entry: EntryPoint,
+    output: &Path,
+    target: Target,
+    protected_sources: &[PathBuf],
+    native_inputs: &[crate::native::NativeLinkInput],
+) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
+    link_entry_inner(
+        sources,
+        verified,
+        entry,
+        output,
+        target,
+        protected_sources,
+        native_inputs,
+        LinkEnvironment::production(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn link_entry_inner(
     sources: &SourceMap,
     verified: &VerifiedMir,
@@ -155,6 +166,7 @@ fn link_entry_inner(
     output: &Path,
     target: Target,
     protected_sources: &[PathBuf],
+    native_inputs: &[crate::native::NativeLinkInput],
     environment: LinkEnvironment<'_>,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
     ensure_output_is_distinct(protected_sources, output)?;
@@ -197,9 +209,57 @@ fn link_entry_inner(
     let temp_output = sibling_temp_output(output, &suffix, target)
         .ok_or_else(|| codegen_diagnostic("output path has no file name"))?;
 
+    // ADR-034: re-read and re-verify every native artifact against
+    // its descriptor digest, then stage the exact verified bytes in
+    // unique temporary files. A missing or changed artifact fails
+    // here, before the linker runs; staged files are cleaned on
+    // every exit path below together with object/archive/output.
+    let mut staged_natives: Vec<PathBuf> = Vec::new();
+    for (index, input) in native_inputs.iter().enumerate() {
+        let bytes = match fs::read(&input.path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                cleanup(&[&object_path, &archive_path, &temp_output]);
+                cleanup_paths(&staged_natives);
+                return Err(codegen_diagnostic(format!(
+                    "cannot read native artifact for package `{}` at `{}`: {error}",
+                    input.package,
+                    input.path.display()
+                )));
+            }
+        };
+        let actual = crate::native::sha256_hex(&bytes);
+        if actual != input.sha256 {
+            cleanup(&[&object_path, &archive_path, &temp_output]);
+            cleanup_paths(&staged_natives);
+            return Err(codegen_diagnostic(format!(
+                "native artifact for package `{}` changed since validation: \
+                 descriptor sha256 {} does not match current bytes sha256 {actual}",
+                input.package, input.sha256
+            )));
+        }
+        let suffix = match input.kind {
+            crate::native::NativeArtifactKind::Object => target.object_suffix(),
+            crate::native::NativeArtifactKind::Staticlib => target.runtime_archive_suffix(),
+        };
+        let staged = environment
+            .temp_dir
+            .join(format!("yom-native-{index}-{}{suffix}", unique_suffix()));
+        if let Err(error) = fs::write(&staged, &bytes) {
+            cleanup(&[&object_path, &archive_path, &temp_output]);
+            cleanup_paths(&staged_natives);
+            return Err(codegen_diagnostic(format!(
+                "cannot stage native artifact for package `{}`: {error}",
+                input.package
+            )));
+        }
+        staged_natives.push(staged);
+    }
+
     let write_object = fs::write(&object_path, &artifact.bytes);
     if let Err(error) = write_object {
         cleanup(&[&object_path, &temp_output]);
+        cleanup_paths(&staged_natives);
         return Err(codegen_diagnostic(format!(
             "cannot write temporary object file `{}`: {error}",
             object_path.display()
@@ -207,14 +267,23 @@ fn link_entry_inner(
     }
     if let Err(error) = fs::write(&archive_path, yom_runtime::runtime_archive()) {
         cleanup(&[&object_path, &archive_path, &temp_output]);
+        cleanup_paths(&staged_natives);
         return Err(codegen_diagnostic(format!(
             "cannot write temporary runtime archive `{}`: {error}",
             archive_path.display()
         )));
     }
 
-    let link_result = run_linker(target, linker, &object_path, &archive_path, &temp_output);
+    let link_result = run_linker(
+        target,
+        linker,
+        &object_path,
+        &archive_path,
+        &staged_natives,
+        &temp_output,
+    );
     cleanup(&[&object_path, &archive_path]);
+    cleanup_paths(&staged_natives);
     cleanup_linker_artifacts(target, &temp_output);
     if let Err(diagnostic) = link_result {
         cleanup(&[&temp_output]);
@@ -290,30 +359,59 @@ fn ensure_output_is_distinct(
 /// `wmainCRTStartup` explicitly (ADR-029) so the wide CRT startup —
 /// not the narrow `mainCRTStartup` — calls the generated `wmain`
 /// with wide argument units.
-fn linker_args(target: Target, object: &Path, archive: &Path, output: &Path) -> Vec<OsString> {
+fn linker_args(
+    target: Target,
+    object: &Path,
+    archive: &Path,
+    native_artifacts: &[PathBuf],
+    output: &Path,
+) -> Vec<OsString> {
     if target == Target::WindowsX86_64 {
         let mut fe_output = OsString::from("/Fe");
         fe_output.push(output.as_os_str());
-        vec![
+        let mut args = vec![
             OsString::from("/MT"),
             OsString::from("/nologo"),
             fe_output,
             object.as_os_str().to_os_string(),
             archive.as_os_str().to_os_string(),
+        ];
+        // ADR-034: staged verified native artifacts after the
+        // runtime archive and before the `/link` options. No search
+        // paths, extra flags or environment changes are ever added.
+        args.extend(
+            native_artifacts
+                .iter()
+                .map(|path| path.as_os_str().to_os_string()),
+        );
+        args.extend([
             OsString::from("/link"),
             OsString::from("/INCREMENTAL:NO"),
             OsString::from("/SUBSYSTEM:CONSOLE"),
             OsString::from("/DEBUG:NONE"),
             OsString::from("/MACHINE:X64"),
             OsString::from("/ENTRY:wmainCRTStartup"),
-        ]
+        ]);
+        args
     } else {
-        vec![
+        let mut args = vec![
             OsString::from("-o"),
             output.as_os_str().to_os_string(),
             object.as_os_str().to_os_string(),
             archive.as_os_str().to_os_string(),
-        ]
+        ];
+        args.extend(
+            native_artifacts
+                .iter()
+                .map(|path| path.as_os_str().to_os_string()),
+        );
+        args
+    }
+}
+
+fn cleanup_paths(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -332,6 +430,7 @@ fn run_linker(
     linker: &LinkerCommand,
     object: &Path,
     archive: &Path,
+    native_artifacts: &[PathBuf],
     output: &Path,
 ) -> Result<(), Box<yom_diagnostics::Diagnostic>> {
     let compiler = linker.program.as_os_str();
@@ -345,7 +444,13 @@ fn run_linker(
         )));
     }
     let mut command = Command::new(compiler);
-    command.args(linker_args(target, object, archive, output));
+    command.args(linker_args(
+        target,
+        object,
+        archive,
+        native_artifacts,
+        output,
+    ));
     for (name, value) in &linker.environment {
         command.env(name, value);
     }
@@ -423,6 +528,7 @@ mod tests {
             &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
+            &[],
             Path::new("output"),
         )
         .expect_err("missing linker must fail");
@@ -442,6 +548,7 @@ mod tests {
             &linker,
             Path::new("object.obj"),
             Path::new("runtime.lib"),
+            &[],
             Path::new("output.exe"),
         )
         .expect_err("missing `cl` must fail");
@@ -468,6 +575,7 @@ mod tests {
             &linker,
             Path::new("object.o"),
             Path::new("runtime.a"),
+            &[],
             Path::new("output"),
         )
         .expect_err("failing linker must fail");
@@ -507,6 +615,7 @@ mod tests {
             Target::LinuxX86_64,
             Path::new("dir with spaces/object.o"),
             Path::new("dir with spaces/runtime.a"),
+            &[],
             Path::new("dir with spaces/hello-bin"),
         );
         assert_eq!(
@@ -527,6 +636,7 @@ mod tests {
             Target::WindowsX86_64,
             Path::new("dir with spaces/object.obj"),
             Path::new("dir with spaces/runtime.lib"),
+            &[],
             output,
         );
         let mut fe_output = OsString::from("/Fe");
@@ -558,6 +668,7 @@ mod tests {
                 &linker,
                 Path::new("object.obj"),
                 Path::new("runtime.lib"),
+                &[],
                 Path::new("output.exe"),
             )
             .expect_err("raw link.exe must be rejected before invocation");
@@ -714,6 +825,7 @@ mod tests {
                 &self.output(),
                 target,
                 std::slice::from_ref(&self.source),
+                &[],
                 environment,
             )
             .expect_err("the injected case must be rejected");
@@ -758,6 +870,7 @@ mod tests {
             &linker,
             &case.dir.join("object.o"),
             &case.dir.join("runtime.a"),
+            &[],
             &output,
         )
         .expect("sentinel linker succeeds");

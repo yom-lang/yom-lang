@@ -10,7 +10,7 @@ use yom_diagnostics::Diagnostic;
 use yom_mir::VerifiedMir;
 use yom_source::SourceMap;
 
-use crate::linker::link_entry_for_target;
+use crate::linker::link_entry_for_target_with_native;
 use crate::pipeline::{TestCaseResult, TestReport, internal_diagnostic};
 use crate::target::DEFAULT_TARGET;
 
@@ -47,6 +47,7 @@ impl Drop for TestTempDir {
 pub(crate) fn run_tests(
     sources: &SourceMap,
     verified: &VerifiedMir,
+    native_inputs: &[crate::native::NativeLinkInput],
     filter: Option<&str>,
 ) -> Result<TestReport, Box<Diagnostic>> {
     let temp_dir = TestTempDir::new()?;
@@ -65,12 +66,16 @@ pub(crate) fn run_tests(
             "test-{index}{}",
             DEFAULT_TARGET.executable_suffix()
         ));
-        link_entry_for_target(
+        // ADR-034: every test executable links the same validated
+        // native inputs; they are never silently omitted.
+        link_entry_for_target_with_native(
             sources,
             verified,
             EntryPoint::Test(index),
             &executable,
             DEFAULT_TARGET,
+            &[],
+            native_inputs,
         )?;
         // Automated tests stay noninteractive (ADR-020): test
         // children get a null stdin (clean EOF, so `read_line`

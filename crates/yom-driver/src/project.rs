@@ -10,6 +10,9 @@
 //! version = "0.1.0"
 //! entry = "src/main.yom"
 //!
+//! A native package instead declares `[native] descriptor =
+//! "native.json"` and no `[package] entry` (ADR-034); exactly one of
+//! the two is required.
 //! [dependencies]
 //! arithmetic = { path = "../arithmetic" }
 //! ```
@@ -42,8 +45,12 @@ pub(crate) struct Manifest {
     pub package_name: String,
     /// Package version from `[package]`.
     pub version: String,
-    /// Entry source file resolved against `root`.
-    pub entry: PathBuf,
+    /// Entry source file resolved against `root`; `None` exactly
+    /// when `native_descriptor` is `Some` (ADR-034).
+    pub entry: Option<PathBuf>,
+    /// Native descriptor file resolved against `root`; `None` for an
+    /// ordinary source package (ADR-034).
+    pub native_descriptor: Option<PathBuf>,
     /// Declared local dependencies in declaration order.
     pub dependencies: Vec<Dependency>,
 }
@@ -111,6 +118,7 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
     let mut package_name: Option<String> = None;
     let mut version: Option<String> = None;
     let mut entry: Option<String> = None;
+    let mut native_descriptor: Option<String> = None;
     let mut dependencies: Vec<Dependency> = Vec::new();
     let mut seen_dependency_names: Vec<String> = Vec::new();
 
@@ -131,10 +139,10 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
             }
             let name = line[1..line.len() - 1].trim();
             match name {
-                "package" | "dependencies" => section = name.to_owned(),
+                "package" | "dependencies" | "native" => section = name.to_owned(),
                 other => {
                     return Err(format!(
-                        "`{}` line {}: unsupported section `[{other}]`; expected [package] or [dependencies]",
+                        "`{}` line {}: unsupported section `[{other}]`; expected [package], [native] or [dependencies]",
                         absolute_path_value.display(),
                         line_number
                     ));
@@ -227,6 +235,33 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
                     }
                 }
             }
+            "native" => {
+                let parsed = parse_string(value).map_err(|message| {
+                    format!(
+                        "`{}` line {}: {message}",
+                        absolute_path_value.display(),
+                        line_number
+                    )
+                })?;
+                match key {
+                    "descriptor" => {
+                        if native_descriptor.replace(parsed).is_some() {
+                            return Err(format!(
+                                "`{}` line {}: duplicate [native] key `descriptor`",
+                                absolute_path_value.display(),
+                                line_number
+                            ));
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "`{}` line {}: unknown [native] key `{other}`; expected descriptor",
+                            absolute_path_value.display(),
+                            line_number
+                        ));
+                    }
+                }
+            }
             "dependencies" => {
                 if !is_identifier(key) {
                     return Err(format!(
@@ -313,16 +348,49 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
             absolute_path_value.display()
         ));
     }
-    let entry_text = entry.ok_or_else(|| {
-        format!(
-            "`{}`: missing [package] entry",
+    // ADR-034: exactly one of an ordinary source entry and a native
+    // descriptor is allowed; both or neither is an error.
+    if entry.is_some() == native_descriptor.is_some() {
+        return Err(format!(
+            "`{}`: exactly one of [package] entry (source package) or \
+             [native] descriptor (native package) is required",
             absolute_path_value.display()
-        )
-    })?;
-    let entry_path = Path::new(&entry_text);
-    if entry_text.trim().is_empty()
-        || entry_path.is_absolute()
-        || entry_path.components().any(|component| {
+        ));
+    }
+    let entry = match entry {
+        Some(entry_text) => Some(
+            resolve_package_relative(&root, &entry_text, "[package] entry")
+                .map_err(|message| format!("`{}`: {message}", absolute_path_value.display()))?,
+        ),
+        None => None,
+    };
+    let native_descriptor = match native_descriptor {
+        Some(descriptor_text) => Some(
+            resolve_package_relative(&root, &descriptor_text, "[native] descriptor")
+                .map_err(|message| format!("`{}`: {message}", absolute_path_value.display()))?,
+        ),
+        None => None,
+    };
+    Ok(Manifest {
+        path: absolute_path_value,
+        root,
+        package_name,
+        version,
+        entry,
+        native_descriptor,
+        dependencies,
+    })
+}
+
+/// Resolves a manifest-declared package-relative path (entry or
+/// native descriptor) against `root`, rejecting empty, absolute and
+/// escaping spellings: the path must be relative with no `..`, root
+/// or prefix component.
+fn resolve_package_relative(root: &Path, text: &str, label: &str) -> Result<PathBuf, String> {
+    let path = Path::new(text);
+    if text.trim().is_empty()
+        || path.is_absolute()
+        || path.components().any(|component| {
             matches!(
                 component,
                 Component::ParentDir | Component::RootDir | Component::Prefix(_)
@@ -330,19 +398,10 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
         })
     {
         return Err(format!(
-            "`{}`: [package] entry must be a relative path inside the package, got {entry_text:?}",
-            absolute_path_value.display()
+            "{label} must be a relative path inside the package, got {text:?}"
         ));
     }
-    let entry = root.join(entry_path);
-    Ok(Manifest {
-        path: absolute_path_value,
-        root,
-        package_name,
-        version,
-        entry,
-        dependencies,
-    })
+    Ok(root.join(path))
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
@@ -484,7 +543,8 @@ mod tests {
         let manifest = load_manifest(&path).expect("valid manifest");
         assert_eq!(manifest.package_name, "calculator");
         assert_eq!(manifest.version, "0.1.0");
-        assert_eq!(manifest.entry, root.join("src").join("main.yom"));
+        assert_eq!(manifest.entry, Some(root.join("src").join("main.yom")));
+        assert_eq!(manifest.native_descriptor, None);
         assert_eq!(manifest.dependencies.len(), 1);
         assert_eq!(manifest.dependencies[0].name, "arithmetic");
         assert_eq!(

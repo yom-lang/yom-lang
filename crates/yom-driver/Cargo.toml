@@ -5,6 +5,9 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 yom-codegen.workspace = true
 yom-diagnostics.workspace = true
 yom-hir.workspace = true
