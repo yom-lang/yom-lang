@@ -2,14 +2,14 @@
   "id": "NI-02",
   "phase": 4,
   "title": "Rust and C adapter SDKs and generator",
-  "status": "ready",
+  "status": "in_progress",
   "required_phase_gate": "P3",
   "dependencies": ["NI-01"],
   "specifications": ["docs/ADR-033.md", "planning/native-integration.md", "planning/native/NI-02.md"],
   "allowed_files": ["native-lab/sdk/**", "native-lab/.rbuild.json", ".github/workflows/ni-bytecount.yml"],
   "parallel_scope": "Lead owns CI and rbuild configuration. Builder owns SDK only. NI-01 stays read-only.",
   "outputs": ["binding.h", "binding.rs", "Both-host conformance results"],
-  "unresolved_semantics": ["Independent review of the fixed signature and checked SDK contract before implementation."],
+  "unresolved_semantics": [],
   "scope": ["Generate C and Rust declarations and checked conversion helpers from one reviewed binding description."],
   "out_of_scope": ["Public CLI, Yom syntax, async, automatic safe wrappers for arbitrary headers"],
   "inputs": ["Read-only accepted NI-01 fixtures"],
@@ -19,6 +19,7 @@
   "validation_commands": ["From native-lab/ with YomNI02 only: rbuild --print-config", "From native-lab/ with YomNI02 only: rbuild --dry-run", "From native-lab/ with YomNI02 only: rbuild python3 sdk/check.py", "Windows Actions: python native-lab/sdk/check.py", "Linux Actions: python3 native-lab/sdk/check.py"],
   "review_required": true,
   "evidence": [
+    "Design review requested explicit error precedence, C artifact and schema rules. Re-review ACCEPT 3a8d2bf (ses_d39de78e9ffeD6GWMMIK9PwOrL). Separate SDK and test writers; Lead owns remote validation.",
     "NI-01 independently accepted at c877799. Isolated native-lab rbuild print-config and dry-run confirmed YomNI02 remote source, container and both caches. Read-only NI-01 baseline passed there in 20261230T090450Z-dcf78b2c679d."
   ]
 }

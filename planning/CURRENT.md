@@ -2,8 +2,8 @@
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
-after both hosts passed at `c877799`. [NI-02](native/NI-02.json) ready for
-[design review](native/NI-02.md). Require YomNI02 isolation before remote sync.
+after both hosts passed at `c877799`. [NI-02](native/NI-02.json) in progress
+after [design acceptance](native/NI-02.md) at `3a8d2bf`. Use YomNI02 isolation.
 P4.03 and the language track have priority and no NI dependency.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
