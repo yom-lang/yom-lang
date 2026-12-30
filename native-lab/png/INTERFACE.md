@@ -829,3 +829,11 @@ Consequences:
   C9/G6 was subsequently closed by implementation evidence (no
   discard policy exists). Pinned-source claims in B3/B4/M2 to be re-verified at
   implementation review against the extracted tree.
+- Review 4 (implementation): ses_d3721ddccffeZW4BlSGBGnLdKz -
+  **ACCEPT WITH CONDITIONS** at ee5280a/77d4d0a; no provider
+  correctness defects. F1 (--profile check rerun-or-waiver; builder
+  outage, race diagnosis verified) remains open at record time.
+  F2 (ASan stress fixture bad_sig -> truncated) and F3 (doc lag:
+  system_libraries ["m"], z_errmsg rename, Z_PREFIX scope, G6
+  status, README helpers verbatim) folded in commit 0395d4e;
+  requalified by Actions run 52858371823 PASS both hosts.
