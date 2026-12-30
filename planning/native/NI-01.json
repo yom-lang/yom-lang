@@ -15,7 +15,7 @@
   "fixtures": ["Empty, abc, UTF-8 café, embedded zero, null empty input, null nonempty input, null output, mismatched symbol version"],
   "unresolved_semantics": [],
   "deliverables": ["Header, C harness, C provider, Rust staticlib, remote runner and evidence"],
-  "acceptance_criteria": ["Counts 0, 3, 5, 3; null empty succeeds; invalid null cases return 1 without output writes; missing v1 symbol fails linking.", "Independent review accepts both-host results and unsafe invariants."],
+  "acceptance_criteria": ["Apply the NI-01 pointer and status table in planning/native-integration.md. Counts 0, 3, 5, 3; null empty succeeds; invalid nulls return 1 without output writes.", "Same v1 consumer links and runs with C and Rust v1; both v2-only mismatches must fail specifically on unresolved yom_bytecount_v1_count. Log rustc -C panic=abort for all builds and compile-time guard.", "Independent review accepts both-host results and unsafe invariants."],
   "validation_commands": ["From native-lab/: rbuild --print-config", "From native-lab/: rbuild --dry-run", "From native-lab/: rbuild python3 bytecount/check.py", "Windows Actions: python native-lab/bytecount/check.py", "Linux Actions: python3 native-lab/bytecount/check.py"],
   "review_required": true,
   "evidence": [

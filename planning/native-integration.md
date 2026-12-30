@@ -64,15 +64,48 @@ no unwind across the boundary. No dependencies or Cargo workspace required.
 int32_t yom_bytecount_v1_count(const uint8_t *data, uint64_t len, uint64_t *out);
 ```
 
-`out` must point to writable, aligned, non-overlapping storage. For a nonzero
-length, `data` must cover that many readable bytes. Null input is permitted
-only at length zero. Neither pointer escapes. Return 0 and write the byte
-count on success; return 1 for a null output or null nonempty input, writing
-nothing. Neither provider needs to read input or construct a slice. The
-later checked Yom wrapper rejects lengths outside its result range before
+Neither provider may dereference `data`, construct a slice, read `*out` or
+retain either pointer. A non-null `out` must be aligned to 8 bytes, writable
+for one `uint64_t` and disjoint from `[data, data + len)`. A non-null input
+at positive length must cover `len` readable bytes. Violations are caller
+errors outside the ABI, never status 1 tests. Document these invariants at
+the Rust unsafe write. Null handling is status-only; it never panics.
+
+| Output | Input | Length | `int32_t` status | Write |
+|---|---|---|---|---|
+| null | any | any | 1 | none |
+| valid | null | positive | 1 | none, preserve sentinel |
+| valid | null | zero | 0 | 0 |
+| valid | non-null | any valid | 0 | `len`, including zero |
+
+The later checked Yom wrapper rejects lengths outside its result range before
 conversion. Control for link failures by linking the same v1 harness against
 each correct provider first, then require the unresolved versioned symbol
 in diagnostics when deliberately mismatched.
+
+Lead decisions for the standalone exercise (2026-12-30):
+
+- Host-only, plain target C convention, exact v1 symbol with no alias.
+  Compile one C harness object for both links. Pass `-C panic=abort` to
+  `rustc` for every Rust build; a panic is terminal, not a status code.
+- Check null output first, then null data with nonzero length. All non-null
+  storage satisfies the alignment, lifetime and access rules above. Borrow
+  only for the call; no allocation, callbacks or retention. Limit positive
+  fixtures to lengths representable as signed 64-bit counts. Range checks
+  on returned counts belong to NI-02, not a third provider status.
+- Use explicit byte arrays and a sentinel for unwritten outputs. JSON
+  schema 1 records host, provider, named cases (status, count or absent
+  output, sentinel preservation where applicable) and link results. Harness
+  exit zero means successful checks, including expected error statuses.
+  Compare both providers with an independent oracle. For the negative link
+  reuse the successful v1 consumer object and flags against **both** C and
+  Rust providers rebuilt to export only `yom_bytecount_v2_count` instead.
+  Require failure, no executable, and `yom_bytecount_v1_count` on the
+  unresolved-symbol line (`LNK2019` on MSVC, `undefined reference` on GNU).
+  Log every direct `rustc` invocation (no Cargo profiles), enforce abort
+  with a compile-time `cfg(panic)` guard and use each positive link as
+  evidence of the exact unmangled v1 export. Use a sentinel control even
+  for the null-output test; the caller does not pass that slot.
 
 | Case | Required observation |
 |---|---|
