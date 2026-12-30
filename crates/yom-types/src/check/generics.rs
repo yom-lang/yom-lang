@@ -46,7 +46,7 @@ impl GenericSlot {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum ForwardType {
     Direct(GenericSlot),
     Option(GenericSlot),
@@ -149,6 +149,60 @@ enum Pattern {
 }
 
 impl Pattern {
+    // Translate the callee's parameter positions into the caller's slots.
+    // Layout indices are local to a body and must never cross this boundary.
+    fn forwarded(
+        &self,
+        slots: &[Option<ForwardType>],
+        layouts: &mut Vec<Pattern>,
+    ) -> Option<ForwardType> {
+        match self {
+            Self::Parameter(i) => slots[*i],
+            Self::Nominal(id, args) => {
+                let translated = args
+                    .iter()
+                    .map(|arg| match arg.forwarded(slots, layouts)? {
+                        ForwardType::Direct(GenericSlot::Parameter(i)) => Some(Self::Parameter(i)),
+                        ForwardType::Direct(GenericSlot::Fixed(p)) => {
+                            Some(Self::Known(Type::Primitive(p)))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Option<_>>()?;
+                let pattern = Self::Nominal(*id, translated);
+                Some(ForwardType::Direct(pattern.slot(layouts)?))
+            }
+            _ => GenericSlot::from_result(self).map(ForwardType::Direct),
+        }
+    }
+
+    fn bind_forwarded(
+        &self,
+        actual: ForwardType,
+        slots: &mut [Option<ForwardType>],
+        layouts: &[Pattern],
+    ) -> bool {
+        match self {
+            Self::Parameter(i) => *slots[*i].get_or_insert(actual) == actual,
+            Self::Nominal(id, args) => {
+                let ForwardType::Direct(GenericSlot::Layout(i)) = actual else {
+                    return false;
+                };
+                let Self::Nominal(other, values) = &layouts[i] else {
+                    return false;
+                };
+                id == other
+                    && args.len() == values.len()
+                    && args.iter().zip(values).all(|(arg, value)| {
+                        GenericSlot::from_pattern(value).is_some_and(|slot| {
+                            arg.bind_forwarded(ForwardType::Direct(slot), slots, layouts)
+                        })
+                    })
+            }
+            _ => GenericSlot::from_result(self).map(ForwardType::Direct) == Some(actual),
+        }
+    }
+
     fn slot(&self, layouts: &mut Vec<Pattern>) -> Option<GenericSlot> {
         if let Self::Nominal(_, _) = self {
             let index = layouts.iter().position(|p| p == self).unwrap_or_else(|| {
@@ -987,10 +1041,18 @@ impl<'m> TypeChecker<'_, 'm> {
             let describe = |slot| match slot {
                 GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
                 GenericSlot::Layout(i) => {
-                    let Pattern::Nominal(id, _) = &body.layouts[i] else {
+                    let Pattern::Nominal(id, args) = &body.layouts[i] else {
                         unreachable!()
                     };
-                    self.nominal_names[id].clone()
+                    let names = args
+                        .iter()
+                        .map(|arg| match arg {
+                            Pattern::Parameter(j) => f.type_params[*j].name.clone(),
+                            Pattern::Known(ty) => self.display_type(*ty),
+                            _ => unreachable!(),
+                        })
+                        .collect::<Vec<_>>();
+                    format!("{}[{}]", self.nominal_names[id], names.join(", "))
                 }
                 GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
             };
@@ -1027,17 +1089,13 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         let template = self.resolution.symbol_at(name.span)?;
         let sig = self.generics.get(&template)?;
-        let out = GenericSlot::from_result(&sig.output)?;
+        let out = sig.output.clone();
         if sig.inputs.len() != args.len() {
             return None;
         }
         let params = &sig.declaration.params;
         let mut slots = vec![None; sig.declaration.type_params.len()];
-        let inputs = sig
-            .inputs
-            .iter()
-            .map(GenericSlot::from_pattern)
-            .collect::<Option<Vec<_>>>()?;
+        let inputs = sig.inputs.clone();
         for (arg, param) in args.iter().zip(params) {
             self.check_argument_mode(arg, param.mode, &param.name.name, &name.name);
         }
@@ -1060,12 +1118,20 @@ impl<'m> TypeChecker<'_, 'm> {
                     Pattern::Option(inner) => {
                         ForwardType::Option(GenericSlot::from_pattern(inner)?)
                     }
-                    _ => ForwardType::Direct(GenericSlot::from_pattern(&pattern)?),
+                    _ => ForwardType::Direct(pattern.slot(&mut body.layouts)?),
                 });
             }
         }
-        if let GenericSlot::Parameter(i) = out {
-            slots[i] = slots[i].or(expected.map(ForwardType::Direct));
+        if let Some(slot) = expected
+            && matches!(out, Pattern::Parameter(_) | Pattern::Nominal(..))
+            && !out.bind_forwarded(ForwardType::Direct(slot), &mut slots, &body.layouts)
+        {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!("result of `{}` does not match the expected type", name.name),
+                value.span,
+            );
+            return None;
         }
         let mut constructors = Vec::new();
         let mut operands: Vec<_> = inputs
@@ -1073,11 +1139,8 @@ impl<'m> TypeChecker<'_, 'm> {
             .zip(args.iter().map(unwrap_argument))
             .collect();
         operands.sort_by_cached_key(|(_, arg)| self.evidence_priority(arg));
-        for (slot, arg) in operands {
-            let context = match slot {
-                GenericSlot::Parameter(i) => slots[i],
-                fixed => Some(ForwardType::Direct(fixed)),
-            };
+        for (pattern, arg) in operands {
+            let context = pattern.forwarded(&slots, &mut body.layouts);
             let input = if let ExprKind::Call {
                 callee,
                 args,
@@ -1089,7 +1152,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 && let [payload] = args.as_slice()
                 && argument_mode(payload) == ParamMode::Read
             {
-                let GenericSlot::Parameter(i) = slot else {
+                let Pattern::Parameter(i) = pattern else {
                     return None;
                 };
                 let inner = match context {
@@ -1107,16 +1170,19 @@ impl<'m> TypeChecker<'_, 'm> {
                 };
                 ForwardType::Direct(self.template_operand(f, body, arg, direct)?)
             };
-            if let GenericSlot::Parameter(i) = slot {
-                slots[i].get_or_insert(input);
+            // With complete context, template_operand already checked the
+            // argument. Only incomplete patterns need new evidence.
+            if context.is_none() && !pattern.bind_forwarded(input, &mut slots, &body.layouts) {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("argument does not match the signature of `{}`", name.name),
+                    arg.span,
+                );
+                return None;
             }
         }
-        let actual = match out {
-            GenericSlot::Parameter(i) => match slots[i]? {
-                ForwardType::Direct(slot) => slot,
-                ForwardType::Option(_) => return None,
-            },
-            fixed => fixed,
+        let ForwardType::Direct(actual) = out.forwarded(&slots, &mut body.layouts)? else {
+            return None;
         };
         body.calls.push(TemplateCall {
             template,

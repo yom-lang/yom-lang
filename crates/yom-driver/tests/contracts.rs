@@ -442,6 +442,17 @@ fn private_generic_contracts_relocate_with_their_module() {
 }
 
 #[test]
+fn nominal_forwarding_checks_inner_contract_at_declaration() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "fn read[T](x: Box[T], n: int) -> T:\n    requires n > 0\n    return x.value\n",
+        "fn relay[T](x: Box[T]) -> T:\n    return read(x, 0)\n",
+        "fn main():\n    print(relay(Box { value: 9 }))\n",
+    );
+    assert_native_contract_failure(source, "nominal_call", "", "precondition", "read", 4, 5);
+}
+
+#[test]
 fn generic_body_checks_concrete_helper_contract() {
     let source = concat!(
         "fn step(n: int) -> int:\n    requires n > 0\n    return n + 1\n",

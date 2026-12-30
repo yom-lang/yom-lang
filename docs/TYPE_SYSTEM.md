@@ -70,6 +70,12 @@ fn unwrap[T](box: Box[T]) -> T:
 `print(box.value)` at the call site, or transfer the entire box with
 `take` and `move` when the next function needs ownership.
 
+When one helper passes a box to another, the compiler matches arguments
+by their positions in the declared type. For example, `second[X, Y]`
+with a parameter `p: Pair[Y, X]` infers `X` as `int` and `Y` as `bool`
+from `Pair[bool, int]`. Write `second(p)` inside a generic function
+just as you would at a concrete call site.
+
 An invariant can check a field with a fixed primitive type:
 
 ```yom

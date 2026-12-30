@@ -126,6 +126,56 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn nominal_forwarding_reports_both_type_arguments() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "fn read[T](x: Box[T]) -> T:\n    return x.value\n",
+        "fn bad[A, B](x: Box[A]) -> B:\n    return read(x)\n",
+        "fn main():\n    print(0)\n",
+    );
+    let path = std::env::temp_dir().join(format!("yom-box-{}.yom", std::process::id()));
+    fs::write(&path, source).unwrap();
+    let result = check_file(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(result.diagnostics.len(), 1, "{:?}", result.diagnostics);
+    assert_eq!(result.diagnostics[0].code.as_str(), "E2005");
+    assert_eq!(
+        result.diagnostics[0].message,
+        "expected `Box[B]`, found `Box[A]`"
+    );
+}
+
+#[test]
+fn nominal_forwarding_maps_callee_slots_into_the_caller() {
+    let source = concat!(
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "fn second[X, Y](p: Pair[Y, X]) -> X:\n    return p.right\n",
+        "fn pass[T](x: T) -> T:\n    return x\n",
+        "fn relay[A, B](p: Pair[A, B]) -> B:\n    return second(pass(p))\n",
+        "fn main():\n    let p = Pair { left: true, right: 7 }\n",
+        "    print(relay(p))\n    print(second(p))\n",
+    );
+    parity("nominal_forward", source, 3, "7\n7\n");
+}
+
+#[test]
+fn nominal_forwarding_preserves_owned_results() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "enum Choice[T]:\n    Value(T)\n",
+        "fn carry[T](take x: Box[T]) -> Box[T]:\n    return x\n",
+        "fn send[T](take x: Choice[T]) -> Choice[T]:\n    return x\n",
+        "fn relay[T](take x: Box[T]) -> Box[T]:\n    return carry(move x)\n",
+        "fn route[T](take x: Choice[T]) -> Choice[T]:\n    let y = send(move x)\n    return y\n",
+        "fn main():\n    let b = Box { value: \"owned\" }\n",
+        "    let result_box = relay(move b)\n    print(result_box.value)\n",
+        "    let c = Choice.Value(\"enum\")\n    match route(move c):\n",
+        "        case Choice.Value(v):\n            print(v)\n",
+    );
+    parity("nominal_owned", source, 4, "owned\nenum\n");
+}
+
+#[test]
 fn nominal_signatures_project_and_reuse_concrete_layouts() {
     let source = concat!(
         "struct Box[T]:\n    tag: int\n    value: T\n",
@@ -698,6 +748,18 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         ),
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nstruct Other[T]:\n    value: T\nfn read[T](x: Box[T]) -> T:\n    return x.value\nfn bad[T](x: Other[T]) -> T:\n    return read(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Pair[A, B]:\n    a: A\n    b: B\nfn check_pair[T](x: Pair[T, T]):\n    return\nfn bad[A, B](x: Pair[A, B]):\n    check_pair(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn consume[T](take x: Box[T]):\n    return\nfn bad[T](take x: Box[T]) -> Box[T]:\n    consume(move x)\n    return x\nfn main():\n    let b = Box { value: \"str\" }\n    let y = bad(move b)\n",
             "E2001",
         ),
         (
