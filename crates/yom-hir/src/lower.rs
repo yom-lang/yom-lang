@@ -332,7 +332,8 @@ impl Lowerer<'_> {
                         .ok_or_else(|| self.internal(stmt.span, "missing generic local"))?;
                     TemplateStmt::Fixed(Box::new(local))
                 }
-                StmtKind::Break | StmtKind::Continue => {
+                StmtKind::Expr(expr) => TemplateStmt::Expr(self.template_value(expr, request)?),
+                StmtKind::Break | StmtKind::Continue | StmtKind::Return { value: None } => {
                     TemplateStmt::Fixed(Box::new(self.lower_statement(stmt)?))
                 }
                 StmtKind::While {

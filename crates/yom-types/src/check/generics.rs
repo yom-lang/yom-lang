@@ -16,6 +16,14 @@ pub enum GenericSlot {
 }
 
 impl GenericSlot {
+    fn from_result(pattern: &Pattern) -> Option<Self> {
+        if matches!(pattern, Pattern::Known(ty) if ty.is_void()) {
+            Some(Self::Fixed(Primitive::Void))
+        } else {
+            Self::from_pattern(pattern)
+        }
+    }
+
     fn from_pattern(pattern: &Pattern) -> Option<Self> {
         match pattern {
             Pattern::Parameter(i) => Some(Self::Parameter(*i)),
@@ -718,7 +726,34 @@ impl<'m> TypeChecker<'_, 'm> {
                 {
                     self.check_statement(statement);
                 }
+                StmtKind::Expr(expr) if let ExprKind::Call { callee, args, .. } = &expr.kind => {
+                    if self.is_builtin_callee(callee)
+                        && matches!(&callee.kind, ExprKind::Name(id) if id.name == "print")
+                        && args.iter().all(|arg| self.fixed_expression(arg, None))
+                    {
+                        self.check_statement(statement);
+                    } else {
+                        self.check_forwarding(f, body, expr, None)?;
+                    }
+                }
+                StmtKind::Return { value: None } => {
+                    if body.result != GenericSlot::Fixed(Primitive::Void) {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            "return a value of the declared result type",
+                            statement.span,
+                        );
+                    }
+                }
                 StmtKind::Return { value: Some(expr) } => {
+                    if body.result == GenericSlot::Fixed(Primitive::Void) {
+                        self.error(
+                            DiagnosticCode::TYPE_MISMATCH,
+                            "void function cannot return a value",
+                            expr.span,
+                        );
+                        continue;
+                    }
                     if let Some(ty) = body.result.resolve(&[])
                         && self.fixed_expression(expr, None)
                     {
@@ -800,7 +835,7 @@ impl<'m> TypeChecker<'_, 'm> {
             .iter()
             .map(GenericSlot::from_pattern)
             .collect::<Option<Vec<_>>>()?;
-        let result = GenericSlot::from_pattern(output)?;
+        let result = GenericSlot::from_result(output)?;
         self.begin_template(f, &indices, result);
         let mut body = TemplateBody {
             locals: Vec::new(),
@@ -817,7 +852,7 @@ impl<'m> TypeChecker<'_, 'm> {
         self.check_template_block(&f.body, f, &mut body)?;
         // Inference visits stronger evidence first; expansion follows source order.
         body.calls.sort_by_key(|call| call.span.start());
-        if !block_always_returns(&f.body) {
+        if result != GenericSlot::Fixed(Primitive::Void) && !block_always_returns(&f.body) {
             self.error(
                 DiagnosticCode::MISSING_RETURN,
                 "not all paths return a value",
@@ -842,6 +877,14 @@ impl<'m> TypeChecker<'_, 'm> {
         } else {
             self.binding_slot(body, value)?
         };
+        if actual == GenericSlot::Fixed(Primitive::Void) {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "call this void function as a statement instead of using its result",
+                value.span,
+            );
+            return None;
+        }
         if let Some(expected) = expected
             && expected != actual
         {
@@ -882,7 +925,7 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         let template = self.resolution.symbol_at(name.span)?;
         let sig = self.generics.get(&template)?;
-        let out = GenericSlot::from_pattern(&sig.output)?;
+        let out = GenericSlot::from_result(&sig.output)?;
         if sig.inputs.len() != args.len()
             || sig
                 .declaration
@@ -1066,15 +1109,13 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             })
             .collect();
-        let result_symbol = f
-            .contracts
-            .iter()
-            .any(|c| c.kind == ContractKind::Ensures)
-            .then(|| {
-                let symbol = SymbolId::from_index(self.next_synthetic);
-                self.next_synthetic += 1;
-                symbol
-            });
+        let result_symbol = (body.result != GenericSlot::Fixed(Primitive::Void)
+            && f.contracts.iter().any(|c| c.kind == ContractKind::Ensures))
+        .then(|| {
+            let symbol = SymbolId::from_index(self.next_synthetic);
+            self.next_synthetic += 1;
+            symbol
+        });
         let locals = body
             .locals
             .iter()

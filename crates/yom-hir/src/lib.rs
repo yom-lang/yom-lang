@@ -70,8 +70,10 @@ pub enum TemplateStmt {
     Bind(usize, String, bool, TemplateValue),
     /// Reassign an existing symbolic local.
     Assign(usize, TemplateValue),
-    /// A concrete local statement or loop control transfer.
+    /// A fully checked statement independent of the substitution.
     Fixed(Box<HirStmt>),
+    /// Call evaluated for its effects.
+    Expr(TemplateValue),
     /// Return a parameter or a concrete expression.
     Return(TemplateValue),
     /// Check an assertion.

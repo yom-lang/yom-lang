@@ -100,6 +100,9 @@ fn specialize_block(
                 }
             }
             TemplateStmt::Fixed(stmt) => stmt.kind.clone(),
+            TemplateStmt::Expr(value) => {
+                HirStmtKind::Expr(specialize_value(value, instance, params, results)?)
+            }
             TemplateStmt::While(condition, invariants, body) => HirStmtKind::While {
                 condition: expression(condition, Type::bool())?,
                 invariants: invariants.clone(),

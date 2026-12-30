@@ -126,6 +126,17 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_procedures_forward_and_drop_owned_arguments() {
+    let source = concat!(
+        "fn log[T](x: T, n: int):\n    ensures n >= 0\n",
+        "    if n == 0:\n        return\n    print(n)\n",
+        "fn consume[T](take x: T):\n    log(x, 0)\n    log(x, 7)\n",
+        "fn main():\n    let text = \"owned\"\n    consume(move text)\n    log(true, 9)\n",
+    );
+    parity("procedures", source, 3, "7\n9\n");
+}
+
+#[test]
 fn generic_control_flow_calls_boolean_helpers_at_each_use() {
     let source = concat!(
         "fn below[T](x: T, i: int) -> bool:\n    return i < 3\n",
@@ -429,6 +440,18 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn bad[T](x: T):\n    return x\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn bad[T](x: T) -> T:\n    return\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "fn log[T](x: T):\n    return\nfn bad[T](x: T):\n    let y = log(x)\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
         (
             "fn bad[T](x: T) -> T:\n    assert x\n    return x\nfn main():\n    print(0)\n",
             "E2005",

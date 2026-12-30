@@ -94,6 +94,22 @@ needs to consume a caller's `Choice[string]`, declare `take` and pass
 `move text`. User enums named
 `Option` or `Result` shadow the built-ins and retain their own identity.
 
+Private generic functions can also omit the return type. Use a bare
+`return` for an early exit or let the body finish. Both paths check
+postconditions. For example, instead of returning a dummy integer to
+signal completion, call `report` as a statement:
+
+```yom
+fn report[T](item: T, count: int):
+    requires count >= 0
+    if count == 0:
+        return
+    print(count)
+```
+
+Here `count` has a known printable type. Printing the unconstrained
+`item` still needs `Display` support.
+
 Private module functions can return one parameter directly. Parameters
 and results can use declared type parameters and concrete primitives. For example:
 

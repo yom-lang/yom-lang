@@ -2659,6 +2659,7 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
             TemplateStmt::Bind(_, _, _, value)
             | TemplateStmt::Assign(_, value)
             | TemplateStmt::Return(value)
+            | TemplateStmt::Expr(value)
             | TemplateStmt::Assert(value) => remap_value(value, map),
             TemplateStmt::If(condition, yes, no) => {
                 remap_value(condition, map);

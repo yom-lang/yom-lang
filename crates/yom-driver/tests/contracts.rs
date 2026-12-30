@@ -438,6 +438,16 @@ fn private_generic_contracts_relocate_with_their_module() {
 }
 
 #[test]
+fn generic_procedure_checks_postconditions_on_both_exits() {
+    for (flag, stdout) in [("true", ""), ("false", "1\n")] {
+        let source = format!(
+            "fn log[T](x: T, early: bool):\n    ensures false\n    if early:\n        return\n    print(1)\nfn main():\n    log(7, {flag})\n"
+        );
+        assert_native_contract_failure(&source, "procedure", stdout, "postcondition", "log", 2, 5);
+    }
+}
+
+#[test]
 fn generic_loop_condition_rechecks_the_callee_contract() {
     let source = concat!(
         "fn below[T](x: T, i: int) -> bool:\n    requires i < 2\n    return i < 3\n",
