@@ -2,11 +2,12 @@ name: NI compiler qualification
 
 on:
   push:
-    branches: [ni/phase4]
+    branches: [ni/phase4, ni/http-package]
     paths:
       - crates/**
       - Cargo.toml
       - Cargo.lock
+      - native-lab/http_demo/**
       - .github/workflows/ni-compiler.yml
 
 permissions:
