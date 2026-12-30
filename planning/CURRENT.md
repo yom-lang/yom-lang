@@ -5,9 +5,10 @@
 after both hosts passed at `c877799`. [NI-02](native/NI-02.json) is
 completed and independently accepted at `1788760` after both hosts passed
 at `c7581ca`; see [the binding design](native/NI-02.md). [NI-03](native/NI-03.json)
-is in independent review after both hosts passed at `ced813c`; see
-[the SQLite design](native/NI-03.md). Use YomNI03 isolation.
-P4.03 and the language track have priority and no NI dependency.
+is completed and independently accepted at `d4d9d51` after both hosts passed
+at `ced813c`; see [the SQLite design](native/NI-03.md). [NI-04](native/NI-04.json)
+is ready for independent design review under [the offline package design](native/NI-04.md).
+Use YomNI04 isolation. P4.03 and the language track have priority and no NI dependency.
 
 **Alpha 5:** Owner approved [ADR-032](../docs/ADR-032.md) at `f9a1f4c`.
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted

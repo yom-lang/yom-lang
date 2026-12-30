@@ -2,17 +2,21 @@
   "id": "NI-04",
   "phase": 4,
   "title": "Offline native package consumer exercise",
-  "status": "pending",
+  "status": "ready",
   "required_phase_gate": "P3",
   "dependencies": ["NI-02"],
-  "specifications": ["docs/ADR-010.md", "docs/ADR-033.md", "planning/native-integration.md"],
-  "allowed_files": ["native-lab/distribution/**"],
+  "specifications": ["docs/ADR-010.md", "docs/ADR-033.md", "planning/native-integration.md", "planning/native/NI-04.md"],
+  "allowed_files": ["native-lab/distribution/**", "native-lab/.rbuild.json", ".github/workflows/ni-bytecount.yml"],
+  "parallel_scope": "Independent design review first. Lead owns CI and rbuild configuration; builder owns native-lab/distribution/** only. NI-01, NI-02 and NI-03 stay read-only.",
   "scope": ["Resolve and link a local prebuilt adapter from pinned target metadata in a standalone consumer."],
   "out_of_scope": ["Production package resolver, root manifests, registry and publishing"],
   "inputs": ["Read-only NI-02 SDK and bytecount fixtures"],
   "fixtures": ["Clean offline consumer, missing artifact, changed digest, wrong ABI major, wrong target"],
   "deliverables": ["Fixture manifest, lock, consumer, negative cases and remote runner"],
   "acceptance_criteria": ["Both hosts reproduce NI-01 counts offline. Reject all invalid artifacts before link without fetching or executing package scripts."],
-  "validation_commands": ["rbuild python3 native-lab/distribution/check.py", "Windows Actions: python native-lab/distribution/check.py"],
-  "review_required": true
+  "validation_commands": ["From native-lab/ with YomNI04 only: rbuild --print-config", "From native-lab/ with YomNI04 only: rbuild --dry-run", "From native-lab/ with YomNI04 only: rbuild python3 distribution/check.py", "Windows Actions: python native-lab/distribution/check.py", "Linux Actions: python3 native-lab/distribution/check.py"],
+  "review_required": true,
+  "evidence": [
+    "NI-02 independently accepted at 1788760. NI-04 design proposal written; independent design review pending."
+  ]
 }

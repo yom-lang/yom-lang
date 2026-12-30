@@ -2,7 +2,7 @@
   "id": "NI-03",
   "phase": 4,
   "title": "SQLite resource adapter exercise",
-  "status": "review",
+  "status": "completed",
   "required_phase_gate": "P3",
   "dependencies": ["NI-02"],
   "specifications": ["docs/ADR-033.md", "docs/CONTRACTS.md", "planning/native-integration.md", "planning/native/NI-03.md"],
@@ -17,6 +17,7 @@
   "validation_commands": ["From native-lab/ with YomNI03 only: rbuild --print-config", "From native-lab/ with YomNI03 only: rbuild --dry-run", "From native-lab/ with YomNI03 only: rbuild python3 sqlite/check.py", "Windows Actions: python native-lab/sqlite/check.py", "Linux Actions: python3 native-lab/sqlite/check.py"],
   "review_required": true,
   "evidence": [
+    "Independent implementation review ACCEPT d4d9d51/ced813c (ses_d39de78e9ffeD6GWMMIK9PwOrL): no blockers. Lead accepts standalone NI-03; public Yom/SQLite packaging remains later.",
     "ced813cb694aa8ca73bfec2402bf67780e801520: isolated rbuild 20261230T094456Z-f85e8bd43785 passed (SQLite 3.40.1). https://github.com/yom-lang/yom-lang/actions/runs/52723789233 passed both hosts: Windows MSVC 163175869785 and Linux GNU 163175869388; all eight cases matched, including create/insert/select 42 and exact cleanup deltas.",
     "Independent design re-review ACCEPT e2236a5 (ses_d39de78e9ffeD6GWMMIK9PwOrL): all four blockers resolved. Lead authorizes standalone implementation.",
     "NI-02 independently accepted at 1788760. NI-03 design requested changes: add DML execution, authorize manual adapter scope, complete prepare/close failure semantics, and make open failure path/counters explicit. Lead revised the design and task scope; re-review pending."
