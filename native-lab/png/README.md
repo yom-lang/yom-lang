@@ -23,22 +23,30 @@ for the call; results own their bytes.
 | `png.encode(pixels, width, height)` | a complete PNG stream |
 
 ```yom
+fn byte_value(b: u8) -> int:
+    var candidate: u8 = 0
+    var n = 0
+    while candidate != b:
+        candidate += 1
+        n += 1
+    return n
+
+fn u32le(data: buffer, offset: int) -> int:
+    return byte_value(buffer_get(data, offset)) + byte_value(buffer_get(data, offset + 1)) * 256 + byte_value(buffer_get(data, offset + 2)) * 65536 + byte_value(buffer_get(data, offset + 3)) * 16777216
+
 fn width_of(raw: buffer) -> int:
     assert buffer_len(raw) == 8
-    var value = 0
-    var place = 1
-    var i = 0
-    while i < 4:
-        value = value + byte_at(raw, i) * place
-        place = place * 256
-        i += 1
-    return value
+    return u32le(raw, 0)
+
+fn height_of(raw: buffer) -> int:
+    assert buffer_len(raw) == 8
+    return u32le(raw, 4)
 ```
 
-(`byte_at` above stands for the widening loop in `main.yom`, which
-ships the canonical helpers verbatim; `height_of` is the same loop
-over bytes 4..7. Yom has no implicit `u8`-to-`int` conversion, so the
-loop counts a `u8` candidate up to each byte.)
+These are verbatim from `main.yom`. Yom has no implicit
+`u8`-to-`int` conversion, so `byte_value` counts a `u8` candidate
+up to each byte (no overflow: the candidate increments only while
+unequal to the target).
 
 Decoding is sample-preserving: palette images expand to RGB,
 grayscale expands to RGB, missing alpha becomes opaque (255),
@@ -102,7 +110,8 @@ unpacking selected files only:
   may link the `png` and `zlib` packages together without duplicate
   symbols, and the two packages' zlib copies can never cross-bind.
   No host
-  libz is used on either platform (`system_libraries` is empty).
+  libz is used on either platform (`system_libraries` is empty on
+  Windows and `["m"]` on Linux, for libpng's `pow`/`floor`).
   A future second `Z_PREFIX` consumer must reuse this archive
   rather than compile its own prefixed copy.
 

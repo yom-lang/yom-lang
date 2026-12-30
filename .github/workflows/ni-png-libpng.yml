@@ -9,6 +9,8 @@ on:
     branches: [ni/png-libpng]
     paths:
       - native-lab/png/**
+      # consume() reuses zlib's prepare(), so its changes retrigger too.
+      - native-lab/zlib/**
       - native-lab/sdk/yni/**
       - .github/workflows/ni-png-libpng.yml
 

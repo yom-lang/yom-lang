@@ -505,7 +505,10 @@ def interop(work, archive):
         run(work, "cc", "-fsanitize=address", "-g", "probe.c",
             str(archive), "-lm", "-o", "probe_asan")
         (work / "valid.png").write_bytes(by_name["rgb2x1"][1])
-        (work / "corrupt.png").write_bytes(by_name["bad_sig"][1])
+        # truncated (not bad_sig): rejected inside libpng after
+        # create/setjmp, so the loop stresses longjmp cleanup + leak
+        # paths, per implementation-review condition F2.
+        (work / "corrupt.png").write_bytes(by_name["truncated"][1])
         (work / "pixels.bin").write_bytes(pixels[:8])
         out = subprocess.run([str(work / "probe_asan"), "stress",
                               "valid.png", "corrupt.png", "pixels.bin"],

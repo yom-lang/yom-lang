@@ -113,7 +113,9 @@ License(s), changes, redistributable files and notices per host:
   as command-line defines - these do not edit the prebuilt header,
   they override its PNG_*_API_SUPPORTED selections at compile time
   exactly as makefile.std does; (3) zlib compiled with -DZ_PREFIX
-  (zconf.h's own switch) and libpng compiled with the same define.
+  (zconf.h's own switch, plus -Dz_errmsg=png_z_errmsg for the one
+  data symbol Z_PREFIX misses) and libpng compiled with the same
+  -DZ_PREFIX.
 Provider revision, lockfile/digest, features, toolchain and flags:
   Provider files in this directory at the reviewed commit; no Cargo
   dependency and no lockfile. Recipes (verified flags in M2 table
@@ -545,12 +547,11 @@ Recipe table (per host):
   Defines on upstream compile only: Z_PREFIX (both), ZLIB_CONST,
   PNG_INTEL_SSE_OPT=0 PNG_ARM_NEON_OPT=0 PNG_MIPS_MSA_OPT=0
   PNG_POWERPC_VSX_OPT=0 PNG_RISCV_RVV_OPT=0, -I. (include dir).
-  Provider/adapter compile with -DZ_PREFIX too for consistency
-  (provider.c includes png.h; macros must match the png.h the
-  library was built with - harmless because png.h does not expose
-  zlib types in the declarations the provider uses, verified) -
-  correction to the first draft either way is compile-checked by
-  the strict flags. LICENSE files are copied into the work dir and
+  Provider/adapter/probe compile WITHOUT Z_PREFIX on Linux (the
+  provider calls no zlib symbols and png.h exposes no zlib types in
+  the declarations used); on Windows they share the upstream flag
+  list and so carry /DZ_PREFIX harmlessly. (Implementation-review
+  alignment, F3c.) LICENSE files are copied into the work dir and
   their texts checked into native-lab/png/upstream/ (see above).
 
 ## M3: fixture table (expected outcome per case)
@@ -699,16 +700,19 @@ libpng requires zlib >= 1.0.4 (1.2.13+ recommended). The existing YNI
 zlib package pins zlib 1.4 (SHA-256 checked in the worksheet).
 Decision: the PNG preparer downloads the same pinned zlib 1.4
 tarball, verifies the same digest, compiles the same units into the
-PNG archive with -DZ_PREFIX (zconf.h renames every exported symbol
-and type z_*, e.g. inflate -> z_inflate, zlibVersion ->
-z_zlibVersion), and compiles libpng units with the same define.
+PNG archive with -DZ_PREFIX (zconf.h renames exported symbols and
+types z_*, e.g. inflate -> z_inflate, zlibVersion ->
+z_zlibVersion) plus -Dz_errmsg=png_z_errmsg for the one data
+symbol Z_PREFIX misses (found by the coexistence consumer link),
+and compiles libpng units with the same define.
 Consequences:
 - png and zlib YNI packages co-link in one application (proven by
   the coexistence consumer + symbol audit).
 - Version skew between the two packages' zlib pins cannot silently
   cross-bind: prefixed and unprefixed symbols coexist distinctly.
-- system_libraries stays empty on both hosts; no host libz (Windows
-  MSVC needs no zlib.lib).
+- system_libraries is empty on Windows (MSVC CRT provides the math
+  functions) and ["m"] on Linux (libpng's gamma code calls
+  pow/floor from libm); no host libz on either host.
 - A second future -DZ_PREFIX consumer must reuse this archive rather
   than compile its own z_* copy (duplicate z_* symbols) - recorded
   with the png_* note as gap G2.

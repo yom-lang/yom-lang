@@ -1,7 +1,7 @@
 {
   "id": "PNG-01",
   "phase": 4,
-  "status": "in_progress",
+  "status": "review",
   "required_phase_gate": "P3",
   "title": "Integrate C libpng 1.6.59 through generated YNI adapters as native package png",
   "baseline": "ni/yni c29a20490f11d8882f187126dc812b457d438396 in dedicated worktree/branch ni/png-libpng. Independent AI author; no compiler, runtime, SDK or specification changes.",
@@ -26,7 +26,7 @@
   ],
   "deliverables": [
     "native-lab/png/{INTERFACE.md,README.md,SKILL-REPORT.md,png.json,provider.h,provider.c,probe.c,check.py,main.yom,upstream/}",
-    "check.py explicitly prepares source-free native package (yom.toml + native.json merged from generated exports with host target, archive path/SHA256 and empty system_libraries, + archive only; zlib layout), generates adapters twice and from key-reordered JSON and byte-compares, compiles pinned libpng+zlib(Z_PREFIX)+provider+adapter with -Werror equivalents, audits archive symbols (no unprefixed zlib symbols), runs raw ABI probe against independently constructed PNG fixtures incl. ASan/LSan stress on Linux, then removes the build tree and builds/runs archive-only Yom consumers (png, and png+zlib coexistence) asserting zero net live_allocations delta.",
+    "check.py explicitly prepares source-free native package (yom.toml + native.json merged from generated exports with host target, archive path/SHA256 and system_libraries ([] Windows, ["m"] Linux for libm), + archive only; zlib layout), generates adapters twice and from key-reordered JSON and byte-compares, compiles pinned libpng+zlib(Z_PREFIX)+provider+adapter with -Werror equivalents, audits archive symbols (no unprefixed zlib symbols), runs raw ABI probe against independently constructed PNG fixtures incl. ASan/LSan stress on Linux, then removes the build tree and builds/runs archive-only Yom consumers (png, and png+zlib coexistence) asserting zero net live_allocations delta.",
     "Remote evidence: rbuild Linux jobs and GitHub Actions Windows/Linux jobs at the tested SHA recorded in this file; no local builds."
   ],
   "acceptance_criteria": [
@@ -44,8 +44,8 @@
     "ni-png-libpng Actions Linux x86-64 GNU and Windows x64 MSVC (new branch-scoped workflow; shared ni-compiler.yml untouched pending Lead decision)"
   ],
   "review_required": true,
-  "interface_review": "Round 3 APPROVE v3 baseline with conditions (ses_d3721ddccffeZW4BlSGBGnLdKz): single native package png, no wrapper. C1-C8 from round 2 carry over; C9/G6 unknown-critical discard ratification and G7 canonical-signature extension are Lead decisions recorded as gaps. Spike evidence in INTERFACE.md.",
-  "implementation_review": "PENDING",
+  "interface_review": "Round 3 APPROVE v3 baseline with conditions (ses_d3721ddccffeZW4BlSGBGnLdKz): single native package png, no wrapper. C1-C8 from round 2 carry over. C9/G6 closed by implementation evidence (libpng rejects unknown critical chunks; no discard policy exists). G7 canonical-signature extension is a Lead gap. Spike evidence in INTERFACE.md.",
+  "implementation_review": "Round 4 ACCEPT WITH CONDITIONS (ses_d3721ddccffeZW4BlSGBGnLdKz at ee5280a/77d4d0a): no provider correctness defects. F1 --profile check gate open (builder outage; rerun or Lead waiver required). F2 ASan stress fixture swapped bad_sig->truncated so longjmp cleanup is exercised (rerun via CI). F3 documentation alignment folded. F4 optional items partially folded (workflow zlib path).",
   "evidence": [
     "Spike (gate only, Linux rbuild): cli build 20261230T214427Z-02302b4b90d8 passed; spike attempts failed as designed evidence: 20261230T214618Z-736e7e8888ff (harness include, fixed), 20261230T214634Z-d7e51d14210f (E2020), 20261230T214724Z-d916f2e2ac8e (E2024 Size), 20261230T214812Z-cb85f1d1f2c1 (E2024 Result[buffer,int]).",
     "Linux rbuild png qualification PASS: job 20261230T221228Z-2db22f34b836 (python3 -u native-lab/png/check.py) - all decode/dimensions fixtures, encode independent-parse round trips, ASan/LSan stress, symbol audit, archive-only Yom consumer incl. png+zlib coexistence and zero live delta, contract-failure variant. One earlier attempt (20261230T220611Z-dc354118e9dd) was killed (137) after 328s with no output - transient builder OOM suspected; rerun passed cleanly.",
