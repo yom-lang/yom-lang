@@ -43,7 +43,10 @@
     "https://github.com/yom-lang/yom-lang/actions/runs/52674366310/attempts/1 at 3c8dd4cbf9baa0ae8049aca2159c17904cda4b2b passed debug and release: Linux 163012998037 (12m08s, two Cargo release jobs), Windows 163012997702 (15m29s), matching observations 163019647283 (7s). Earlier SIGTERM cause remains unconfirmed.",
     "https://github.com/yom-lang/yom-lang/actions/runs/52674366310/attempts/2 at 3c8dd4cbf9baa0ae8049aca2159c17904cda4b2b: comparison-only retry 163020121398 passed in 7s reusing both original artifacts, with Linux 163020122707 and Windows 163020123093 carried forward.",
     "Nested calls: initial 55 focused debug tests passed 20261230T041520Z-9697428f64e9. Applied formatting from 20261230T041553Z-f1ab5558dfd5. Shared operand checking and left-to-right failing contract regression passed all 56 focused debug tests 20261230T041836Z-72a63c229311. Ordinary call syntax replaces an intermediate binding; no new spelling or ownership rule.",
-    "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence for remaining changes and independent review."
+    "Nested calls at 7dcb29f73ef0cc4b12ee11e64e8f45cffae5f269: all 56 focused release tests passed 20261230T041858Z-26e14716fa31; workspace gate 20261230T041838Z-a1ecad4dbc8b reported build_exit=0 job=passed.",
+    "Struct layouts: applied formatting from 20261230T042323Z-0134f295fffc. Debug driver and resolution passed 34 tests 20261230T042437Z-550965aa64ed, then 35 tests with field inference 20261230T042633Z-b05a3dcfcb27. Applied formatting from 20261230T042643Z-1eff4cd5ea6e and 20261230T042812Z-952d584b5fd4. One Pair[A, B] replaces per-type declarations, retaining named field syntax and ordinary moves; ordered arguments use the same rule as functions.",
+    "Struct release 20261230T042824Z-88762f94f768 passed 78 focused tests (19 driver contracts, 15 driver generics, 20 resolution, 15 type contracts and 9 inference), including the combined instance budget, malformed literals, field context and owned moves.",
+    "Remaining: general template bodies and type-growing recursion, symbolic contracts, nonprimitive struct arguments, generic invariants, enum layouts, dual-platform evidence for remaining changes and independent review."
   ],
   "dependencies": [
     "P4.02"
@@ -86,6 +89,8 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Infer generic struct arguments from named fields in either order. Check typed u8 evidence before nested literals, explicit phantom parameters when evidence is absent, conflicting repeated fields and distinct equal-layout types. Retain ordinary missing/duplicate/unknown field diagnostics and source evaluation order.",
+    "Private data structs: Pair[A, B] with primitive substitutions, expected-type construction (local, parameter and return), field access, reuse, reordered arguments, layout offsets, Copy and owned string moves. Reject bare types, wrong arity, missing context, resource arguments and unsupported defaults/invariants/methods before emission. Run resolution, driver generics, workspace check, release and native matrix.",
     "Nested read calls: first(id(1), x) with later u8 evidence, mixed symbolic and explicit primitive arguments, contextual literals, recursive reuse and differently typed inner results. Reject conflicting slots and out-of-range literals in unused bodies. Verify relocated nested contract failure at its original clause and interpreter/native parity via the focused debug/release suites and workspace gate.",
     "Repeated Linux Actions SIGTERM: bound Cargo release compilation to two jobs and capture runner pressure during release. Retain locked workspace build, all tests, both native observations and comparison. Validate via windows-native.yml and record the run and job IDs.",
     "Native CI retry: keep one artifact per platform per workflow run. A retried job replaces only its own observations. Run the full matrix and retry comparison alone to verify unchanged platform outputs remain downloadable without relaxing SHA or observation checks.",

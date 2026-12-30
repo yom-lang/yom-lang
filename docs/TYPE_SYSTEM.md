@@ -19,6 +19,32 @@ The completed type still goes through ordinary resource storage checks.
 
 ### First executable specializations (P4.03, in progress)
 
+Instead of declaring separate `NumberPair` and `LabelPair` structs,
+declare the fields once and let the values determine their types:
+
+```yom
+struct Pair[A, B]:
+    left: A
+    right: B
+
+fn main():
+    let numbers: Pair[u8, int] = Pair { left: 2, right: 42 }
+    let label = Pair { left: "open", right: true }
+    print(numbers.right)
+    print(label.left)
+```
+
+The field names determine which values supply `A` and `B`. The order of
+the type arguments matters: `Pair[u8, int]` and `Pair[int, u8]` are
+different types. As with ordinary structs, `let other = numbers` copies
+the value, while `let other = label` moves it because it owns a string.
+After that move, read `other.left` instead of `label.left`.
+
+This first subset supports private data structs with primitive arguments
+and fields typed as parameters or primitives. Annotate the binding if a
+parameter cannot be inferred from the fields. Generic resources, defaults,
+invariants, methods and public declarations are rejected in this subset.
+
 Private module functions can return one parameter directly. Parameters
 and results can use declared type parameters and concrete primitives. For example:
 

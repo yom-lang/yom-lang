@@ -122,6 +122,47 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_struct_fields_supply_context_before_literal_defaults() {
+    let source = concat!(
+        "struct Duo[T]:\n    left: T\n    right: T\n",
+        "fn id[T](x: T) -> T:\n    return x\n",
+        "fn main():\n    let n: u8 = 7\n",
+        "    let a = Duo { right: id(2), left: n }\n",
+        "    let b: Duo[u8] = a\n    print(b.left)\n    print(b.right)\n",
+        "    let c = Duo { left: 4, right: 9 }\n    print(c.right)\n",
+    );
+    parity("inferred_pair", source, 1, "7\n2\n9\n");
+}
+
+#[test]
+fn generic_struct_layouts_follow_ordered_arguments_and_ownership() {
+    let source = concat!(
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "struct Holder:\n    pair: Pair[u8, int]\n",
+        "fn make(n: int) -> Pair[u8, int]:\n    return Pair { right: n, left: 2 }\n",
+        "fn read(p: Pair[int, u8]) -> int:\n    return p.left\n",
+        "fn main():\n    let a = make(42)\n    let b = Holder { pair: a }\n",
+        "    print(a.left)\n    print(b.pair.right)\n",
+        "    print(read(Pair { left: 9, right: 3 }))\n",
+        "    let p: Pair[string, bool] = Pair { left: \"ok\", right: true }\n",
+        "    let q = p\n    print(q.left)\n    print(q.right)\n",
+    );
+    let module = hir(source);
+    let pairs: Vec<_> = module
+        .structs
+        .iter()
+        .filter(|s| s.is_specialization)
+        .collect();
+    assert_eq!(pairs.len(), 3);
+    assert_ne!(pairs[0].symbol, pairs[1].symbol);
+    assert_eq!(pairs[0].fields[1].offset, 8);
+    assert_eq!(pairs[0].layout.size, 16);
+    assert!(pairs[0].copyable);
+    assert!(!pairs[2].copyable);
+    parity("pairs", source, 0, "2\n42\n9\nok\ntrue\n");
+}
+
+#[test]
 fn nested_calls_keep_independent_results_and_contextual_literals() {
     let source = concat!(
         "fn id[T](x: T) -> T:\n    return x\n",
@@ -228,6 +269,50 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "struct Duo[T]:\n    a: T\n    b: T\nfn main():\n    let d = Duo { a: 1 }\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn main():\n    let b = Box { value: 1, value: 2 }\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn main():\n    let b = Box { other: 1 }\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: int\nfn main():\n    let b = Box { value: 1 }\n",
+            "E2032",
+        ),
+        (
+            "struct Duo[T]:\n    a: T\n    b: T\nfn main():\n    let d = Duo { a: true, b: \"s\" }\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn main():\n    let a: Box[i8] = Box { value: 1 }\n    let b: Box[u8] = a\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad(x: Box):\n    print(0)\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad(x: Box[int, int]):\n    print(0)\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn main():\n    let a: Box[string] = Box { value: \"a\" }\n    let b = a\n    print(a.value)\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nresource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\nfn bad(x: Box[Ticket]):\n    print(0)\nfn main():\n    print(0)\n",
+            "E2026",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    invariant true\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
         (
             "fn id[T](x: T) -> T:\n    return x\nfn bad[A, B](x: A) -> B:\n    return id(id(x))\nfn main():\n    print(0)\n",
             "E2005",
@@ -349,6 +434,13 @@ fn merged_limit_rejects_excess_before_emitting_any_function() {
     assert_eq!(error.code.as_str(), "E2032");
     assert_eq!(module.functions.len(), before);
     module.instances.pop();
+    let layout = hir("struct Box[T]:\n    value: T\nfn main():\n    let b = Box { value: 1 }\n");
+    module.structs.extend(layout.structs);
+    assert_eq!(
+        monomorphize(&mut module).unwrap_err().code.as_str(),
+        "E2032"
+    );
+    module.structs.clear();
     assert_eq!(
         monomorphize(&mut module).unwrap(),
         yom_types::MAX_GENERIC_INSTANCES

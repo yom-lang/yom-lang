@@ -3516,6 +3516,7 @@ mod tests {
             instances: Vec::new(),
             imports: Vec::new(),
             structs: vec![HirStruct {
+                is_specialization: false,
                 symbol: sym(5),
                 name: "Ticket".to_owned(),
                 is_pub: false,

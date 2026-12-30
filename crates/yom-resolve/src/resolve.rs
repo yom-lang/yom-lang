@@ -460,8 +460,8 @@ impl Resolver {
                 return;
             }
         }
-        // Functions reach call inference; the checker gates specialization.
-        if kind != SymbolKind::Function {
+        // Function and struct specialization are gated by the checker.
+        if kind == SymbolKind::Enum {
             self.diagnostics.push(
                 Diagnostic::error(
                     DiagnosticCode::INVALID_GENERIC,

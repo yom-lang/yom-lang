@@ -964,6 +964,8 @@ fn env_op_from_name(name: &str) -> Option<EnvOp> {
 /// Checked metadata for one nominal struct.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructInfo {
+    /// Source declaration for an interned generic layout.
+    pub template: Option<SymbolId>,
     /// Resolved struct symbol.
     pub symbol: SymbolId,
     /// Struct name.
@@ -1436,6 +1438,8 @@ struct TypeChecker<'a, 'm> {
     /// imported functions are never members.
     predicate_helpers: HashSet<SymbolId>,
     struct_symbols: HashMap<String, SymbolId>,
+    struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
+    struct_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     enum_symbols: HashMap<String, SymbolId>,
     /// Symbols of all `resource` declarations in this module (ADR-021),
     /// collected before any field/payload type is resolved so forward
@@ -1523,6 +1527,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             external_signatures: HashMap::new(),
             predicate_helpers: HashSet::new(),
             struct_symbols: HashMap::new(),
+            struct_templates: HashMap::new(),
+            struct_instances: HashMap::new(),
             enum_symbols: HashMap::new(),
             resource_symbols: HashSet::new(),
             resource_hook_symbols: HashSet::new(),
@@ -1770,6 +1776,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(symbol) = self.resolution.symbol_at(structure.name.span) {
                 self.struct_symbols
                     .insert(structure.name.name.clone(), symbol);
+                if !structure.type_params.is_empty() {
+                    self.struct_templates.insert(symbol, structure);
+                    self.check_struct_template(structure);
+                    continue;
+                }
                 if structure.is_resource {
                     self.resource_symbols.insert(symbol);
                     // The first `close` method is the potential hook
@@ -1815,6 +1826,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         let mut field_types_by_symbol = HashMap::new();
         for structure in &module.structs {
+            if !structure.type_params.is_empty() {
+                continue;
+            }
             let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
                 continue;
             };
@@ -1959,8 +1973,15 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             nominal_names.entry(*symbol).or_insert_with(|| name.clone());
         }
         let mut layout_cache: HashMap<SymbolId, (Layout, bool)> = HashMap::new();
+        // Specializations referenced by ordinary fields already have checked layouts.
+        for info in &self.info.structs {
+            layout_cache.insert(info.symbol, (info.layout, info.copyable));
+        }
         let mut struct_infos = Vec::new();
         for structure in &module.structs {
+            if !structure.type_params.is_empty() {
+                continue;
+            }
             let Some(symbol) = self.resolution.symbol_at(structure.name.span) else {
                 continue;
             };
@@ -2039,6 +2060,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 checked_align_up(offset, align).unwrap_or(0)
             };
             struct_infos.push(StructInfo {
+                template: None,
                 symbol,
                 name: structure.name.name.clone(),
                 fields,
@@ -2055,7 +2077,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 layout: Layout { size, align },
             });
         }
-        self.info.structs = struct_infos;
+        self.info.structs.extend(struct_infos);
 
         // Enum metadata: physical layout (4-byte tag plus payload union),
         // discriminants and copyability from the unified layout pass, so a
@@ -2616,11 +2638,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let element = self.resolve_type(&array.element, false);
             return self.array_type(element, array.length, array.element.span, ty.span);
         }
-        // Compiler-known `Option[T]` application (ADR-016, P3.08). An
-        // existing user struct/enum named `Option` shadows the fallback
-        // in type position and never takes type arguments; every other
-        // name with `[...]` arguments is rejected rather than treated
-        // as a general generic application.
+        if let Some(&symbol) = self.struct_symbols.get(&ty.name.name)
+            && let Some(&decl) = self.struct_templates.get(&symbol)
+        {
+            return self.resolve_struct_instance(symbol, decl, ty);
+        }
+        // User declarations, including generic structs handled above,
+        // shadow the compiler-known `Option[T]` fallback (ADR-016).
         if ty.name.name == "Option"
             && !self.struct_symbols.contains_key("Option")
             && !self.enum_symbols.contains_key("Option")
@@ -6308,7 +6332,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 }
             }
             ExprKind::StructLit { type_name, fields } => {
-                self.infer_struct_literal(type_name, fields, expr.span)
+                self.infer_struct_literal(type_name, fields, expr.span, expected)
             }
             ExprKind::ArrayLit(elements) => self.infer_array_literal(elements, expected, expr.span),
             ExprKind::ArrayRepeat { value, count } => {
@@ -7750,6 +7774,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         type_name: &Ident,
         fields: &[yom_ast::FieldInit],
         span: SourceSpan,
+        expected: Option<Type>,
     ) -> Type {
         let Some(struct_symbol) = self.struct_symbols.get(&type_name.name).copied() else {
             self.error(
@@ -7761,6 +7786,20 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 let _ = self.infer_expr(&field.value, None);
             }
             return Type::Error;
+        };
+        let struct_symbol = if let Some(&decl) = self.struct_templates.get(&struct_symbol) {
+            match expected {
+                Some(Type::Struct(id))
+                    if self.info.struct_by_symbol(id).and_then(|s| s.template)
+                        == Some(struct_symbol) =>
+                {
+                    id
+                }
+                Some(Type::Error) => return Type::Error,
+                _ => return self.infer_struct_instance(struct_symbol, decl, fields, span),
+            }
+        } else {
+            struct_symbol
         };
         let struct_ty = Type::Struct(struct_symbol);
         let info = self.info.struct_by_symbol(struct_symbol).cloned();

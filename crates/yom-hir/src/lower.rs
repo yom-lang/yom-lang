@@ -47,7 +47,18 @@ pub fn lower_module(
     let mut enums = Vec::with_capacity(module.enums.len());
     let mut functions = Vec::with_capacity(module.functions.len());
     for structure in &module.structs {
-        structs.push(lowerer.lower_struct_decl(structure)?);
+        let symbol = lowerer.symbol_at(&structure.name, "struct")?;
+        if structure.type_params.is_empty() {
+            structs.push(lowerer.lower_struct_decl(structure, symbol)?);
+        } else {
+            for info in type_info
+                .structs()
+                .iter()
+                .filter(|s| s.template == Some(symbol))
+            {
+                structs.push(lowerer.lower_struct_decl(structure, info.symbol)?);
+            }
+        }
     }
     for enumeration in &module.enums {
         enums.push(lowerer.lower_enum_decl(enumeration)?);
@@ -370,8 +381,11 @@ impl Lowerer<'_> {
         }
     }
 
-    fn lower_struct_decl(&mut self, structure: &StructDecl) -> Result<HirStruct, Box<Diagnostic>> {
-        let symbol = self.symbol_at(&structure.name, "struct")?;
+    fn lower_struct_decl(
+        &mut self,
+        structure: &StructDecl,
+        symbol: SymbolId,
+    ) -> Result<HirStruct, Box<Diagnostic>> {
         let info = self
             .type_info
             .struct_by_symbol(symbol)
@@ -416,8 +430,9 @@ impl Lowerer<'_> {
             methods.push(self.symbol_at(&method.name, "method")?);
         }
         Ok(HirStruct {
+            is_specialization: info.template.is_some(),
             symbol,
-            name: structure.name.name.clone(),
+            name: info.name,
             is_pub: structure.is_pub,
             fields,
             invariants,
@@ -1200,9 +1215,12 @@ impl Lowerer<'_> {
                 index: Box::new(self.lower_expr(index)?),
             },
             ExprKind::StructLit { type_name, fields } => {
+                let Type::Struct(symbol) = ty else {
+                    return Err(self.internal(type_name.span, "missing struct literal type"));
+                };
                 let info = self
                     .type_info
-                    .struct_by_name(&type_name.name)
+                    .struct_by_symbol(symbol)
                     .cloned()
                     .ok_or_else(|| {
                         self.internal(

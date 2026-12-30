@@ -137,7 +137,240 @@ struct Bindings<'a> {
     values: Vec<Option<(Type, SourceSpan)>>,
 }
 
+fn field_slot(ty: &TypeExpr, params: &[Ident]) -> Option<GenericSlot> {
+    if ty.array.is_some() || ty.type_args.is_some() {
+        return None;
+    }
+    if let Some(i) = params.iter().position(|p| p.name == ty.name.name) {
+        return Some(GenericSlot::Parameter(i));
+    }
+    let p = Primitive::from_name(&ty.name.name)?;
+    (p != Primitive::Void).then_some(GenericSlot::Fixed(p))
+}
+
 impl<'m> TypeChecker<'_, 'm> {
+    pub(super) fn check_struct_template(&mut self, decl: &yom_ast::StructDecl) {
+        if decl.is_pub
+            || decl.is_resource
+            || !decl.methods.is_empty()
+            || !decl.invariants.is_empty()
+            || decl.fields.iter().any(|field| field.default.is_some())
+        {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                "use a concrete struct for public types, resources, methods, invariants or defaults",
+                decl.name.span,
+            );
+        }
+        let mut names = HashSet::new();
+        for field in &decl.fields {
+            if !names.insert(&field.name.name) {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!("duplicate field `{}`", field.name.name),
+                    field.name.span,
+                );
+            }
+            if field_slot(&field.ty, &decl.type_params).is_none() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "use a type parameter or primitive for this generic struct field",
+                    field.ty.span,
+                );
+            }
+        }
+    }
+
+    pub(super) fn resolve_struct_instance(
+        &mut self,
+        template: SymbolId,
+        decl: &yom_ast::StructDecl,
+        ty: &TypeExpr,
+    ) -> Type {
+        let args = ty.type_args.as_deref().unwrap_or_default();
+        if args.len() != decl.type_params.len() {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                format!(
+                    "`{}` expects {} type arguments, found {}",
+                    decl.name.name,
+                    decl.type_params.len(),
+                    args.len()
+                ),
+                ty.span,
+            );
+            return Type::Error;
+        }
+        let types = args
+            .iter()
+            .map(|arg| (self.resolve_type(arg, false), arg.span))
+            .collect();
+        self.intern_struct(template, decl, types, ty.span)
+    }
+
+    pub(super) fn infer_struct_instance(
+        &mut self,
+        template: SymbolId,
+        decl: &yom_ast::StructDecl,
+        fields: &[FieldInit],
+        span: SourceSpan,
+    ) -> Type {
+        let mut bindings = Bindings {
+            names: &decl.type_params,
+            values: vec![None; decl.type_params.len()],
+        };
+        let mut operands = Vec::with_capacity(fields.len());
+        let mut seen = HashSet::new();
+        for field in fields {
+            if !seen.insert(&field.name.name) {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!("duplicate field `{}` in struct literal", field.name.name),
+                    field.name.span,
+                );
+                return Type::Error;
+            }
+            let Some(member) = decl.fields.iter().find(|f| f.name.name == field.name.name) else {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!(
+                        "struct `{}` has no field `{}`",
+                        decl.name.name, field.name.name
+                    ),
+                    field.name.span,
+                );
+                return Type::Error;
+            };
+            let pattern = match field_slot(&member.ty, &decl.type_params) {
+                Some(GenericSlot::Parameter(i)) => Pattern::Parameter(i),
+                Some(GenericSlot::Fixed(p)) => Pattern::Known(Type::Primitive(p)),
+                None => return Type::Error,
+            };
+            operands.push((&field.value, pattern));
+        }
+        if let Some(field) = decl.fields.iter().find(|f| !seen.contains(&f.name.name)) {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                format!(
+                    "missing field `{}` in construction of `{}`",
+                    field.name.name, decl.name.name
+                ),
+                span,
+            );
+            return Type::Error;
+        }
+        operands.sort_by_cached_key(|(value, _)| self.evidence_priority(value));
+        for (value, pattern) in operands {
+            let expected = self.substitute(&pattern, &bindings, value.span);
+            let actual = self.infer_expr_inner(value, expected);
+            self.info.record_expr(value.span, actual);
+            if !self.constrain(&pattern, actual, value.span, &mut bindings) {
+                return Type::Error;
+            }
+        }
+        let Some(types) = bindings.values.into_iter().collect::<Option<Vec<_>>>() else {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                format!(
+                    "annotate the binding with type arguments for `{}`",
+                    decl.name.name
+                ),
+                span,
+            );
+            return Type::Error;
+        };
+        self.intern_struct(template, decl, types, span)
+    }
+
+    fn intern_struct(
+        &mut self,
+        template: SymbolId,
+        decl: &yom_ast::StructDecl,
+        args: Vec<(Type, SourceSpan)>,
+        span: SourceSpan,
+    ) -> Type {
+        let mut types = Vec::with_capacity(args.len());
+        for (actual, origin) in args {
+            if self.is_resource_ty(actual) {
+                self.error_resource_storage(actual, origin, "a generic struct field");
+                return Type::Error;
+            }
+            if !matches!(actual, Type::Primitive(_)) || actual.is_void() {
+                if !actual.is_error() {
+                    self.error(
+                        DiagnosticCode::INVALID_GENERIC,
+                        "use a primitive type argument for this struct",
+                        origin,
+                    );
+                }
+                return Type::Error;
+            }
+            types.push(actual);
+        }
+        let key = (template, types);
+        if let Some(&symbol) = self.struct_instances.get(&key) {
+            return Type::Struct(symbol);
+        }
+        if self.struct_instances.len() + self.info.instances.len() >= MAX_GENERIC_INSTANCES {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                "generic instance limit exceeded; reduce distinct type arguments",
+                span,
+            );
+            return Type::Error;
+        }
+        let mut fields = Vec::with_capacity(decl.fields.len());
+        let mut layouts = Vec::with_capacity(decl.fields.len());
+        for field in &decl.fields {
+            let Some(Type::Primitive(p)) =
+                field_slot(&field.ty, &decl.type_params).and_then(|s| s.resolve(&key.1))
+            else {
+                return Type::Error; // Diagnosed on the declaration.
+            };
+            layouts.push(p.layout());
+            fields.push(StructFieldInfo {
+                name: field.name.name.clone(),
+                ty: Type::Primitive(p),
+                offset: 0,
+                has_default: false,
+                span: field.span,
+            });
+        }
+        let Some((layout, offsets)) = crate::layout::struct_layout(&layouts)
+            .ok()
+            .filter(|(layout, _)| layout.size <= MAX_AGGREGATE_BYTES)
+        else {
+            self.error(
+                DiagnosticCode::STRUCT_ERROR,
+                "generic struct exceeds the maximum layout size",
+                span,
+            );
+            return Type::Error;
+        };
+        for (field, offset) in fields.iter_mut().zip(offsets) {
+            field.offset = offset;
+        }
+        let names: Vec<_> = key.1.iter().map(|ty| ty.name()).collect();
+        let name = format!("{}[{}]", decl.name.name, names.join(", "));
+        let symbol = SymbolId::from_index(self.next_synthetic);
+        self.next_synthetic += 1;
+        self.struct_instances.insert(key, symbol);
+        self.nominal_names.insert(symbol, name.clone());
+        self.info.structs.push(StructInfo {
+            template: Some(template),
+            symbol,
+            name,
+            copyable: fields.iter().all(|field| self.info.is_copy_type(field.ty)),
+            fields,
+            methods: HashMap::new(),
+            has_invariants: false,
+            is_resource: false,
+            close_symbol: None,
+            layout,
+        });
+        Type::Struct(symbol)
+    }
+
     pub(super) fn declare_generic(&mut self, declaration: &'m Function) {
         let Some(symbol) = self.resolution.symbol_at(declaration.name.span) else {
             return;
@@ -521,7 +754,9 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.link_instance(parent, call_span, target);
                 continue;
             }
-            if depth == MAX_EXPANSION_DEPTH || self.info.instances.len() >= MAX_GENERIC_INSTANCES {
+            if depth == MAX_EXPANSION_DEPTH
+                || self.info.instances.len() + self.struct_instances.len() >= MAX_GENERIC_INSTANCES
+            {
                 let message = if depth == MAX_EXPANSION_DEPTH {
                     "generic expansion depth exceeds 64; shorten the generic call chain"
                 } else {

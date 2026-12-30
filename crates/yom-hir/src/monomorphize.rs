@@ -114,13 +114,20 @@ fn specialize_block(
 /// Materialize each unique request. Returns the number of emitted functions.
 /// No symbolic body or partial expansion may reach MIR.
 pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
-    if let Some(excess) = module.instances.get(MAX_GENERIC_INSTANCES) {
+    if let Some(span) = module
+        .structs
+        .iter()
+        .filter(|s| s.is_specialization)
+        .map(|s| s.span)
+        .chain(module.instances.iter().map(|i| i.request.call_span))
+        .nth(MAX_GENERIC_INSTANCES)
+    {
         return Err(Box::new(
             Diagnostic::error(
                 DiagnosticCode::INVALID_GENERIC,
                 "merged generic instance limit exceeded; reduce distinct type arguments",
             )
-            .with_span(excess.request.call_span),
+            .with_span(span),
         ));
     }
     let count = module.instances.len();

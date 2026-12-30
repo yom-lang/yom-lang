@@ -8,8 +8,10 @@ support inferred and annotated locals, reassignment, and nested read-only
 generic calls in initializers and returns. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
 primitive parameters and results. Conditional bodies support assertions,
-early returns and concrete expressions. Predicates over symbolic values,
-general bodies and nominal generic layouts remain gated.
+early returns and concrete expressions. Private generic data structs
+support primitive arguments, named field inference and concrete layouts.
+Predicates over symbolic values, general bodies, generic invariants and
+generic enums remain gated.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

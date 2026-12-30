@@ -31,12 +31,8 @@ fn resolve(source: &str) -> ResolveOutput {
 
 #[test]
 fn generic_headers_never_silently_become_concrete() {
-    for source in [
-        "struct Box[T]:\n    value: int\n",
-        "enum Choice[T]:\n    Empty\n",
-    ] {
-        assert_eq!(codes(&resolve(source)), ["E2032"]);
-    }
+    assert!(codes(&resolve("struct Box[T]:\n    value: T\n")).is_empty());
+    assert_eq!(codes(&resolve("enum Choice[T]:\n    Empty\n")), ["E2032"]);
     for source in [
         "fn bad[T, T]():\n    print(1)\n",
         "struct Box[T, T]:\n    value: T\n",

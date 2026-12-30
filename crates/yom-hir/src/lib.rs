@@ -100,6 +100,8 @@ pub struct HirModule {
 /// A typed struct definition.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HirStruct {
+    /// Counts toward the merged program's specialization budget.
+    pub is_specialization: bool,
     /// Resolved struct symbol.
     pub symbol: SymbolId,
     /// Struct name.
