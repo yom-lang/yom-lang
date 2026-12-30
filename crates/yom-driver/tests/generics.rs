@@ -142,6 +142,64 @@ fn generic_contract_fields_use_the_layout_of_each_binding() {
 }
 
 #[test]
+fn template_match_returns_owned_payloads_for_both_arms() {
+    let source = concat!(
+        "enum Choice[T]:\n    Empty = 4\n    Value(T) = 9\n",
+        "fn get[T](take x: Choice[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Choice.Empty:\n            return fallback\n",
+        "        case Choice.Value(v):\n            return v\n",
+        "fn main():\n    let first = Choice.Value(\"owned\")\n",
+        "    let unused = \"unused\"\n    print(get(move first, move unused))\n",
+        "    let blank: Choice[string] = Choice.Empty\n    let fallback = \"fallback\"\n",
+        "    print(get(move blank, move fallback))\n",
+        "    let seven = Choice.Value(7)\n    let zero = 0\n    print(get(move seven, move zero))\n",
+        "    let e = Choice.Value(\"local\")\n    let other = \"other\"\n",
+        "    print(get(move e, move other))\n",
+    );
+    parity("template_match", source, 2, "owned\nfallback\n7\nlocal\n");
+}
+
+#[test]
+fn template_match_binds_fixed_fields_and_reads_call_results() {
+    let source = concat!(
+        "enum Event[T]:\n    Ping = 1\n    Update(T, int) = 2\n",
+        "fn pick[T](take x: T, flag: bool) -> Event[T]:\n",
+        "    if flag:\n        return Event.Update(x, 5)\n",
+        "    let idle: Event[T] = Event.Ping\n    return idle\n",
+        "fn direct[T](take x: T, flag: bool) -> int:\n",
+        "    match pick(move x, flag):\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            return n + 1\n",
+        "fn code[T](take x: T, flag: bool) -> int:\n",
+        "    let picked = pick(move x, flag)\n    match picked:\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            print(n)\n            return n + 1\n",
+        "fn read_code[T](x: Event[T]) -> int:\n    match x:\n",
+        "        case Event.Ping:\n            return 0\n",
+        "        case Event.Update(item, n):\n            return n\n",
+        "fn main():\n    let text = \"owned\"\n    print(code(move text, true))\n",
+        "    let n = 1\n    print(direct(move n, false))\n",
+        "    let event = Event.Update(2, 9)\n    print(read_code(event))\n",
+    );
+    parity("template_match_fields", source, 5, "5\n6\n0\n9\n");
+}
+
+#[test]
+fn template_match_keeps_user_option_nominal() {
+    let source = concat!(
+        "enum Option[T]:\n    None = 8\n    Some(T) = 12\n",
+        "fn total[T](take x: Option[T], take fallback: T) -> T:\n",
+        "    match x:\n        case Option.None:\n            return fallback\n",
+        "        case Option.Some(v):\n            return v\n",
+        "fn main():\n    let first = Option.Some(\"value\")\n",
+        "    let unused = \"unused\"\n    print(total(move first, move unused))\n",
+        "    let none: Option[string] = Option.None\n    let fallback = \"fallback\"\n",
+        "    print(total(move none, move fallback))\n",
+    );
+    parity("template_match_option", source, 1, "value\nfallback\n");
+}
+
+#[test]
 fn template_enum_literals_preserve_owned_payloads_and_unit_context() {
     let source = concat!(
         "enum Event[A, B]:\n    Empty = 4\n    Pair(B, A) = 9\n",
@@ -839,6 +897,38 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "struct Box[T]:\n    value: T\n    tag: int\nfn bad[T](x: Box[T]):\n    requires x.tag\n    return\nfn main():\n    print(0)\n",
             "E2012",
+        ),
+        (
+            "fn bad[T](x: T):\n    match x:\n        case Option.Some(v):\n            return\n        case Option.None:\n            return\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]):\n    match x:\n        case Box.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nenum Other[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Other.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Empty\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value(v):\n            return\n        case Choice.Value(w):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T]):\n    match x:\n        case Choice.Value:\n            return\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "enum Choice[T]:\n    Value(T)\nfn bad[T](take x: Choice[T], Choice: int):\n    match x:\n        case Choice.Value(v):\n            return\nfn main():\n    print(0)\n",
+            "E2022",
+        ),
+        (
+            "enum Event[T]:\n    Ping\n    Update(T, int)\nfn bad[T](x: Event[T]) -> int:\n    match x:\n        case Event.Ping:\n            return 0\n        case Event.Update(item, n):\n            return n\nfn main():\n    print(bad(Event.Update(\"borrowed\", 1)))\n",
+            "E2001",
         ),
         (
             "enum Choice[T]:\n    Value(T)\nfn bad[T](x: T) -> Choice[T]:\n    return Choice.Missing(x)\nfn main():\n    print(0)\n",

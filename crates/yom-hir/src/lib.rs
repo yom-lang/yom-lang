@@ -88,6 +88,25 @@ pub enum TemplateStmt {
     If(TemplateValue, TemplateBlock, Option<TemplateBlock>),
     /// Loop with a boolean condition and checked invariants.
     While(TemplateValue, Vec<HirInvariant>, TemplateBlock),
+    /// Match on a specialization-dependent enum value.
+    Match(TemplateValue, Vec<TemplateMatchArm>),
+}
+
+/// One arm of a template match before concrete enum identity is attached.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TemplateMatchArm {
+    /// Index of the variant in declaration order.
+    pub variant_index: usize,
+    /// Variant name as written.
+    pub variant_name: String,
+    /// Concrete arm bindings for this instance.
+    pub bindings: Vec<HirBinding>,
+    /// Typed arm body.
+    pub body: TemplateBlock,
+    /// Pattern span.
+    pub pattern_span: SourceSpan,
+    /// Full arm span.
+    pub span: SourceSpan,
 }
 
 /// A module in typed HIR form.

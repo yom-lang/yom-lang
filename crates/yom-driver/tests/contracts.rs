@@ -414,8 +414,11 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    return Box { value: x, tag: 7 }\n",
             "enum Item[T]:\n    Value(T) = 7\n",
             "fn event[T](x: T) -> Item[T]:\n    return Item.Value(x)\n",
+            "fn unwrap_item[T](take item: Item[T]) -> T:\n",
+            "    match item:\n        case Item.Value(v):\n            return v\n",
             "pub fn count(n: int) -> int:\n    let boxed = id(wrap(n))\n",
-            "    match id(event(unpack(boxed))):\n        case Item.Value(k):\n            return forward(true, k)\n",
+            "    let item = event(unpack(boxed))\n",
+            "    return forward(true, unwrap_item(move item))\n",
         ),
     )
     .unwrap();

@@ -138,6 +138,23 @@ Call `choose(move text, true)` to transfer ownership. Write the plain
 payload `Choice.Value(item)` inside the helper. On the empty path the
 helper drops the owned input.
 
+A generic helper can also use `match` to read its enum input, for example:
+
+```yom
+fn unwrap_or[T](take value: Choice[T], take fallback: T) -> T:
+    match value:
+        case Choice.Empty:
+            return fallback
+        case Choice.Value(item):
+            return item
+```
+
+Use `take` and `move` when the match needs ownership of a non-Copy enum.
+Matching a borrowed enum is allowed when its concrete type is Copy, such
+as `Choice[int]`, and rejected with `E2001` for `Choice[string]`.
+Duplicate, missing, wrong-qualifier and non-exhaustive arms are rejected
+even if the generic function has no callers.
+
 Match arms use the same qualifier as construction. The
 whole enum copies only if **every** possible payload copies. For example,
 matching `text` consumes it even when it holds `Empty`. If a function

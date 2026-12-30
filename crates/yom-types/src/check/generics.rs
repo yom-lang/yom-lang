@@ -975,6 +975,9 @@ impl<'m> TypeChecker<'_, 'm> {
                     checked?;
                 }
                 StmtKind::Break | StmtKind::Continue => self.check_statement(statement),
+                StmtKind::Match { scrutinee, arms } => {
+                    self.check_template_match(f, body, scrutinee, arms, statement.span)?;
+                }
                 StmtKind::Assert { condition } | StmtKind::If { condition, .. } => {
                     self.template_condition(f, body, condition)?;
                     if let StmtKind::If {
@@ -990,6 +993,162 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
                 _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn check_template_match(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        statement_span: SourceSpan,
+    ) -> Option<()> {
+        let slot = self.template_operand(f, body, scrutinee, None)?;
+        let GenericSlot::Layout(layout) = slot else {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "`match` in a generic body requires a value of a private enum type",
+                scrutinee.span,
+            );
+            return None;
+        };
+        let Pattern::Nominal(template, args) = body.layouts[layout].clone() else {
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                "`match` in a generic body requires a value of a private enum type",
+                scrutinee.span,
+            );
+            return None;
+        };
+        let Some(&(decl, _)) = self.enum_templates.get(&template) else {
+            let display = self
+                .nominal_names
+                .get(&template)
+                .cloned()
+                .unwrap_or_else(|| Type::Struct(template).name());
+            self.error(
+                DiagnosticCode::TYPE_MISMATCH,
+                format!("`match` requires an enum value, found `{display}`"),
+                scrutinee.span,
+            );
+            return None;
+        };
+        let name = decl.name.name.clone();
+        let params = decl.type_params.clone();
+        let variants = decl.variants.clone();
+        let mut seen: HashMap<usize, SourceSpan> = HashMap::new();
+        for arm in arms {
+            let qualifier = self
+                .resolution
+                .symbol_at(arm.enum_name.span)
+                .filter(|symbol| {
+                    self.resolution
+                        .symbols()
+                        .get(*symbol)
+                        .is_some_and(|info| info.kind == SymbolKind::Enum)
+                });
+            match qualifier {
+                Some(symbol) if symbol == template => {}
+                Some(symbol) => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "match on `{name}` cannot use variant `{}` of enum `{}`",
+                            arm.variant.name,
+                            self.enum_display_name(symbol)
+                        ),
+                        arm.pattern_span,
+                    );
+                    continue;
+                }
+                None => {
+                    self.error(
+                        DiagnosticCode::ENUM_ERROR,
+                        format!(
+                            "`{}` is not an enum type; `match` arms must name a variant of the matched enum",
+                            arm.enum_name.name
+                        ),
+                        arm.enum_name.span,
+                    );
+                    continue;
+                }
+            }
+            let Some(variant_index) = variants
+                .iter()
+                .position(|variant| variant.name.name == arm.variant.name)
+            else {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!("enum `{name}` has no variant `{}`", arm.variant.name),
+                    arm.variant.span,
+                );
+                continue;
+            };
+            if let Some(previous) = seen.get(&variant_index).copied() {
+                let diagnostic = Diagnostic::error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!(
+                        "duplicate variant `{}` in match on enum `{name}`",
+                        arm.variant.name
+                    ),
+                )
+                .with_span(arm.variant.span)
+                .with_related(RelatedDiagnostic::new(
+                    format!("previous `case` for variant `{}` here", arm.variant.name),
+                    Some(previous),
+                ));
+                self.diagnostics.push(diagnostic);
+            } else {
+                seen.insert(variant_index, arm.variant.span);
+            }
+            let variant = &variants[variant_index];
+            if arm.bindings.len() != variant.payload.len() {
+                self.error(
+                    DiagnosticCode::INVALID_CALL,
+                    format!(
+                        "variant `{}` of enum `{name}` expects {} binding(s), found {}",
+                        arm.variant.name,
+                        variant.payload.len(),
+                        arm.bindings.len()
+                    ),
+                    arm.pattern_span,
+                );
+            }
+            for (index, binding) in arm.bindings.iter().enumerate() {
+                let Some(payload) = variant.payload.get(index) else {
+                    break;
+                };
+                let field = field_pattern(payload, &params)?;
+                let slot = match field {
+                    Pattern::Parameter(position) => {
+                        args.get(position)?.clone().slot(&mut body.layouts)?
+                    }
+                    Pattern::Known(Type::Primitive(primitive)) => GenericSlot::Fixed(primitive),
+                    _ => return None,
+                };
+                let symbol = self.resolution.symbol_at(binding.span)?;
+                body.slots.insert(symbol, slot);
+                body.locals.push(symbol);
+                if let Some(ty) = slot.resolve(&[]) {
+                    self.local_types.insert(symbol, ty);
+                    self.info.record_symbol(symbol, ty);
+                }
+            }
+            self.check_template_block(&arm.body, f, body)?;
+        }
+        for (index, variant) in variants.iter().enumerate() {
+            if !seen.contains_key(&index) {
+                self.error(
+                    DiagnosticCode::ENUM_ERROR,
+                    format!(
+                        "non-exhaustive match on enum `{name}`: missing variant `{}`",
+                        variant.name.name
+                    ),
+                    statement_span,
+                );
             }
         }
         Some(())

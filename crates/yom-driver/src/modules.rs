@@ -2678,6 +2678,16 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
                     remap_template(no, map);
                 }
             }
+            TemplateStmt::Match(scrutinee, arms) => {
+                remap_value(scrutinee, map);
+                for arm in arms {
+                    for binding in &mut arm.bindings {
+                        binding.symbol = map(binding.symbol);
+                        remap_type(&mut binding.ty, map);
+                    }
+                    remap_template(&mut arm.body, map);
+                }
+            }
         }
     }
 }

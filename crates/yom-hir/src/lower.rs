@@ -424,6 +424,69 @@ impl Lowerer<'_> {
                         .map(|b| self.template_block(b, request))
                         .transpose()?,
                 ),
+                StmtKind::Match { scrutinee, arms } => {
+                    let scrutinee = self.template_value(scrutinee, request)?;
+                    let mut lowered = Vec::with_capacity(arms.len());
+                    for arm in arms {
+                        let enum_template = self
+                            .resolution
+                            .symbol_at(arm.enum_name.span)
+                            .ok_or_else(|| {
+                                self.internal(arm.enum_name.span, "missing generic enum qualifier")
+                            })?;
+                        let declaration = self
+                            .module
+                            .enums
+                            .iter()
+                            .find(|decl| {
+                                self.resolution.symbol_at(decl.name.span) == Some(enum_template)
+                            })
+                            .ok_or_else(|| {
+                                self.internal(
+                                    arm.enum_name.span,
+                                    "missing generic enum declaration",
+                                )
+                            })?;
+                        let variant_index = declaration
+                            .variants
+                            .iter()
+                            .position(|variant| variant.name.name == arm.variant.name)
+                            .ok_or_else(|| {
+                                self.internal(arm.variant.span, "missing generic match variant")
+                            })?;
+                        let mut bindings = Vec::with_capacity(arm.bindings.len());
+                        for binding in &arm.bindings {
+                            let source = self.symbol_at(binding, "match binding")?;
+                            let (fresh, slot) = request
+                                .locals
+                                .iter()
+                                .find(|(id, _, _)| *id == source)
+                                .map(|(_, fresh, slot)| (*fresh, *slot))
+                                .ok_or_else(|| {
+                                    self.internal(binding.span, "missing generic match binding")
+                                })?;
+                            let ty =
+                                slot.and_then(|slot| request.resolve(slot)).ok_or_else(|| {
+                                    self.internal(binding.span, "unresolved match binding type")
+                                })?;
+                            bindings.push(crate::HirBinding {
+                                symbol: fresh,
+                                name: binding.name.clone(),
+                                ty,
+                                span: binding.span,
+                            });
+                        }
+                        lowered.push(crate::TemplateMatchArm {
+                            variant_index,
+                            variant_name: arm.variant.name.clone(),
+                            bindings,
+                            body: self.template_block(&arm.body, request)?,
+                            pattern_span: arm.pattern_span,
+                            span: arm.span,
+                        });
+                    }
+                    TemplateStmt::Match(scrutinee, lowered)
+                }
                 _ => return Err(self.internal(stmt.span, "unexpected generic statement")),
             };
             statements.push((stmt.span, kind));

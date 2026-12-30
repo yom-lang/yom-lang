@@ -13,8 +13,8 @@ and scalar entry captures such as `old(input.tag)`. Generic bodies support asser
 early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
 Private functions accept, forward and return user-defined `Box[T]`-style types,
-construct generic structs and enum variants, and read struct fields. Generic structs and enums
-support primitive and aggregate arguments, inference from fields or variant
+construct generic structs and enum variants, match generic enums, and read struct fields.
+Generic structs and enums support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.
 Predicates over symbolic values and general bodies remain gated.

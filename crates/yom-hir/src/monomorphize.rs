@@ -176,6 +176,27 @@ fn specialize_block(
                     None => None,
                 },
             },
+            TemplateStmt::Match(scrutinee, arms) => {
+                let scrutinee = specialize_value(scrutinee, instance, params, results)?;
+                let Type::Enum(enum_symbol) = scrutinee.ty else {
+                    return None;
+                };
+                let arms = arms
+                    .iter()
+                    .map(|arm| {
+                        Some(crate::HirMatchArm {
+                            enum_symbol,
+                            variant_index: arm.variant_index,
+                            variant_name: arm.variant_name.clone(),
+                            bindings: arm.bindings.clone(),
+                            body: specialize_block(&arm.body, instance, params, result, results)?,
+                            pattern_span: arm.pattern_span,
+                            span: arm.span,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                HirStmtKind::Match { scrutinee, arms }
+            }
         };
         statements.push(HirStmt { kind, span: *span });
     }
