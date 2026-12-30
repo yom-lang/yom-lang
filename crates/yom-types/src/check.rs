@@ -1443,6 +1443,7 @@ struct TypeChecker<'a, 'm> {
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
+    nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
     // Drain these instances into the ordinary by-value layout graph.
     pending_structs: Option<Vec<(SymbolId, SymbolId, Vec<Type>)>>,
@@ -1537,6 +1538,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             struct_templates: HashMap::new(),
             enum_templates: HashMap::new(),
             nominal_instances: HashMap::new(),
+            nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
             enum_symbols: HashMap::new(),
             resource_symbols: HashSet::new(),
@@ -5984,7 +5986,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if !matches!(expr.kind, ExprKind::Member { .. } | ExprKind::Index { .. }) {
             return None;
         }
-        let ty = self.info.expr_type(expr.span)?;
+        let Some(ty) = self.info.expr_type(expr.span) else {
+            // A symbolic field may remain borrowed until the call completes.
+            return self
+                .place_root(expr)
+                .filter(|id| self.symbolic_roots.contains(id));
+        };
         let is_handle = matches!(
             ty,
             Type::Struct(_)

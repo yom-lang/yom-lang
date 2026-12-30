@@ -126,6 +126,40 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn nominal_signatures_project_and_reuse_concrete_layouts() {
+    let source = concat!(
+        "struct Box[T]:\n    tag: int\n    value: T\n",
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "fn unwrap[T](box: Box[T]) -> T:\n    return box.value\n",
+        "fn tag[T](box: Box[T]) -> int:\n    return box.tag\n",
+        "fn right[A, B](p: Pair[B, A]) -> A:\n    return p.right\n",
+        "fn carry[T](take x: Box[T]) -> Box[T]:\n    let saved: Box[T] = x\n    return saved\n",
+        "fn main():\n    let b = Box { tag: 7, value: 42 }\n",
+        "    print(unwrap(b))\n    print(unwrap(b))\n",
+        "    let tiny: u8 = unwrap(Box { tag: 0, value: 9 })\n    print(tiny)\n",
+        "    print(right(Pair { left: true, right: 3 }))\n",
+        "    let s = Box { tag: 5, value: \"owned\" }\n    print(tag(s))\n",
+        "    let moved: Box[string] = carry(move s)\n    print(moved.value)\n",
+    );
+    parity("nominal_signatures", source, 5, "42\n42\n9\n3\n5\nowned\n");
+}
+
+#[test]
+fn nominal_signatures_preserve_phantom_and_enum_arguments() {
+    let source = concat!(
+        "struct Tag[T]:\n    n: int\n",
+        "enum Choice[T]:\n    Value(T)\n",
+        "fn read[T](x: Tag[T]) -> int:\n    return x.n\n",
+        "fn keep[T](take x: Choice[T]) -> Choice[T]:\n    return x\n",
+        "fn main():\n    let a: Tag[int] = Tag { n: 1 }\n",
+        "    let b: Tag[bool] = Tag { n: 2 }\n    print(read(a))\n    print(read(b))\n",
+        "    let c = Choice.Value(\"payload\")\n    match keep(move c):\n",
+        "        case Choice.Value(v):\n            print(v)\n",
+    );
+    parity("nominal_enum", source, 3, "1\n2\npayload\n");
+}
+
+#[test]
 fn generic_bodies_call_concrete_helpers_in_order() {
     let source = concat!(
         "fn compute[T](item: T, n: int) -> int:\n    let first = step(n)\n",
@@ -665,6 +699,26 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
             "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]) -> T:\n    return x.missing\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: Box[T]) -> T:\n    return x.value\nfn main():\n    print(bad(Box { value: \"owned\" }))\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nstruct Other[T]:\n    value: T\nfn read[T](x: Box[T]) -> T:\n    return x.value\nfn main():\n    print(read(Other { value: 1 }))\n",
+            "E2005",
+        ),
+        (
+            "struct Pair[A, B]:\n    a: A\n    b: B\nfn first[T](x: Pair[T, T]) -> T:\n    return x.a\nfn main():\n    print(first(Pair { a: true, b: 1 }))\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn both[A, B](x: A, mut y: B):\n    return\nfn bad[T](mut x: Box[T]):\n    both(x.value, mut x)\nfn main():\n    print(0)\n",
+            "E2021",
         ),
         (
             "fn step(n: int) -> int:\n    return n + 1\nfn bad[T](x: T) -> int:\n    return step(true)\nfn main():\n    print(0)\n",

@@ -11,6 +11,8 @@ const MAX_EXPANSION_DEPTH: usize = 64;
 pub enum GenericSlot {
     /// Ordered type argument.
     Parameter(usize),
+    /// Index into the instance's separately interned nominal layouts.
+    Layout(usize),
     /// A concrete primitive independent of the substitution.
     Fixed(Primitive),
 }
@@ -38,6 +40,7 @@ impl GenericSlot {
     pub fn resolve(self, arguments: &[Type]) -> Option<Type> {
         match self {
             Self::Parameter(i) => arguments.get(i).copied(),
+            Self::Layout(_) => None,
             Self::Fixed(p) => Some(Type::Primitive(p)),
         }
     }
@@ -83,6 +86,10 @@ pub struct GenericInstance {
     pub name: String,
     /// Concrete types in declaration order.
     pub arguments: Vec<Type>,
+    /// Nominal types needed by the signature and local annotations.
+    pub layouts: Vec<Type>,
+    /// Field declaration index and substituted slot at each projection site.
+    pub projections: HashMap<SourceSpan, (usize, GenericSlot)>,
     /// Formal parameters in declaration order.
     pub params: Vec<GenericParameter>,
     /// Declared result type before substitution.
@@ -101,8 +108,20 @@ pub struct GenericInstance {
     pub call_span: SourceSpan,
 }
 
+impl GenericInstance {
+    /// Resolve both direct slots and layouts without changing instance identity.
+    pub fn resolve(&self, slot: GenericSlot) -> Option<Type> {
+        match slot {
+            GenericSlot::Layout(i) => self.layouts.get(i).copied(),
+            _ => slot.resolve(&self.arguments),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct TemplateBody {
+    layouts: Vec<Pattern>,
+    projections: HashMap<SourceSpan, (usize, GenericSlot)>,
     locals: Vec<SymbolId>,
     slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
@@ -119,20 +138,37 @@ pub(super) struct Signature<'m> {
     output: Pattern,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Pattern {
     Known(Type),
     Parameter(usize),
+    Nominal(SymbolId, Vec<Pattern>),
     Option(Box<Pattern>),
     Result(Box<Pattern>, Box<Pattern>),
     Array(Box<Pattern>, usize),
 }
 
 impl Pattern {
+    fn slot(&self, layouts: &mut Vec<Pattern>) -> Option<GenericSlot> {
+        if let Self::Nominal(_, _) = self {
+            let index = layouts.iter().position(|p| p == self).unwrap_or_else(|| {
+                layouts.push(self.clone());
+                layouts.len() - 1
+            });
+            return Some(GenericSlot::Layout(index));
+        }
+        GenericSlot::from_pattern(self)
+    }
+
     fn visit_parameters(&self, visit: &mut impl FnMut(usize)) {
         match self {
             Self::Known(_) => {}
             Self::Parameter(i) => visit(*i),
+            Self::Nominal(_, args) => {
+                for arg in args {
+                    arg.visit_parameters(visit);
+                }
+            }
             Self::Option(inner) | Self::Array(inner, _) => inner.visit_parameters(visit),
             Self::Result(ok, err) => {
                 ok.visit_parameters(visit);
@@ -157,6 +193,7 @@ struct Bindings<'a> {
 fn field_pattern(ty: &TypeExpr, params: &[Ident]) -> Option<Pattern> {
     Some(match field_slot(ty, params)? {
         GenericSlot::Parameter(i) => Pattern::Parameter(i),
+        GenericSlot::Layout(_) => return None,
         GenericSlot::Fixed(p) => Pattern::Known(Type::Primitive(p)),
     })
 }
@@ -409,6 +446,12 @@ impl<'m> TypeChecker<'_, 'm> {
         self.intern_nominal(template, types, span)
     }
 
+    fn record_nominal(&mut self, key: (SymbolId, Vec<Type>), symbol: SymbolId) {
+        // The reverse lookup retains phantom arguments absent from the layout.
+        self.nominal_arguments.insert(symbol, key.clone());
+        self.nominal_instances.insert(key, symbol);
+    }
+
     fn intern_nominal(
         &mut self,
         template: SymbolId,
@@ -479,7 +522,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         field.span = ty.span;
                     }
                 }
-                self.nominal_instances.insert(key, symbol);
+                self.record_nominal(key, symbol);
             }
             return result;
         }
@@ -495,9 +538,9 @@ impl<'m> TypeChecker<'_, 'm> {
         let symbol = SymbolId::from_index(self.next_synthetic);
         if let Some(pending) = &mut self.pending_structs {
             self.next_synthetic += 1;
-            self.nominal_instances.insert(key, symbol);
-            self.nominal_names.insert(symbol, name);
             pending.push((symbol, template, types));
+            self.record_nominal(key, symbol);
+            self.nominal_names.insert(symbol, name);
             return Type::Struct(symbol);
         }
         let layouts: Option<Vec<_>> = types.iter().map(|ty| self.info.layout_of(*ty)).collect();
@@ -526,7 +569,7 @@ impl<'m> TypeChecker<'_, 'm> {
             })
             .collect();
         self.next_synthetic += 1;
-        self.nominal_instances.insert(key, symbol);
+        self.record_nominal(key, symbol);
         self.nominal_names.insert(symbol, name.clone());
         self.info.structs.push(StructInfo {
             template: Some(template),
@@ -707,7 +750,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     let expected = match ty {
                         Some(annotation) => {
                             let pattern = self.pattern(annotation, &f.type_params, false);
-                            Some(GenericSlot::from_pattern(&pattern)?)
+                            Some(pattern.slot(&mut body.layouts)?)
                         }
                         None => None,
                     };
@@ -853,13 +896,16 @@ impl<'m> TypeChecker<'_, 'm> {
         if f.is_pub || f.name.name == "main" {
             return None;
         }
+        let mut layouts = Vec::new();
         let indices = inputs
             .iter()
-            .map(GenericSlot::from_pattern)
+            .map(|pattern| pattern.slot(&mut layouts))
             .collect::<Option<Vec<_>>>()?;
-        let result = GenericSlot::from_result(output)?;
+        let result = GenericSlot::from_result(output).or_else(|| output.slot(&mut layouts))?;
         self.begin_template(f, &indices, result);
         let mut body = TemplateBody {
+            layouts,
+            projections: HashMap::new(),
             locals: Vec::new(),
             slots: f
                 .params
@@ -873,7 +919,7 @@ impl<'m> TypeChecker<'_, 'm> {
         };
         self.check_template_block(&f.body, f, &mut body)?;
         for (&id, slot) in &body.slots {
-            if matches!(slot, GenericSlot::Parameter(_)) {
+            if !matches!(slot, GenericSlot::Fixed(_)) {
                 self.symbolic_roots.insert(id);
             }
         }
@@ -900,6 +946,28 @@ impl<'m> TypeChecker<'_, 'm> {
         let actual = if self.fixed_expression(value, None) {
             let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
             GenericSlot::from_pattern(&Pattern::Known(ty))?
+        } else if let ExprKind::Member { object, field } = &value.kind {
+            let GenericSlot::Layout(i) = self.binding_slot(body, object)? else {
+                return None;
+            };
+            let Pattern::Nominal(template, args) = &body.layouts[i] else {
+                return None;
+            };
+            let decl = self.struct_templates.get(template)?;
+            let Some(index) = decl.fields.iter().position(|f| f.name.name == field.name) else {
+                self.error(
+                    DiagnosticCode::STRUCT_ERROR,
+                    format!("struct `{}` has no field `{}`", decl.name.name, field.name),
+                    field.span,
+                );
+                return None;
+            };
+            let slot = match field_slot(&decl.fields[index].ty, &decl.type_params)? {
+                GenericSlot::Parameter(j) => GenericSlot::from_pattern(&args[j])?,
+                fixed => fixed,
+            };
+            body.projections.insert(value.span, (index, slot));
+            slot
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
@@ -918,6 +986,12 @@ impl<'m> TypeChecker<'_, 'm> {
         {
             let describe = |slot| match slot {
                 GenericSlot::Parameter(i) => f.type_params[i].name.clone(),
+                GenericSlot::Layout(i) => {
+                    let Pattern::Nominal(id, _) = &body.layouts[i] else {
+                        unreachable!()
+                    };
+                    self.nominal_names[id].clone()
+                }
                 GenericSlot::Fixed(p) => self.display_type(Type::Primitive(p)),
             };
             self.error(
@@ -1076,7 +1150,29 @@ impl<'m> TypeChecker<'_, 'm> {
                 // The unchecked declaration itself receives E2032.
                 return;
             };
-            let target = self.reserve_instance(&sig, body, &key.1, call_span);
+            let bindings = Bindings {
+                names: &sig.declaration.type_params,
+                values: key.1.iter().map(|&ty| Some((ty, call_span))).collect(),
+            };
+            let mut layouts = Vec::with_capacity(body.layouts.len());
+            for pattern in &body.layouts {
+                let Some(ty) = self.substitute(pattern, &bindings, call_span) else {
+                    return;
+                };
+                if ty.is_error() {
+                    return;
+                }
+                layouts.push(ty);
+            }
+            if self.info.instances.len() + self.nominal_instances.len() >= MAX_GENERIC_INSTANCES {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "generic instance limit exceeded; reduce distinct type arguments",
+                    call_span,
+                );
+                return;
+            }
+            let target = self.reserve_instance(&sig, body, &key.1, layouts, call_span);
             self.link_instance(parent, call_span, target);
             let index = self.info.instances.len() - 1;
             // Reserve before visiting children, in source-order DFS.
@@ -1084,7 +1180,11 @@ impl<'m> TypeChecker<'_, 'm> {
             for call in body.calls.iter().rev() {
                 let mut args = Vec::with_capacity(call.substitution.len());
                 for input in &call.substitution {
-                    let resolve = |slot: GenericSlot| slot.resolve(&key.1).expect("checked slot");
+                    let resolve = |slot| {
+                        self.info.instances[index]
+                            .resolve(slot)
+                            .expect("checked slot")
+                    };
                     let ty = match input {
                         ForwardType::Direct(slot) => resolve(*slot),
                         ForwardType::Option(slot) => self.intern_option(resolve(*slot), call.span),
@@ -1117,6 +1217,7 @@ impl<'m> TypeChecker<'_, 'm> {
         sig: &Signature<'_>,
         body: &TemplateBody,
         types: &[Type],
+        layouts: Vec<Type>,
         span: SourceSpan,
     ) -> SymbolId {
         let target = SymbolId::from_index(self.next_synthetic);
@@ -1160,6 +1261,8 @@ impl<'m> TypeChecker<'_, 'm> {
             target,
             name: f.name.name.clone(),
             arguments: types.to_vec(),
+            layouts,
+            projections: body.projections.clone(),
             params,
             result: body.result,
             result_symbol,
@@ -1189,6 +1292,29 @@ impl<'m> TypeChecker<'_, 'm> {
                 return Pattern::Known(Type::Error);
             }
             return Pattern::Parameter(index);
+        }
+        let nominal = self
+            .struct_symbols
+            .get(name)
+            .and_then(|id| {
+                self.struct_templates
+                    .get(id)
+                    .map(|d| (*id, d.type_params.len()))
+            })
+            .or_else(|| {
+                let id = self.enum_symbols.get(name)?;
+                let (decl, _) = self.enum_templates.get(id)?;
+                Some((*id, decl.type_params.len()))
+            });
+        if let Some((id, arity)) = nominal
+            && let Some(args) = ty.type_args.as_deref()
+            && args.len() == arity
+            && let Some(args) = args
+                .iter()
+                .map(|arg| field_pattern(arg, names))
+                .collect::<Option<_>>()
+        {
+            return Pattern::Nominal(id, args);
         }
         if !self.struct_symbols.contains_key(name) && !self.enum_symbols.contains_key(name) {
             match (name.as_str(), ty.type_args.as_deref()) {
@@ -1261,6 +1387,19 @@ impl<'m> TypeChecker<'_, 'm> {
                 return true;
             }
             Pattern::Known(ty) if *ty == actual => return true,
+            Pattern::Nominal(template, args) => {
+                if let Type::Struct(id) | Type::Enum(id) = actual
+                    && let Some((decl, types)) = self.nominal_arguments.get(&id)
+                    && decl == template
+                    && types.len() == args.len()
+                {
+                    let types = types.clone();
+                    return args
+                        .iter()
+                        .zip(types)
+                        .all(|(arg, ty)| self.constrain(arg, ty, span, bindings));
+                }
+            }
             Pattern::Option(inner) => {
                 if let Some(payload) = self.option_spec_payload(actual) {
                     return self.constrain(inner, payload, span, bindings);
@@ -1301,6 +1440,13 @@ impl<'m> TypeChecker<'_, 'm> {
         Some(match pattern {
             Pattern::Known(ty) => *ty,
             Pattern::Parameter(i) => bindings.values[*i]?.0,
+            Pattern::Nominal(template, args) => {
+                let types = args
+                    .iter()
+                    .map(|arg| Some((self.substitute(arg, bindings, span)?, span)))
+                    .collect::<Option<_>>()?;
+                self.intern_nominal(*template, types, span)
+            }
             Pattern::Option(inner) => {
                 let payload = self.substitute(inner, bindings, span)?;
                 self.intern_option(payload, span)

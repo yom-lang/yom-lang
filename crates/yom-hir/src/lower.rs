@@ -265,6 +265,15 @@ impl Lowerer<'_> {
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::Member { object, field } = &expr.kind
+            && request.projections.contains_key(&expr.span)
+        {
+            return Ok(crate::TemplateValue::Member(
+                expr.span,
+                field.name.clone(),
+                Box::new(self.template_value(object, request)?),
+            ));
+        }
         if let ExprKind::MoveArg(inner) | ExprKind::MutArg(inner) = &expr.kind {
             let mode = if matches!(expr.kind, ExprKind::MoveArg(_)) {
                 yom_ast::ParamMode::Take

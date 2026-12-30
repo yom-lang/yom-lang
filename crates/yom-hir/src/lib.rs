@@ -59,6 +59,8 @@ pub enum TemplateValue {
     Call(SourceSpan, Vec<TemplateValue>),
     /// Explicit transfer or exclusive borrow, retaining the modifier span.
     Argument(SourceSpan, yom_ast::ParamMode, Box<TemplateValue>),
+    /// Checked field selection on a nominal binding.
+    Member(SourceSpan, String, Box<TemplateValue>),
     /// Single-payload constructor with a per-instance enum identity.
     Variant(SourceSpan, usize, Box<TemplateValue>),
     /// A checked expression independent of the substitution.

@@ -17,6 +17,23 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Member(span, field, object) => {
+            let &(field_index, slot) = instance.projections.get(span)?;
+            let object = Box::new(specialize_value(object, instance, params, results)?);
+            let Type::Struct(struct_symbol) = object.ty else {
+                return None;
+            };
+            Some(HirExpr {
+                ty: instance.resolve(slot)?,
+                span: *span,
+                kind: HirExprKind::Member {
+                    object,
+                    field: field.clone(),
+                    struct_symbol,
+                    field_index,
+                },
+            })
+        }
         TemplateValue::Argument(span, mode, inner) => {
             let inner = Box::new(specialize_value(inner, instance, params, results)?);
             Some(HirExpr {
@@ -59,7 +76,7 @@ fn specialize_value(
             let &(_, symbol, slot) = instance.locals.get(*index)?;
             Some(HirExpr {
                 kind: HirExprKind::Local(symbol),
-                ty: slot?.resolve(&instance.arguments)?,
+                ty: instance.resolve(slot?)?,
                 span: *span,
             })
         }
@@ -85,7 +102,7 @@ fn specialize_block(
     use crate::TemplateStmt;
     let binding = |index: usize| {
         let &(_, symbol, slot) = instance.locals.get(index)?;
-        Some((symbol, slot?.resolve(&instance.arguments)?))
+        Some((symbol, instance.resolve(slot?)?))
     };
     let expression =
         |value, ty| specialize_value(value, instance, params, results).filter(|expr| expr.ty == ty);
@@ -179,7 +196,7 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         .instances
         .iter()
         .map(|pending| &pending.request)
-        .filter_map(|r| Some((r.target, r.result.resolve(&r.arguments)?)))
+        .filter_map(|r| Some((r.target, r.resolve(r.result)?)))
         .collect();
     let mut emitted = Vec::with_capacity(count);
     for pending in &module.instances {
@@ -195,7 +212,7 @@ pub fn monomorphize(module: &mut HirModule) -> Result<usize, Box<Diagnostic>> {
         };
         let mut params = Vec::with_capacity(instance.params.len());
         for p in &instance.params {
-            let ty = p.slot.resolve(&instance.arguments).ok_or_else(malformed)?;
+            let ty = instance.resolve(p.slot).ok_or_else(malformed)?;
             if ty.is_error() || ty.is_void() {
                 return Err(malformed());
             }

@@ -409,9 +409,10 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    replace(mut arg, move input)\n    let local: T = x\n",
             "    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
             "struct Box[T]:\n    value: T\n",
+            "fn unpack[T](x: Box[T]) -> T:\n    return x.value\n",
             "enum Item[T]:\n    Value(T) = 7\n",
             "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n",
-            "    match id(Item.Value(boxed.value)):\n        case Item.Value(k):\n            return forward(true, k)\n",
+            "    match id(Item.Value(unpack(boxed))):\n        case Item.Value(k):\n            return forward(true, k)\n",
         ),
     )
     .unwrap();

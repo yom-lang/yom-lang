@@ -11,7 +11,8 @@ ownership. Recursive calls reuse reserved instances. Contracts can check concret
 primitive parameters and results. Generic bodies support assertions,
 early returns and `while` loops with concrete invariants. Forwarding
 `Option.Some(x)` preserves ownership and the 64-level expansion limit.
-Private generic structs and enums
+Private functions accept and return user-defined `Box[T]`-style types
+and can read fields from named struct bindings. Generic structs and enums
 support primitive and aggregate arguments, inference from fields or variant
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.

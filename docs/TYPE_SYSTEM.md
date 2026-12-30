@@ -51,6 +51,25 @@ primitive. Annotate the binding if a parameter cannot be inferred from
 the fields. Generic resources, defaults, methods and public declarations
 are rejected in this subset.
 
+A private generic function can name these types in its parameters,
+result and local annotations. Use type parameters or primitives inside
+the brackets. For example, one function can replace separate `int` and
+`u8` accessors:
+
+```yom
+struct Box[T]:
+    value: T
+
+fn unwrap[T](box: Box[T]) -> T:
+    return box.value
+```
+
+`unwrap(Box { value: 42 })` returns `42`. A different struct with a
+`value` field does not match `Box[T]`. For `Box[string]`, returning
+`box.value` would move a borrowed field. Keep the box and read
+`print(box.value)` at the call site, or transfer the entire box with
+`take` and `move` when the next function needs ownership.
+
 An invariant can check a field with a fixed primitive type:
 
 ```yom
