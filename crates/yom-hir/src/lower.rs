@@ -131,31 +131,17 @@ pub fn lower_module(
         }
     }
     for implementation in &module.impls {
-        let target_symbol = lowerer
-            .resolution
-            .symbols()
-            .symbols()
-            .iter()
-            .find(|symbol| {
-                symbol.kind == SymbolKind::Struct && symbol.name == implementation.target.name.name
-            })
-            .map(|symbol| symbol.id)
-            .ok_or_else(|| {
-                lowerer.internal(
-                    implementation.target.span,
-                    format!(
-                        "missing concrete struct symbol for trait implementation type `{}`",
-                        implementation.target.name.name
-                    ),
-                )
-            })?;
+        let target_symbol =
+            lowerer.symbol_at(&implementation.target.name, "trait implementation type")?;
         let target_name = implementation.target.name.name.clone();
         for method in &implementation.methods {
-            functions.push(lowerer.lower_function(
-                method,
-                Some(target_symbol),
-                Some(&target_name),
-            )?);
+            let mut lowered =
+                lowerer.lower_function(method, Some(target_symbol), Some(&target_name))?;
+            // Two traits may provide the same method name for one type; the
+            // resolved symbol keeps verifier/linker identities distinct while
+            // MirFunction::diagnostic_name still displays Type.method.
+            lowered.name = format!("{}${}", lowered.name, lowered.symbol.index());
+            functions.push(lowered);
         }
     }
     let mut tests = Vec::with_capacity(module.tests.len());

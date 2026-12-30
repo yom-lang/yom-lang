@@ -413,12 +413,14 @@ trait Fingerprint extends Named + Equatable:
 ```
 
 `Self` denotes the implementing type inside a trait signature. Supertrait
-cycles, unknown supertraits, wrong type arguments, duplicate methods,
-missing receivers and conflicting inherited signatures are rejected with
-`E2028`. Contract checking for trait methods is deferred until implementations
-exist. The compiler-known protocol names (`Copy`, `Clone`, `Transfer`,
-`ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`, `Display`) are
-reserved in the type namespace, while they may be named as supertraits.
+cycles, unknown supertraits, duplicate methods, missing receivers and
+conflicting inherited signatures are rejected with `E2028`; wrong supertrait
+type argument counts are `E2032`. Trait contract clauses are parsed and name-
+resolved; predicate typing and inherited contract enforcement are deferred to
+`P4.19`–`P4.20`. The compiler-known protocol names (`Copy`, `Clone`,
+`Transfer`, `ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`,
+`Display`) are reserved in the type namespace, while they may be named as
+supertraits.
 
 ### Trait implementations (P4.05, in progress)
 
@@ -447,14 +449,21 @@ fn main():
 ```
 
 `c.area()` and `c.bump(2)` resolve to the trait implementation methods and run
-through the ordinary MIR path. `Self` may be used in trait or implementation
-signatures. Generic traits with concrete type arguments (for example
+through the ordinary MIR path. `Self` may be used anywhere in trait or
+implementation signatures, including nested generic types such as
+`Pair[Self, int]`, and trait arguments may use `Self` (`impl Trait[Self] for S`).
+Generic traits with concrete type arguments (for example
 `impl Convert[int] for Counter:`) and receiver/mode/return-type matching are
 supported. Missing, extra or mismatched methods, duplicate implementations,
-inherent method name collisions, and unknown traits are `E2029`. Two trait
-implementations providing the same method name for one type make the call
-ambiguous (`E2031`). Generic implementation targets/bounds are checked in
-`P4.06`.
+inherent method name collisions, unknown traits, and missing supertrait
+implementations are `E2029`. Two trait implementations providing the same
+method name for one type make the call ambiguous (`E2031`).
+
+This slice supports concrete struct targets only: enum, primitive and resource
+targets, protocol trait implementations and generic impl targets/bounds are
+rejected until later stages (`E2029` or `E2032`). Trait contract inheritance is
+deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
+currently checked as ordinary method contracts.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

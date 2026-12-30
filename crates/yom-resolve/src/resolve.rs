@@ -442,6 +442,16 @@ impl Resolver {
     fn check_type_params(&mut self, params: &[Ident]) {
         let mut seen = HashMap::new();
         for param in params {
+            if param.name == "Self" {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        DiagnosticCode::BUILTIN_TYPE_REDEFINED,
+                        "`Self` is a built-in type name and cannot be used as a type parameter",
+                    )
+                    .with_span(param.span),
+                );
+                continue;
+            }
             if let Some(previous) = seen.insert(&param.name, param.span) {
                 self.diagnostics.push(
                     Diagnostic::error(
@@ -517,6 +527,26 @@ impl Resolver {
         }
         for implementation in &module.impls {
             self.check_type_params(&implementation.type_params);
+            if let Some(symbol) = self.scopes.lookup(&implementation.trait_ref.name.name)
+                && self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|info| info.kind == SymbolKind::Trait)
+            {
+                self.resolution
+                    .record(implementation.trait_ref.name.span, symbol);
+            }
+            if let Some(symbol) = self.scopes.lookup(&implementation.target.name.name)
+                && self
+                    .resolution
+                    .symbols()
+                    .get(symbol)
+                    .is_some_and(|info| info.kind == SymbolKind::Struct)
+            {
+                self.resolution
+                    .record(implementation.target.name.span, symbol);
+            }
             for method in &implementation.methods {
                 let symbol = self.resolution.symbols_mut().insert(
                     format!("{}.{}", implementation.target.name.name, method.name.name),

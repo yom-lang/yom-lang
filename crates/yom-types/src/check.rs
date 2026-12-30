@@ -1549,6 +1549,26 @@ struct TypeChecker<'a, 'm> {
     next_synthetic: usize,
 }
 
+/// Type-parameter and `Self` substitution context for one signature or body.
+#[derive(Clone, Copy)]
+struct TypeBindings<'a> {
+    self_type: Option<Type>,
+    params: &'a [Ident],
+    args: &'a [Type],
+    validate_only: bool,
+}
+
+impl TypeBindings<'_> {
+    fn plain() -> Self {
+        Self {
+            self_type: None,
+            params: &[],
+            args: &[],
+            validate_only: false,
+        }
+    }
+}
+
 impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
@@ -1784,7 +1804,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // `JsonValue` / `JsonError` are reserved the same way
         // (ADR-029/ADR-030): existing programs declaring such types
         // must rename them.
-        if name.name == "InputError"
+        if name.name == "Self"
+            || name.name == "InputError"
             || name.name == "JsonError"
             || os_enum_from_name(&name.name).is_some()
             || is_reserved_sealed_type(&name.name)
@@ -1855,6 +1876,12 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if let Some(symbol) = self.resolution.symbol_at(enumeration.name.span) {
                 self.enum_symbols
                     .insert(enumeration.name.name.clone(), symbol);
+                if !enumeration.type_params.is_empty() {
+                    // Signatures and traits may refer to generic enums before
+                    // the layout pass computes their discriminants.
+                    self.enum_templates
+                        .insert(symbol, (enumeration, Vec::new()));
+                }
             }
         }
         for declaration in &module.traits {
@@ -2739,19 +2766,76 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     }
 
     fn resolve_type(&mut self, ty: &TypeExpr, allow_void: bool) -> Type {
+        self.resolve_type_with(ty, allow_void, &TypeBindings::plain())
+    }
+
+    fn resolve_type_with(
+        &mut self,
+        ty: &TypeExpr,
+        allow_void: bool,
+        bindings: &TypeBindings<'_>,
+    ) -> Type {
         if let Some(array) = &ty.array {
-            let element = self.resolve_type(&array.element, false);
+            let element = self.resolve_type_with(&array.element, false, bindings);
             return self.array_type(element, array.length, array.element.span, ty.span);
+        }
+        if ty.name.name == "Self"
+            && let Some(self_type) = bindings.self_type
+        {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::UNKNOWN_TYPE,
+                    "`Self` does not take type arguments",
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return self_type;
+        }
+        if let Some(index) = bindings
+            .params
+            .iter()
+            .position(|param| param.name == ty.name.name)
+        {
+            if ty.type_args.is_some() {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    "a type parameter takes no arguments",
+                    ty.span,
+                );
+                return Type::Error;
+            }
+            return bindings.args.get(index).copied().unwrap_or(Type::Error);
         }
         if let Some(&symbol) = self.struct_symbols.get(&ty.name.name)
             && let Some(&decl) = self.struct_templates.get(&symbol)
         {
-            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
+            if bindings.validate_only {
+                self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
+                return Type::Error;
+            }
+            return self.resolve_nominal_instance(
+                symbol,
+                &decl.name,
+                &decl.type_params,
+                ty,
+                bindings,
+            );
         }
         if let Some(&symbol) = self.enum_symbols.get(&ty.name.name)
             && let Some(&(decl, _)) = self.enum_templates.get(&symbol)
         {
-            return self.resolve_nominal_instance(symbol, &decl.name, &decl.type_params, ty);
+            if bindings.validate_only {
+                self.validate_nominal_bindings(&decl.name, decl.type_params.len(), ty, bindings);
+                return Type::Error;
+            }
+            return self.resolve_nominal_instance(
+                symbol,
+                &decl.name,
+                &decl.type_params,
+                ty,
+                bindings,
+            );
         }
         // User declarations, including generic structs handled above,
         // shadow the compiler-known `Option[T]` fallback (ADR-016).
@@ -2770,7 +2854,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             };
             if args.len() != 1 {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2791,7 +2875,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            let payload = self.resolve_type(arg, false);
+            let payload = self.resolve_type_with(arg, false, bindings);
             if payload.is_error() {
                 return Type::Error;
             }
@@ -2829,7 +2913,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     if index == 0 && is_bare_void_type(arg) {
                         continue;
                     }
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2846,7 +2930,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             let ok_ty = if is_bare_void_type(ok_arg) {
                 Type::void()
             } else {
-                self.resolve_type(ok_arg, false)
+                self.resolve_type_with(ok_arg, false, bindings)
             };
             if is_bare_void_type(err_arg) {
                 self.error(
@@ -2857,7 +2941,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                 );
                 return Type::Error;
             }
-            let err_ty = self.resolve_type(err_arg, false);
+            let err_ty = self.resolve_type_with(err_arg, false, bindings);
             if ok_ty.is_error() || err_ty.is_error() {
                 return Type::Error;
             }
@@ -2883,7 +2967,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if ty.name.name == "InputError" {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2906,7 +2990,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(os) = os_enum_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2931,7 +3015,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if ty.name.name == "JsonError" {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2963,7 +3047,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         if let Some(sealed_ty) = sealed_type_from_name(&ty.name.name) {
             if let Some(args) = &ty.type_args {
                 for arg in args {
-                    let _ = self.resolve_type(arg, false);
+                    let _ = self.resolve_type_with(arg, false, bindings);
                 }
                 self.error(
                     DiagnosticCode::UNKNOWN_TYPE,
@@ -2982,7 +3066,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         }
         if let Some(args) = &ty.type_args {
             for arg in args {
-                let _ = self.resolve_type(arg, false);
+                let _ = self.resolve_type_with(arg, false, bindings);
             }
             if ty.name.name == "Option" {
                 self.error(
@@ -3034,6 +3118,35 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     ty.span,
                 );
                 Type::Error
+            }
+        }
+    }
+
+    fn validate_nominal_bindings(
+        &mut self,
+        name: &Ident,
+        arity: usize,
+        ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
+    ) {
+        let args = ty.type_args.as_deref().unwrap_or_default();
+        if args.len() != arity {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                format!(
+                    "`{}` expects {} type arguments, found {}",
+                    name.name,
+                    arity,
+                    args.len()
+                ),
+                ty.span,
+            );
+            return;
+        }
+        for arg in args {
+            let resolved = self.resolve_type_with(arg, false, bindings);
+            if self.is_resource_ty(resolved) {
+                self.error_resource_storage(resolved, arg.span, "a generic type argument");
             }
         }
     }

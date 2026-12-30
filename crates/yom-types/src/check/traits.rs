@@ -7,6 +7,9 @@ use super::*;
 /// Parameter types, modes, names and return type of an implementation method.
 type ImplMethodSignature = (Vec<Type>, Vec<ParamMode>, Vec<String>, Type);
 
+/// Deterministic bound for inherited-signature conflict traversal.
+const MAX_TRAIT_ANCESTOR_STATES: usize = 4096;
+
 /// Returns whether `name` cannot be declared as a trait or type.
 fn is_reserved_trait_name(name: &str) -> bool {
     name == "Self"
@@ -62,9 +65,8 @@ fn trait_method_signature(
         .iter()
         .map(|param| {
             format!(
-                "{}{}: {}",
+                "{}:{}",
                 param.mode.modifier(),
-                param.name.name,
                 type_expr_key(&param.ty, substitutions)
             )
         })
@@ -121,11 +123,17 @@ impl<'m> TypeChecker<'_, 'm> {
                         method.name.span,
                     );
                 }
+                let bindings = TypeBindings {
+                    self_type: Some(Type::Error),
+                    params: &declaration.type_params,
+                    args: &[],
+                    validate_only: true,
+                };
                 for param in &method.params {
-                    self.validate_trait_type(&param.ty, &declaration.type_params, false);
+                    let _ = self.resolve_type_with(&param.ty, false, &bindings);
                 }
                 if let Some(return_type) = &method.return_type {
-                    self.validate_trait_type(return_type, &declaration.type_params, true);
+                    let _ = self.resolve_type_with(return_type, true, &bindings);
                 }
             }
             for supertrait in &declaration.supertraits {
@@ -138,181 +146,17 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    fn validate_trait_type(&mut self, ty: &TypeExpr, type_params: &[Ident], allow_void: bool) {
-        if let Some(array) = &ty.array {
-            self.validate_trait_type(&array.element, type_params, false);
-            return;
-        }
-        let name = ty.name.name.as_str();
-        if type_params.iter().any(|param| param.name == name) {
-            if ty.type_args.is_some() {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    "a type parameter takes no arguments",
-                    ty.span,
-                );
-            }
-            return;
-        }
-        if name == "Self" {
-            if let Some(args) = &ty.type_args {
-                for arg in args {
-                    self.validate_trait_type(arg, type_params, false);
-                }
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    "`Self` does not take type arguments",
-                    ty.span,
-                );
-            }
-            return;
-        }
-        if let Some(args) = &ty.type_args {
-            if name == "Option" {
-                for arg in args {
-                    self.validate_trait_type(arg, type_params, false);
-                }
-                if args.len() != 1 {
-                    self.error(
-                        DiagnosticCode::UNKNOWN_TYPE,
-                        format!("`Option` expects 1 type argument, found {}", args.len()),
-                        ty.span,
-                    );
-                }
-                return;
-            }
-            if name == "Result" {
-                for (index, arg) in args.iter().enumerate() {
-                    self.validate_trait_type(arg, type_params, index == 0);
-                }
-                if args.len() != 2 {
-                    self.error(
-                        DiagnosticCode::UNKNOWN_TYPE,
-                        format!("`Result` expects 2 type arguments, found {}", args.len()),
-                        ty.span,
-                    );
-                }
-                return;
-            }
-            for arg in args {
-                self.validate_trait_type(arg, type_params, false);
-            }
-            if let Some(template) = self.struct_symbols.get(name).copied() {
-                if let Some(decl) = self.struct_templates.get(&template) {
-                    if args.len() != decl.type_params.len() {
-                        self.error(
-                            DiagnosticCode::INVALID_GENERIC,
-                            format!(
-                                "`{name}` expects {} type arguments, found {}",
-                                decl.type_params.len(),
-                                args.len()
-                            ),
-                            ty.span,
-                        );
-                    }
-                } else {
-                    self.error(
-                        DiagnosticCode::UNKNOWN_TYPE,
-                        format!("type `{name}` does not take type arguments"),
-                        ty.span,
-                    );
-                }
-                return;
-            }
-            if let Some(template) = self.enum_symbols.get(name).copied() {
-                if let Some((decl, _)) = self.enum_templates.get(&template) {
-                    if args.len() != decl.type_params.len() {
-                        self.error(
-                            DiagnosticCode::INVALID_GENERIC,
-                            format!(
-                                "`{name}` expects {} type arguments, found {}",
-                                decl.type_params.len(),
-                                args.len()
-                            ),
-                            ty.span,
-                        );
-                    }
-                } else {
-                    self.error(
-                        DiagnosticCode::UNKNOWN_TYPE,
-                        format!("type `{name}` does not take type arguments"),
-                        ty.span,
-                    );
-                }
-                return;
-            }
-            self.error(
-                DiagnosticCode::UNKNOWN_TYPE,
-                format!("unknown type `{name}`"),
-                ty.span,
-            );
-            return;
-        }
-        match Primitive::from_name(name) {
-            Some(Primitive::Void) if !allow_void => {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    "`void` is only valid as a function return type",
-                    ty.span,
-                );
-                return;
-            }
-            Some(_) => return,
-            None => {}
-        }
-        if name == "InputError"
-            || name == "JsonError"
-            || os_enum_from_name(name).is_some()
-            || sealed_type_from_name(name).is_some()
-        {
-            return;
-        }
-        if let Some(symbol) = self.struct_symbols.get(name).copied() {
-            if let Some(decl) = self.struct_templates.get(&symbol) {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    format!(
-                        "`{name}` expects {} type arguments, found 0",
-                        decl.type_params.len()
-                    ),
-                    ty.span,
-                );
-            }
-            return;
-        }
-        if let Some(symbol) = self.enum_symbols.get(name).copied() {
-            if let Some((decl, _)) = self.enum_templates.get(&symbol) {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    format!(
-                        "`{name}` expects {} type arguments, found 0",
-                        decl.type_params.len()
-                    ),
-                    ty.span,
-                );
-            }
-            return;
-        }
-        if name == "Option" || name == "Result" {
-            self.error(
-                DiagnosticCode::UNKNOWN_TYPE,
-                format!("`{name}` requires type arguments"),
-                ty.span,
-            );
-            return;
-        }
-        self.error(
-            DiagnosticCode::UNKNOWN_TYPE,
-            format!("unknown type `{name}`"),
-            ty.span,
-        );
-    }
-
     fn validate_supertrait_reference(
         &mut self,
         declaration: &yom_ast::TraitDecl,
         supertrait: &TypeExpr,
     ) {
+        let bindings = TypeBindings {
+            self_type: Some(Type::Error),
+            params: &declaration.type_params,
+            args: &[],
+            validate_only: true,
+        };
         if is_protocol_trait_name(&supertrait.name.name) {
             let expected = usize::from(supertrait.name.name == "Iterator");
             let args = supertrait.type_args.as_deref().unwrap_or_default();
@@ -328,7 +172,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 );
             }
             for arg in args {
-                self.validate_trait_type(arg, &declaration.type_params, false);
+                let _ = self.resolve_type_with(arg, false, &bindings);
             }
             return;
         }
@@ -357,16 +201,18 @@ impl<'m> TypeChecker<'_, 'm> {
             );
         }
         for arg in args {
-            self.validate_trait_type(arg, &declaration.type_params, false);
+            let _ = self.resolve_type_with(arg, false, &bindings);
         }
     }
 
     fn report_supertrait_cycles(&mut self, module: &Module) {
+        let mut ordered: Vec<SymbolId> = Vec::with_capacity(module.traits.len());
         let mut graph: HashMap<SymbolId, Vec<SymbolId>> = HashMap::new();
         for declaration in &module.traits {
             let Some(symbol) = self.resolution.symbol_at(declaration.name.span) else {
                 continue;
             };
+            ordered.push(symbol);
             let edges = declaration
                 .supertraits
                 .iter()
@@ -374,57 +220,68 @@ impl<'m> TypeChecker<'_, 'm> {
                 .collect();
             graph.insert(symbol, edges);
         }
+        let mut state: HashMap<SymbolId, u8> = HashMap::new();
         let mut reported: HashSet<SymbolId> = HashSet::new();
-        for &start in graph.keys() {
+        for start in ordered {
+            if state.get(&start).copied().unwrap_or(0) != 0 {
+                continue;
+            }
+            state.insert(start, 1);
             let mut stack: Vec<(SymbolId, usize)> = vec![(start, 0)];
             let mut path: Vec<SymbolId> = vec![start];
-            while let Some((node, index)) = stack.last_mut() {
-                let edges = graph.get(node).cloned().unwrap_or_default();
-                if *index >= edges.len() {
+            while let Some(&(node, edge_index)) = stack.last() {
+                let edges = graph.get(&node).cloned().unwrap_or_default();
+                if edge_index >= edges.len() {
+                    state.insert(node, 2);
                     stack.pop();
                     path.pop();
                     continue;
                 }
-                let next = edges[*index];
-                *index += 1;
-                if let Some(position) = path.iter().position(|symbol| *symbol == next) {
-                    let cycle = path[position..].to_vec();
-                    let fresh = cycle.iter().any(|symbol| !reported.contains(symbol));
-                    if fresh {
-                        for symbol in &cycle {
-                            reported.insert(*symbol);
-                        }
-                        let mut chain = cycle
-                            .iter()
-                            .map(|symbol| {
-                                self.trait_declarations
-                                    .get(symbol)
-                                    .map(|decl| decl.name.name.clone())
-                                    .unwrap_or_else(|| "<unknown>".to_owned())
-                            })
-                            .collect::<Vec<_>>();
-                        chain.push(
-                            self.trait_declarations
-                                .get(&next)
-                                .map(|decl| decl.name.name.clone())
-                                .unwrap_or_else(|| "<unknown>".to_owned()),
-                        );
-                        let span = self
-                            .trait_declarations
-                            .get(&next)
-                            .map(|decl| decl.name.span)
-                            .unwrap_or(module.span);
-                        self.error(
-                            DiagnosticCode::INVALID_TRAIT,
-                            format!("supertrait cycle: {}", chain.join(" -> ")),
-                            span,
-                        );
+                stack.last_mut().expect("stack entry").1 += 1;
+                let next = edges[edge_index];
+                match state.get(&next).copied().unwrap_or(0) {
+                    0 => {
+                        state.insert(next, 1);
+                        stack.push((next, 0));
+                        path.push(next);
                     }
-                    continue;
-                }
-                if !path.contains(&next) {
-                    stack.push((next, 0));
-                    path.push(next);
+                    1 => {
+                        let Some(position) = path.iter().position(|symbol| *symbol == next) else {
+                            continue;
+                        };
+                        let cycle = path[position..].to_vec();
+                        if cycle.iter().any(|symbol| !reported.contains(symbol)) {
+                            for symbol in &cycle {
+                                reported.insert(*symbol);
+                            }
+                            let mut chain = cycle
+                                .iter()
+                                .map(|symbol| {
+                                    self.trait_declarations
+                                        .get(symbol)
+                                        .map(|decl| decl.name.name.clone())
+                                        .unwrap_or_else(|| "<unknown>".to_owned())
+                                })
+                                .collect::<Vec<_>>();
+                            chain.push(
+                                self.trait_declarations
+                                    .get(&next)
+                                    .map(|decl| decl.name.name.clone())
+                                    .unwrap_or_else(|| "<unknown>".to_owned()),
+                            );
+                            let span = self
+                                .trait_declarations
+                                .get(&next)
+                                .map(|decl| decl.name.span)
+                                .unwrap_or(module.span);
+                            self.error(
+                                DiagnosticCode::INVALID_TRAIT,
+                                format!("supertrait cycle: {}", chain.join(" -> ")),
+                                span,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -456,7 +313,18 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut steps = 0usize;
         while let Some((symbol, substitutions, mut path)) = pending.pop() {
             steps += 1;
-            if steps > 1024 || path.contains(&symbol) {
+            if steps > MAX_TRAIT_ANCESTOR_STATES {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT,
+                    format!(
+                        "supertrait traversal for trait `{}` exceeds the compiler limit of {} states",
+                        declaration.name.name, MAX_TRAIT_ANCESTOR_STATES
+                    ),
+                    declaration.name.span,
+                );
+                break;
+            }
+            if path.contains(&symbol) {
                 continue;
             }
             let mut key = substitutions
@@ -528,132 +396,6 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    fn resolve_impl_type(&mut self, ty: &TypeExpr, target: Type, allow_void: bool) -> Type {
-        if let Some(array) = &ty.array {
-            let element = self.resolve_impl_type(&array.element, target, false);
-            return self.array_type(element, array.length, array.element.span, ty.span);
-        }
-        if ty.name.name == "Self" {
-            if ty.type_args.is_some() {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    "`Self` does not take type arguments",
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            return target;
-        }
-        if ty.name.name == "Option"
-            && let Some(args) = &ty.type_args
-        {
-            if args.len() != 1 {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    format!("`Option` expects 1 type argument, found {}", args.len()),
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            let inner = self.resolve_impl_type(&args[0], target, false);
-            return self.intern_option(inner, ty.span);
-        }
-        if ty.name.name == "Result"
-            && let Some(args) = &ty.type_args
-        {
-            if args.len() != 2 {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    format!("`Result` expects 2 type arguments, found {}", args.len()),
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            let ok = self.resolve_impl_type(&args[0], target, true);
-            let err = self.resolve_impl_type(&args[1], target, false);
-            return self.intern_result(ok, err, ty.span);
-        }
-        self.resolve_type(ty, allow_void)
-    }
-
-    fn resolve_trait_type_expr(
-        &mut self,
-        ty: &TypeExpr,
-        declaration: &yom_ast::TraitDecl,
-        trait_args: &[Type],
-        target: Type,
-        allow_void: bool,
-    ) -> Type {
-        if let Some(array) = &ty.array {
-            let element = self.resolve_trait_type_expr(
-                &array.element,
-                declaration,
-                trait_args,
-                target,
-                false,
-            );
-            return self.array_type(element, array.length, array.element.span, ty.span);
-        }
-        if ty.name.name == "Self" {
-            if ty.type_args.is_some() {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    "`Self` does not take type arguments",
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            return target;
-        }
-        if let Some(index) = declaration
-            .type_params
-            .iter()
-            .position(|param| param.name == ty.name.name)
-        {
-            if ty.type_args.is_some() {
-                self.error(
-                    DiagnosticCode::INVALID_GENERIC,
-                    "a type parameter takes no arguments",
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            return trait_args.get(index).copied().unwrap_or(Type::Error);
-        }
-        if ty.name.name == "Option"
-            && let Some(args) = &ty.type_args
-        {
-            if args.len() != 1 {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    format!("`Option` expects 1 type argument, found {}", args.len()),
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            let inner =
-                self.resolve_trait_type_expr(&args[0], declaration, trait_args, target, false);
-            return self.intern_option(inner, ty.span);
-        }
-        if ty.name.name == "Result"
-            && let Some(args) = &ty.type_args
-        {
-            if args.len() != 2 {
-                self.error(
-                    DiagnosticCode::UNKNOWN_TYPE,
-                    format!("`Result` expects 2 type arguments, found {}", args.len()),
-                    ty.span,
-                );
-                return Type::Error;
-            }
-            let ok = self.resolve_trait_type_expr(&args[0], declaration, trait_args, target, true);
-            let err =
-                self.resolve_trait_type_expr(&args[1], declaration, trait_args, target, false);
-            return self.intern_result(ok, err, ty.span);
-        }
-        self.resolve_type(ty, allow_void)
-    }
-
     fn resolve_impl_method_signature(
         &mut self,
         method: &Function,
@@ -670,8 +412,14 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut params = Vec::with_capacity(method.params.len());
         let mut modes = Vec::with_capacity(method.params.len());
         let mut names = Vec::with_capacity(method.params.len());
+        let bindings = TypeBindings {
+            self_type: Some(target),
+            params: &[],
+            args: &[],
+            validate_only: false,
+        };
         for param in &method.params {
-            let ty = self.resolve_impl_type(&param.ty, target, false);
+            let ty = self.resolve_type_with(&param.ty, false, &bindings);
             params.push(ty);
             modes.push(param.mode);
             names.push(param.name.name.clone());
@@ -680,7 +428,7 @@ impl<'m> TypeChecker<'_, 'm> {
             }
         }
         let return_type = match &method.return_type {
-            Some(ty) => self.resolve_impl_type(ty, target, true),
+            Some(ty) => self.resolve_type_with(ty, true, &bindings),
             None => Type::void(),
         };
         if let Some(method_symbol) = self.resolution.symbol_at(method.name.span) {
@@ -704,9 +452,82 @@ impl<'m> TypeChecker<'_, 'm> {
         Some((params, modes, names, return_type))
     }
 
+    fn collect_required_supertraits(
+        &mut self,
+        declaration: &yom_ast::TraitDecl,
+        declaration_args: &[Type],
+        target_type: Type,
+    ) -> Vec<(SymbolId, Vec<Type>)> {
+        let mut pending: Vec<(SymbolId, Vec<Type>)> = Vec::new();
+        for supertrait in &declaration.supertraits {
+            if is_protocol_trait_name(&supertrait.name.name) {
+                continue;
+            }
+            let Some(&symbol) = self.trait_symbols.get(&supertrait.name.name) else {
+                continue;
+            };
+            let bindings = TypeBindings {
+                self_type: Some(target_type),
+                params: &declaration.type_params,
+                args: declaration_args,
+                validate_only: false,
+            };
+            let args = supertrait
+                .type_args
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|arg| self.resolve_type_with(arg, false, &bindings))
+                .collect::<Vec<_>>();
+            pending.push((symbol, args));
+        }
+        let mut required = Vec::new();
+        let mut visited: HashSet<(SymbolId, Vec<Type>)> = HashSet::new();
+        while let Some((symbol, args)) = pending.pop() {
+            if !visited.insert((symbol, args.clone())) {
+                continue;
+            }
+            required.push((symbol, args.clone()));
+            let Some(child) = self.trait_declarations.get(&symbol).copied().cloned() else {
+                continue;
+            };
+            let child_params = child.type_params.clone();
+            for supertrait in &child.supertraits {
+                if is_protocol_trait_name(&supertrait.name.name) {
+                    continue;
+                }
+                let Some(&next) = self.trait_symbols.get(&supertrait.name.name) else {
+                    continue;
+                };
+                let bindings = TypeBindings {
+                    self_type: Some(target_type),
+                    params: &child_params,
+                    args: &args,
+                    validate_only: false,
+                };
+                let next_args = supertrait
+                    .type_args
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|arg| self.resolve_type_with(arg, false, &bindings))
+                    .collect::<Vec<_>>();
+                pending.push((next, next_args));
+            }
+        }
+        required
+    }
+
     pub(super) fn validate_trait_implementations(&mut self, module: &Module) {
-        let mut seen_impls: HashMap<(SymbolId, Vec<Type>, SymbolId), SourceSpan> = HashMap::new();
-        let mut attached: HashSet<(SymbolId, String)> = HashSet::new();
+        struct ImplementationHeader {
+            trait_symbol: SymbolId,
+            declaration: yom_ast::TraitDecl,
+            trait_args: Vec<Type>,
+            target_symbol: SymbolId,
+            target_type: Type,
+        }
+        let mut headers: Vec<Option<ImplementationHeader>> = Vec::with_capacity(module.impls.len());
+        let mut declared_impls: HashSet<(SymbolId, Vec<Type>, SymbolId)> = HashSet::new();
         for implementation in &module.impls {
             if let Some(first) = implementation.type_params.first() {
                 self.error(
@@ -714,6 +535,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     "generic trait implementations are not supported yet",
                     first.span,
                 );
+                headers.push(None);
                 continue;
             }
             let trait_name = &implementation.trait_ref.name.name;
@@ -728,12 +550,39 @@ impl<'m> TypeChecker<'_, 'm> {
                     message,
                     implementation.trait_ref.span,
                 );
+                headers.push(None);
                 continue;
             };
             let Some(declaration) = self.trait_declarations.get(&trait_symbol).copied().cloned()
             else {
+                headers.push(None);
                 continue;
             };
+            let Some(&target_symbol) = self.struct_symbols.get(&implementation.target.name.name)
+            else {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    format!(
+                        "trait implementation target `{}` must be a concrete struct type in this slice",
+                        implementation.target.name.name
+                    ),
+                    implementation.target.span,
+                );
+                headers.push(None);
+                continue;
+            };
+            if self.struct_templates.contains_key(&target_symbol)
+                || implementation.target.type_args.is_some()
+            {
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    "generic or specialized trait implementation targets are not supported yet",
+                    implementation.target.span,
+                );
+                headers.push(None);
+                continue;
+            }
+            let target_type = Type::Struct(target_symbol);
             let args = implementation
                 .trait_ref
                 .type_args
@@ -749,43 +598,47 @@ impl<'m> TypeChecker<'_, 'm> {
                     ),
                     implementation.trait_ref.span,
                 );
+                headers.push(None);
                 continue;
             }
+            let trait_bindings = TypeBindings {
+                self_type: Some(target_type),
+                params: &[],
+                args: &[],
+                validate_only: false,
+            };
             let trait_args = args
                 .iter()
-                .map(|arg| self.resolve_type(arg, false))
+                .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
-            let Some(&target_symbol) = self.struct_symbols.get(&implementation.target.name.name)
-            else {
-                self.error(
-                    DiagnosticCode::INVALID_TRAIT_IMPL,
-                    format!(
-                        "trait implementation target `{}` must be a concrete struct type in this slice",
-                        implementation.target.name.name
-                    ),
-                    implementation.target.span,
-                );
+            declared_impls.insert((trait_symbol, trait_args.clone(), target_symbol));
+            headers.push(Some(ImplementationHeader {
+                trait_symbol,
+                declaration,
+                trait_args,
+                target_symbol,
+                target_type,
+            }));
+        }
+        let mut seen_impls: HashMap<(SymbolId, Vec<Type>, SymbolId), SourceSpan> = HashMap::new();
+        let mut attached: HashSet<(SymbolId, String)> = HashSet::new();
+        for (index, implementation) in module.impls.iter().enumerate() {
+            let Some(header) = &headers[index] else {
                 continue;
             };
-            if self.struct_templates.contains_key(&target_symbol)
-                || implementation.target.type_args.is_some()
-            {
-                self.error(
-                    DiagnosticCode::INVALID_TRAIT_IMPL,
-                    "generic or specialized trait implementation targets are not supported yet",
-                    implementation.target.span,
-                );
-                continue;
-            }
-            let target_type = Type::Struct(target_symbol);
-            let key = (trait_symbol, trait_args.clone(), target_symbol);
+            let trait_name = &header.declaration.name.name;
+            let key = (
+                header.trait_symbol,
+                header.trait_args.clone(),
+                header.target_symbol,
+            );
             if let Some(previous) = seen_impls.get(&key).copied() {
                 self.diagnostics.push(
                     Diagnostic::error(
                         DiagnosticCode::INVALID_TRAIT_IMPL,
                         format!(
                             "duplicate implementation of trait `{trait_name}` for `{}`",
-                            self.display_type(target_type)
+                            self.display_type(header.target_type)
                         ),
                     )
                     .with_span(implementation.span)
@@ -797,6 +650,51 @@ impl<'m> TypeChecker<'_, 'm> {
             } else {
                 seen_impls.insert(key, implementation.span);
             }
+            let required = self.collect_required_supertraits(
+                &header.declaration,
+                &header.trait_args,
+                header.target_type,
+            );
+            for (super_symbol, super_args) in required {
+                if declared_impls.contains(&(
+                    super_symbol,
+                    super_args.clone(),
+                    header.target_symbol,
+                )) {
+                    continue;
+                }
+                let super_name = self
+                    .trait_declarations
+                    .get(&super_symbol)
+                    .map(|decl| decl.name.name.clone())
+                    .unwrap_or_else(|| "<unknown>".to_owned());
+                let args_display = if super_args.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "[{}]",
+                        super_args
+                            .iter()
+                            .map(|ty| self.display_type(*ty))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                self.error(
+                    DiagnosticCode::INVALID_TRAIT_IMPL,
+                    format!(
+                        "missing implementation of supertrait `{super_name}{args_display}` for `{}` required by trait `{trait_name}`",
+                        self.display_type(header.target_type)
+                    ),
+                    implementation.trait_ref.span,
+                );
+            }
+            let expected_bindings = TypeBindings {
+                self_type: Some(header.target_type),
+                params: &header.declaration.type_params,
+                args: &header.trait_args,
+                validate_only: false,
+            };
             let mut provided: HashMap<String, SourceSpan> = HashMap::new();
             for method in &implementation.methods {
                 let name = method.name.name.clone();
@@ -816,7 +714,8 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 }
-                let Some(trait_method) = declaration
+                let Some(trait_method) = header
+                    .declaration
                     .methods
                     .iter()
                     .find(|candidate| candidate.name.name == name)
@@ -829,7 +728,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     continue;
                 };
                 let Some((params, modes, names, return_type)) =
-                    self.resolve_impl_method_signature(method, target_type)
+                    self.resolve_impl_method_signature(method, header.target_type)
                 else {
                     self.error(
                         DiagnosticCode::INVALID_TRAIT_IMPL,
@@ -851,23 +750,15 @@ impl<'m> TypeChecker<'_, 'm> {
                 let mut expected_params = Vec::with_capacity(trait_method.params.len());
                 let mut expected_modes = Vec::with_capacity(trait_method.params.len());
                 for param in &trait_method.params {
-                    expected_params.push(self.resolve_trait_type_expr(
+                    expected_params.push(self.resolve_type_with(
                         &param.ty,
-                        &declaration,
-                        &trait_args,
-                        target_type,
                         false,
+                        &expected_bindings,
                     ));
                     expected_modes.push(param.mode);
                 }
                 let expected_return = match &trait_method.return_type {
-                    Some(ty) => self.resolve_trait_type_expr(
-                        ty,
-                        &declaration,
-                        &trait_args,
-                        target_type,
-                        true,
-                    ),
+                    Some(ty) => self.resolve_type_with(ty, true, &expected_bindings),
                     None => Type::void(),
                 };
                 if expected_receiver != actual_receiver
@@ -879,7 +770,7 @@ impl<'m> TypeChecker<'_, 'm> {
                         DiagnosticCode::INVALID_TRAIT_IMPL,
                         format!(
                             "method `{name}` in implementation of trait `{trait_name}` for `{}` does not match the trait signature",
-                            self.display_type(target_type)
+                            self.display_type(header.target_type)
                         ),
                         method.name.span,
                     );
@@ -887,18 +778,19 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 let existing = self
                     .info
-                    .struct_by_symbol(target_symbol)
+                    .struct_by_symbol(header.target_symbol)
                     .and_then(|info| info.methods.get(&name))
                     .cloned();
                 if existing.is_some() {
-                    if attached.contains(&(target_symbol, name.clone())) {
-                        self.ambiguous_methods.insert((target_symbol, name.clone()));
+                    if attached.contains(&(header.target_symbol, name.clone())) {
+                        self.ambiguous_methods
+                            .insert((header.target_symbol, name.clone()));
                     } else {
                         self.error(
                             DiagnosticCode::INVALID_TRAIT_IMPL,
                             format!(
                                 "implementation of trait `{trait_name}` for `{}` collides with inherent method `{name}`",
-                                self.display_type(target_type)
+                                self.display_type(header.target_type)
                             ),
                             method.name.span,
                         );
@@ -910,7 +802,7 @@ impl<'m> TypeChecker<'_, 'm> {
                             .info
                             .structs
                             .iter_mut()
-                            .find(|info| info.symbol == target_symbol)
+                            .find(|info| info.symbol == header.target_symbol)
                     {
                         info.methods.insert(
                             name.clone(),
@@ -924,17 +816,17 @@ impl<'m> TypeChecker<'_, 'm> {
                             },
                         );
                     }
-                    attached.insert((target_symbol, name.clone()));
+                    attached.insert((header.target_symbol, name.clone()));
                 }
             }
-            for trait_method in &declaration.methods {
+            for trait_method in &header.declaration.methods {
                 if !provided.contains_key(&trait_method.name.name) {
                     self.error(
                         DiagnosticCode::INVALID_TRAIT_IMPL,
                         format!(
                             "missing method `{}` required by trait `{trait_name}` for `{}`",
                             trait_method.name.name,
-                            self.display_type(target_type)
+                            self.display_type(header.target_type)
                         ),
                         implementation.span,
                     );

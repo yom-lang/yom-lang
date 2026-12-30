@@ -47,7 +47,7 @@
     "Trait declaration polish: Result[void, E] signature validation, supertrait name resolution, and own-method/inherited signature conflict checks. Focused trait tests passed in 20261230T123308Z-fda30b908e3c. Full remote `rbuild --profile check` passed in 20261230T123946Z-d35abb1bbe61 (build_exit=0, job=passed), including all new trait parser/resolver/driver tests.",
     "Trait declaration native conformance: https://github.com/yom-lang/yom-lang/actions/runs/52753079615 at 3698163a0b30625767b74764e2e95a65ef52dd8c passed Linux 163274659826, Windows 163274660141 and comparison 163281004798.",
     "Existing fixture `struct Ordered` in crates/yom-driver/tests/phase2.rs renamed `Sequential` because protocol trait names are reserved in the type namespace (ADR-032 U-9).",
-    "Remaining P4.04/P4.05 follow-ups: `impl` blocks, method dispatch, trait type tables in HIR/MIR, and runtime trait contract enforcement (later Alpha 5 stages)."
+    "P4.05 later implemented `impl` blocks and concrete method dispatch. Remaining trait work: generic bounds (`P4.06`), generic/protocol/primitive implementation targets, trait contract typing and inheritance (`P4.19`-`P4.20`), and cross-package transport."
   ],
   "review_required": true
 }

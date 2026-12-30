@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use yom_diagnostics::DiagnosticCode;
+use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_driver::build_file;
 use yom_hir::monomorphize;
 use yom_lexer::lex;
@@ -43,6 +43,36 @@ fn codes(result: &TypeCheckResult) -> Vec<String> {
         .iter()
         .map(|diagnostic| diagnostic.code.as_str().to_owned())
         .collect()
+}
+
+fn all_diagnostics(source: &str) -> Vec<Diagnostic> {
+    let file = SourceFile::new(SourceId::from_index(0), "trait.yom", source);
+    let lexed = lex(&file);
+    assert!(
+        lexed.diagnostics.is_empty(),
+        "lex diagnostics: {:?}",
+        lexed.diagnostics
+    );
+    let parsed = parse(&lexed.tokens);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse diagnostics: {:?}",
+        parsed.diagnostics
+    );
+    let resolved = resolve_module(&parsed.module);
+    let mut diagnostics = resolved.diagnostics.clone();
+    diagnostics.extend(check_module(&parsed.module, &resolved.resolution).diagnostics);
+    diagnostics
+}
+
+fn check_pipeline(label: &str, source: &str) -> yom_driver::CheckOutcome {
+    let dir = std::env::temp_dir().join(format!("yom-trait-check-{label}-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("program.yom");
+    fs::write(&path, source).unwrap();
+    let outcome = yom_driver::check_file(&path);
+    let _ = fs::remove_dir_all(dir);
+    outcome
 }
 
 fn run_parity(label: &str, source: &str) -> String {
@@ -337,6 +367,352 @@ fn trait_implementations_report_ambiguous_method_calls() {
         "fn main():\n    let s = S { n: 0 }\n    print(s.value())\n",
     ));
     assert_eq!(codes(&result), ["E2031"]);
+}
+
+#[test]
+fn trait_signatures_substitute_self_and_parameters_in_generic_types() {
+    let source = concat!(
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "trait Maker:\n    fn make(self) -> Pair[Self, int]\n",
+        "trait Get[T]:\n    fn get(self) -> Pair[T, int]\n",
+        "trait Arg[T]:\n    fn arg(self) -> T\n",
+        "struct S:\n    n: int\n",
+        "impl Maker for S:\n    fn make(self) -> Pair[Self, int]:\n",
+        "        return Pair { left: self, right: self.n }\n",
+        "impl Get[int] for S:\n    fn get(self) -> Pair[int, int]:\n",
+        "        return Pair { left: self.n, right: self.n }\n",
+        "impl Arg[Self] for S:\n    fn arg(self) -> Self:\n        return self\n",
+        "fn main():\n    let s = S { n: 7 }\n",
+        "    let p = s.make()\n    print(p.left.n)\n    print(p.right)\n",
+        "    let q = s.get()\n    print(q.left)\n",
+        "    let r = s.arg()\n    print(r.n)\n",
+    );
+    assert_eq!(run_parity("generic_self_types", source), "7\n7\n7\n7\n");
+    let bad = checked(concat!(
+        "struct Pair[A, B]:\n    left: A\n    right: B\n",
+        "trait Get[T]:\n    fn get(self) -> Pair[T, int]\n",
+        "struct S:\n    n: int\n",
+        "impl Get[bool] for S:\n    fn get(self) -> Pair[S, int]:\n",
+        "        return Pair { left: self, right: self.n }\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        bad.diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL),
+        "{:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn trait_signatures_respect_user_option_and_result_shadowing() {
+    let source = concat!(
+        "enum Option[T]:\n    None\n    Some(T)\n",
+        "enum Result[T, E]:\n    Ok(T)\n    Err(E)\n",
+        "trait Wrap:\n    fn wrap(self) -> Option[int]\n",
+        "    fn result(self) -> Result[int, string]\n",
+        "struct S:\n    n: int\n",
+        "impl Wrap for S:\n    fn wrap(self) -> Option[int]:\n",
+        "        return Option.Some(self.n)\n",
+        "    fn result(self) -> Result[int, string]:\n",
+        "        return Result.Ok(self.n)\n",
+        "fn main():\n    let s = S { n: 4 }\n",
+        "    match s.wrap():\n        case Option.Some(v):\n            print(v)\n",
+        "        case Option.None:\n            print(0)\n",
+        "    match s.result():\n        case Result.Ok(v):\n            print(v)\n",
+        "        case Result.Err(e):\n            print(e)\n",
+    );
+    assert_eq!(run_parity("trait_user_option", source), "4\n4\n");
+    let bad = checked(concat!(
+        "struct Option:\n    n: int\n",
+        "trait Wrap:\n    fn wrap(self) -> Option[int]\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        bad.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::UNKNOWN_TYPE
+                && diagnostic.message.contains("declared as a user type")
+        }),
+        "{:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn trait_declarations_validate_storage_types_without_impls() {
+    for (source, code) in [
+        (
+            "trait Weird:\n    fn take(self, values: [Option[int]; 2])\nfn main():\n    print(0)\n",
+            DiagnosticCode::UNKNOWN_TYPE,
+        ),
+        (
+            "trait Weird:\n    fn take(self, values: [int; 1048577])\nfn main():\n    print(0)\n",
+            DiagnosticCode::LITERAL_OUT_OF_RANGE,
+        ),
+        (
+            "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\ntrait Weird:\n    fn take(self, value: Option[Ticket])\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_RESOURCE,
+        ),
+        (
+            "resource Ticket:\n    id: int\n    fn close(mut self):\n        print(self.id)\ntrait Weird:\n    fn take(self, value: Result[Ticket, int])\nfn main():\n    print(0)\n",
+            DiagnosticCode::INVALID_RESOURCE,
+        ),
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "expected {code:?} for {source:?}, got {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn self_is_reserved_in_type_declarations_and_type_parameters() {
+    for source in [
+        "struct Self:\n    n: int\n",
+        "enum Self:\n    A\n",
+        "resource Self:\n    n: int\n    fn close(mut self):\n        print(self.n)\n",
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::BUILTIN_TYPE_REDEFINED),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
+    let diagnostics = all_diagnostics("trait X[Self]:\n    fn value(self) -> int\n");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::BUILTIN_TYPE_REDEFINED),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn trait_implementations_require_supertrait_implementations() {
+    let missing = checked(concat!(
+        "trait Base:\n    fn base(self) -> int\n",
+        "trait Child extends Base:\n    fn child(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        missing.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                && diagnostic
+                    .message
+                    .contains("missing implementation of supertrait `Base`")
+        }),
+        "{:?}",
+        missing.diagnostics
+    );
+    let transitive = checked(concat!(
+        "trait Base:\n    fn base(self) -> int\n",
+        "trait Mid extends Base:\n    fn mid(self) -> int\n",
+        "trait Leaf extends Mid:\n    fn leaf(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Leaf for S:\n    fn leaf(self) -> int:\n        return self.n\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        transitive.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                && diagnostic
+                    .message
+                    .contains("missing implementation of supertrait `Mid`")
+        }),
+        "{:?}",
+        transitive.diagnostics
+    );
+    assert!(
+        transitive.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                && diagnostic
+                    .message
+                    .contains("missing implementation of supertrait `Base`")
+        }),
+        "{:?}",
+        transitive.diagnostics
+    );
+    let wrong = checked(concat!(
+        "trait Base[T]:\n    fn base(self) -> T\n",
+        "trait Child extends Base[int]:\n    fn child(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Base[string] for S:\n    fn base(self) -> string:\n        return \"x\"\n",
+        "impl Child for S:\n    fn child(self) -> int:\n        return self.n\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        wrong.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT_IMPL
+                && diagnostic
+                    .message
+                    .contains("missing implementation of supertrait `Base[int]`")
+        }),
+        "{:?}",
+        wrong.diagnostics
+    );
+    let source = concat!(
+        "trait Base:\n    fn base(self) -> int\n",
+        "trait Mid extends Base:\n    fn mid(self) -> int\n",
+        "trait Leaf extends Mid:\n    fn leaf(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Base for S:\n    fn base(self) -> int:\n        return self.n\n",
+        "impl Mid for S:\n    fn mid(self) -> int:\n        return self.n + 1\n",
+        "impl Leaf for S:\n    fn leaf(self) -> int:\n        return self.n + 2\n",
+        "fn main():\n    let s = S { n: 4 }\n",
+        "    print(s.base())\n    print(s.mid())\n    print(s.leaf())\n",
+    );
+    assert_eq!(run_parity("supertrait_dispatch", source), "4\n5\n6\n");
+}
+
+#[test]
+fn supertrait_cycles_report_in_declaration_order() {
+    let result = checked(concat!(
+        "trait A extends B:\n    fn a(self) -> int\n",
+        "trait B extends A:\n    fn b(self) -> int\n",
+        "trait C extends D:\n    fn c(self) -> int\n",
+        "trait D extends C:\n    fn d(self) -> int\n",
+    ));
+    let messages = result
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == DiagnosticCode::INVALID_TRAIT)
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        vec![
+            "supertrait cycle: A -> B -> A".to_owned(),
+            "supertrait cycle: C -> D -> C".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn inherited_signature_conflicts_ignore_parameter_names() {
+    let source = concat!(
+        "trait Left:\n    fn pick(self, x: int) -> int\n",
+        "trait Right:\n    fn pick(self, y: int) -> int\n",
+        "trait Both extends Left + Right:\n    fn pick(self, z: int) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Left for S:\n    fn pick(self, value: int) -> int:\n        return value\n",
+        "impl Right for S:\n    fn pick(self, other: int) -> int:\n        return other\n",
+        "impl Both for S:\n    fn pick(self, item: int) -> int:\n        return item\n",
+        "fn main():\n    print(0)\n",
+    );
+    assert_eq!(run_parity("param_names", source), "0\n");
+    let bad = checked(concat!(
+        "trait Left:\n    fn pick(self, x: int) -> int\n",
+        "trait Right:\n    fn pick(self, y: string) -> int\n",
+        "trait Both extends Left + Right:\n    fn both(self) -> int\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        bad.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_TRAIT
+                && diagnostic.message.contains("conflicting signatures")
+        }),
+        "{:?}",
+        bad.diagnostics
+    );
+}
+
+#[test]
+fn trait_impl_method_names_do_not_collide_in_hir() {
+    let two_traits = concat!(
+        "trait A:\n    fn value(self) -> int\n",
+        "trait B:\n    fn value(self) -> int\n",
+        "struct S:\n    total: int\n",
+        "impl A for S:\n    fn value(self) -> int:\n        return 1\n",
+        "impl B for S:\n    fn value(self) -> int:\n        return 2\n",
+        "fn main():\n    print(0)\n",
+    );
+    assert_eq!(run_parity("two_traits_no_call", two_traits), "0\n");
+    let generic_trait = concat!(
+        "trait Convert[T]:\n    fn convert(self) -> int\n",
+        "struct S:\n    n: int\n",
+        "impl Convert[int] for S:\n    fn convert(self) -> int:\n        return 1\n",
+        "impl Convert[string] for S:\n    fn convert(self) -> int:\n        return 2\n",
+        "fn main():\n    print(0)\n",
+    );
+    assert_eq!(run_parity("generic_trait_two_args", generic_trait), "0\n");
+    let ambiguous = check_pipeline(
+        "ambiguous",
+        concat!(
+            "trait A:\n    fn value(self) -> int\n",
+            "trait B:\n    fn value(self) -> int\n",
+            "struct S:\n    total: int\n",
+            "impl A for S:\n    fn value(self) -> int:\n        return 1\n",
+            "impl B for S:\n    fn value(self) -> int:\n        return 2\n",
+            "fn main():\n    let s = S { total: 0 }\n    print(s.value())\n",
+        ),
+    );
+    assert!(
+        ambiguous
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::AMBIGUOUS_METHOD),
+        "{:?}",
+        ambiguous.diagnostics
+    );
+    assert!(!ambiguous.internal, "{:?}", ambiguous.diagnostics);
+}
+
+#[test]
+fn trait_impl_method_names_survive_module_merge() {
+    let temp = std::env::temp_dir().join(format!("yom-trait-merge-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp);
+    fs::create_dir_all(temp.join("lib/src")).unwrap();
+    fs::create_dir_all(temp.join("src")).unwrap();
+    let manifest = "schema_version = 1\n[package]\nversion = \"0.1.0\"\n";
+    fs::write(
+        temp.join("lib/yom.toml"),
+        format!("{manifest}name = \"shapes\"\nentry = \"src/lib.yom\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        temp.join("yom.toml"),
+        format!(
+            "{manifest}name = \"app\"\nentry = \"src/main.yom\"\n[dependencies]\nshapes = {{ path = \"lib\" }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        temp.join("lib/src/lib.yom"),
+        concat!(
+            "trait A:\n    fn value(self) -> int\n",
+            "trait B:\n    fn value(self) -> int\n",
+            "struct S:\n    total: int\n",
+            "impl A for S:\n    fn value(self) -> int:\n        return 1\n",
+            "impl B for S:\n    fn value(self) -> int:\n        return 2\n",
+            "pub fn count() -> int:\n    return 1\n",
+        ),
+    )
+    .unwrap();
+    let main = temp.join("src/main.yom");
+    fs::write(
+        &main,
+        concat!("import shapes\n", "fn main():\n    print(shapes.count())\n",),
+    )
+    .unwrap();
+    let exe = temp.join(if cfg!(windows) { "out.exe" } else { "out" });
+    let built = build_file(&main, &exe);
+    assert!(!built.has_errors(), "{:?}", built.diagnostics);
+    let output = Command::new(&exe).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"1\n");
+    let _ = fs::remove_dir_all(&temp);
 }
 
 #[test]

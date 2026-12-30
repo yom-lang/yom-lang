@@ -430,6 +430,7 @@ impl<'m> TypeChecker<'_, 'm> {
         name: &Ident,
         params: &[Ident],
         ty: &TypeExpr,
+        bindings: &TypeBindings<'_>,
     ) -> Type {
         let args = ty.type_args.as_deref().unwrap_or_default();
         if args.len() != params.len() {
@@ -447,7 +448,7 @@ impl<'m> TypeChecker<'_, 'm> {
         }
         let types = args
             .iter()
-            .map(|arg| (self.resolve_type(arg, false), arg.span))
+            .map(|arg| (self.resolve_type_with(arg, false, bindings), arg.span))
             .collect();
         self.intern_nominal(template, types, ty.span)
     }

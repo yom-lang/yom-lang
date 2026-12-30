@@ -1663,6 +1663,20 @@ pub(crate) fn validate_bundled_module(dotted: &str, parsed: &ParseResult) -> Vec
             "bundled modules contain only top-level functions over primitive types",
         );
     }
+    for declaration in &module.traits {
+        reject(
+            &mut diagnostics,
+            declaration.name.span,
+            "bundled modules contain only top-level functions over primitive types",
+        );
+    }
+    for implementation in &module.impls {
+        reject(
+            &mut diagnostics,
+            implementation.span,
+            "bundled modules contain only top-level functions over primitive types",
+        );
+    }
     for test in &module.tests {
         reject(
             &mut diagnostics,
@@ -3093,6 +3107,14 @@ mod tests {
             ),
             (
                 "enum E:\n    A\n\nfn f(a: int) -> int:\n    return a\n",
+                "only top-level functions",
+            ),
+            (
+                "trait T:\n    fn f(self) -> int\n\nfn f(a: int) -> int:\n    return a\n",
+                "only top-level functions",
+            ),
+            (
+                "trait T:\n    fn f(self) -> int\nstruct S:\n    v: int\nimpl T for S:\n    fn f(self) -> int:\n        return self.v\n\nfn f(a: int) -> int:\n    return a\n",
                 "only top-level functions",
             ),
             (
