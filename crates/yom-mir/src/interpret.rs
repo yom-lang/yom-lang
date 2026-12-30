@@ -6994,7 +6994,7 @@ mod tests {
 
     #[test]
     fn process_run_dispatch_captures_streams_status_and_typed_errors() {
-        use super::process::{CHILD_MAGIC, CHILD_STDERR};
+        use super::process::CHILD_STDERR;
 
         let module = env_module();
         let mut runner = make_runner(&module, &[]);
@@ -7014,14 +7014,7 @@ mod tests {
             .expect("current exe path is text")
             .to_owned();
         set_string_local(&mut runner, &mut locals, 3, &exe_text);
-        let mut child_args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "echo-argv".to_owned(),
-        ];
-        child_args.extend(["a b", "雪"].iter().map(|arg| (*arg).to_owned()));
+        let child_args = super::process::child_args("echo-argv", &["a b", "雪"]);
         locals[4] = Some(runner.allocate_arguments(child_args));
 
         env_call(
@@ -7285,8 +7278,6 @@ mod tests {
 
     #[test]
     fn process_run_with_limit_and_streamed_dispatch() {
-        use super::process::CHILD_MAGIC;
-
         fn check_error(
             runner: &mut Runner<'_, '_>,
             function: &MirFunction,
@@ -7351,14 +7342,7 @@ mod tests {
         );
 
         runner.drop_value(take_local(&mut locals, 2)).unwrap();
-        let mut child_args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "echo-argv".to_owned(),
-        ];
-        child_args.push("budgeted".to_owned());
+        let child_args = super::process::child_args("echo-argv", &["budgeted"]);
         locals[2] = Some(runner.allocate_arguments(child_args));
         locals[3] = Some(Value::Int(0));
         check_error(
@@ -7536,8 +7520,6 @@ mod tests {
 
     #[test]
     fn child_is_never_cloneable_and_drop_cleans_up() {
-        use super::process::CHILD_MAGIC;
-
         let module = empty_module();
         let mut runner = make_runner(&module, &[]);
         let exe = std::env::current_exe()
@@ -7545,13 +7527,7 @@ mod tests {
             .to_str()
             .expect("current exe path is text")
             .to_owned();
-        let args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "sleep".to_owned(),
-        ];
+        let args = super::process::child_args("sleep", &[]);
         let child = super::process::spawn(&exe, &args).expect("sleeping child spawns");
         let value = runner.allocate_child(child);
         assert_eq!(
@@ -7578,8 +7554,6 @@ mod tests {
 
     #[test]
     fn process_child_storage_accounting_mirrors_native() {
-        use super::process::CHILD_MAGIC;
-
         // Native sealed storage (runtime.c): the child container
         // plus two chunk buffer headers, plus one capacity
         // allocation per nonempty latest chunk. Spawn counts
@@ -7613,13 +7587,7 @@ mod tests {
             .expect("current exe path is text")
             .to_owned();
         set_string_local(&mut runner, &mut locals, 5, &exe_text);
-        let sleep_args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "sleep".to_owned(),
-        ];
+        let sleep_args = super::process::child_args("sleep", &[]);
         locals[6] = Some(runner.allocate_arguments(sleep_args));
         let input: &[u8] = b"abc";
         let capacity = Runner::buffer_clone_capacity(input.len()).expect("capacity");
@@ -7814,8 +7782,6 @@ mod tests {
 
     #[test]
     fn process_child_dispatch_duplex_close_finish_and_invalid_mutations() {
-        use super::process::CHILD_MAGIC;
-
         let module = env_module();
         let mut runner = make_runner(&module, &[]);
         let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
@@ -7846,13 +7812,7 @@ mod tests {
             .expect("current exe path is text")
             .to_owned();
         set_string_local(&mut runner, &mut locals, 9, &exe_text);
-        let child_args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "duplex-echo".to_owned(),
-        ];
+        let child_args = super::process::child_args("duplex-echo", &[]);
         locals[10] = Some(runner.allocate_arguments(child_args));
 
         env_call(
@@ -8195,8 +8155,6 @@ mod tests {
 
     #[test]
     fn process_child_ops_reject_forged_calls_without_allocations_or_spawns() {
-        use super::process::CHILD_MAGIC;
-
         let module = env_module();
         let mut runner = make_runner(&module, &[]);
         let spawn_result_ty = Type::Enum(SymbolId::from_index(PROCESS_CHILD_SPAWN_RESULT_SYMBOL));
@@ -8225,13 +8183,7 @@ mod tests {
             .to_owned();
         set_string_local(&mut runner, &mut locals, 6, &exe_text);
         locals[7] = Some(runner.allocate_arguments(Vec::new()));
-        let sleep_args = vec![
-            "process_child_entry".to_owned(),
-            "--nocapture".to_owned(),
-            "--".to_owned(),
-            CHILD_MAGIC.to_owned(),
-            "sleep".to_owned(),
-        ];
+        let sleep_args = super::process::child_args("sleep", &[]);
         let real_child = runner.allocate_child(
             super::process::spawn(&exe_text, &sleep_args).expect("sleeping child spawns"),
         );

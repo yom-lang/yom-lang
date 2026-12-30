@@ -152,6 +152,13 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --workspace --locked
+          # Identify surviving test processes without logging command arguments.
+          process_sample() {
+            ps -eo comm= | sort | uniq -c | sort -nr | sed -n '1,12p'
+            ps -eo pid,ppid,stat,nlwp,rss,comm --sort=-rss | sed -n '1,16p'
+          }
+          process_sample
+          trap process_sample EXIT
           cargo test --workspace --locked --no-fail-fast
 
       - name: Debug build and test (Windows x64 MSVC)
@@ -194,6 +201,8 @@ jobs:
             free -m
             df -h .
             ps -eLf --no-headers | wc -l
+            ps -eo comm= | sort | uniq -c | sort -nr | sed -n '1,12p'
+            ps -eo pid,ppid,stat,nlwp,rss,comm --sort=-rss | sed -n '1,16p'
             grep -H . /sys/fs/cgroup/{memory.events,pids.current,pids.max} || true
           }
           sample

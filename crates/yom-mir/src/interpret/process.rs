@@ -1152,6 +1152,9 @@ pub(super) const CHILD_END: &[u8] = b"\nYOM-MIR-PROCESS-END\n";
 pub(super) const CHILD_STDERR: &[u8] = b"fixed-stderr\x00\xff";
 
 #[cfg(test)]
+pub(super) use tests::child_args;
+
+#[cfg(test)]
 mod tests {
     use std::ffi::OsString;
     use std::io::{Read, Write};
@@ -1452,7 +1455,7 @@ mod tests {
             .to_owned()
     }
 
-    fn child_args(mode: &str, payload: &[&str]) -> Vec<String> {
+    pub(in crate::interpret) fn child_args(mode: &str, payload: &[&str]) -> Vec<String> {
         // libtest treats even arguments after `--` as additional filters.
         // Without exact matching, an empty echo argument reruns this suite.
         let mut args = vec![
