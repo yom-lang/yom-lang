@@ -282,20 +282,20 @@ pub(crate) fn declare_foreign_import(
 /// * `Count` → `yom_arguments_count(Arguments*) -> i64`.
 /// * `At` → `yom_arguments_at(Arguments*, i64, L, C) -> char*`; NULL
 ///   is absence (negative or past-end index).
-/// * `Get` → `yom_env_get(char*, char**, L, C) -> i64`: the name is
+/// * `Get` → `yom_env_get_string(char*, char**, L, C) -> i64`: the name is
 ///   borrowed, `*out` receives one newly owned string on a present
 ///   success, and the status is `-1` present, `-2` absent (`*out`
 ///   cleared), or otherwise the exact nonnegative `EnvError` tag
 ///   (`*out` cleared).
-/// * `ReadText` → `yom_fs_read_text(char*, char**, L, C) -> i64`:
+/// * `ReadText` → `yom_fs_read_text_string(char*, char**, L, C) -> i64`:
 ///   the path is borrowed, `*out` receives one newly owned string
 ///   on success, and the status is `-1` success or otherwise the
 ///   exact nonnegative `FileError` tag (`*out` cleared).
-/// * `WriteText` → `yom_fs_write_text(char*, char*, L, C) -> i64`:
+/// * `WriteText` → `yom_fs_write_text_string(char*, char*, L, C) -> i64`:
 ///   path and text are both borrowed, there is no out parameter,
 ///   and the status is `-1` success or otherwise the exact
 ///   nonnegative `FileError` tag.
-/// * `JsonParse` → `yom_json_parse(char*, JsonValue**, i64*, L, C)
+/// * `JsonParse` → `yom_json_parse_string(char*, JsonValue**, i64*, L, C)
 ///   -> i64`: the text is borrowed, `*out` receives a fresh owned
 ///   handle on success, `*out_detail` receives the byte offset for
 ///   error tags 0-5, and the status is `-1` success or otherwise
@@ -303,7 +303,7 @@ pub(crate) fn declare_foreign_import(
 /// * `JsonSerialize` → `yom_json_serialize(JsonValue*, L, C) ->
 ///   char*`: the value is borrowed and a fresh owned string is
 ///   returned directly (allocation failure traps in the runtime).
-/// * `JsonField` → `yom_json_field(JsonValue*, char*, JsonValue**,
+/// * `JsonField` → `yom_json_field_string(JsonValue*, char*, JsonValue**,
 ///   i64*, L, C) -> i64` and `JsonAt` → `yom_json_at(JsonValue*,
 ///   i64, JsonValue**, i64*, L, C) -> i64`: value/key/index are
 ///   borrowed, `*out_present` reports presence (1/0) on the `-1`
@@ -318,18 +318,18 @@ pub(crate) fn declare_foreign_import(
 ///   other status is the exact nonnegative `JsonError` tag.
 /// * `JsonIsNull` → `yom_json_is_null(JsonValue*) -> i64`: the
 ///   value is borrowed and a nonzero result is JSON null.
-/// * `ProcessRun` → `yom_process_run(const char*,
+/// * `ProcessRun` → `yom_process_run_string(const char*,
 ///   const YomArguments*, YomProcessOutput**) -> i32`: the
 ///   executable and the argument list are both borrowed, `*out`
 ///   receives one newly owned sealed handle on success (cleared
 ///   on error), and the status is `-1` success or otherwise the
 ///   exact nonnegative `ProcessError` tag.
-/// * `ProcessRunWithLimit` → `yom_process_run_with_limit(const
+/// * `ProcessRunWithLimit` → `yom_process_run_with_limit_string(const
 ///   char*, const YomArguments*, i64, YomProcessOutput**) -> i32`:
 ///   as `ProcessRun`, plus the caller's inclusive per-stream
 ///   byte budget `max_bytes` (no policy ceiling in codegen; the
 ///   runtime rejects negatives as `InvalidArgument`).
-/// * `ProcessRunStreamed` → `yom_process_run_streamed(const char*,
+/// * `ProcessRunStreamed` → `yom_process_run_streamed_string(const char*,
 ///   const YomArguments*, YomProcessOutput**) -> i32`: exactly
 ///   the `ProcessRun` ABI and result; the runtime streams instead
 ///   of capturing, so the handle carries empty streams and the
@@ -343,7 +343,7 @@ pub(crate) fn declare_foreign_import(
 ///   `*detail` receives the termination payload, and the result
 ///   is the termination tag (`0` exited, `1` signaled, in
 ///   `Termination` variant order).
-/// * `ProcessSpawn` → `yom_process_spawn(const char*,
+/// * `ProcessSpawn` → `yom_process_spawn_string(const char*,
 ///   const YomArguments*, YomChild**) -> i32` (ADR-031): exactly
 ///   the `ProcessRun` ABI and result, but `*out` receives one
 ///   newly owned sealed `Child` handle on success (cleared on

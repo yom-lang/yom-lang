@@ -280,9 +280,8 @@ impl<'a> CodegenContext<'a> {
             };
             // ADR-026 (Windows only): `yom_runtime_init()` is the FIRST
             // call in every generated main/test wrapper, before startup
-            // capture, the callee (whose direct `puts` calls count as
-            // I/O) or any other I/O-capable runtime helper runs, so the
-            // CRT streams are in binary mode before any translated I/O.
+            // capture, the callee or any I/O-capable runtime helper,
+            // so CRT streams are in binary mode before translated I/O.
             // Declared lazily here so Linux objects and Windows library
             // objects (`EntryPoint::None`) carry no such import. Linux
             // wrappers declare no init import and go straight to capture.
