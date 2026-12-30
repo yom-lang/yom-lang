@@ -35,10 +35,17 @@ impl GenericSlot {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ForwardType {
+    Direct(GenericSlot),
+    Option(GenericSlot),
+}
+
 #[derive(Clone)]
 struct TemplateCall {
     template: SymbolId,
-    substitution: Vec<GenericSlot>,
+    substitution: Vec<ForwardType>,
+    constructors: Vec<(SourceSpan, usize)>,
     span: SourceSpan,
 }
 
@@ -76,6 +83,8 @@ pub struct GenericInstance {
     pub result_symbol: Option<SymbolId>,
     /// Direct targets by call site, specific to this substitution.
     pub targets: HashMap<SourceSpan, SymbolId>,
+    /// Concrete enum identity for each forwarded constructor.
+    pub constructors: HashMap<SourceSpan, SymbolId>,
     /// Declaration, fresh binding and optional substitution-dependent type.
     pub locals: Vec<(SymbolId, SymbolId, Option<GenericSlot>)>,
     /// Original declaration span.
@@ -868,34 +877,69 @@ impl<'m> TypeChecker<'_, 'm> {
                 return None;
             }
             for (slot, ty) in slots.iter_mut().zip(explicit.iter()) {
-                *slot = Some(GenericSlot::from_pattern(&self.pattern(
-                    ty,
-                    &f.type_params,
-                    false,
-                ))?);
+                let pattern = self.pattern(ty, &f.type_params, false);
+                *slot = Some(match &pattern {
+                    Pattern::Option(inner) => {
+                        ForwardType::Option(GenericSlot::from_pattern(inner)?)
+                    }
+                    _ => ForwardType::Direct(GenericSlot::from_pattern(&pattern)?),
+                });
             }
         }
         if let GenericSlot::Parameter(i) = out {
-            slots[i] = slots[i].or(expected);
+            slots[i] = slots[i].or(expected.map(ForwardType::Direct));
         }
+        let mut constructors = Vec::new();
         let mut operands: Vec<_> = inputs.into_iter().zip(args).collect();
         operands.sort_by_cached_key(|(_, arg)| self.evidence_priority(arg));
         for (slot, arg) in operands {
             let context = match slot {
                 GenericSlot::Parameter(i) => slots[i],
-                fixed => Some(fixed),
+                fixed => Some(ForwardType::Direct(fixed)),
             };
-            let input = self.template_operand(f, body, arg, context)?;
+            let input = if let ExprKind::Call {
+                callee,
+                args,
+                type_args: None,
+            } = &arg.kind
+                && let ExprKind::Member { object, field } = &callee.kind
+                && field.name == "Some"
+                && self.option_fallback_ident(object).is_some()
+                && let [payload] = args.as_slice()
+                && argument_mode(payload) == ParamMode::Read
+            {
+                let GenericSlot::Parameter(i) = slot else {
+                    return None;
+                };
+                let inner = match context {
+                    Some(ForwardType::Option(inner)) => Some(inner),
+                    Some(ForwardType::Direct(_)) => return None,
+                    None => None,
+                };
+                constructors.push((arg.span, i));
+                ForwardType::Option(self.template_operand(f, body, payload, inner)?)
+            } else {
+                let direct = match context {
+                    Some(ForwardType::Direct(slot)) => Some(slot),
+                    Some(ForwardType::Option(_)) => return None,
+                    None => None,
+                };
+                ForwardType::Direct(self.template_operand(f, body, arg, direct)?)
+            };
             if let GenericSlot::Parameter(i) = slot {
                 slots[i].get_or_insert(input);
             }
         }
         let actual = match out {
-            GenericSlot::Parameter(i) => slots[i]?,
+            GenericSlot::Parameter(i) => match slots[i]? {
+                ForwardType::Direct(slot) => slot,
+                ForwardType::Option(_) => return None,
+            },
             fixed => fixed,
         };
         body.calls.push(TemplateCall {
             template,
+            constructors,
             substitution: slots.into_iter().collect::<Option<_>>()?,
             span: value.span,
         });
@@ -931,11 +975,23 @@ impl<'m> TypeChecker<'_, 'm> {
             // Reserve before visiting children, in source-order DFS.
             self.instance_symbols.insert(key.clone(), target);
             for call in body.calls.iter().rev() {
-                let args = call
-                    .substitution
-                    .iter()
-                    .map(|slot| slot.resolve(&key.1).expect("checked substitution"))
-                    .collect();
+                let mut args = Vec::with_capacity(call.substitution.len());
+                for input in &call.substitution {
+                    let resolve = |slot: GenericSlot| slot.resolve(&key.1).expect("checked slot");
+                    let ty = match input {
+                        ForwardType::Direct(slot) => resolve(*slot),
+                        ForwardType::Option(slot) => self.intern_option(resolve(*slot), call.span),
+                    };
+                    if ty.is_error() {
+                        return;
+                    }
+                    args.push(ty);
+                }
+                for &(site, position) in &call.constructors {
+                    if let Type::Enum(symbol) = args[position] {
+                        self.info.instances[index].constructors.insert(site, symbol);
+                    }
+                }
                 work.push(((call.template, args), call.span, Some(index), depth + 1));
             }
         }
@@ -1003,6 +1059,7 @@ impl<'m> TypeChecker<'_, 'm> {
             result: body.result,
             result_symbol,
             targets: HashMap::new(),
+            constructors: HashMap::new(),
             span: f.span,
             call_span: span,
         });

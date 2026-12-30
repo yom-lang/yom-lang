@@ -57,6 +57,8 @@ pub enum TemplateValue {
     Local(usize, SourceSpan),
     /// Direct call identified by its expression span.
     Call(SourceSpan, Vec<TemplateValue>),
+    /// Single-payload constructor with a per-instance enum identity.
+    Variant(SourceSpan, usize, Box<TemplateValue>),
     /// A checked expression independent of the substitution.
     Fixed(HirExpr),
 }

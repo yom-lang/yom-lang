@@ -126,6 +126,34 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn forwarded_options_preserve_types_and_bound_growing_recursion() {
+    let source = concat!(
+        "fn count[T](x: T, y: T) -> int:\n    return 2\n",
+        "fn pair[T](x: T) -> int:\n    return count(Option.Some(x), Option.Some(x))\n",
+        "fn explicit[T](x: T) -> int:\n    return count[Option[T]](Option.Some(x), Option.Some(x))\n",
+        "fn main():\n    print(pair(3))\n    print(pair(true))\n    print(explicit(true))\n",
+    );
+    parity("option_call", source, 5, "2\n2\n2\n");
+    let path = std::env::temp_dir().join(format!("generic-growth-{}.yom", std::process::id()));
+    fs::write(
+        &path,
+        "fn grow[T](x: T) -> int:\n    return grow(Option.Some(x))\nfn main():\n    print(grow(1))\n",
+    )
+    .unwrap();
+    let result = check_file(&path);
+    fs::remove_file(path).unwrap();
+    assert!(!result.internal);
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|d| { d.code.as_str() == "E2032" && d.message.contains("depth exceeds 64") }),
+        "{:?}",
+        result.diagnostics
+    );
+}
+
+#[test]
 fn aggregate_arguments_follow_forward_layouts_and_owned_moves() {
     let source = concat!(
         "struct Row:\n    cell: Choice[Box[Point]]\n",
@@ -370,6 +398,14 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "fn count[T](x: T) -> int:\n    return 1\nfn bad[T](x: T) -> int:\n    return count(Option.Some(x))\nfn main():\n    print(bad(\"borrowed\"))\n",
+            "E2001",
+        ),
+        (
+            "fn count[T](x: T, y: T) -> int:\n    return 2\nfn bad[A, B](x: A, y: B) -> int:\n    return count(Option.Some(x), Option.Some(y))\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
         (
             "struct Wide[T]:\n    a: T\n    b: T\n    c: T\n    d: T\n    e: T\n    f: T\n    g: T\n    h: T\n    i: T\nstruct Row:\n    data: Wide[[int; 1048576]]\nfn main():\n    print(0)\n",
             "E2017",

@@ -17,6 +17,18 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Variant(site, variant_index, payload) => {
+            let enum_symbol = *instance.constructors.get(site)?;
+            Some(HirExpr {
+                kind: HirExprKind::EnumLit {
+                    enum_symbol,
+                    variant_index: *variant_index,
+                    args: vec![specialize_value(payload, instance, params, results)?],
+                },
+                ty: Type::Enum(enum_symbol),
+                span: *site,
+            })
+        }
         TemplateValue::Call(site, args) => {
             let target = *instance.targets.get(site)?;
             Some(HirExpr {

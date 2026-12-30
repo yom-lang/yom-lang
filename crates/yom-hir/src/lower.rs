@@ -248,6 +248,20 @@ impl Lowerer<'_> {
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let Some(&symbol) = request.constructors.get(&expr.span)
+            && let ExprKind::Call { callee, args, .. } = &expr.kind
+            && let ExprKind::Member { object, field } = &callee.kind
+            && let [payload] = args.as_slice()
+        {
+            let (_, variant) = self
+                .enum_construction(object, field, Type::Enum(symbol))
+                .ok_or_else(|| self.internal(expr.span, "missing generic constructor"))??;
+            return Ok(crate::TemplateValue::Variant(
+                expr.span,
+                variant,
+                Box::new(self.template_value(payload, request)?),
+            ));
+        }
         if let ExprKind::Call { args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
         {

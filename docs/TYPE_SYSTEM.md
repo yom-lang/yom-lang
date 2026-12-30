@@ -137,6 +137,16 @@ also valid. A wrapper declaring a different result slot `U` cannot return
 `identity(x)` when `x` has type `T`, even if all current callers happen to
 use `int` for both.
 
+When a read-only generic helper accepts a value of any type and returns
+a fixed type such as `int`, a wrapper can pass `Option.Some(x)` directly.
+This infers `Option[T]` for the helper. Constructing the option stores
+`x`, so a move-only payload must be owned by the wrapper.
+
+In a recursive call, `grow(x)` reuses the existing specialization, but
+`grow(Option.Some(x))` asks for `Option[T]`, then `Option[Option[T]]`,
+and so on. The compiler reports `E2032` before expanding level 65.
+Pass the same type on each recursive call to avoid that growth.
+
 Instead of `let y = identity(x)` followed by `return identity(y)`, a
 wrapper can write `return identity(identity(x))`. Each call keeps its
 own result type and contract checks. In `first(identity(1), n)` with

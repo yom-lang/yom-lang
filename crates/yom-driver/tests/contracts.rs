@@ -404,7 +404,7 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    requires positive(n)\n    ensures result == old(n)\n",
             "    ensures result < 10\n    var total = n - 1\n    total = total + 1\n    return total\n",
             "fn id[T](x: T) -> T:\n    return x\n",
-            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(local, id(arg)))\n    return answer\n",
+            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
             "struct Box[T]:\n    value: T\n",
             "enum Item[T]:\n    Value(T) = 7\n",
             "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n",
