@@ -69,33 +69,48 @@ ADR/planning documents.
    - `crates/yom-driver/src/project.rs`: add optional `[native] descriptor`;
      allow optional `[package] entry` only when native is present.
    - New `crates/yom-driver/src/native.rs`: strict `native.json` validation
-     and artifact SHA-256 verification.
+     with duplicate-key rejection and artifact SHA-256 verification.
+     `LoadedModule` gets an explicit `LoadedBody::Source`/`Native`;
+     `PreparedModule` gets an explicit `PreparedBody::Source`/`Native`.
    - `crates/yom-driver/src/modules.rs`: load a native dependency as a module
-     with validated exports; keep NI-01–04 directories read-only.
-   - `crates/yom-driver/src/pipeline.rs`: expose the native signature to the
-     existing external-call checker and map calls to foreign targets.
-   - `crates/yom-driver/src/linker.rs`: stage verified native inputs and pass
-     them to the host linker.
+     with validated exports; keep NI-01–04 directories read-only. The trusted
+     editor graph returns `E2024` for native dependencies instead of loading
+     an absent source entry.
+   - `crates/yom-driver/src/pipeline.rs`: expose the native signature directly
+     through `build_external_signatures` (never through the restricted
+     `canonical_external_signature`), map calls to foreign targets, and keep
+     native modules out of HIR merge bases and `BundledHir`.
+   - `crates/yom-driver/src/linker.rs`: stage re-verified bytes in unique
+     temporary files, append only those paths to linker argv, clean every
+     path on every exit, and thread the same inputs through `test_runner`.
 2. **Compiler representation.**
-   - `crates/yom-hir/src/lib.rs` and `lower.rs`: add `CallTarget::Foreign`,
-     `lower_module_with_foreign`, and foreign symbol mapping.
-   - `crates/yom-mir/src/verify.rs`: default-reject foreign targets; accept
-     only driver-granted validated targets; check argument/destination types
-     and initialized/borrow state.
+   - `crates/yom-hir/src/lib.rs` and `lower.rs`: add
+     `CallTarget::Foreign(SourceSpan)` and
+     `lower_module_with_foreign(..., foreign_targets)`.
+   - `crates/yom-mir/src/verify.rs`: add driver-only `ForeignGrants` and
+     `verify_module_with_env_and_foreign`; default/env-only verification
+     rejects every foreign target as `E9000`; verify exact argument, Result
+     shape and initialized/borrow state.
    - `crates/yom-ownership/src/lib.rs`: treat the argument as read-only.
-   - `crates/yom-mir/src/interpret.rs`: explicit unsupported outcome.
-   - `crates/yom-codegen/src/emit.rs`: emit the C-convention call with private
-     output storage, status-before-read and `Result[int, int]` construction;
-     declare the foreign symbol as an import.
+   - `crates/yom-mir/src/interpret.rs` and `crates/yom-diagnostics/src/code.rs`:
+     add `ExecutionOutcome::Unsupported` with
+     `DiagnosticCode::UNSUPPORTED_EXECUTION` (`E0003`), preflighted before any
+     instruction executes.
+   - `crates/yom-codegen/src/emit.rs`: emit the C-convention call, use
+     `yom_string_len` for the byte length, check status before reading the
+     private output slot, reject counts above `INT64_MAX`, and construct the
+     ordinary `Result[int, int]` enum shell.
 3. **Acceptance fixtures and gates.**
    - An ordinary program producing `5` from `"café"` with both C and Rust
-     providers, `count failed` from a status-1 controlled provider, and a
-     link failure when the symbol is absent.
-   - Positive/negative driver tests for bad target, ABI, digest, path and
-     forged MIR.
-   - `yom check`/editor validation must not execute provider code.
-   - Isolated `YomNative` rbuild plus native Windows/Linux Actions. No local
-     builds or tests.
+     providers, `count failed` from a status-1 controlled provider, empty
+     string, borrowed variable reuse, and a link failure when the symbol is
+     absent.
+   - Positive/negative driver tests for bad target, ABI, digest, path,
+     malformed descriptor, duplicate keys, and forged MIR; `yom check` and
+     editor validation must not execute provider code; `yom test` links the
+     native input.
+   - Branch-only native compiler CI plus isolated `YomNative` rbuild. No
+     local builds or tests; use only the `ni/phase4` worktree.
 
 Each stage is independently reviewed before the next stage starts. The first
 producer target is only the reviewed `borrowed_bytes_to_int_v1` profile;
