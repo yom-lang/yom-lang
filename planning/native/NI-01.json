@@ -2,7 +2,7 @@
   "id": "NI-01",
   "phase": 4,
   "title": "Standalone C and Rust adapter boundary",
-  "status": "testing",
+  "status": "review",
   "required_phase_gate": "P3",
   "dependencies": [],
   "specifications": ["docs/ADR-033.md", "docs/INTEROP.md", "planning/native-integration.md"],
@@ -19,6 +19,7 @@
   "validation_commands": ["From native-lab/: rbuild --print-config", "From native-lab/: rbuild --dry-run", "From native-lab/: rbuild python3 bytecount/check.py", "Windows Actions: python native-lab/bytecount/check.py", "Linux Actions: python3 native-lab/bytecount/check.py"],
   "review_required": true,
   "evidence": [
+    "c877799ec17ba3999ae6f373399fff84e7021c4c passed https://github.com/yom-lang/yom-lang/actions/runs/52716689697 (Windows MSVC 163152036255, Linux GNU 163152036543) and isolated rbuild 20261230T085935Z-d18be2acf99b. Seven cases per provider match the oracle and each other; both v2-only links fail on missing yom_bytecount_v1_count.",
     "Initial Linux run 20261230T085601Z-642207ccd6b8 passed both providers and oracle. Lead requested corrections to Rust unsafe signature, terminal abort and duplicate provider/runner logic before qualification.",
     "Design CHANGES_REQUESTED at a7ca197. Independent re-review ACCEPT at c4b1384 (ses_d39de78e9ffeD6GWMMIK9PwOrL). Lead authorizes standalone fixture only.",
     "Owner approved parallel Phase 4 scope on 2026-12-30. P3 approved.",
