@@ -507,11 +507,14 @@ Inside trait signatures `Self` denotes the implementing type, including in
 trait parameter bounds (`T: Base[Self]`) and supertrait arguments
 (`extends Base[Option[Self]]`). Using `Self` in bounds on an ordinary
 function, struct or enum is rejected at declaration time with `E2006`.
-Protocol bounds are accepted on declarations but rejected with `E2030` when a
-concrete type would need to satisfy them, until protocol implementations
-exist. Static proofs match declared bounds structurally; they do not yet
-derive a bound on a trait argument from a bound on the containing trait, so
-forwarding such a requirement may conservatively report `E2030`.
+Bounds on generic structs and enums are checked when a concrete type
+application or construction is resolved (`struct Box[T: Shape]` accepts
+`Box[Circle]` and rejects `Box[Plain]` with `E2030`). Protocol bounds are
+accepted on declarations but rejected with `E2030` when a concrete type would
+need to satisfy them, until protocol implementations exist. Static proofs match
+declared bounds structurally; they do not yet derive a bound on a trait
+argument from a bound on the containing trait, so forwarding such a requirement
+may conservatively report `E2030`.
 
 A bounded type parameter can call methods supplied by its bounds (including
 inherited supertrait methods). For example, inside
@@ -520,9 +523,9 @@ mutability (`mut self` requires a `mut` parameter or `var` local), argument
 modes and types, return types, ambiguity across distinct bound declarations
 (`E2031`), and missing bounds (`E2030`) are checked before specialization.
 Each concrete specialization resolves the call to the concrete trait
-implementation method during monomorphization. Bounds on generic struct/enum
-construction and generic implementation targets are the next slice; protocol
-trait methods are not available until protocol implementations exist.
+implementation method during monomorphization. Generic implementation targets
+are the next slice; protocol trait methods are not available until protocol
+implementations exist.
 
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.

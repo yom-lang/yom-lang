@@ -997,6 +997,76 @@ fn bounded_method_calls_accept_field_receivers() {
 }
 
 #[test]
+fn generic_struct_and_enum_constructions_check_bounds() {
+    let preamble = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Circle:\n    radius: int\n",
+        "struct Plain:\n    n: int\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "enum Choice[T: Shape]:\n    Empty\n    Value(T)\n",
+    );
+    let source = format!(
+        "{preamble}fn main():\n    let c = Circle {{ radius: 3 }}\n    let b = Box {{ value: c }}\n    print(b.value.radius)\n    let opt: Choice[Circle] = Choice.Value(Circle {{ radius: 4 }})\n    match opt:\n        case Choice.Empty:\n            print(0)\n        case Choice.Value(v):\n            print(v.radius)\n"
+    );
+    assert_eq!(run_parity("aggregate_bounds", &source), "3\n4\n");
+    for body in [
+        "fn main():\n    let p = Plain { n: 1 }\n    let b = Box { value: p }\n",
+        "fn main():\n    let b: Box[Plain] = Box { value: Plain { n: 1 } }\n",
+        "fn main():\n    let c: Choice[Plain] = Choice.Empty\n",
+        "fn main():\n    let c = Choice.Value(Plain { n: 1 })\n",
+    ] {
+        let source = format!("{preamble}{body}");
+        let result = checked(&source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+            "{source:?} -> {:?}",
+            result.diagnostics
+        );
+    }
+    let trait_use = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Plain:\n    n: int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "trait Holder:\n    fn get(self) -> Box[Plain]\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        trait_use
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        trait_use.diagnostics
+    );
+    let unused = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Plain:\n    n: int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "fn unused[U](p: U) -> int:\n    let b = Box { value: p }\n    return 1\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(
+        unused
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED),
+        "{:?}",
+        unused.diagnostics
+    );
+    let forward = checked(concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "struct Box[T: Shape]:\n    value: T\n",
+        "fn forward[T: Shape](p: T) -> int:\n    let b = Box { value: p }\n    return 1\n",
+        "fn main():\n    print(0)\n",
+    ));
+    assert!(!forward.has_errors(), "{:?}", forward.diagnostics);
+}
+
+#[test]
 fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
     let preamble = concat!(
         "trait Shape:\n    fn area(self) -> int\n",

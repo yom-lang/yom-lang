@@ -2336,8 +2336,6 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // `Option[T]` copyable flags (computed while some payload layout
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
-        self.validate_trait_declarations(module);
-        self.validate_type_parameter_bounds(module);
 
         for function in &module.functions {
             if function.type_params.is_empty() {
@@ -2390,6 +2388,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             }
         }
         self.validate_trait_implementations(module);
+        self.validate_trait_declarations(module);
+        self.validate_type_parameter_bounds(module);
 
         // Checked predicate helper eligibility (P3.19, ADR-024
         // section C) is computed from the resolved declarations here,
@@ -2848,7 +2848,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if bindings.validate_only {
                 if !self.validate_nominal_bindings(
                     &decl.name,
-                    decl.type_params.len(),
+                    &decl.type_params,
+                    &decl.type_param_bounds,
                     false,
                     ty,
                     bindings,
@@ -2871,7 +2872,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             if bindings.validate_only {
                 if !self.validate_nominal_bindings(
                     &decl.name,
-                    decl.type_params.len(),
+                    &decl.type_params,
+                    &decl.type_param_bounds,
                     true,
                     ty,
                     bindings,
@@ -3459,11 +3461,13 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
     fn validate_nominal_bindings(
         &mut self,
         name: &Ident,
-        arity: usize,
+        type_params: &[Ident],
+        type_param_bounds: &[Vec<TypeExpr>],
         is_enum: bool,
         ty: &TypeExpr,
         bindings: &TypeBindings<'_>,
     ) -> bool {
+        let arity = type_params.len();
         let args = ty.type_args.as_deref().unwrap_or_default();
         if args.len() != arity {
             self.error(
@@ -3479,12 +3483,32 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             return false;
         }
         let mut valid = true;
+        let mut resolved_types = Vec::with_capacity(args.len());
+        let mut all_known = true;
         for arg in args {
             let resolved = self.resolve_type_with(arg, false, bindings);
+            if resolved.is_error() {
+                all_known = false;
+            }
             if self.is_resource_ty(resolved) {
                 self.error_resource_storage(resolved, arg.span, "a generic type argument");
                 valid = false;
             }
+            resolved_types.push(resolved);
+        }
+        if valid
+            && all_known
+            && !type_param_bounds.is_empty()
+            && !self.check_bounds_for(
+                &name.name,
+                type_params,
+                type_param_bounds,
+                &resolved_types,
+                None,
+                ty.span,
+            )
+        {
+            valid = false;
         }
         if let Some(layout) = self.validation_layout(ty, bindings) {
             match layout {

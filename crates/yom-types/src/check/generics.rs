@@ -706,6 +706,26 @@ impl<'m> TypeChecker<'_, 'm> {
                 Type::Struct(symbol)
             };
         }
+        let bounds_info = if let Some(decl) = self.struct_templates.get(&template) {
+            Some((
+                decl.name.name.clone(),
+                decl.type_params.clone(),
+                decl.type_param_bounds.clone(),
+            ))
+        } else if let Some((decl, _)) = self.enum_templates.get(&template) {
+            Some((
+                decl.name.name.clone(),
+                decl.type_params.clone(),
+                decl.type_param_bounds.clone(),
+            ))
+        } else {
+            None
+        };
+        if let Some((name, params, bounds)) = bounds_info
+            && !self.check_bounds_for(&name, &params, &bounds, &key.1, None, span)
+        {
+            return Type::Error;
+        }
         if self.nominal_instances.len() + self.info.instances.len() >= MAX_GENERIC_INSTANCES {
             self.error(
                 DiagnosticCode::INVALID_GENERIC,
@@ -1857,20 +1877,34 @@ impl<'m> TypeChecker<'_, 'm> {
         } else if let Some(call) = compiler_variant {
             self.template_compiler_constructor(f, body, value, call, expected)?
         } else if matches!(value.kind, ExprKind::StructLit { .. }) || variant.is_some() {
-            let (id, type_name, arity, mut operands) = match &value.kind {
-                ExprKind::StructLit { type_name, fields } => {
-                    let id = *self.struct_symbols.get(&type_name.name)?;
-                    let decl = *self.struct_templates.get(&id)?;
-                    let operands = self.struct_operands(decl, fields, value.span)?;
-                    (id, type_name, decl.type_params.len(), operands)
-                }
-                _ => {
-                    let (id, field, args) = variant?;
-                    let &(decl, _) = self.enum_templates.get(&id)?;
-                    let operands = self.variant_operands(decl, field, args, value.span)?;
-                    (id, &decl.name, decl.type_params.len(), operands)
-                }
-            };
+            let (id, type_name, declaration_params, declaration_bounds, mut operands) =
+                match &value.kind {
+                    ExprKind::StructLit { type_name, fields } => {
+                        let id = *self.struct_symbols.get(&type_name.name)?;
+                        let decl = *self.struct_templates.get(&id)?;
+                        let operands = self.struct_operands(decl, fields, value.span)?;
+                        (
+                            id,
+                            type_name,
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            operands,
+                        )
+                    }
+                    _ => {
+                        let (id, field, args) = variant?;
+                        let &(decl, _) = self.enum_templates.get(&id)?;
+                        let operands = self.variant_operands(decl, field, args, value.span)?;
+                        (
+                            id,
+                            &decl.name,
+                            decl.type_params.clone(),
+                            decl.type_param_bounds.clone(),
+                            operands,
+                        )
+                    }
+                };
+            let arity = declaration_params.len();
             let params = (0..arity).map(Pattern::Parameter).collect();
             let pattern = Pattern::Nominal(id, params);
             let mut slots = vec![None; arity];
@@ -1903,6 +1937,21 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                 }
             }
+            let actual_patterns = slots
+                .iter()
+                .map(|slot| {
+                    slot.and_then(|slot| Pattern::from_forward(slot, &body.layouts))
+                        .unwrap_or(Pattern::Known(Type::Error))
+                })
+                .collect::<Vec<_>>();
+            self.check_bound_patterns(
+                f,
+                &type_name.name,
+                &declaration_params,
+                &declaration_bounds,
+                &actual_patterns,
+                value.span,
+            );
             let Some(ForwardType::Direct(slot)) = pattern.forwarded(&slots, &mut body.layouts)
             else {
                 self.error(
@@ -2245,47 +2294,38 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
-    fn check_forwarded_bounds(
+    fn check_bound_patterns(
         &mut self,
         caller: &Function,
-        callee: &Function,
-        slots: &[Option<ForwardType>],
-        body: &TemplateBody,
+        owner: &str,
+        params: &[Ident],
+        bounds: &[Vec<TypeExpr>],
+        actual_patterns: &[Pattern],
         span: SourceSpan,
     ) {
-        if callee.type_param_bounds.is_empty() {
+        if bounds.is_empty() {
             return;
         }
-        let mut actual_patterns = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let Some(slot) = *slot else {
-                actual_patterns.push(Pattern::Known(Type::Error));
-                continue;
-            };
-            actual_patterns.push(
-                Pattern::from_forward(slot, &body.layouts).unwrap_or(Pattern::Known(Type::Error)),
-            );
-        }
         let mut caller_bounds: HashMap<usize, Vec<BoundKey>> = HashMap::new();
-        for (index, bounds) in callee.type_param_bounds.iter().enumerate() {
+        for (index, bounds) in bounds.iter().enumerate() {
             let Some(actual) = actual_patterns.get(index) else {
                 continue;
             };
             if matches!(actual, Pattern::Known(ty) if ty.is_error()) {
                 continue;
             }
-            let Some(param) = callee.type_params.get(index) else {
+            let Some(param) = params.get(index) else {
                 continue;
             };
             let mut seen: HashSet<BoundKey> = HashSet::new();
             for bound in bounds {
-                let Some(base) = self.template_bound_key(bound, &callee.type_params) else {
+                let Some(base) = self.template_bound_key(bound, params) else {
                     continue;
                 };
                 let Some(args) = base
                     .args
                     .iter()
-                    .map(|arg| arg.substitute(&actual_patterns))
+                    .map(|arg| arg.substitute(actual_patterns))
                     .collect::<Option<Vec<_>>>()
                 else {
                     continue;
@@ -2304,17 +2344,45 @@ impl<'m> TypeChecker<'_, 'm> {
                 let bound_display = self.explain_bound_key(&required, caller);
                 let message = match required.kind {
                     BoundKind::Protocol(_) => format!(
-                        "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{}`; protocol trait bounds are not implemented yet",
-                        param.name, callee.name.name
+                        "`{actual_display}` does not satisfy protocol bound `{bound_display}` required by type parameter `{}` of `{owner}`; protocol trait bounds are not implemented yet",
+                        param.name
                     ),
                     BoundKind::Trait(_) => format!(
-                        "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{}`",
-                        param.name, callee.name.name
+                        "`{actual_display}` does not satisfy trait bound `{bound_display}` required by type parameter `{}` of `{owner}`",
+                        param.name
                     ),
                 };
                 self.error(DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED, message, span);
             }
         }
+    }
+
+    fn check_forwarded_bounds(
+        &mut self,
+        caller: &Function,
+        callee: &Function,
+        slots: &[Option<ForwardType>],
+        body: &TemplateBody,
+        span: SourceSpan,
+    ) {
+        if callee.type_param_bounds.is_empty() {
+            return;
+        }
+        let actual_patterns = slots
+            .iter()
+            .map(|slot| {
+                slot.and_then(|slot| Pattern::from_forward(slot, &body.layouts))
+                    .unwrap_or(Pattern::Known(Type::Error))
+            })
+            .collect::<Vec<_>>();
+        self.check_bound_patterns(
+            caller,
+            &callee.name.name,
+            &callee.type_params,
+            &callee.type_param_bounds,
+            &actual_patterns,
+            span,
+        );
     }
 
     fn describe_pattern(&self, pattern: &Pattern, f: &Function) -> String {
