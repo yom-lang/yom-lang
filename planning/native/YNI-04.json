@@ -1,5 +1,7 @@
 {
-  "id":"YNI-04","phase":4,"status":"testing","required_phase_gate":"P3",
+  "id":"YNI-04","phase":4,"status":"review","required_phase_gate":"P3",
+  "workspace":"rbuild --no-sync --profile check 20261230T195745Z-b6d0e9a9a86b passed the compiler workspace. The standalone HTTP crate is qualified separately.",
+  "format":"Standalone HTTP crate cargo fmt --manifest-path native-lab/http_body/Cargo.toml -- --check passed on rbuild 20261230T195814Z-ff31c7518885 after the line wrap.",
   "lock":"Generated on rbuild 20261230T195422Z-72c6f123e12f; verified download 20261230T195546Z-27e469d2c6e4. Diff from PM-01 lock changes only the root crate name.",
   "linux":"Locked CLI build and SDK check 20261230T195609Z-2a90e78b6f23 passed. HTTP 20261230T195705Z-29e1c6235f69 passed: 16 direct GETs, zero proxy connections, stall 5.16s and zero live Yom allocation delta. Standalone fmt 20261230T195736Z-162fbea761c4 requested a line wrap, applied before CI.",
   "interface_review":"ACCEPT ses_d3790d747ffeI5fseiji7gyTfR at 0341bc4 after tightening URL, proxy, timeout, outcomes, packaging and CI acceptance criteria.",
