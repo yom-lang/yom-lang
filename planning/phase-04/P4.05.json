@@ -44,7 +44,8 @@
   ],
   "evidence": [
     "Concrete trait implementation slice: focused trait tests passed in 20261230T130022Z-e470f90557af (7 driver tests including interpreter/native dispatch, 4 parser tests, 4 resolver tests). Clippy passed 20261230T130626Z-4c4a32336bcd. Full remote `rbuild --profile check` passed 20261230T130823Z-e5aede6fdb58 (build_exit=0, job=passed). Focused release tests passed 20261230T131549Z-31a514373c5d (all trait parser/resolver/driver tests plus 20 resolution tests).",
-    "Trait dispatch is attached to concrete StructInfo methods and lowered as ordinary MIR functions; positive parity test covers read/mut receivers, Self parameters, generic trait concrete arguments and interpreter/native output. Negative fixtures cover missing/extra/mismatched methods, receiver and mode mismatches, duplicate impls, inherent collisions, unknown traits, wrong trait arity, generic target rejection and E2031 ambiguity."
+    "Trait dispatch is attached to concrete StructInfo methods and lowered as ordinary MIR functions; positive parity test covers read/mut receivers, Self parameters, generic trait concrete arguments and interpreter/native output. Negative fixtures cover missing/extra/mismatched methods, receiver and mode mismatches, duplicate impls, inherent collisions, unknown traits, wrong trait arity, generic target rejection and E2031 ambiguity.",
+    "Native conformance for e24d92e873bad5e1e4971f682445d2d707fdbef9: https://github.com/yom-lang/yom-lang/actions/runs/52758606780 passed Linux 163293315399, Windows 163293316090 and comparison 163301727612."
   ],
   "review_required": true
 }
