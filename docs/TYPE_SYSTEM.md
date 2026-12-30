@@ -76,6 +76,18 @@ with a parameter `p: Pair[Y, X]` infers `X` as `int` and `Y` as `bool`
 from `Pair[bool, int]`. Write `second(p)` inside a generic function
 just as you would at a concrete call site.
 
+To store an owned input, construct the box inside the function:
+
+```yom
+fn wrap[T](take x: T) -> Box[T]:
+    return Box { value: x }
+```
+
+Instead of repeating a struct literal at every call site, use
+`let b = wrap(move text)`. The function transfers the string into
+`b.value`. Initializers run in written order, followed by the struct's
+invariant checks.
+
 An invariant can check a field with a fixed primitive type:
 
 ```yom

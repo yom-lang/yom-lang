@@ -265,6 +265,27 @@ impl Lowerer<'_> {
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::StructLit { fields, .. } = &expr.kind
+            && let Some(&slot) = request.literals.get(&expr.span)
+        {
+            let Some(Type::Struct(symbol)) = request.resolve(slot) else {
+                return Err(self.internal(expr.span, "missing generic struct layout"));
+            };
+            let info = self
+                .type_info
+                .struct_by_symbol(symbol)
+                .ok_or_else(|| self.internal(expr.span, "missing generic struct metadata"))?;
+            let mut ordered = Vec::with_capacity(fields.len());
+            for field in fields {
+                let index = info
+                    .fields
+                    .iter()
+                    .position(|f| f.name == field.name.name)
+                    .ok_or_else(|| self.internal(field.name.span, "missing generic field"))?;
+                ordered.push((index, self.template_value(&field.value, request)?));
+            }
+            return Ok(crate::TemplateValue::Struct(expr.span, ordered));
+        }
         if let ExprKind::Member { object, field } = &expr.kind
             && request.projections.contains_key(&expr.span)
         {

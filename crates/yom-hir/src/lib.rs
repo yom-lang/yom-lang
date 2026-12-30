@@ -61,6 +61,8 @@ pub enum TemplateValue {
     Argument(SourceSpan, yom_ast::ParamMode, Box<TemplateValue>),
     /// Checked field selection on a nominal binding.
     Member(SourceSpan, String, Box<TemplateValue>),
+    /// Source-ordered initializers paired with declaration indices.
+    Struct(SourceSpan, Vec<(usize, TemplateValue)>),
     /// Single-payload constructor with a per-instance enum identity.
     Variant(SourceSpan, usize, Box<TemplateValue>),
     /// A checked expression independent of the substitution.

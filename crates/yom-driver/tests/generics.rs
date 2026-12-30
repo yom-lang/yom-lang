@@ -126,6 +126,19 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn template_struct_literals_infer_and_preserve_owned_fields() {
+    let source = concat!(
+        "struct Box[T]:\n    value: T\n",
+        "struct Tag[T]:\n    n: int\n",
+        "fn wrap[T](take x: T) -> Box[T]:\n    let saved = Box { value: x }\n    return saved\n",
+        "fn mark[T](x: T) -> Tag[T]:\n    let t: Tag[T] = Tag { n: 8 }\n    return t\n",
+        "fn main():\n    let s = \"owned\"\n    let b = wrap(move s)\n",
+        "    print(b.value)\n    let t = mark(b)\n    print(t.n)\n",
+    );
+    parity("template_struct", source, 2, "owned\n8\n");
+}
+
+#[test]
 fn nominal_forwarding_reports_both_type_arguments() {
     let source = concat!(
         "struct Box[T]:\n    value: T\n",
@@ -748,6 +761,18 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         ),
         (
             "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: T) -> Box[T]:\n    return Box { value: x, value: x }\nfn main():\n    print(0)\n",
+            "E2017",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](x: T) -> Box[T]:\n    return Box { value: true }\nfn main():\n    print(0)\n",
+            "E2005",
+        ),
+        (
+            "struct Box[T]:\n    value: T\nfn bad[T](take x: T) -> T:\n    let b = Box { value: x }\n    return x\nfn main():\n    let s = \"owned\"\n    print(bad(move s))\n",
             "E2001",
         ),
         (

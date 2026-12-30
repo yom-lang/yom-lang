@@ -410,8 +410,9 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
             "struct Box[T]:\n    value: T\n",
             "fn unpack[T](x: Box[T]) -> T:\n    return x.value\n",
+            "fn wrap[T](x: T) -> Box[T]:\n    return Box { value: x }\n",
             "enum Item[T]:\n    Value(T) = 7\n",
-            "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n",
+            "pub fn count(n: int) -> int:\n    let boxed = id(wrap(n))\n",
             "    match id(Item.Value(unpack(boxed))):\n        case Item.Value(k):\n            return forward(true, k)\n",
         ),
     )
@@ -500,6 +501,26 @@ fn generic_loop_checks_invariant_on_continue() {
         "fn main():\n    print(advance(true))\n",
     );
     assert_native_contract_failure(source, "loop_continue", "", "invariant", "advance", 4, 9);
+}
+
+#[test]
+fn template_struct_literals_check_invariants_after_ordered_fields() {
+    let source = concat!(
+        "struct Tagged[T]:\n    item: T\n    tag: int\n    invariant self.tag >= 0\n",
+        "fn log[T](x: T, n: int) -> T:\n    print(n)\n    return x\n",
+        "fn make[T](x: T) -> Tagged[T]:\n",
+        "    return Tagged { tag: log(-1, 1), item: log(x, 2) }\n",
+        "fn main():\n    let t = make(true)\n    print(t.tag)\n",
+    );
+    assert_native_contract_failure(
+        source,
+        "template_fields",
+        "1\n2\n",
+        "invariant",
+        "make",
+        4,
+        5,
+    );
 }
 
 #[test]

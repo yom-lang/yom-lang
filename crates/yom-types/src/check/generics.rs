@@ -90,6 +90,8 @@ pub struct GenericInstance {
     pub layouts: Vec<Type>,
     /// Field declaration index and substituted slot at each projection site.
     pub projections: HashMap<SourceSpan, (usize, GenericSlot)>,
+    /// Layout slot for each checked generic struct literal.
+    pub literals: HashMap<SourceSpan, GenericSlot>,
     /// Formal parameters in declaration order.
     pub params: Vec<GenericParameter>,
     /// Declared result type before substitution.
@@ -122,6 +124,7 @@ impl GenericInstance {
 pub(super) struct TemplateBody {
     layouts: Vec<Pattern>,
     projections: HashMap<SourceSpan, (usize, GenericSlot)>,
+    literals: HashMap<SourceSpan, GenericSlot>,
     locals: Vec<SymbolId>,
     slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
@@ -431,6 +434,18 @@ impl<'m> TypeChecker<'_, 'm> {
         fields: &[FieldInit],
         span: SourceSpan,
     ) -> Type {
+        let Some(mut operands) = self.struct_operands(decl, fields, span) else {
+            return Type::Error;
+        };
+        self.infer_nominal(template, &decl.type_params, &mut operands, span)
+    }
+
+    fn struct_operands<'a>(
+        &mut self,
+        decl: &yom_ast::StructDecl,
+        fields: &'a [FieldInit],
+        span: SourceSpan,
+    ) -> Option<Vec<(&'a Expr, Pattern)>> {
         let mut operands = Vec::with_capacity(fields.len());
         let mut seen = HashSet::new();
         for field in fields {
@@ -440,7 +455,7 @@ impl<'m> TypeChecker<'_, 'm> {
                     format!("duplicate field `{}` in struct literal", field.name.name),
                     field.name.span,
                 );
-                return Type::Error;
+                return None;
             }
             let Some(member) = decl.fields.iter().find(|f| f.name.name == field.name.name) else {
                 self.error(
@@ -451,11 +466,9 @@ impl<'m> TypeChecker<'_, 'm> {
                     ),
                     field.name.span,
                 );
-                return Type::Error;
+                return None;
             };
-            let Some(pattern) = field_pattern(&member.ty, &decl.type_params) else {
-                return Type::Error;
-            };
+            let pattern = field_pattern(&member.ty, &decl.type_params)?;
             operands.push((&field.value, pattern));
         }
         if let Some(field) = decl.fields.iter().find(|f| !seen.contains(&f.name.name)) {
@@ -467,9 +480,9 @@ impl<'m> TypeChecker<'_, 'm> {
                 ),
                 span,
             );
-            return Type::Error;
+            return None;
         }
-        self.infer_nominal(template, &decl.type_params, &mut operands, span)
+        Some(operands)
     }
 
     fn infer_nominal(
@@ -960,6 +973,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let mut body = TemplateBody {
             layouts,
             projections: HashMap::new(),
+            literals: HashMap::new(),
             locals: Vec::new(),
             slots: f
                 .params
@@ -1000,6 +1014,51 @@ impl<'m> TypeChecker<'_, 'm> {
         let actual = if self.fixed_expression(value, None) {
             let ty = self.infer_expr(value, expected.and_then(|s| s.resolve(&[])));
             GenericSlot::from_pattern(&Pattern::Known(ty))?
+        } else if let ExprKind::StructLit { type_name, fields } = &value.kind {
+            let id = *self.struct_symbols.get(&type_name.name)?;
+            let decl = *self.struct_templates.get(&id)?;
+            let mut operands = self.struct_operands(decl, fields, value.span)?;
+            let params = (0..decl.type_params.len())
+                .map(Pattern::Parameter)
+                .collect();
+            let pattern = Pattern::Nominal(id, params);
+            let mut slots = vec![None; decl.type_params.len()];
+            if let Some(expected) = expected
+                && !pattern.bind_forwarded(ForwardType::Direct(expected), &mut slots, &body.layouts)
+            {
+                self.error(
+                    DiagnosticCode::TYPE_MISMATCH,
+                    format!("unexpected struct `{}`", type_name.name),
+                    type_name.span,
+                );
+                return None;
+            }
+            operands.sort_by_cached_key(|(expr, _)| self.evidence_priority(expr));
+            for (expr, field) in operands {
+                let context = match field.forwarded(&slots, &mut body.layouts) {
+                    Some(ForwardType::Direct(slot)) => Some(slot),
+                    Some(ForwardType::Option(_)) => return None,
+                    None => None,
+                };
+                let slot = self.template_operand(f, body, expr, context)?;
+                if let Pattern::Parameter(i) = field {
+                    slots[i].get_or_insert(ForwardType::Direct(slot));
+                }
+            }
+            let Some(ForwardType::Direct(slot)) = pattern.forwarded(&slots, &mut body.layouts)
+            else {
+                self.error(
+                    DiagnosticCode::INVALID_GENERIC,
+                    format!(
+                        "annotate the binding with type arguments for `{}`",
+                        type_name.name
+                    ),
+                    value.span,
+                );
+                return None;
+            };
+            body.literals.insert(value.span, slot);
+            slot
         } else if let ExprKind::Member { object, field } = &value.kind {
             let GenericSlot::Layout(i) = self.binding_slot(body, object)? else {
                 return None;
@@ -1329,6 +1388,7 @@ impl<'m> TypeChecker<'_, 'm> {
             arguments: types.to_vec(),
             layouts,
             projections: body.projections.clone(),
+            literals: body.literals.clone(),
             params,
             result: body.result,
             result_symbol,

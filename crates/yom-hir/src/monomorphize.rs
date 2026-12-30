@@ -17,6 +17,24 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Struct(span, fields) => {
+            let ty = instance.resolve(*instance.literals.get(span)?)?;
+            let Type::Struct(struct_symbol) = ty else {
+                return None;
+            };
+            let fields = fields
+                .iter()
+                .map(|(i, value)| Some((*i, specialize_value(value, instance, params, results)?)))
+                .collect::<Option<_>>()?;
+            Some(HirExpr {
+                kind: HirExprKind::StructLit {
+                    struct_symbol,
+                    fields,
+                },
+                ty,
+                span: *span,
+            })
+        }
         TemplateValue::Member(span, field, object) => {
             let &(field_index, slot) = instance.projections.get(span)?;
             let object = Box::new(specialize_value(object, instance, params, results)?);
