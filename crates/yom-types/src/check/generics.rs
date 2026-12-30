@@ -1937,6 +1937,13 @@ impl<'m> TypeChecker<'_, 'm> {
                     }
                     args.push(ty);
                 }
+                if let Some(declaration) = self
+                    .generics
+                    .get(&call.template)
+                    .map(|sig| sig.declaration.clone())
+                {
+                    self.check_type_parameter_bounds(&declaration, &args, call.span);
+                }
                 for &(site, position) in &call.constructors {
                     if let Type::Enum(symbol) = args[position] {
                         self.info.instances[index].constructors.insert(site, symbol);
@@ -2296,6 +2303,7 @@ impl<'m> TypeChecker<'_, 'm> {
             };
             types.push(*ty);
         }
+        self.check_type_parameter_bounds(function, &types, span);
         // Rebuild inside out only when both slots are known. Interning
         // applies the same payload/storage checks as annotated constructors.
         for constructor in constructors.into_iter().rev() {

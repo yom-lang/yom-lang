@@ -1466,6 +1466,8 @@ struct TypeChecker<'a, 'm> {
     trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
     /// `(struct symbol, method name)` pairs made ambiguous by two trait impls.
     ambiguous_methods: HashSet<(SymbolId, String)>,
+    /// Checked trait implementation headers for generic bound satisfaction.
+    trait_implementations: Vec<TraitImplementationRecord>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1569,6 +1571,14 @@ impl TypeBindings<'_> {
     }
 }
 
+/// One checked trait implementation header used to satisfy generic bounds.
+#[derive(Clone, Debug)]
+struct TraitImplementationRecord {
+    trait_symbol: SymbolId,
+    trait_args: Vec<Type>,
+    target: Type,
+}
+
 impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
@@ -1586,6 +1596,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             trait_symbols: HashMap::new(),
             trait_declarations: HashMap::new(),
             ambiguous_methods: HashSet::new(),
+            trait_implementations: Vec::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
@@ -2311,6 +2322,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // was still unresolved) become exact before bodies are checked.
         self.finalize_synthetic_enums();
         self.validate_trait_declarations(module);
+        self.validate_type_parameter_bounds(module);
 
         for function in &module.functions {
             if function.type_params.is_empty() {

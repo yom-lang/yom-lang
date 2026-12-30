@@ -78,6 +78,23 @@ fn parses_trait_implementation_blocks() {
 }
 
 #[test]
+fn parses_type_parameter_bounds() {
+    let module = parse_ok(concat!(
+        "struct Sorted[T: Ordered]:\n    values: T\n",
+        "enum Pair[T: Shape + Named]:\n    Both(T)\n",
+        "trait Convert[T: Shape]:\n    fn get(self) -> T\n",
+        "fn draw[T: Shape + Named](x: T) -> int:\n    return 1\n",
+        "impl[T: Shape] Convert[T] for Box[T]:\n",
+        "    fn get(self) -> T:\n        return self.value\n",
+    ));
+    assert_eq!(module.structs[0].type_param_bounds[0].len(), 1);
+    assert_eq!(module.enums[0].type_param_bounds[0].len(), 2);
+    assert_eq!(module.traits[0].type_param_bounds[0][0].name.name, "Shape");
+    assert_eq!(module.functions[0].type_param_bounds[0].len(), 2);
+    assert_eq!(module.impls[0].type_param_bounds[0][0].name.name, "Shape");
+}
+
+#[test]
 fn trait_signatures_reject_bodies_with_a_trailing_colon() {
     let (_lexed, parsed) = parse_source(concat!(
         "trait Shape:\n",

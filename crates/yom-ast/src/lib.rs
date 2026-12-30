@@ -133,6 +133,8 @@ impl Module {
 pub struct StructDecl {
     /// Type parameters in declaration order (empty for resources).
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params` (`[T: Shape + Named]`).
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the struct is marked `pub`.
     pub is_pub: bool,
     /// Whether this is a `resource` declaration rather than an ordinary
@@ -155,6 +157,8 @@ pub struct StructDecl {
 pub struct EnumDecl {
     /// Type parameters in declaration order.
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the enum is marked `pub`.
     pub is_pub: bool,
     /// The enum name.
@@ -189,6 +193,8 @@ pub struct EnumVariant {
 pub struct TraitDecl {
     /// Trait type parameters in declaration order.
     pub type_params: Vec<Ident>,
+    /// Trait parameter bounds in declaration order.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the trait is marked `pub`.
     pub is_pub: bool,
     /// The trait name.
@@ -224,6 +230,8 @@ pub struct TraitMethod {
 pub struct ImplDecl {
     /// Type parameters in declaration order (generic implementations).
     pub type_params: Vec<Ident>,
+    /// Type parameter bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// The implemented trait, optionally with type arguments.
     pub trait_ref: TypeExpr,
     /// The implementing type.
@@ -329,6 +337,8 @@ pub struct ContractClause {
 pub struct Function {
     /// Type parameters in declaration order (empty for methods).
     pub type_params: Vec<Ident>,
+    /// Trait bounds parallel to `type_params`.
+    pub type_param_bounds: Vec<Vec<TypeExpr>>,
     /// Whether the function is marked `pub`.
     pub is_pub: bool,
     /// The function name.
@@ -814,6 +824,7 @@ mod tests {
         };
         let function = Function {
             type_params: Vec::new(),
+            type_param_bounds: Vec::new(),
             is_pub: true,
             name,
             params: vec![param],

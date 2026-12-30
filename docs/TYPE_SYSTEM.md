@@ -469,6 +469,36 @@ unsupported. Trait contract inheritance is
 deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
 currently checked as ordinary method contracts.
 
+### Generic bounds (P4.06, in progress)
+
+Type parameters may list trait bounds:
+
+```yom
+trait Shape:
+    fn area(self) -> int
+
+struct Circle:
+    radius: int
+
+impl Shape for Circle:
+    fn area(self) -> int:
+        return self.radius * self.radius
+
+fn measure[T: Shape](x: T) -> int:
+    return 1
+
+fn main():
+    let c = Circle { radius: 3 }
+    print(measure(c))
+```
+
+Multiple bounds use `+`, for example `fn describe[T: Shape + Named](x: T) -> int:`.
+Bounds may also name a generic trait instantiation such as `[T: Convert[int]]`.
+Calls check every bound after type inference; a missing implementation is
+`E2030` at the call. Unknown bound traits and wrong trait argument counts are
+`E2032`. Bounds are parsed on functions, structs, enums, traits and implementations;
+generic implementation targets and bound-driven method calls are the next slice.
+
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
 [ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte

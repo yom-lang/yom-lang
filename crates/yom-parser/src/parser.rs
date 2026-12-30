@@ -451,8 +451,8 @@ impl<'a> Parser<'a> {
             self.expect_keyword(Keyword::Struct);
         }
         let name = self.expect_identifier("a struct name");
-        let type_params = if is_resource {
-            Vec::new()
+        let (type_params, type_param_bounds) = if is_resource {
+            (Vec::new(), Vec::new())
         } else {
             self.parse_type_params()
         };
@@ -469,6 +469,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 is_resource,
                 name: name.clone(),
@@ -487,6 +488,7 @@ impl<'a> Parser<'a> {
             );
             return StructDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 is_resource,
                 name: name.clone(),
@@ -561,6 +563,7 @@ impl<'a> Parser<'a> {
         }
         StructDecl {
             type_params,
+            type_param_bounds,
             is_pub,
             is_resource,
             name: name.clone(),
@@ -574,7 +577,7 @@ impl<'a> Parser<'a> {
     fn parse_enum(&mut self, is_pub: bool, start: SourceSpan) -> EnumDecl {
         self.expect_keyword(Keyword::Enum);
         let name = self.expect_identifier("an enum name");
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         self.expect_kind(&TokenKind::Colon, "`:` before enum body");
         let mut variants = Vec::new();
         if self.eat(&TokenKind::Newline).is_none() {
@@ -586,6 +589,7 @@ impl<'a> Parser<'a> {
             );
             return EnumDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 variants,
@@ -601,6 +605,7 @@ impl<'a> Parser<'a> {
             );
             return EnumDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 variants,
@@ -679,6 +684,7 @@ impl<'a> Parser<'a> {
         }
         EnumDecl {
             type_params,
+            type_param_bounds,
             is_pub,
             name: name.clone(),
             variants,
@@ -689,7 +695,7 @@ impl<'a> Parser<'a> {
     fn parse_trait(&mut self, is_pub: bool, start: SourceSpan) -> TraitDecl {
         self.expect_keyword(Keyword::Trait);
         let name = self.expect_identifier("a trait name");
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         let mut supertraits = Vec::new();
         let mut tail = name.span;
         if self.eat_keyword(Keyword::Extends).is_some() {
@@ -713,6 +719,7 @@ impl<'a> Parser<'a> {
             );
             return TraitDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 supertraits,
@@ -729,6 +736,7 @@ impl<'a> Parser<'a> {
             );
             return TraitDecl {
                 type_params,
+                type_param_bounds,
                 is_pub,
                 name: name.clone(),
                 supertraits,
@@ -777,6 +785,7 @@ impl<'a> Parser<'a> {
         }
         TraitDecl {
             type_params,
+            type_param_bounds,
             is_pub,
             name: name.clone(),
             supertraits,
@@ -902,7 +911,7 @@ impl<'a> Parser<'a> {
 
     fn parse_impl(&mut self, start: SourceSpan) -> ImplDecl {
         self.expect_keyword(Keyword::Impl);
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         let trait_ref = self.parse_type_expr();
         if matches!(&self.current().kind, TokenKind::Identifier(name) if name == "for") {
             self.bump();
@@ -926,6 +935,7 @@ impl<'a> Parser<'a> {
             );
             return ImplDecl {
                 type_params,
+                type_param_bounds,
                 trait_ref,
                 target,
                 methods,
@@ -941,6 +951,7 @@ impl<'a> Parser<'a> {
             );
             return ImplDecl {
                 type_params,
+                type_param_bounds,
                 trait_ref,
                 target,
                 methods,
@@ -979,6 +990,7 @@ impl<'a> Parser<'a> {
         }
         ImplDecl {
             type_params,
+            type_param_bounds,
             trait_ref,
             target,
             methods,
@@ -1131,6 +1143,7 @@ impl<'a> Parser<'a> {
         let end = body.span;
         Function {
             type_params: Vec::new(),
+            type_param_bounds: Vec::new(),
             is_pub,
             name,
             params,
@@ -1156,7 +1169,7 @@ impl<'a> Parser<'a> {
             }
         };
         let name = self.expect_identifier("a function name");
-        let type_params = self.parse_type_params();
+        let (type_params, type_param_bounds) = self.parse_type_params();
         let params = self.parse_params();
         let return_type = if self.eat(&TokenKind::Arrow).is_some() {
             Some(self.parse_type_expr())
@@ -1168,6 +1181,7 @@ impl<'a> Parser<'a> {
         let end = body.span;
         Function {
             type_params,
+            type_param_bounds,
             is_pub,
             name,
             params,
@@ -1179,10 +1193,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_type_params(&mut self) -> Vec<Ident> {
+    fn parse_type_params(&mut self) -> (Vec<Ident>, Vec<Vec<TypeExpr>>) {
         let mut params = Vec::new();
+        let mut bounds = Vec::new();
         if self.eat(&TokenKind::LBracket).is_none() {
-            return params;
+            return (params, bounds);
         }
         loop {
             if !matches!(self.current().kind, TokenKind::Identifier(_)) {
@@ -1192,13 +1207,24 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
-            params.push(self.expect_identifier("a type parameter name"));
+            let name = self.expect_identifier("a type parameter name");
+            let mut param_bounds = Vec::new();
+            if self.eat(&TokenKind::Colon).is_some() {
+                loop {
+                    param_bounds.push(self.parse_type_expr());
+                    if self.eat(&TokenKind::Plus).is_none() {
+                        break;
+                    }
+                }
+            }
+            params.push(name);
+            bounds.push(param_bounds);
             if self.eat(&TokenKind::Comma).is_none() {
                 break;
             }
         }
         self.expect_kind(&TokenKind::RBracket, "`]` after type parameters");
-        params
+        (params, bounds)
     }
 
     fn parse_params(&mut self) -> Vec<Param> {

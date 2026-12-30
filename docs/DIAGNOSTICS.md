@@ -10,9 +10,10 @@ mismatched method, duplicate implementation, inherent method collision,
 unknown trait, missing supertrait implementation, or another unsupported
 implementation shape. `E2031` reports an ambiguous method call when more than
 one trait implementation provides a method for the concrete receiver; rename or
-remove one implementation. `E2030` is reserved for unsatisfied generic bounds,
-and `E2032` reports wrong supertrait/trait type argument counts and other
-invalid generic uses.
+remove one implementation. `E2030` reports an unsatisfied generic trait bound
+at a call site; implement the required trait for the inferred type or adjust
+the bound. `E2032` reports unknown bound traits, wrong supertrait/trait type
+argument counts and other invalid generic uses.
 
 `E2032` (error, ADR-032): invalid or unsupported generic use. If the checker
 cannot infer a parameter, supply the expected result type where applicable

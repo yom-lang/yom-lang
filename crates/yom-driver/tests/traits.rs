@@ -611,6 +611,72 @@ fn self_is_reserved_in_type_declarations_and_type_parameters() {
 }
 
 #[test]
+fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
+    let preamble = concat!(
+        "trait Shape:\n    fn area(self) -> int\n",
+        "trait Named:\n    fn name(self) -> int\n",
+        "trait Convert[T]:\n    fn convert(self) -> T\n",
+        "struct Circle:\n    radius: int\n",
+        "struct Plain:\n    n: int\n",
+        "struct OnlyShape:\n    n: int\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius * self.radius\n",
+        "impl Named for Circle:\n    fn name(self) -> int:\n        return self.radius\n",
+        "impl Convert[int] for Circle:\n    fn convert(self) -> int:\n        return self.radius\n",
+        "impl Shape for OnlyShape:\n    fn area(self) -> int:\n        return self.n\n",
+        "fn measure[T: Shape](x: T) -> int:\n    return 1\n",
+        "fn describe[T: Shape + Named](x: T) -> int:\n    return 2\n",
+        "fn convert[T: Convert[int]](x: T) -> int:\n    return 3\n",
+    );
+    let source = format!(
+        "{preamble}fn main():\n    let c = Circle {{ radius: 3 }}\n    print(measure(c))\n    print(describe(c))\n    print(convert(c))\n"
+    );
+    assert_eq!(run_parity("bounds", &source), "1\n2\n3\n");
+
+    let cases = [
+        (
+            format!("{preamble}fn main():\n    print(measure(Plain {{ n: 1 }}))\n"),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            format!("{preamble}fn main():\n    print(describe(OnlyShape {{ n: 1 }}))\n"),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            format!(
+                "{preamble}fn outer[T](x: T) -> int:\n    return measure(x)\nfn main():\n    print(outer(Plain {{ n: 1 }}))\n"
+            ),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            format!(
+                "{preamble}fn wrong[T: Convert[string]](x: T) -> int:\n    return 0\nfn main():\n    let c = Circle {{ radius: 3 }}\n    print(wrong(c))\n"
+            ),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            "fn bad[T: Missing](x: T) -> int:\n    return 0\nfn main():\n    print(0)\n".to_owned(),
+            DiagnosticCode::INVALID_GENERIC,
+        ),
+        (
+            "fn show[T: Equatable](x: T) -> int:\n    return 0\nfn main():\n    print(show(1))\n"
+                .to_owned(),
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+    ];
+    for (source, code) in cases {
+        let result = checked(&source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "expected {code:?} for {source:?}, got {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
 fn trait_implementations_require_supertrait_implementations() {
     let missing = checked(concat!(
         "trait Base:\n    fn base(self) -> int\n",

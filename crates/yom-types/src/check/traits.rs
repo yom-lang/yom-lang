@@ -401,6 +401,192 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    pub(super) fn validate_type_parameter_bounds(&mut self, module: &Module) {
+        for function in &module.functions {
+            self.validate_bound_list(
+                &function.name.name,
+                &function.type_params,
+                &function.type_param_bounds,
+            );
+        }
+        for structure in &module.structs {
+            self.validate_bound_list(
+                &structure.name.name,
+                &structure.type_params,
+                &structure.type_param_bounds,
+            );
+        }
+        for enumeration in &module.enums {
+            self.validate_bound_list(
+                &enumeration.name.name,
+                &enumeration.type_params,
+                &enumeration.type_param_bounds,
+            );
+        }
+        for declaration in &module.traits {
+            self.validate_bound_list(
+                &declaration.name.name,
+                &declaration.type_params,
+                &declaration.type_param_bounds,
+            );
+        }
+        for implementation in &module.impls {
+            self.validate_bound_list(
+                &implementation.trait_ref.name.name,
+                &implementation.type_params,
+                &implementation.type_param_bounds,
+            );
+        }
+    }
+
+    fn validate_bound_list(
+        &mut self,
+        owner: &str,
+        type_params: &[Ident],
+        bounds: &[Vec<TypeExpr>],
+    ) {
+        let bindings = TypeBindings {
+            self_type: Some(Type::Error),
+            params: type_params,
+            args: &[],
+            validate_only: true,
+        };
+        for (index, param) in type_params.iter().enumerate() {
+            for bound in bounds.get(index).into_iter().flatten() {
+                let name = bound.name.name.as_str();
+                if is_protocol_trait_name(name) {
+                    let expected = usize::from(name == "Iterator");
+                    let args = bound.type_args.as_deref().unwrap_or_default();
+                    if args.len() != expected {
+                        self.error(
+                            DiagnosticCode::INVALID_GENERIC,
+                            format!(
+                                "protocol trait `{name}` expects {expected} type arguments, found {}",
+                                args.len()
+                            ),
+                            bound.span,
+                        );
+                    }
+                    for arg in args {
+                        let _ = self.resolve_type_with(arg, false, &bindings);
+                    }
+                    continue;
+                }
+                let Some(&trait_symbol) = self.trait_symbols.get(name) else {
+                    self.error(
+                        DiagnosticCode::INVALID_GENERIC,
+                        format!(
+                            "unknown trait `{name}` in bound for type parameter `{}` of `{owner}`",
+                            param.name
+                        ),
+                        bound.span,
+                    );
+                    continue;
+                };
+                let Some(declaration) =
+                    self.trait_declarations.get(&trait_symbol).copied().cloned()
+                else {
+                    continue;
+                };
+                let args = bound.type_args.as_deref().unwrap_or_default();
+                if args.len() != declaration.type_params.len() {
+                    self.error(
+                        DiagnosticCode::INVALID_GENERIC,
+                        format!(
+                            "`{name}` expects {} type arguments, found {}",
+                            declaration.type_params.len(),
+                            args.len()
+                        ),
+                        bound.span,
+                    );
+                    continue;
+                }
+                for arg in args {
+                    let _ = self.resolve_type_with(arg, false, &bindings);
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_type_parameter_bounds(
+        &mut self,
+        function: &Function,
+        types: &[Type],
+        span: SourceSpan,
+    ) {
+        self.check_bounds_for(
+            &function.name.name,
+            &function.type_params,
+            &function.type_param_bounds,
+            types,
+            span,
+        );
+    }
+
+    pub(super) fn check_bounds_for(
+        &mut self,
+        owner: &str,
+        type_params: &[Ident],
+        bounds: &[Vec<TypeExpr>],
+        types: &[Type],
+        span: SourceSpan,
+    ) {
+        if types.iter().any(|ty| ty.is_error()) {
+            return;
+        }
+        for (index, param) in type_params.iter().enumerate() {
+            let Some(&target) = types.get(index) else {
+                continue;
+            };
+            let bounds = bounds.get(index).map(Vec::as_slice).unwrap_or_default();
+            for bound in bounds {
+                let name = bound.name.name.as_str();
+                if is_protocol_trait_name(name) {
+                    self.error(
+                        DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                        format!(
+                            "`{}` does not satisfy protocol bound `{name}` on type parameter `{}` of `{}`; protocol trait bounds are not implemented yet",
+                            self.display_type(target), param.name, owner
+                        ),
+                        span,
+                    );
+                    continue;
+                }
+                let Some(&trait_symbol) = self.trait_symbols.get(name) else {
+                    continue;
+                };
+                let bindings = TypeBindings {
+                    self_type: None,
+                    params: type_params,
+                    args: types,
+                    validate_only: false,
+                };
+                let bound_args = bound
+                    .type_args
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|arg| self.resolve_type_with(arg, false, &bindings))
+                    .collect::<Vec<_>>();
+                let satisfied = self.trait_implementations.iter().any(|record| {
+                    record.trait_symbol == trait_symbol
+                        && record.trait_args == bound_args
+                        && record.target == target
+                });
+                if !satisfied {
+                    self.error(
+                        DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                        format!(
+                            "`{}` does not implement trait `{name}` required by type parameter `{}` of `{}`",
+                            self.display_type(target), param.name, owner
+                        ),
+                        span,
+                    );
+                }
+            }
+        }
+    }
+
     fn resolve_impl_method_signature(
         &mut self,
         method: &Function,
@@ -644,6 +830,11 @@ impl<'m> TypeChecker<'_, 'm> {
                 .map(|arg| self.resolve_type_with(arg, false, &trait_bindings))
                 .collect::<Vec<_>>();
             declared_impls.insert((trait_symbol, trait_args.clone(), target_symbol));
+            self.trait_implementations.push(TraitImplementationRecord {
+                trait_symbol,
+                trait_args: trait_args.clone(),
+                target: target_type,
+            });
             headers.push(Some(ImplementationHeader {
                 trait_symbol,
                 declaration,

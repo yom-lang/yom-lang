@@ -2,8 +2,14 @@
 
 ## Alpha 5 declaration headers (P4.01)
 
-After the name of a module-level `fn`, `struct` or `enum`, the parser
-accepts an optional `type_params = "[" identifier { "," identifier } "]"`.
+After the name of a module-level `fn`, `struct`, `enum`, `trait` or `impl`,
+the parser accepts an optional `type_params` list. Each parameter may list
+trait bounds after `:` separated by `+`:
+
+```ebnf
+type_params = "[" type_param { "," type_param } "]" ;
+type_param = identifier [ ":" type { "+" type } ] ;
+```
 For example, `struct IntPair:` can generalize to `struct Pair[A, B]:`
 with field types `A` and `B`. Square brackets match `Option[T]`; here
 they introduce names rather than supply arguments. No empty list, trailing
