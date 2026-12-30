@@ -1,0 +1,4 @@
+import arithmetic
+
+fn main():
+    print(arithmetic.add(2, 3))

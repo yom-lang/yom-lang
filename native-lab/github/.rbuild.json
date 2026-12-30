@@ -1,0 +1,15 @@
+{
+  "project": "YomNIPMGH1",
+  "image": "rbuild-rust:1",
+  "persistent": true,
+  "defaultCommand": ["python3", "-m", "unittest", "-v", "test_yompm"],
+  "volumes": [
+    {"volume":"rbuild-yomnipmgh1-cargo-home","path":"/cargo"},
+    {"volume":"rbuild-yomnipmgh1-target","path":"/workspace/target"}
+  ],
+  "exclude": ["__pycache__/", "vendor/", ".env*"],
+  "workdir": "/workspace",
+  "cpus": 1,
+  "memory": "1g",
+  "pidsLimit": 64
+}

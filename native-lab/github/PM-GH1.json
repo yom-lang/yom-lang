@@ -1,0 +1,14 @@
+{
+  "id": "PM-GH1",
+  "title": "Registry-free GitHub package preparation lab",
+  "required_phase_gate": "P3",
+  "dependencies": ["PM-01"],
+  "specifications": ["native-lab/github/PM-GH1.md", "docs/ADR-010.md", "docs/ADR-033.md", "docs/ADR-034.md", "docs/ADR-035.md"],
+  "allowed_files": ["native-lab/github/**"],
+  "inputs": ["Python 3.11+ standalone tool; public github.com/owner/repo@vX.Y.Z; package at repository root with yom.toml and a single source entry or a single-target native.json plus artifact; no dependencies"],
+  "outputs": ["add resolves an exact Git tag via GitHub refs (peel annotated tags), fetches only declared files via raw.githubusercontent.com at the immutable commit, writes vendor/name and a lab-only JSON yom.lock, prints the ordinary path dependency line for manual insertion. restore uses locked commits only; verify is offline. No implicit builds or scripts."],
+  "fixtures": ["PM-GH1.md fixture matrix is normative: fake HTTPS add and network restore, offline verify, explicit prebuilt pack"],
+  "acceptance_criteria": ["No central registry or compiler edits. Strict canonical IDs and relative paths, bounded no-redirect HTTPS, reject symlinks, no overwrite of existing packages, deterministic lock with per-file hashes, reject conflicts before publishing, independent review. Prototype only; driver retains full validation."],
+  "validation_commands": ["From Yom-github-packages/native-lab/github/ with YomNIPMGH1 only; configuration frozen. Confirm PM-GH1.md isolation before sync.", "rbuild --print-config", "rbuild --dry-run", "rbuild python3 -m unittest -v test_yompm"],
+  "review_required": true
+}
