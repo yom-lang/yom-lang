@@ -1,0 +1,16 @@
+{
+  "project": "YomNI01",
+  "image": "rbuild-rust:1",
+  "persistent": true,
+  "defaultCommand": ["python3", "bytecount/check.py"],
+  "exclude": ["target/", "build/", ".git/", ".env*"],
+  "volumes": [
+    { "volume": "rbuild-{project_lc}-cargo", "path": "/cargo" },
+    { "volume": "rbuild-{project_lc}-target", "path": "/workspace/target" }
+  ],
+  "env": { "CARGO_HOME": "/cargo", "CARGO_TARGET_DIR": "/workspace/target" },
+  "workdir": "/workspace",
+  "cpus": 1,
+  "memory": "1g",
+  "pidsLimit": 128
+}

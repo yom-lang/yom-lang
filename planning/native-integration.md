@@ -20,8 +20,12 @@ these are not additional phase-exit tasks or completion credits.
   interfaces before dependent work; a change goes back for joint review.
 - Use standalone manifests with their own workspace and lockfile under
   `native-lab/`. Do not touch compiler crates, runtime, root Cargo files,
-  CI, shared tests, editor, Alpha 5 examples or P4 language orders. Route
+  shared CI, shared tests, editor, Alpha 5 examples or P4 language orders. Route
   necessary shared edits to a separate Lead-owned integration proposal.
+- Lead owns the branch-only `ni-bytecount.yml` Actions workflow and
+  `native-lab/.rbuild.json`. For NI-01 run rbuild **inside `native-lab/`**,
+  never the repository root. Subsequent writers must replace that config
+  in their isolated worktree with their assigned namespace before use.
 - Before remote sync, inspect `rbuild --print-config` and `rbuild --dry-run`
   with a worktree-local configuration. Require a distinct `YomNI01` project
   (substitute the order number per writer), remote source, container, Cargo
@@ -52,7 +56,9 @@ the existing orders and reruns integrated checks on the current language base.
 the same symbol in `native-lab/bytecount/`. Reserve the `bytecount` Yom
 application in ADR-033 and checked-wrapper cases below for P5 integration.
 
-Proposed C fixture signature:
+Fixture profile: target C ABI on x86_64-pc-windows-msvc and
+x86_64-unknown-linux-gnu. Rust `extern "C"` static library, panic=abort;
+no unwind across the boundary. No dependencies or Cargo workspace required.
 
 ```c
 int32_t yom_bytecount_v1_count(const uint8_t *data, uint64_t len, uint64_t *out);
@@ -62,7 +68,11 @@ int32_t yom_bytecount_v1_count(const uint8_t *data, uint64_t len, uint64_t *out)
 length, `data` must cover that many readable bytes. Null input is permitted
 only at length zero. Neither pointer escapes. Return 0 and write the byte
 count on success; return 1 for a null output or null nonempty input, writing
-nothing. Reject lengths outside the Yom result range before conversion.
+nothing. Neither provider needs to read input or construct a slice. The
+later checked Yom wrapper rejects lengths outside its result range before
+conversion. Control for link failures by linking the same v1 harness against
+each correct provider first, then require the unresolved versioned symbol
+in diagnostics when deliberately mismatched.
 
 | Case | Required observation |
 |---|---|
