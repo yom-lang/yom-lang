@@ -517,6 +517,12 @@ declared bounds structurally; they do not yet derive a bound on a trait
 argument from a bound on the containing trait, so forwarding such a requirement
 may conservatively report `E2030`.
 
+When a generic bound names a trait instantiation such as `U: Convert[int]`,
+the instantiated trait's non-`Self` parameter bounds are checked through the
+same proof rules. `Self`-dependent parameter bounds are enforced at concrete
+implementation headers against the actual implementing type and are
+conservatively skipped during generic bound entailment.
+
 A bounded type parameter can call methods supplied by its bounds (including
 inherited supertrait methods). For example, inside
 `fn measure[T: Shape](x: T) -> int:`, write `return x.area()`. Receiver
