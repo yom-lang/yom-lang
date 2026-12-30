@@ -537,8 +537,8 @@ inflate inftrees inffast trees zutil (.c) (YNI-05 SOURCES).
 Damaged-digest rejection self-test mirrors YNI-05 verify().
 Recipe table (per host):
   TU class        | Linux gcc                              | Windows MSVC
-  upstream units  | cc -std=c11 -O2 -DZ_PREFIX -D<option=0> | cl /nologo /std:c11 /MD /O2 /DZ_PREFIX /D<option=0>
-  provider/adapter| cc -std=c11 -Wall -Wextra               | cl /nologo /std:c11 /MD /W4 /WX
+  upstream units  | cc -std=c11 -O2 -DZ_PREFIX -D<option=0> | cl /nologo /std:c11 /MT /O2 /DZ_PREFIX /D<option=0>
+  provider/adapter| cc -std=c11 -Wall -Wextra               | cl /nologo /std:c11 /MT /W4 /WX
                   |   -Wstrict-prototypes -Werror          |   /w14255
   probe           | (same as provider)                     | (same as provider)
   archive         | ar rcs                                   | lib /OUT:

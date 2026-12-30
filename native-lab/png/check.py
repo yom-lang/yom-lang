@@ -133,13 +133,19 @@ def compile_archive(work, archive):
     # rename it too, or the png and zlib archives collide.
     zdef = ["/Dz_errmsg=png_z_errmsg" if WIN else "-Dz_errmsg=png_z_errmsg"]
     if WIN:
-        cc = ["cl", "/nologo", "/std:c11", "/MD", "/DZ_PREFIX",
+        # /MT, not the zlib precedent's /MD: the Yom consumer links
+        # /MT (crates/yom-driver/src/linker.rs linker_args), and
+        # libpng's wider CRT surface (stdio/math/time) leaves
+        # unresolved __imp_ imports under an /MD archive there -
+        # found by CI run 52850776799 (raw fixtures all passed).
+        cc = ["cl", "/nologo", "/std:c11", "/MT", "/DZ_PREFIX",
               "/DZLIB_CONST", *zdef, *opt, "/I.", "/c"]
         run(work, *cc, "/O2", *sources)
         run(work, *cc, "/W4", "/WX", "/w14255",
             "/D_CRT_SECURE_NO_WARNINGS", *local)
         run(work, "lib", "/nologo", f"/OUT:{archive}", *objects)
-        run(work, "cl", "/nologo", "probe.obj", archive, "/Fe:probe.exe")
+        run(work, "cl", "/nologo", "/MT", "probe.obj", archive,
+            "/Fe:probe.exe")
     else:
         cc = ["cc", "-std=c11", "-DZ_PREFIX", "-DZLIB_CONST", *zdef,
               *[f"-D{d}" for d in OPT_DEFS], "-I.", "-c"]

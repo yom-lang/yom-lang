@@ -102,6 +102,16 @@ the skill as written fails, misleads, or cannot be completed.
   end of upstream dispatch functions, not only entry-point
   semantics. Fixtures, here, were the correction mechanism.
 
+- D10 (misleading precedent, qualification.md recipe): the guide's
+  MSVC recipe follows the zlib archive's `/MD`, but the Yom consumer
+  links `/MT` (crates/yom-driver/src/linker.rs). zlib's small CRT
+  surface links either way; libpng's (stdio, modf, gmtime, atof,
+  strerror) left 7 unresolved `__imp_` externals in the Windows
+  consumer link (CI run 52850776799) while the raw probe linked
+  fine. The png archive compiles `/MT` on Windows. The skill
+  should state the consumer's runtime model and warn that probe
+  linkage does not prove consumer linkage.
+
 ## Decisions that required reading beyond the skill
 
 - libpng API selection (low-level vs simplified): required png.h
