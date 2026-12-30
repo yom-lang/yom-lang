@@ -47,6 +47,7 @@ impl Drop for TestTempDir {
 pub(crate) fn run_tests(
     sources: &SourceMap,
     verified: &VerifiedMir,
+    protected_paths: &[PathBuf],
     native_inputs: &[crate::native::NativeLinkInput],
     filter: Option<&str>,
 ) -> Result<TestReport, Box<Diagnostic>> {
@@ -74,7 +75,7 @@ pub(crate) fn run_tests(
             EntryPoint::Test(index),
             &executable,
             DEFAULT_TARGET,
-            &[],
+            protected_paths,
             native_inputs,
         )?;
         // Automated tests stay noninteractive (ADR-020): test

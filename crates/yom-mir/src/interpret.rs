@@ -12,6 +12,7 @@ mod process;
 use std::collections::HashMap;
 use std::ffi::OsString;
 
+use yom_diagnostics::DiagnosticCode;
 use yom_hir::{CallTarget, ParamMode, UnaryOp};
 use yom_resolve::SymbolId;
 use yom_source::SourceSpan;
@@ -186,6 +187,7 @@ impl Interpreter {
                     stdout: String::new(),
                     stderr: String::new(),
                     outcome: ExecutionOutcome::Unsupported {
+                        code: DiagnosticCode::UNSUPPORTED_EXECUTION,
                         message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
                         span: Some(span),
                     },
@@ -271,6 +273,7 @@ impl Interpreter {
                 stdout: String::new(),
                 stderr: String::new(),
                 outcome: ExecutionOutcome::Unsupported {
+                    code: DiagnosticCode::UNSUPPORTED_EXECUTION,
                     message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
                     span: Some(span),
                 },
@@ -357,6 +360,9 @@ pub enum ExecutionOutcome {
     /// `DiagnosticCode::UNSUPPORTED_EXECUTION` (`E0003`); no stub
     /// value is produced and no provider is invoked.
     Unsupported {
+        /// Stable diagnostic code, always
+        /// [`DiagnosticCode::UNSUPPORTED_EXECUTION`] (`E0003`).
+        code: DiagnosticCode,
         /// Fixed unsupported-execution message.
         message: String,
         /// Span of the first foreign call instruction, when known.
@@ -904,6 +910,7 @@ enum RunError {
     StepLimit,
     RecursionLimit,
     Unsupported {
+        code: DiagnosticCode,
         message: String,
         span: Option<SourceSpan>,
     },
@@ -918,7 +925,15 @@ impl RunError {
             Self::RecursionLimit => ExecutionOutcome::RecursionLimitExceeded {
                 limit: recursion_limit,
             },
-            Self::Unsupported { message, span } => ExecutionOutcome::Unsupported { message, span },
+            Self::Unsupported {
+                code,
+                message,
+                span,
+            } => ExecutionOutcome::Unsupported {
+                code,
+                message,
+                span,
+            },
             Self::Internal(message) => ExecutionOutcome::InternalError(message),
         }
     }
@@ -2285,6 +2300,7 @@ impl<'a, 'i> Runner<'a, 'i> {
                     }
                     CallTarget::Foreign(_) => {
                         return Err(RunError::Unsupported {
+                            code: DiagnosticCode::UNSUPPORTED_EXECUTION,
                             message: FOREIGN_UNSUPPORTED_MESSAGE.to_owned(),
                             span: Some(span),
                         });

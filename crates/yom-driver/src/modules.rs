@@ -659,6 +659,61 @@ fn load_imports(
                     .with_span(import.span)]);
                 }
             };
+            // ADR-034 containment: the resolved descriptor must stay
+            // inside the resolved package root and be a regular file
+            // (checked via metadata before any read, so directories,
+            // FIFOs and symlink/junction escapes never reach
+            // `read_to_string`).
+            let canonical_root = match fs::canonicalize(&dependency_manifest.root) {
+                Ok(path) => path,
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: package root `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            dependency_manifest.root.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            };
+            if !canonical_descriptor.starts_with(&canonical_root) {
+                return Err(vec![Diagnostic::error(
+                    DiagnosticCode::UNKNOWN_MODULE,
+                    format!(
+                        "invalid native package `{name}` declared in `{}`: native descriptor `{}` escapes the package directory",
+                        manifest.path.display(),
+                        descriptor_path.display()
+                    ),
+                )
+                .with_span(import.span)]);
+            }
+            match fs::metadata(&canonical_descriptor) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "invalid native package `{name}` declared in `{}`: native descriptor `{}` is not a regular file",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+                Err(error) => {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!(
+                            "cannot load local dependency `{name}` declared in `{}`: native descriptor `{}` cannot be read: {error}",
+                            manifest.path.display(),
+                            descriptor_path.display()
+                        ),
+                    )
+                    .with_span(import.span)]);
+                }
+            }
             let key = ModuleIdentity::Native(NativeIdentity {
                 manifest: canonical_manifest.clone(),
                 descriptor: canonical_descriptor.clone(),

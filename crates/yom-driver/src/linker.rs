@@ -245,7 +245,9 @@ fn link_entry_inner(
         let staged = environment
             .temp_dir
             .join(format!("yom-native-{index}-{}{suffix}", unique_suffix()));
+        staged_natives.push(staged.clone());
         if let Err(error) = fs::write(&staged, &bytes) {
+            let _ = fs::remove_file(&staged);
             cleanup(&[&object_path, &archive_path, &temp_output]);
             cleanup_paths(&staged_natives);
             return Err(codegen_diagnostic(format!(
@@ -253,7 +255,6 @@ fn link_entry_inner(
                 input.package
             )));
         }
-        staged_natives.push(staged);
     }
 
     let write_object = fs::write(&object_path, &artifact.bytes);
@@ -857,6 +858,66 @@ mod tests {
             fs::remove_dir_all(&self.dir).expect("case dir cleans up");
             assert!(!self.dir.exists(), "case dir is removed");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_aliasing_a_protected_native_input_is_refused_before_linking() {
+        // ADR-034/YC-01 #5: an output that aliases a protected
+        // native input is refused with E0104 before the linker runs;
+        // the sentinel is never invoked and the protected bytes are
+        // unchanged.
+        let case = SentinelCase::new("protected-native");
+        let analysis = crate::pipeline::analyze_path(&case.source);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.as_ref().expect("verified MIR");
+        let protected = case.dir.join("bytecount.native-artifact");
+        let protected_bytes = b"protected native artifact bytes";
+        fs::write(&protected, protected_bytes).expect("protected file writes");
+        let linker = LinkerCommand::inherited(case.sentinel.as_os_str().to_os_string());
+        let environment = LinkEnvironment {
+            runtime_triple: "x86_64-unknown-linux-gnu",
+            linker: LinkerChoice::Provided(&linker),
+            temp_dir: case.link_temp.clone(),
+        };
+        let output = protected.clone();
+        let error = link_entry_inner(
+            &analysis.sources,
+            verified,
+            EntryPoint::Main,
+            &output,
+            Target::LinuxX86_64,
+            std::slice::from_ref(&protected),
+            &[],
+            environment,
+        )
+        .expect_err("aliased protected output must be refused");
+        assert_eq!(
+            error.code,
+            yom_diagnostics::DiagnosticCode::OUTPUT_ALIASES_SOURCE
+        );
+        assert_eq!(error.code.as_str(), "E0104");
+        assert!(
+            !case.marker.exists(),
+            "the sentinel linker must not be invoked"
+        );
+        assert_eq!(
+            fs::read(&protected).expect("protected file remains"),
+            protected_bytes,
+            "protected bytes must be unchanged"
+        );
+        assert_eq!(
+            fs::read_dir(&case.link_temp)
+                .expect("link temp dir lists")
+                .count(),
+            0,
+            "no temporary object or archive may be written"
+        );
+        case.cleanup();
     }
 
     #[cfg(unix)]

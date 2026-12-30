@@ -173,9 +173,36 @@ fn resolve_artifact_path(
     package_root: &Path,
     relative: &str,
 ) -> Result<(PathBuf, NativeArtifactKind), String> {
-    if relative.is_empty() || relative.contains('\\') || relative.starts_with('/') {
+    // Reject Windows drive-prefixed, rooted and prefix spellings on
+    // every host (even when compiled on Linux): an ASCII letter
+    // followed by `:` anywhere in the path spelling, a leading `/`,
+    // or any `:` inside a component is never a portable relative
+    // package path.
+    let bytes = relative.as_bytes();
+    let drive_prefixed = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    if relative.is_empty()
+        || relative.contains('\\')
+        || relative.starts_with('/')
+        || drive_prefixed
+        || relative.split('/').any(|part| part.contains(':'))
+    {
         return Err(format!(
             "field `artifact.path` must be a relative /-separated path, got {relative:?}"
+        ));
+    }
+    // Component-level checks through the host parser as well:
+    // prefix/root/parent/current components are all forbidden.
+    if Path::new(relative).components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::Prefix(_)
+                | std::path::Component::RootDir
+                | std::path::Component::ParentDir
+                | std::path::Component::CurDir
+        )
+    }) {
+        return Err(format!(
+            "field `artifact.path` must not contain prefix, root, `.` or `..` components, got {relative:?}"
         ));
     }
     let mut components = relative.split('/');
@@ -474,7 +501,25 @@ pub(crate) fn validate_native_package(
     expected_package: &str,
     sources: &mut SourceMap,
 ) -> Result<NativePackage, String> {
-    let text = fs::read_to_string(descriptor_path)
+    // Defense in depth (the loader checks containment first): the
+    // resolved descriptor must stay inside the resolved package
+    // root and be a regular file, established via metadata before
+    // any read so non-regular files never block here.
+    let canonical_root = package_root
+        .canonicalize()
+        .map_err(|error| format!("package root cannot be resolved: {error}"))?;
+    let canonical_descriptor = descriptor_path
+        .canonicalize()
+        .map_err(|error| format!("cannot resolve native descriptor: {error}"))?;
+    if !canonical_descriptor.starts_with(&canonical_root) {
+        return Err("native descriptor escapes the package directory".to_owned());
+    }
+    let metadata = fs::metadata(&canonical_descriptor)
+        .map_err(|error| format!("cannot read native descriptor metadata: {error}"))?;
+    if !metadata.is_file() {
+        return Err("native descriptor is not a regular file".to_owned());
+    }
+    let text = fs::read_to_string(&canonical_descriptor)
         .map_err(|error| format!("cannot read native descriptor: {error}"))?;
     let raw = parse_descriptor(&text)?;
 

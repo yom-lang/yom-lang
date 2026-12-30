@@ -200,6 +200,43 @@ fn write_text(path: &Path, text: &str) {
     fs::write(path, text).expect("fixture file writes");
 }
 
+/// Creates a directory link inside `link` pointing at `target`:
+/// `os.symlink` first, with the Windows `mklink /J` fallback when
+/// symlink creation is not permitted (YC-01 finding 1).
+fn make_dir_link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).expect("directory symlink creates");
+    }
+    #[cfg(windows)]
+    {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => {}
+            Err(_) => {
+                let output = Command::new("cmd.exe")
+                    .args([
+                        "/d",
+                        "/s",
+                        "/c",
+                        &format!("mklink /J \"{}\" \"{}\"", link.display(), target.display()),
+                    ])
+                    .output()
+                    .expect("mklink runs");
+                assert!(
+                    output.status.success(),
+                    "mklink /J failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        panic!("directory links are unsupported on this platform");
+    }
+}
+
 fn run_checked(program: &str, args: &[OsString], label: &str) {
     let output = Command::new(program)
         .args(args)
@@ -582,7 +619,7 @@ fn rejected_native_metadata_is_e2024_and_check_is_side_effect_free() {
 
     let valid_descriptor = fs::read_to_string(&fixture.descriptor_path).expect("descriptor reads");
     let changed_sha256 = different_sha256(&fixture.artifact_sha256);
-    let cases: [(&str, &str, u32, &str, &str); 4] = [
+    let cases: [(&str, &str, u32, &str, &str); 5] = [
         (
             "wrong target",
             other_target(),
@@ -609,6 +646,13 @@ fn rejected_native_metadata_is_e2024_and_check_is_side_effect_free() {
             host_target(),
             1,
             "../outside.bin",
+            fixture.artifact_sha256.as_str(),
+        ),
+        (
+            "drive-prefixed artifact path",
+            host_target(),
+            1,
+            "C:/bytecount/lib/bytecount_c.o",
             fixture.artifact_sha256.as_str(),
         ),
     ];
@@ -640,6 +684,104 @@ fn rejected_native_metadata_is_e2024_and_check_is_side_effect_free() {
 }
 
 #[test]
+fn descriptor_symlink_escape_is_rejected_e2024() {
+    // YC-01 finding 1: a directory link inside the package pointing
+    // outside to a *valid* native.json must still be rejected: the
+    // canonical descriptor escapes the canonical package root.
+    let fixture = prepare_fixture(
+        "descriptor-symlink-escape",
+        ProviderKind::C,
+        ACCEPTANCE_SOURCE,
+    );
+    let valid_descriptor = fs::read_to_string(&fixture.descriptor_path).expect("descriptor reads");
+    let outside_dir = fixture.root.join("outside-package");
+    fs::create_dir_all(&outside_dir).expect("outside dir creates");
+    write_text(&outside_dir.join("native.json"), &valid_descriptor);
+    let link = fixture.package_dir.join("linked");
+    make_dir_link(&outside_dir, &link);
+    write_text(
+        &fixture.package_dir.join("yom.toml"),
+        concat!(
+            "schema_version = 1\n",
+            "\n",
+            "[package]\n",
+            "name = \"bytecount\"\n",
+            "version = \"0.1.0\"\n",
+            "\n",
+            "[native]\n",
+            "descriptor = \"linked/native.json\"\n",
+        ),
+    );
+
+    let checked = check_file(&fixture.source);
+    assert!(
+        checked.has_errors(),
+        "symlink-escaped descriptor must fail: {:?}",
+        checked.diagnostics
+    );
+    assert!(
+        has_code(&checked.diagnostics, "E2024"),
+        "expected E2024: {:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("escapes the package")),
+        "expected containment diagnostic: {:?}",
+        checked.diagnostics
+    );
+    let executable = fixture.root.join(&executable_name("program"));
+    let built = build_file(&fixture.source, &executable);
+    assert!(
+        built.has_errors(),
+        "build must fail: {:?}",
+        built.diagnostics
+    );
+    assert_eq!(built.artifact, None);
+    assert!(!executable.exists(), "no executable may be produced");
+}
+
+#[test]
+fn non_regular_descriptor_is_rejected_e2024() {
+    // YC-01 finding 1: a directory named native.json is rejected via
+    // metadata before any read (never blocks, never parses).
+    let fixture = prepare_fixture("descriptor-directory", ProviderKind::C, ACCEPTANCE_SOURCE);
+    fs::remove_file(&fixture.descriptor_path).expect("descriptor removes");
+    fs::create_dir(&fixture.descriptor_path).expect("descriptor dir creates");
+
+    let checked = check_file(&fixture.source);
+    assert!(
+        checked.has_errors(),
+        "non-regular descriptor must fail: {:?}",
+        checked.diagnostics
+    );
+    assert!(
+        has_code(&checked.diagnostics, "E2024"),
+        "expected E2024: {:?}",
+        checked.diagnostics
+    );
+    assert!(
+        checked
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("not a regular file")),
+        "expected regular-file diagnostic: {:?}",
+        checked.diagnostics
+    );
+    let executable = fixture.root.join(&executable_name("program"));
+    let built = build_file(&fixture.source, &executable);
+    assert!(
+        built.has_errors(),
+        "build must fail: {:?}",
+        built.diagnostics
+    );
+    assert_eq!(built.artifact, None);
+    assert!(!executable.exists(), "no executable may be produced");
+}
+
+#[test]
 fn contract_purity_rejects_native_call_without_execution() {
     let fixture = prepare_fixture("contract-purity", ProviderKind::C, CONTRACT_SOURCE);
     let checked = check_file(&fixture.source);
@@ -664,6 +806,37 @@ fn contract_purity_rejects_native_call_without_execution() {
     );
     assert_eq!(built.artifact, None);
     assert!(!executable.exists(), "no executable may be produced");
+}
+
+#[test]
+fn build_output_aliasing_the_native_artifact_is_refused_e0104() {
+    // YC-01 finding 5 (integration half): building onto the native
+    // artifact path itself is refused with E0104 and leaves the
+    // artifact bytes unchanged.
+    let fixture = prepare_fixture("protected-output", ProviderKind::C, ACCEPTANCE_SOURCE);
+    let artifact_path = fixture.package_dir.join(
+        fixture
+            .artifact_relative
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
+    );
+    let artifact_before = fs::read(&artifact_path).expect("artifact reads");
+    let outcome = build_file(&fixture.source, &artifact_path);
+    assert!(
+        outcome.has_errors(),
+        "aliased build output must fail: {:?}",
+        outcome.diagnostics
+    );
+    assert_eq!(outcome.artifact, None);
+    assert!(
+        has_code(&outcome.diagnostics, "E0104"),
+        "expected E0104: {:?}",
+        outcome.diagnostics
+    );
+    assert_eq!(
+        fs::read(&artifact_path).expect("artifact remains"),
+        artifact_before,
+        "artifact bytes must be unchanged"
+    );
 }
 
 #[test]

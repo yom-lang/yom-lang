@@ -119,6 +119,7 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
     let mut version: Option<String> = None;
     let mut entry: Option<String> = None;
     let mut native_descriptor: Option<String> = None;
+    let mut native_seen = false;
     let mut dependencies: Vec<Dependency> = Vec::new();
     let mut seen_dependency_names: Vec<String> = Vec::new();
 
@@ -139,7 +140,12 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
             }
             let name = line[1..line.len() - 1].trim();
             match name {
-                "package" | "dependencies" | "native" => section = name.to_owned(),
+                "package" | "dependencies" | "native" => {
+                    if name == "native" {
+                        native_seen = true;
+                    }
+                    section = name.to_owned()
+                }
                 other => {
                     return Err(format!(
                         "`{}` line {}: unsupported section `[{other}]`; expected [package], [native] or [dependencies]",
@@ -345,6 +351,23 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest, String> {
     if version.trim().is_empty() {
         return Err(format!(
             "`{}`: [package] version must not be empty",
+            absolute_path_value.display()
+        ));
+    }
+    // ADR-034: a `[native]` section must carry its descriptor, and
+    // must never be combined with a `[package] entry` (a source
+    // package carries no `[native]` section at all).
+    if native_seen && native_descriptor.is_none() {
+        return Err(format!(
+            "`{}`: [native] section is present but has no descriptor; \
+             expected [native] descriptor = \"native.json\"",
+            absolute_path_value.display()
+        ));
+    }
+    if native_seen && entry.is_some() {
+        return Err(format!(
+            "`{}`: [native] descriptor cannot be combined with [package] entry; \
+             a package is either a source package or a native package",
             absolute_path_value.display()
         ));
     }
@@ -558,6 +581,29 @@ mod tests {
             root.join("..").join("arithmetic")
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_entry_combined_with_native_section() {
+        // ADR-034: a source entry plus any [native] section (empty
+        // or with a descriptor) is rejected, as is an empty [native]
+        // section with no descriptor.
+        for source in [
+            "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n\n[native]\n",
+            "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\nentry = \"src/main.yom\"\n\n[native]\ndescriptor = \"native.json\"\n",
+            "schema_version = 1\n[package]\nname = \"a\"\nversion = \"1\"\n\n[native]\n",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "yom-manifest-native-conflict-{}-{}",
+                std::process::id(),
+                source.len()
+            ));
+            let _ = fs::create_dir_all(&root);
+            let path = root.join("yom.toml");
+            fs::write(&path, source).expect("manifest writes");
+            assert!(load_manifest(&path).is_err(), "must reject: {source:?}");
+            let _ = fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

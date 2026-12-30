@@ -310,10 +310,16 @@ fn interpreter_preflight_returns_unsupported_before_any_output() {
     assert_eq!(
         result.outcome,
         ExecutionOutcome::Unsupported {
+            code: DiagnosticCode::UNSUPPORTED_EXECUTION,
             message: "native foreign calls are not supported by the interpreter".to_owned(),
             span: Some(call_span()),
         }
     );
+    let ExecutionOutcome::Unsupported { code, .. } = result.outcome else {
+        panic!("expected Unsupported outcome");
+    };
+    assert_eq!(code, DiagnosticCode::UNSUPPORTED_EXECUTION);
+    assert_eq!(code.as_str(), "E0003");
 }
 
 #[test]
@@ -350,10 +356,16 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
     assert_eq!(
         result.outcome,
         ExecutionOutcome::Unsupported {
+            code: DiagnosticCode::UNSUPPORTED_EXECUTION,
             message: "native foreign calls are not supported by the interpreter".to_owned(),
             span: Some(call_span()),
         }
     );
+    let ExecutionOutcome::Unsupported { code, .. } = result.outcome else {
+        panic!("expected Unsupported outcome");
+    };
+    assert_eq!(code, DiagnosticCode::UNSUPPORTED_EXECUTION);
+    assert_eq!(code.as_str(), "E0003");
 
     // Module order: a helper defined before `main` reports its
     // call span first, even though `main` is the entry point.
@@ -387,6 +399,7 @@ fn interpreter_preflight_covers_tests_and_reports_first_span() {
     assert_eq!(
         result.outcome,
         ExecutionOutcome::Unsupported {
+            code: DiagnosticCode::UNSUPPORTED_EXECUTION,
             message: "native foreign calls are not supported by the interpreter".to_owned(),
             span: Some(first),
         }

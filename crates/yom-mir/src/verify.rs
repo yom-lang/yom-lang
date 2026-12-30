@@ -23,12 +23,18 @@ mod env_calls;
 
 pub use env_calls::EnvGrants;
 
-/// Driver-only grants for validated native-package foreign calls
-/// (ADR-034): the exact virtual symbol spans the driver built from
-/// descriptor/target/ABI/digest-validated `NativeModule` exports.
-/// The span set is private and there is no public mutable insertion
-/// API, so user code cannot mint a grant. Default and env-only
-/// verification carry empty grants and reject every
+/// Grants for validated native-package foreign calls (ADR-034):
+/// the exact virtual symbol spans built from
+/// descriptor/target/ABI/digest-validated native exports.
+///
+/// Trust boundary: the boundary is at the Yom-source level. Rust
+/// crates calling `yom-mir` are trusted compiler code (exactly like
+/// callers of [`verify_module`] on synthetic MIR), and the driver is
+/// the only production constructor of grants; tests may also
+/// construct them. Yom source cannot construct grants or
+/// `CallTarget::Foreign` instructions: ordinary lowering only
+/// produces a foreign target from a driver-supplied mapping, and
+/// default/env-only verification (empty grants) rejects every
 /// [`CallTarget::Foreign`] as `E9000`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignGrants {
@@ -122,9 +128,11 @@ pub fn verify_module_with_env(
     verify_module_inner(module, Some(grants.clone()), ForeignGrants::default())
 }
 
-/// Verifies `module` with optional trusted env grants plus
-/// driver-only native foreign grants (ADR-034) and returns the same
-/// opaque [`VerifiedMir`] token on success.
+/// Verifies `module` with optional trusted env grants plus native
+/// foreign grants (ADR-034) and returns the same opaque
+/// [`VerifiedMir`] token on success. The driver is the only
+/// production caller; the trust boundary is the Yom-source level
+/// (see [`ForeignGrants`]).
 ///
 /// A `CallTarget::Foreign(span)` instruction is accepted only when
 /// `span` is exactly granted, it has exactly one initialized

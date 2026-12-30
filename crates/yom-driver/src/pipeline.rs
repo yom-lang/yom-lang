@@ -1745,6 +1745,7 @@ pub fn test_file(path: &Path, filter: Option<&str>) -> TestRunOutcome {
     match crate::test_runner::run_tests(
         &analysis.sources,
         verified,
+        &analysis.protected_paths,
         &analysis.native_inputs,
         filter,
     ) {
