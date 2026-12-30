@@ -1113,6 +1113,17 @@ impl<'m> TypeChecker<'_, 'm> {
                     );
                     continue;
                 }
+                if let Some(method_symbol) = self.resolution.symbol_at(method.name.span) {
+                    self.trait_method_symbols.insert(
+                        TraitMethodKey {
+                            trait_symbol: header.trait_symbol,
+                            trait_args: header.trait_args.clone(),
+                            target: header.target_type,
+                            method: name.clone(),
+                        },
+                        method_symbol,
+                    );
+                }
                 let existing = self
                     .info
                     .struct_by_symbol(header.target_symbol)

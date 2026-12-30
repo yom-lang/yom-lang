@@ -64,6 +64,14 @@ struct BoundKey {
     args: Vec<Pattern>,
 }
 
+struct BoundMethod {
+    trait_symbol: SymbolId,
+    declaration_name: String,
+    declaration_params: Vec<Ident>,
+    trait_args: Vec<Pattern>,
+    method: yom_ast::TraitMethod,
+}
+
 #[derive(Clone, Copy)]
 enum CompilerConstructor {
     Option,
@@ -82,6 +90,15 @@ struct TemplateCall {
     substitution: Vec<ForwardType>,
     constructors: Vec<(SourceSpan, usize)>,
     span: SourceSpan,
+}
+
+#[derive(Clone)]
+struct TemplateMethodCall {
+    span: SourceSpan,
+    trait_symbol: SymbolId,
+    trait_args: Vec<Pattern>,
+    self_pattern: Pattern,
+    method: String,
 }
 
 /// A symbolic formal with a fresh local identity reserved for the instance.
@@ -164,6 +181,7 @@ pub(super) struct TemplateBody {
     locals: Vec<SymbolId>,
     slots: HashMap<SymbolId, GenericSlot>,
     calls: Vec<TemplateCall>,
+    method_calls: Vec<TemplateMethodCall>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
 }
@@ -1040,6 +1058,8 @@ impl<'m> TypeChecker<'_, 'm> {
                         && args.iter().all(|arg| self.fixed_expression(arg, None));
                     if print || self.fixed_expression(expr, None) {
                         self.check_statement(statement);
+                    } else if let ExprKind::Member { object, field } = &callee.kind {
+                        self.check_template_method_call(f, body, expr, object, field, args)?;
                     } else {
                         self.check_forwarding(f, body, expr, None)?;
                     }
@@ -1378,6 +1398,7 @@ impl<'m> TypeChecker<'_, 'm> {
                 .filter_map(|(p, &slot)| Some((self.resolution.symbol_at(p.name.span)?, slot)))
                 .collect(),
             calls: Vec::new(),
+            method_calls: Vec::new(),
             result,
             inputs: indices,
         };
@@ -1619,6 +1640,183 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    fn find_bound_methods(
+        &mut self,
+        f: &Function,
+        param_index: usize,
+        method_name: &str,
+    ) -> Vec<BoundMethod> {
+        let self_pattern = Pattern::Parameter(param_index);
+        let mut pending: Vec<(SymbolId, Vec<Pattern>)> = Vec::new();
+        for bound in f.type_param_bounds.get(param_index).into_iter().flatten() {
+            if is_protocol_trait_name(&bound.name.name) {
+                continue;
+            }
+            let Some(&trait_symbol) = self.trait_symbols.get(&bound.name.name) else {
+                continue;
+            };
+            let args = bound
+                .type_args
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|arg| self.pattern(arg, &f.type_params, false))
+                .collect::<Vec<_>>();
+            pending.push((trait_symbol, args));
+        }
+        let mut candidates = Vec::new();
+        let mut visited: HashSet<(SymbolId, Vec<Pattern>)> = HashSet::new();
+        while let Some((symbol, args)) = pending.pop() {
+            if !visited.insert((symbol, args.clone())) {
+                continue;
+            }
+            let Some(declaration) = self.trait_declarations.get(&symbol).copied().cloned() else {
+                continue;
+            };
+            if let Some(method) = declaration
+                .methods
+                .iter()
+                .find(|method| method.name.name == method_name)
+            {
+                candidates.push(BoundMethod {
+                    trait_symbol: symbol,
+                    declaration_name: declaration.name.name.clone(),
+                    declaration_params: declaration.type_params.clone(),
+                    trait_args: args.clone(),
+                    method: method.clone(),
+                });
+            }
+            for supertrait in &declaration.supertraits {
+                let Some(&next) = self.trait_symbols.get(&supertrait.name.name) else {
+                    continue;
+                };
+                let next_args = supertrait
+                    .type_args
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|arg| {
+                        self.trait_pattern(arg, &declaration.type_params, &args, &self_pattern)
+                    })
+                    .collect::<Vec<_>>();
+                pending.push((next, next_args));
+            }
+        }
+        candidates
+    }
+
+    fn check_template_method_call(
+        &mut self,
+        f: &Function,
+        body: &mut TemplateBody,
+        value: &Expr,
+        object: &Expr,
+        field: &Ident,
+        args: &[Expr],
+    ) -> Option<GenericSlot> {
+        let Some(GenericSlot::Parameter(param_index)) = self.binding_slot(body, object) else {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "method `{}` requires a type-parameter receiver in a generic body",
+                    field.name
+                ),
+                value.span,
+            );
+            return None;
+        };
+        let candidates = self.find_bound_methods(f, param_index, &field.name);
+        if candidates.is_empty() {
+            self.error(
+                DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                format!(
+                    "type parameter `{}` has no method `{}`; add a trait bound that provides it",
+                    f.type_params[param_index].name, field.name
+                ),
+                value.span,
+            );
+            return None;
+        }
+        if candidates.len() > 1 {
+            let names = candidates
+                .iter()
+                .map(|candidate| candidate.declaration_name.clone())
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.error(
+                DiagnosticCode::AMBIGUOUS_METHOD,
+                format!(
+                    "ambiguous call to method `{}` on type parameter `{}`; candidates: {names}",
+                    field.name, f.type_params[param_index].name
+                ),
+                value.span,
+            );
+            return None;
+        }
+        let candidate = candidates.into_iter().next().expect("one candidate");
+        let method = candidate.method.clone();
+        if method
+            .receiver
+            .is_some_and(|receiver| receiver.mode == yom_ast::ReceiverMode::Mut)
+            && !self.is_mutable_lvalue(object)
+        {
+            self.error(
+                DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+                format!(
+                    "cannot call mutating method `{}` on an immutable receiver",
+                    field.name
+                ),
+                value.span,
+            );
+        }
+        if args.len() != method.params.len() {
+            self.error(
+                DiagnosticCode::INVALID_CALL,
+                format!(
+                    "method `{}` expects {} argument(s), found {}",
+                    field.name,
+                    method.params.len(),
+                    args.len()
+                ),
+                value.span,
+            );
+            return None;
+        }
+        let self_pattern = Pattern::Parameter(param_index);
+        let mut param_patterns = Vec::with_capacity(method.params.len());
+        for param in &method.params {
+            param_patterns.push(self.trait_pattern(
+                &param.ty,
+                &candidate.declaration_params,
+                &candidate.trait_args,
+                &self_pattern,
+            ));
+        }
+        for ((arg, param), pattern) in args.iter().zip(&method.params).zip(&param_patterns) {
+            self.check_argument_mode(arg, param.mode, &param.name.name, &field.name);
+            let expected_slot = pattern.slot(&mut body.layouts)?;
+            self.template_operand(f, body, unwrap_argument(arg), Some(expected_slot))?;
+        }
+        let result_pattern = match &method.return_type {
+            Some(ty) => self.trait_pattern(
+                ty,
+                &candidate.declaration_params,
+                &candidate.trait_args,
+                &self_pattern,
+            ),
+            None => Pattern::Known(Type::void()),
+        };
+        let result_slot = result_pattern.slot(&mut body.layouts)?;
+        body.method_calls.push(TemplateMethodCall {
+            span: value.span,
+            trait_symbol: candidate.trait_symbol,
+            trait_args: candidate.trait_args,
+            self_pattern,
+            method: field.name.clone(),
+        });
+        Some(result_slot)
+    }
+
     fn template_operand(
         &mut self,
         f: &Function,
@@ -1721,6 +1919,14 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.symbolic_projections.insert(value.span);
             }
             slot
+        } else if let ExprKind::Call {
+            callee,
+            args,
+            type_args: None,
+        } = &value.kind
+            && let ExprKind::Member { object, field } = &callee.kind
+        {
+            self.check_template_method_call(f, body, value, object, field, args)?
         } else if matches!(value.kind, ExprKind::Call { .. }) {
             self.check_forwarding(f, body, value, expected)?
         } else {
@@ -2285,6 +2491,44 @@ impl<'m> TypeChecker<'_, 'm> {
             let index = self.info.instances.len() - 1;
             // Reserve before visiting children, in source-order DFS.
             self.instance_symbols.insert(key.clone(), target);
+            for call in &body.method_calls {
+                let Some(self_ty) = self.substitute(&call.self_pattern, &bindings, call.span)
+                else {
+                    return;
+                };
+                let mut trait_args = Vec::with_capacity(call.trait_args.len());
+                for arg in &call.trait_args {
+                    let Some(ty) = self.substitute(arg, &bindings, call.span) else {
+                        return;
+                    };
+                    trait_args.push(ty);
+                }
+                let lookup = TraitMethodKey {
+                    trait_symbol: call.trait_symbol,
+                    trait_args,
+                    target: self_ty,
+                    method: call.method.clone(),
+                };
+                match self.trait_method_symbols.get(&lookup).copied() {
+                    Some(method_target) => {
+                        self.info.instances[index]
+                            .targets
+                            .insert(call.span, method_target);
+                    }
+                    None => {
+                        self.error(
+                            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+                            format!(
+                                "no trait implementation provides method `{}` for `{}`",
+                                call.method,
+                                self.display_type(self_ty)
+                            ),
+                            call.span,
+                        );
+                        return;
+                    }
+                }
+            }
             for call in body.calls.iter().rev() {
                 let mut args = Vec::with_capacity(call.substitution.len());
                 for input in &call.substitution {

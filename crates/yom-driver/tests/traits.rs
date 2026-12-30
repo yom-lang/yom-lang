@@ -848,6 +848,64 @@ fn bound_declarations_validate_trait_names_and_arity() {
 }
 
 #[test]
+fn bounded_type_parameters_call_trait_methods() {
+    let source = concat!(
+        "trait Shape:\n    fn area(self) -> int\n    fn bump(mut self, delta: int) -> int\n",
+        "trait Named:\n    fn label(self) -> int\n",
+        "trait Base:\n    fn base(self) -> int\n",
+        "trait Derived extends Base:\n    fn derived(self) -> int\n",
+        "trait Convert[T]:\n    fn convert(self) -> T\n",
+        "struct Circle:\n    radius: int\n",
+        "struct Other:\n    n: int\n",
+        "impl Shape for Circle:\n    fn area(self) -> int:\n        return self.radius * self.radius\n",
+        "    fn bump(mut self, delta: int) -> int:\n        self.radius = self.radius + delta\n        return self.radius\n",
+        "impl Named for Circle:\n    fn label(self) -> int:\n        return self.radius + 1\n",
+        "impl Convert[int] for Circle:\n    fn convert(self) -> int:\n        return self.radius\n",
+        "impl Base for Other:\n    fn base(self) -> int:\n        return self.n\n",
+        "impl Derived for Other:\n    fn derived(self) -> int:\n        return self.n + 1\n",
+        "fn measure[T: Shape](x: T) -> int:\n    return x.area()\n",
+        "fn change[T: Shape](mut x: T, delta: int) -> int:\n    return x.bump(delta)\n",
+        "fn describe[T: Shape + Named](x: T) -> int:\n    let area = x.area()\n    let label = x.label()\n    return area + label\n",
+        "fn convert[T: Convert[int]](x: T) -> int:\n    return x.convert()\n",
+        "fn call_base[T: Derived](x: T) -> int:\n    return x.base()\n",
+        "fn main():\n    var c = Circle { radius: 3 }\n",
+        "    print(measure(c))\n    print(change(mut c, 2))\n",
+        "    print(describe(c))\n    print(convert(c))\n",
+        "    let o = Other { n: 6 }\n    print(call_base(o))\n",
+    );
+    assert_eq!(run_parity("bound_methods", source), "9\n5\n31\n5\n6\n");
+
+    for (source, code) in [
+        (
+            "trait Shape:\n    fn area(self) -> int\nfn bad[T](x: T) -> int:\n    return x.area()\nfn main():\n    print(0)\n",
+            DiagnosticCode::TRAIT_BOUND_NOT_SATISFIED,
+        ),
+        (
+            "trait Left:\n    fn value(self) -> int\ntrait Right:\n    fn value(self) -> int\nfn bad[T: Left + Right](x: T) -> int:\n    return x.value()\nfn main():\n    print(0)\n",
+            DiagnosticCode::AMBIGUOUS_METHOD,
+        ),
+        (
+            "trait Shape:\n    fn bump(mut self, delta: int) -> int\nfn bad[T: Shape](x: T) -> int:\n    return x.bump(1)\nfn main():\n    print(0)\n",
+            DiagnosticCode::IMMUTABLE_ASSIGNMENT,
+        ),
+        (
+            "trait Shape:\n    fn bump(self, delta: int) -> int\nfn bad[T: Shape](x: T) -> int:\n    return x.bump(true)\nfn main():\n    print(0)\n",
+            DiagnosticCode::TYPE_MISMATCH,
+        ),
+    ] {
+        let result = checked(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "expected {code:?} for {source:?}, got {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
 fn trait_bounds_accept_satisfied_types_and_reject_unsatisfied() {
     let preamble = concat!(
         "trait Shape:\n    fn area(self) -> int\n",

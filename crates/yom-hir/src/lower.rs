@@ -349,14 +349,17 @@ impl Lowerer<'_> {
                 .collect::<Result<_, _>>()?;
             return Ok(crate::TemplateValue::Variant(expr.span, variant, args));
         }
-        if let ExprKind::Call { args, .. } = &expr.kind
+        if let ExprKind::Call { callee, args, .. } = &expr.kind
             && request.targets.contains_key(&expr.span)
         {
-            let args = args
-                .iter()
-                .map(|arg| self.template_value(arg, request))
-                .collect::<Result<_, _>>()?;
-            return Ok(crate::TemplateValue::Call(expr.span, args));
+            let mut lowered = Vec::with_capacity(args.len() + 1);
+            if let ExprKind::Member { object, .. } = &callee.kind {
+                lowered.push(self.template_value(object, request)?);
+            }
+            for arg in args {
+                lowered.push(self.template_value(arg, request)?);
+            }
+            return Ok(crate::TemplateValue::Call(expr.span, lowered));
         }
         if let Some(binding) = self.template_binding(expr, request) {
             return Ok(binding);

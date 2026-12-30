@@ -1468,6 +1468,8 @@ struct TypeChecker<'a, 'm> {
     ambiguous_methods: HashSet<(SymbolId, String)>,
     /// Checked trait implementation headers for generic bound satisfaction.
     trait_implementations: Vec<TraitImplementationRecord>,
+    /// Concrete trait implementation methods for bound-driven dispatch.
+    trait_method_symbols: HashMap<TraitMethodKey, SymbolId>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1579,6 +1581,15 @@ struct TraitImplementationRecord {
     target: Type,
 }
 
+/// Identity of one concrete trait implementation method for bound dispatch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TraitMethodKey {
+    trait_symbol: SymbolId,
+    trait_args: Vec<Type>,
+    target: Type,
+    method: String,
+}
+
 impl<'a, 'm> TypeChecker<'a, 'm> {
     fn new(resolution: &'a Resolution) -> Self {
         Self {
@@ -1597,6 +1608,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             trait_declarations: HashMap::new(),
             ambiguous_methods: HashSet::new(),
             trait_implementations: Vec::new(),
+            trait_method_symbols: HashMap::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
