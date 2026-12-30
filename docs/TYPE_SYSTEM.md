@@ -85,11 +85,16 @@ fn walk[T](x: T, n: int) -> T:
     requires n >= 0
     if n == 0:
         return x
-    return walk(x, n - 1)
+    let remaining = n - 1
+    return walk(x, remaining)
 ```
 
 `walk(7, 5)` reuses one `walk[int]` specialization. The counter changes
 at runtime; it is a value, not a type argument.
+
+Generic bodies can use initialized `let` and `var` bindings for concrete
+primitive expressions. Each specialization has its own local bindings.
+As in concrete functions, only `var` allows reassignment.
 
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check

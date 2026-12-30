@@ -22,6 +22,10 @@
     "Multi-edge recursion: 20261229T234455Z-c46b7ac7b9df passed 51 focused debug tests including terminating direct and mutual recursion in interpreter and native execution, with four targets across two types and two declarations. Applied wrapping requested by 20261229T234702Z-631e311f2dff.",
     "Concrete contracts https://github.com/yom-lang/yom-lang/actions/runs/52638310704 at 2be152586d288e605b286a92536a1d148effcd2d passed Windows 162893465257 (12m58s), Linux 162893465890 (9m48s) and comparison 162900001340.",
     "Multi-edge recursion after forwarding cleanup passed full rbuild --profile check 20261229T234816Z-9a0d7b48d350.",
+    "Conditional release 20261229T234151Z-b0084fa784e8 passed 51 tests including measurement. 20261229T234928Z-df8f98e95d28 passed nine driver tests but did not include terminating recursion; see generic-measurements.md.",
+    "Concrete locals: debug 20261229T235717Z-76198acb837f passed 10 driver tests including terminating recursion and branch-local arithmetic. Applied wrapping from 20261229T235752Z-22da726042bb.",
+    "Release 20261229T235820Z-d016b351f7b5 passed all 11 driver generic tests including concrete locals, terminating recursion and specialization_cost. Instance counts and executable sizes matched the initial measurements.",
+    "Concrete locals passed full rbuild --profile check 20261229T235825Z-50c2bc5d279b. Expanded dependency relocation fixture passed 20261229T235854Z-ba33717ed343 with local reassignment, forwarding and original postcondition location.",
     "Remaining: general template bodies and type-growing recursion, symbolic contracts, structs/enums and layouts, dual-platform evidence and independent review."
   ],
   "dependencies": [
@@ -65,6 +69,7 @@
     "crates/yom-driver/tests/generics.rs", "planning/phase-04/generic-measurements.md"
   ],
   "fixtures": [
+    "Concrete local slice: initialized let/var, local assignment and branch-scoped arithmetic in private generic bodies. Reserve fresh local symbols per specialization, reuse ordinary statement checks and verify interpreter/native output across types. Reject invalid unused initializers and immutable assignment.",
     "Executable recursion: check every generic return-call edge in conditional blocks. Forward read formals and checked primitive expressions (e.g. n - 1) to static callees. Verify terminating same-key and mutual recursion, sibling branches, repeated target reuse and rejection of bad arguments in unused branches.",
     "Control-flow slice: check nested if/else, early returns and assert over primitive expressions with ordinary bool and all-path return rules. Each branch returns a matching symbolic parameter or a checked primitive expression. Test selection and move-only ownership, invalid unused branches, concrete arithmetic, missing returns and postconditions on early returns.",
     "Relocation control: a dependency's concrete public function forwards to private generic functions with a predicate helper, old and result; the entry owns a same-named specialization. Require the dependency postcondition to fire with its original line after merge.",

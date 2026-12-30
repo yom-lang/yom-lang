@@ -76,6 +76,8 @@ pub struct GenericInstance {
     pub result_symbol: Option<SymbolId>,
     /// Direct targets by call site, specific to this substitution.
     pub targets: HashMap<SourceSpan, SymbolId>,
+    /// Declaration symbols and their fresh bindings for this instance.
+    pub locals: Vec<(SymbolId, SymbolId)>,
     /// Original declaration span.
     pub span: SourceSpan,
     /// First demanding call, for expansion diagnostics.
@@ -84,6 +86,7 @@ pub struct GenericInstance {
 
 #[derive(Clone)]
 pub(super) struct TemplateBody {
+    locals: Vec<SymbolId>,
     calls: Vec<TemplateCall>,
     result: GenericSlot,
     inputs: Vec<GenericSlot>,
@@ -218,6 +221,9 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.resolution.symbol_at(name.span).is_some_and(|id| {
                     match self.resolution.symbols().get(id).map(|s| s.kind) {
                         Some(SymbolKind::Parameter) => self.info.symbol_type(id).is_some(),
+                        Some(SymbolKind::Local) => {
+                            contract.is_none() && self.info.symbol_type(id).is_some()
+                        }
                         Some(SymbolKind::Result) => contract == Some(true),
                         _ => false,
                     }
@@ -253,6 +259,22 @@ impl<'m> TypeChecker<'_, 'm> {
     ) -> Option<()> {
         for statement in &block.statements {
             match &statement.kind {
+                StmtKind::Let {
+                    name,
+                    value: Some(value),
+                    ..
+                } if self.fixed_expression(value, None) => {
+                    let id = self.resolution.symbol_at(name.span)?;
+                    self.check_statement(statement);
+                    body.locals.push(id);
+                }
+                StmtKind::Assign { target, value, .. }
+                    if matches!(&target.kind, ExprKind::Name(name)
+                        if self.resolution.symbol_at(name.span).is_some_and(|id| body.locals.contains(&id)))
+                        && self.fixed_expression(value, None) =>
+                {
+                    self.check_statement(statement);
+                }
                 StmtKind::Return { value: Some(expr) } => {
                     if let ExprKind::Call { callee, .. } = &expr.kind
                         && !self.is_checked_predicate_helper_call(callee)
@@ -317,6 +339,7 @@ impl<'m> TypeChecker<'_, 'm> {
         let result = GenericSlot::from_pattern(output)?;
         self.begin_template(f, &indices, result);
         let mut body = TemplateBody {
+            locals: Vec::new(),
             calls: Vec::new(),
             result,
             inputs: indices,
@@ -513,7 +536,17 @@ impl<'m> TypeChecker<'_, 'm> {
                 self.next_synthetic += 1;
                 symbol
             });
+        let locals = body
+            .locals
+            .iter()
+            .map(|&id| {
+                let fresh = SymbolId::from_index(self.next_synthetic);
+                self.next_synthetic += 1;
+                (id, fresh)
+            })
+            .collect();
         self.info.instances.push(GenericInstance {
+            locals,
             template: sig.symbol,
             target,
             name: f.name.name.clone(),

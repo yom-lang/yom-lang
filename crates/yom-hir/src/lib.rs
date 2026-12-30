@@ -60,6 +60,8 @@ pub enum TemplateValue {
 /// A statement in a checked template.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TemplateStmt {
+    /// A checked local declaration or assignment with concrete types.
+    Local(Box<HirStmt>),
     /// Return a parameter or a concrete expression.
     Return(TemplateValue),
     /// Return the result of a direct call identified by its expression span.

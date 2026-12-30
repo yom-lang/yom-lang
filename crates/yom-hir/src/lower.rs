@@ -129,6 +129,9 @@ pub fn lower_module(
             .get(&request.template)
             .ok_or_else(|| lowerer.internal(request.span, "missing generic declaration"))?;
         lowerer.instance_locals.clear();
+        lowerer
+            .instance_locals
+            .extend(request.locals.iter().copied());
         for (param, fresh) in function.params.iter().zip(&request.params) {
             let id = lowerer.symbol_at(&param.name, "parameter")?;
             lowerer.instance_locals.insert(id, fresh.symbol);
@@ -219,15 +222,15 @@ impl Lowerer<'_> {
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
         if let ExprKind::Name(name) = &expr.kind {
             let id = self.symbol_at(name, "template parameter")?;
-            let index = request
+            if let Some(index) = request
                 .params
                 .iter()
                 .position(|p| self.instance_locals.get(&id) == Some(&p.symbol))
-                .ok_or_else(|| self.internal(expr.span, "missing template parameter"))?;
-            Ok(crate::TemplateValue::Parameter(index, expr.span))
-        } else {
-            Ok(crate::TemplateValue::Fixed(self.lower_expr(expr)?))
+            {
+                return Ok(crate::TemplateValue::Parameter(index, expr.span));
+            }
         }
+        Ok(crate::TemplateValue::Fixed(self.lower_expr(expr)?))
     }
 
     fn template_block(
@@ -239,6 +242,22 @@ impl Lowerer<'_> {
         let mut statements = Vec::new();
         for stmt in &block.statements {
             let kind = match &stmt.kind {
+                StmtKind::Let { .. } | StmtKind::Assign { .. } => {
+                    let mut local = self.lower_statement(stmt)?;
+                    let symbol = match &mut local.kind {
+                        HirStmtKind::Let { symbol, .. }
+                        | HirStmtKind::Assign {
+                            target: HirLValue::Local(symbol),
+                            ..
+                        } => symbol,
+                        _ => return Err(self.internal(stmt.span, "unexpected generic local")),
+                    };
+                    *symbol = *self
+                        .instance_locals
+                        .get(symbol)
+                        .ok_or_else(|| self.internal(stmt.span, "missing generic local"))?;
+                    TemplateStmt::Local(Box::new(local))
+                }
                 StmtKind::Return { value: Some(expr) } => {
                     if let ExprKind::Call { args, .. } = &expr.kind
                         && request.targets.contains_key(&expr.span)

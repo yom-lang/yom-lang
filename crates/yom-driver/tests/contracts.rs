@@ -401,8 +401,8 @@ fn private_generic_contracts_relocate_with_their_module() {
             "fn positive(n: int) -> bool:\n    return n > 0\n",
             "fn checked[T](x: T, n: int) -> int:\n",
             "    requires positive(n)\n    ensures result == old(n)\n",
-            "    ensures result < 10\n    return n\n",
-            "fn forward[T](x: T, n: int) -> int:\n    return checked(x, n)\n",
+            "    ensures result < 10\n    var total = n - 1\n    total = total + 1\n    return total\n",
+            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    return checked(x, arg)\n",
             "pub fn count(n: int) -> int:\n    return forward(true, n)\n",
         ),
     )

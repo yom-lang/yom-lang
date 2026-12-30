@@ -2640,6 +2640,7 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     };
     for (_, stmt) in &mut block.statements {
         match stmt {
+            TemplateStmt::Local(local) => remap_stmt(local, map),
             TemplateStmt::Return(value) => remap_value(value),
             TemplateStmt::Call(_, args) => args.iter_mut().for_each(remap_value),
             TemplateStmt::Assert(expr) => remap_expr(expr, map),
@@ -2658,6 +2659,10 @@ fn remap_hir_module(module: &mut HirModule, map: &dyn Fn(SymbolId) -> SymbolId) 
     for pending in &mut module.instances {
         let instance = &mut pending.request;
         remap_template(&mut pending.block, map);
+        for (original, fresh) in &mut instance.locals {
+            *original = map(*original);
+            *fresh = map(*fresh);
+        }
         if let Some(result) = &mut instance.result_symbol {
             *result = map(*result);
         }

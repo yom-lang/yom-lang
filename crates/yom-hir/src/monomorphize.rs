@@ -28,6 +28,7 @@ fn specialize_block(
     let mut statements = Vec::with_capacity(block.statements.len());
     for (span, stmt) in &block.statements {
         let kind = match stmt {
+            TemplateStmt::Local(local) => local.kind.clone(),
             TemplateStmt::Return(value) => HirStmtKind::Return {
                 value: Some(operand(value).filter(|expr| expr.ty == result)?),
             },
