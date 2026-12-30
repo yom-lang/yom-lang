@@ -1,5 +1,8 @@
 # Yom: start here
 
+**Native priority on `ni/yni`:** [YNI-01](native/YNI-01.json) extends
+the reviewed ABI to mixed native signatures. See the [isolated sequence](native-integration.md).
+
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
 after both hosts passed at `c877799`. [NI-02](native/NI-02.json) is

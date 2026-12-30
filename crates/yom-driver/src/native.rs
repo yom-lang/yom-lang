@@ -1,5 +1,5 @@
 //! Strict `native.json` descriptor validation for local native
-//! packages (ADR-034, ADR-035).
+//! packages (ADR-034, ADR-035, ADR-036).
 //!
 //! Schema 1 is fixture-private: it defines exactly the fields below
 //! (plus the optional `system_libraries` array of ADR-035) and nothing
@@ -53,6 +53,7 @@ pub(crate) enum NativeArtifactKind {
 /// compiler-private virtual symbol span.
 #[derive(Clone, Debug)]
 pub(crate) struct NativeExport {
+    pub signature: yom_mir::ForeignSignature,
     /// Yom export name (`[a-z][a-z0-9_]*`).
     pub name: String,
     /// Virtual source span whose text is exactly the C symbol.
@@ -610,8 +611,9 @@ pub(crate) fn validate_native_package(
         .map_err(|error| format!("cannot read native descriptor: {error}"))?;
     let raw = parse_descriptor(&text)?;
 
-    if expect_integer(&raw.schema, "schema")? != 1 {
-        return Err("field `schema` must be integer 1".to_owned());
+    let schema = expect_integer(&raw.schema, "schema")?;
+    if !matches!(schema, 1 | 2) {
+        return Err("field `schema` must be integer 1 or 2".to_owned());
     }
     let package = expect_string(&raw.package, "package")?;
     if package != expected_package {
@@ -659,22 +661,49 @@ pub(crate) fn validate_native_package(
             ));
         }
         let symbol = expect_string(&export.symbol, &format!("exports.{name}.symbol"))?;
-        if !is_valid_symbol(symbol) {
-            return Err(format!(
-                "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
-            ));
-        }
-        let profile = expect_string(&export.profile, &format!("exports.{name}.profile"))?;
-        if profile != NATIVE_PROFILE {
-            return Err(format!(
-                "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`, got `{profile}`"
-            ));
-        }
+        let signature = if schema == 1 {
+            if !is_valid_symbol(symbol) {
+                return Err(format!(
+                    "field `exports.{name}.symbol` must match yom_[a-z][a-z0-9_]*_v1_count, got `{symbol}`"
+                ));
+            }
+            if expect_string(&export.profile, &format!("exports.{name}.profile"))? != NATIVE_PROFILE
+            {
+                return Err(format!(
+                    "field `exports.{name}.profile` must be exactly `{NATIVE_PROFILE}`"
+                ));
+            }
+            yom_mir::ForeignSignature::LegacyCount
+        } else {
+            let expected = format!("yni_{package}_v1_{name}");
+            if !is_ascii_identifier(package) || symbol != expected {
+                return Err(format!(
+                    "field `exports.{name}.symbol` requires a lowercase package and `{expected}`"
+                ));
+            }
+            let invalid =
+                || format!("field `exports.{name}.profile` requires 1–4 int or string parameters");
+            let values = export
+                .profile
+                .as_array()
+                .filter(|v| v.len() <= yom_mir::ForeignSignature::MAX_PARAMS)
+                .ok_or_else(invalid)?;
+            let params = values
+                .iter()
+                .map(|value| match value.as_str() {
+                    Some("int") => Ok(yom_types::Primitive::Int),
+                    Some("string") => Ok(yom_types::Primitive::String),
+                    _ => Err(invalid()),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            yom_mir::ForeignSignature::signed(&params).ok_or_else(invalid)?
+        };
         let virtual_name = format!("__native_{package}_{name}_{}", exports.len());
         let file_id: SourceId = sources.add_file(virtual_name, symbol.to_owned());
         let symbol_span = SourceSpan::from_bounds(file_id, 0, symbol.len())
             .ok_or_else(|| "virtual native symbol span is out of range".to_owned())?;
         exports.push(NativeExport {
+            signature,
             name: name.clone(),
             symbol_span,
         });

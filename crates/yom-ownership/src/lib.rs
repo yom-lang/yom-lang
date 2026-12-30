@@ -1368,9 +1368,8 @@ fn apply_instruction(
             let call_modes: Option<Vec<ParamMode>> = match target {
                 CallTarget::Function(symbol) => param_modes.get(symbol).cloned(),
                 CallTarget::Env(op) => Some(op.modes().to_vec()),
-                // ADR-034: a native foreign export reads its single
-                // string argument for the call only.
-                CallTarget::Foreign(_) => Some(vec![ParamMode::Read]),
+                // Native exports only read arguments for the call.
+                CallTarget::Foreign(_) => Some(vec![ParamMode::Read; args.len()]),
                 _ => None,
             };
             if let Some(modes) = &call_modes {

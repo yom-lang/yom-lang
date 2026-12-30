@@ -533,6 +533,214 @@ fn build_and_run(fixture: &Fixture, label: &str) -> String {
 }
 
 #[test]
+fn typed_native_calls_share_the_same_program_and_abi() {
+    let c = r#"#include <stdint.h>
+int32_t yni_bytecount_v1_offset(const uint8_t *p, uint64_t n, int64_t x, int64_t *out) {
+    if (!p || n != 5 || x != -7) return 1;
+    *out = (int64_t)n + x; return 0;
+}
+int32_t yni_bytecount_v1_mix(int64_t a, const uint8_t *p, uint64_t n, int64_t b,
+                              const uint8_t *q, uint64_t m, int64_t *out) {
+    if (!p || !q || a != 3 || b != 4 || n != 5 || m != 2) return 1;
+    *out = 34; return 0;
+}
+int32_t yni_bytecount_v1_status(int64_t x, int64_t *out) { return (int32_t)x; }
+int32_t yom_bytecount_v1_count(const uint8_t *p, uint64_t n, uint64_t *out) {
+    if (n) return 2;
+    *out = UINT64_MAX; return 0;
+}"#;
+    let rust = r#"
+#[no_mangle]
+pub extern "C" fn yni_bytecount_v1_offset(_: *const u8, n:u64, x:i64, out:&mut i64)->i32 {
+    if n!=5 || x != -7 {return 1}
+    *out=n as i64+x; 0
+}
+#[no_mangle]
+pub extern "C" fn yni_bytecount_v1_mix(a:i64,_:*const u8,n:u64,b:i64,_:*const u8,m:u64,out:&mut i64)->i32 {
+    if (a,n,b,m)!=(3,5,4,2) {return 1}
+    *out=a*10+b; 0
+}
+#[no_mangle]
+pub extern "C" fn yni_bytecount_v1_status(x:i64,_:&mut i64)->i32 {x as i32}
+"#;
+    let program = |calls: &[&str]| {
+        let mut text = String::from("import bytecount\n\nfn main():\n    let text = \"café\"\n");
+        for call in calls {
+            text.push_str(&format!("    match bytecount.{call}:\n        case Result.Ok(n):\n            print(n)\n        case Result.Err(error):\n            print(error)\n"));
+        }
+        text
+    };
+    for is_rust in [false, true] {
+        let root = TempDir::new("typed");
+        let package_dir = root.join("bytecount");
+        let source = root.join("app/main.yom");
+        write_text(&root.join("app/yom.toml"), APP_MANIFEST);
+        write_text(&package_dir.join("yom.toml"), NATIVE_MANIFEST);
+        write_text(
+            &source,
+            &program(&[
+                "offset(text, -7)",
+                "mix(3, text, 4, \"hi\")",
+                "status(1)",
+                "status(2)",
+                "status(9)",
+            ]),
+        );
+        let artifact_relative = rust_artifact_relative();
+        let archive = package_dir.join(artifact_relative);
+        fs::create_dir_all(package_dir.join("lib")).unwrap();
+        if is_rust {
+            let src = root.join("typed.rs");
+            write_text(&src, rust);
+            compile_rust_provider(&src, &archive, "Rust typed provider");
+        } else {
+            let src = root.join("typed.c");
+            let obj = root.join(if cfg!(windows) {
+                "typed.obj"
+            } else {
+                "typed.o"
+            });
+            write_text(&src, c);
+            compile_c_provider(&src, &root.path, &obj, "C typed provider");
+            if cfg!(windows) {
+                run_checked(
+                    "lib",
+                    &[
+                        "/nologo".into(),
+                        format!("/OUT:{}", archive.display()).into(),
+                        obj.into_os_string(),
+                    ],
+                    "C archive",
+                );
+            } else {
+                run_checked(
+                    "ar",
+                    &[
+                        "rcs".into(),
+                        archive.clone().into_os_string(),
+                        obj.into_os_string(),
+                    ],
+                    "C archive",
+                );
+            }
+        }
+        let fixture = Fixture {
+            root,
+            source,
+            descriptor_path: package_dir.join("native.json"),
+            package_dir,
+            artifact_relative,
+            artifact_sha256: sha256_hex(&fs::read(archive).unwrap()),
+        };
+        let descriptor = serde_json::json!({
+            "package":"bytecount","schema":2,"abi_major":1,"target":host_target(),
+            "artifact":{"path":artifact_relative,"sha256":fixture.artifact_sha256},
+            "exports":{
+                "offset":{"symbol":"yni_bytecount_v1_offset","profile":["string","int"]},
+                "mix":{"symbol":"yni_bytecount_v1_mix","profile":["int","string","int","string"]},
+                "status":{"symbol":"yni_bytecount_v1_status","profile":["int"]}
+            }
+        });
+        write_text(&fixture.descriptor_path, &descriptor.to_string());
+        assert_eq!(
+            build_and_run(&fixture, "typed").lines().collect::<Vec<_>>(),
+            ["-2", "34", "1", "2", "3"]
+        );
+        if is_rust {
+            continue;
+        }
+        for call in ["offset(text)", "offset(text, text)"] {
+            write_text(&fixture.source, &program(&[call]));
+            let outcome = check_file(&fixture.source);
+            assert!(outcome.has_errors() && !outcome.internal);
+        }
+        write_text(&fixture.source, &program(&["offset(text, -7)"]));
+        for value in [
+            "[]",
+            "[\"bool\"]",
+            "[\"int\",\"int\",\"int\",\"int\",\"int\"]",
+            "\"borrowed_bytes_to_int_v1\"",
+        ] {
+            let mut bad = descriptor.clone();
+            bad["exports"]["offset"]["profile"] = serde_json::from_str(value).unwrap();
+            write_text(&fixture.descriptor_path, &bad.to_string());
+            assert!(has_code(&check_file(&fixture.source).diagnostics, "E2024"));
+        }
+        write_text(
+            &fixture.descriptor_path,
+            &descriptor
+                .to_string()
+                .replace("yni_bytecount_v1_offset", "yni_other_v1_offset"),
+        );
+        assert!(has_code(&check_file(&fixture.source).diagnostics, "E2024"));
+        fixture.write_descriptor(
+            host_target(),
+            1,
+            artifact_relative,
+            &fixture.artifact_sha256,
+        );
+        write_text(&fixture.source, &program(&["count(\"\")", "count(text)"]));
+        assert_eq!(
+            build_and_run(&fixture, "legacy")
+                .lines()
+                .collect::<Vec<_>>(),
+            ["2", "3"]
+        );
+    }
+}
+
+#[test]
+fn duplicate_symbols_rejected_before_check_or_link() {
+    let fixture = prepare_fixture("collision", ProviderKind::C, ACCEPTANCE_SOURCE);
+    let original = fs::read_to_string(&fixture.descriptor_path).unwrap();
+    let mut duplicate: serde_json::Value = serde_json::from_str(&original).unwrap();
+    duplicate["exports"]["alias"] = duplicate["exports"]["count"].clone();
+    write_text(&fixture.descriptor_path, &duplicate.to_string());
+    let reject = || {
+        let output = fixture.root.join("collision.exe");
+        for diagnostics in [
+            check_file(&fixture.source).diagnostics,
+            build_file(&fixture.source, &output).diagnostics,
+        ] {
+            assert!(
+                has_code(&diagnostics, "E2024")
+                    && diagnostics
+                        .iter()
+                        .any(|d| d.message.contains("duplicate native symbol")),
+                "{diagnostics:?}"
+            );
+        }
+        assert!(!output.exists());
+    };
+    reject();
+    write_text(&fixture.descriptor_path, &original);
+    let other = fixture.root.join("other");
+    write_text(
+        &other.join("yom.toml"),
+        &NATIVE_MANIFEST.replace("bytecount", "other"),
+    );
+    write_text(
+        &other.join("native.json"),
+        &original.replace("\"bytecount\"", "\"other\""),
+    );
+    fs::create_dir_all(other.join("lib")).unwrap();
+    fs::copy(
+        fixture.package_dir.join(fixture.artifact_relative),
+        other.join(fixture.artifact_relative),
+    )
+    .unwrap();
+    write_text(
+        &fixture.source.with_file_name("yom.toml"),
+        &format!("{APP_MANIFEST}other = {{ path = \"../other\" }}\n"),
+    );
+    write_text(
+        &fixture.source,
+        &format!("import other\n{ACCEPTANCE_SOURCE}"),
+    );
+    reject();
+}
+
+#[test]
 fn c_provider_compiles_and_prints_cafe_byte_count() {
     let fixture = prepare_fixture("c-provider", ProviderKind::C, ACCEPTANCE_SOURCE);
     assert_eq!(build_and_run(&fixture, "c-provider"), "5\n");

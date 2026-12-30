@@ -40,6 +40,7 @@ pub(crate) struct CodegenContext<'a> {
     module: ObjectModule,
     target: Target,
     mir: &'a MirModule,
+    verified: &'a yom_mir::VerifiedMir,
     sources: &'a SourceMap,
     runtime: RuntimeSymbols,
     strings: HashMap<String, DataId>,
@@ -57,10 +58,11 @@ pub(crate) struct CodegenContext<'a> {
 impl<'a> CodegenContext<'a> {
     pub(crate) fn new(
         mut module: ObjectModule,
-        mir: &'a MirModule,
+        verified: &'a yom_mir::VerifiedMir,
         sources: &'a SourceMap,
         target: Target,
     ) -> Result<Self, CodegenError> {
+        let mir = verified.module();
         let runtime = RuntimeSymbols::declare(&mut module, target)?;
         let target_config = module.target_config();
 
@@ -180,6 +182,7 @@ impl<'a> CodegenContext<'a> {
             module,
             target,
             mir,
+            verified,
             sources,
             runtime,
             strings,
@@ -1468,13 +1471,13 @@ impl<'a> CodegenContext<'a> {
                 Ok(())
             }
             CallTarget::Foreign(foreign_span) => {
-                // Native-package export (ADR-034): call the validated
-                // C symbol with the borrowed string pointer, its
-                // `yom_string_len` byte length, and a private
-                // zero-initialized output slot. Status is branched on
-                // before the output is ever loaded; the destination
-                // receives the ordinary Result[int, int] shell.
-                if args.len() != 1 {
+                // ABI flavor comes only from the verified grant, not the operands.
+                let signature = self
+                    .verified
+                    .foreign_signature(foreign_span)
+                    .ok_or_else(|| CodegenError::Unsupported("missing foreign grant".into()))?;
+                let legacy = signature == yom_mir::ForeignSignature::LegacyCount;
+                if args.len() != signature.params().len() {
                     return Err(CodegenError::Unsupported(format!(
                         "foreign call in `{}` has {} arguments",
                         function.name,
@@ -1486,23 +1489,24 @@ impl<'a> CodegenContext<'a> {
                         "foreign call has no destination".to_owned(),
                     ));
                 };
-                let symbol = foreign_symbol_text(self.sources, foreign_span)?;
+                let symbol = foreign_symbol_text(self.sources, foreign_span, legacy)?;
                 let shell =
                     resolve_foreign_result_shell(self.mir, local_type(function, dest_local)?)?;
-                let string_ptr = self.emit_operand(
-                    builder,
-                    &args[0],
-                    Type::primitive(Primitive::String),
-                    function,
-                    slots,
-                )?;
-                let len_fn = self
-                    .module
-                    .declare_func_in_func(self.runtime.string_len, builder.func);
-                let len_call = builder.ins().call(len_fn, &[string_ptr]);
-                let length = *builder.inst_results(len_call).first().ok_or_else(|| {
-                    CodegenError::Unsupported("yom_string_len returned no value".to_owned())
-                })?;
+                let mut words = Vec::with_capacity(2 * args.len() + 1);
+                for (arg, &param) in args.iter().zip(signature.params()) {
+                    let value =
+                        self.emit_operand(builder, arg, Type::primitive(param), function, slots)?;
+                    words.push(value);
+                    if param == Primitive::String {
+                        let len_fn = self
+                            .module
+                            .declare_func_in_func(self.runtime.string_len, builder.func);
+                        let len_call = builder.ins().call(len_fn, &[value]);
+                        words.push(*builder.inst_results(len_call).first().ok_or_else(|| {
+                            CodegenError::Unsupported("yom_string_len returned no value".to_owned())
+                        })?);
+                    }
+                }
                 let out_slot = builder.func.create_sized_stack_slot(
                     cranelift_codegen::ir::StackSlotData::new(
                         cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
@@ -1513,17 +1517,21 @@ impl<'a> CodegenContext<'a> {
                 let zero = builder.ins().iconst(types::I64, 0);
                 builder.ins().stack_store(types::I64, zero, out_slot, 0);
                 let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+                words.push(out_addr);
                 let foreign_id = if let Some(id) = self.foreign_symbols.get(&symbol).copied() {
                     id
                 } else {
-                    let id = declare_foreign_import(&mut self.module, self.target, &symbol)?;
+                    let id = declare_foreign_import(
+                        &mut self.module,
+                        self.target,
+                        &symbol,
+                        words.len(),
+                    )?;
                     self.foreign_symbols.insert(symbol.clone(), id);
                     id
                 };
                 let foreign_fn = self.module.declare_func_in_func(foreign_id, builder.func);
-                let call = builder
-                    .ins()
-                    .call(foreign_fn, &[string_ptr, length, out_addr]);
+                let call = builder.ins().call(foreign_fn, &words);
                 let status = *builder.inst_results(call).first().ok_or_else(|| {
                     CodegenError::Unsupported(format!(
                         "foreign symbol `{symbol}` returned no status"
@@ -1543,6 +1551,12 @@ impl<'a> CodegenContext<'a> {
                     .ins()
                     .brif(is_ok, count_check_block, &[], status_one_block, &[]);
                 builder.switch_to_block(status_one_block);
+                if !legacy {
+                    let other = builder.create_block();
+                    let range = builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
+                    builder.ins().brif(range, range_block, &[], other, &[]);
+                    builder.switch_to_block(other);
+                }
                 let is_one = builder.ins().icmp_imm_s(IntCC::Equal, status, 1);
                 builder
                     .ins()
@@ -1552,11 +1566,15 @@ impl<'a> CodegenContext<'a> {
                 let raw_count = builder
                     .ins()
                     .stack_load(types::I64, types::I64, out_slot, 0);
-                let too_big =
-                    builder
-                        .ins()
-                        .icmp_imm_s(IntCC::UnsignedGreaterThan, raw_count, i64::MAX);
-                builder.ins().brif(too_big, range_block, &[], ok_block, &[]);
+                if legacy {
+                    let too_big =
+                        builder
+                            .ins()
+                            .icmp_imm_s(IntCC::UnsignedGreaterThan, raw_count, i64::MAX);
+                    builder.ins().brif(too_big, range_block, &[], ok_block, &[]);
+                } else {
+                    builder.ins().jump(ok_block, &[]);
+                }
 
                 builder.switch_to_block(ok_block);
                 let ok_ptr = self.emit_result_with_payload(
@@ -4988,14 +5006,30 @@ fn is_valid_foreign_symbol(symbol: &str) -> bool {
 /// Resolves and validates the foreign symbol text from its virtual
 /// source span (`sources.file(span.file()).text()[span.start..end]`),
 /// rejecting out-of-range or non-symbol text as unsupported.
-fn foreign_symbol_text(sources: &SourceMap, span: SourceSpan) -> Result<String, CodegenError> {
+fn foreign_symbol_text(
+    sources: &SourceMap,
+    span: SourceSpan,
+    legacy: bool,
+) -> Result<String, CodegenError> {
     let file = sources.file(span.file()).ok_or_else(|| {
         CodegenError::Unsupported("foreign symbol span has no source file".to_owned())
     })?;
     let symbol = file.text().get(span.start()..span.end()).ok_or_else(|| {
         CodegenError::Unsupported("foreign symbol span is out of range".to_owned())
     })?;
-    if !is_valid_foreign_symbol(symbol) {
+    if !legacy {
+        // Scan once even when package or export names contain `_v1_`.
+        if !symbol.strip_prefix("yni_").is_some_and(|s| {
+            s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                && s.as_bytes()
+                    .windows(5)
+                    .any(|w| w.starts_with(b"_v1_") && w[4].is_ascii_lowercase())
+        }) {
+            return Err(CodegenError::Unsupported("invalid YNI symbol".into()));
+        }
+    } else if !is_valid_foreign_symbol(symbol) {
         return Err(CodegenError::Unsupported(format!(
             "foreign symbol text `{symbol}` is not a valid v1 count symbol"
         )));
@@ -5013,12 +5047,7 @@ fn resolve_foreign_result_shell(
     dest_ty: Type,
 ) -> Result<ForeignResultShell, CodegenError> {
     let result = mir_enum_for_type(mir, dest_ty, "foreign call result")?;
-    if result.variants.len() != 2
-        || !result.copyable
-        || result.payload_offset != 8
-        || result.layout.size != 16
-        || result.layout.align != 8
-    {
+    if !result.is_foreign_result() {
         return Err(CodegenError::Unsupported(format!(
             "foreign call destination enum `{}` is not the canonical Result[int, int] shell",
             result.name
@@ -5026,23 +5055,8 @@ fn resolve_foreign_result_shell(
     }
     let ok_variant = env_variant(result, "Ok", "foreign call result")?;
     let err_variant = env_variant(result, "Err", "foreign call result")?;
-    if ok_variant.discriminant != 0 || err_variant.discriminant != 1 {
-        return Err(CodegenError::Unsupported(
-            "foreign call result discriminants are not the canonical Ok=0/Err=1 tags".to_owned(),
-        ));
-    }
     let ok_field = env_single_payload(ok_variant, "foreign call result")?;
     let err_field = env_single_payload(err_variant, "foreign call result")?;
-    if ok_field.ty != Type::int() || err_field.ty != Type::int() {
-        return Err(CodegenError::Unsupported(
-            "foreign call result payloads are not both `int`".to_owned(),
-        ));
-    }
-    if ok_field.offset != 8 || err_field.offset != 8 {
-        return Err(CodegenError::Unsupported(
-            "foreign call result payload offsets are not the canonical offset 8".to_owned(),
-        ));
-    }
     Ok(ForeignResultShell {
         layout: result.layout,
         ok_discriminant: ok_variant.discriminant,

@@ -38,21 +38,76 @@ pub use env_calls::EnvGrants;
 /// [`CallTarget::Foreign`] as `E9000`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ForeignGrants {
-    spans: HashSet<SourceSpan>,
+    signatures: HashMap<SourceSpan, ForeignSignature>,
+}
+
+/// Explicit ABI semantics, including the two distinct one-string ABIs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignSignature {
+    /// Schema 1: one string, unsigned output with checked conversion.
+    LegacyCount,
+    /// Schema 2: mixed read arguments and signed output.
+    Signed(SignedParams),
+}
+
+/// Bounded and validated once at import. No per-call parameter allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignedParams {
+    params: [Primitive; ForeignSignature::MAX_PARAMS],
+    len: usize,
+}
+
+impl ForeignSignature {
+    /// Maximum supported source arity, before string expansion.
+    pub const MAX_PARAMS: usize = 4;
+
+    /// Constructs a schema 2 grant only for the reviewed primitive subset.
+    pub fn signed(params: &[Primitive]) -> Option<Self> {
+        if !(1..=Self::MAX_PARAMS).contains(&params.len())
+            || !params
+                .iter()
+                .all(|p| matches!(p, Primitive::String | Primitive::Int))
+        {
+            return None;
+        }
+        let mut slots = [Primitive::Int; Self::MAX_PARAMS];
+        slots[..params.len()].copy_from_slice(params);
+        Some(Self::Signed(SignedParams {
+            params: slots,
+            len: params.len(),
+        }))
+    }
+
+    /// Ordered Yom argument types for checking and ABI expansion.
+    pub fn params(&self) -> &[Primitive] {
+        match self {
+            Self::LegacyCount => &[Primitive::String],
+            Self::Signed(p) => &p.params[..p.len],
+        }
+    }
 }
 
 impl ForeignGrants {
     /// Builds the grant set from the driver's validated virtual
     /// symbol spans.
     pub fn new(spans: impl IntoIterator<Item = SourceSpan>) -> Self {
+        Self::typed(
+            spans
+                .into_iter()
+                .map(|span| (span, ForeignSignature::LegacyCount)),
+        )
+    }
+
+    /// Binds each driver-created virtual symbol to its declared ABI.
+    pub fn typed(exports: impl IntoIterator<Item = (SourceSpan, ForeignSignature)>) -> Self {
         Self {
-            spans: spans.into_iter().collect(),
+            signatures: exports.into_iter().collect(),
         }
     }
 
     /// Whether `span` is exactly a granted foreign symbol span.
     pub fn allows(&self, span: SourceSpan) -> bool {
-        self.spans.contains(&span)
+        self.signatures.contains_key(&span)
     }
 }
 
@@ -63,9 +118,15 @@ impl ForeignGrants {
 #[derive(Clone, Debug)]
 pub struct VerifiedMir {
     module: MirModule,
+    foreign: ForeignGrants,
 }
 
 impl VerifiedMir {
+    /// Returns the exact signature used to verify this foreign call target.
+    pub fn foreign_signature(&self, span: SourceSpan) -> Option<ForeignSignature> {
+        self.foreign.signatures.get(&span).copied()
+    }
+
     /// Returns the verified MIR module.
     pub fn module(&self) -> &MirModule {
         &self.module
@@ -135,8 +196,8 @@ pub fn verify_module_with_env(
 /// (see [`ForeignGrants`]).
 ///
 /// A `CallTarget::Foreign(span)` instruction is accepted only when
-/// `span` is exactly granted, it has exactly one initialized
-/// `string` argument, and its destination has the canonical
+/// `span` is exactly granted, initialized arguments match its
+/// declared signature, and its destination has the canonical
 /// `Result[int, int]` shape. Every other foreign target — including
 /// a forged span in an otherwise well-shaped call — is `E9000`.
 /// [`verify_module`] and [`verify_module_with_env`] pass empty
@@ -159,6 +220,7 @@ fn verify_module_inner(
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
             module: module.clone(),
+            foreign: verifier.foreign_grants,
         })
     } else {
         Err(verifier.diagnostics)
@@ -1585,6 +1647,14 @@ impl Verifier {
         let Some(info) = self.enums.get(&symbol) else {
             return false;
         };
+        info.is_foreign_result()
+    }
+}
+
+impl crate::ir::MirEnum {
+    /// Shared by verification and emission so ABI layout checks cannot drift.
+    pub fn is_foreign_result(&self) -> bool {
+        let info = self;
         if info.variants.len() != 2
             || !info.copyable
             || info.payload_offset != 8
@@ -1612,10 +1682,11 @@ impl Verifier {
                 .first()
                 .is_some_and(|field| field.ty == Type::int() && field.offset == 8)
     }
+}
 
-    /// Verifies one native foreign call (ADR-034): the virtual symbol
-    /// span must be driver-granted, there must be exactly one
-    /// initialized `string` argument, and the destination must have
+impl Verifier {
+    /// Verifies one native foreign call: the virtual symbol
+    /// span and signature must be driver-granted, and the destination must have
     /// the canonical `Result[int, int]` shape. Every defect is E9000.
     fn verify_foreign_call(
         &mut self,
@@ -1626,30 +1697,31 @@ impl Verifier {
         initialized: Option<&[LocalFlow]>,
         span: SourceSpan,
     ) {
-        if !self.foreign_grants.allows(foreign_span) {
+        let Some(signature) = self.foreign_grants.signatures.get(&foreign_span).copied() else {
             self.error(span, "ungranted foreign call target");
-        }
-        if args.len() != 1 {
+            return;
+        };
+        let params = signature.params();
+        if args.len() != params.len() {
             self.error(
                 span,
-                format!("foreign call expects 1 argument, found {}", args.len()),
+                format!(
+                    "foreign call expects {} argument(s), found {}",
+                    params.len(),
+                    args.len()
+                ),
             );
-        } else {
+        }
+        for (arg, &param) in args.iter().zip(params) {
             self.check_operand(
                 function,
-                &args[0],
-                Type::primitive(Primitive::String),
+                arg,
+                Type::primitive(param),
                 initialized,
                 span,
                 "foreign call argument",
             );
-            self.check_value_complete(
-                function,
-                &args[0],
-                initialized,
-                span,
-                "foreign call argument",
-            );
+            self.check_value_complete(function, arg, initialized, span, "foreign call argument");
         }
         let dest_ty =
             dest.and_then(|local| function.locals.get(local.index()).map(|entry| entry.ty));
@@ -3954,14 +4026,21 @@ impl Verifier {
                 ))
             }
             InstructionKind::Call {
-                target: CallTarget::Foreign(_),
+                target: CallTarget::Foreign(target),
                 args,
                 ..
-            } => Some(expected_borrows(
-                args,
-                &[Type::primitive(Primitive::String)],
-                &[ParamMode::Read],
-            )),
+            } => {
+                let params = self.foreign_grants.signatures.get(target)?.params();
+                let mut types = [Type::int(); ForeignSignature::MAX_PARAMS];
+                for (ty, &param) in types.iter_mut().zip(params) {
+                    *ty = Type::primitive(param);
+                }
+                Some(expected_borrows(
+                    args,
+                    &types[..params.len()],
+                    &[ParamMode::Read; ForeignSignature::MAX_PARAMS][..params.len()],
+                ))
+            }
             InstructionKind::Call { .. } => Some(Vec::new()),
             _ => None,
         }
@@ -3978,12 +4057,16 @@ impl Verifier {
     /// indexing locals by marker fields.
     fn verify_borrow_markers(&mut self, block: &BasicBlock) {
         let instructions = &block.instructions;
+        // Reuse scratch storage across calls. Spans already live in the
+        // contiguous instruction run; only diagnostics need those spans.
+        let mut actual = Vec::new();
+        let mut ends = Vec::new();
         let mut index = 0;
         while index < instructions.len() {
             match &instructions[index].kind {
                 InstructionKind::Borrow { .. } | InstructionKind::BorrowMut { .. } => {
-                    let mut actual: Vec<BorrowMarker> = Vec::new();
-                    let mut spans: Vec<SourceSpan> = Vec::new();
+                    let start = index;
+                    actual.clear();
                     while index < instructions.len() {
                         let marker = match &instructions[index].kind {
                             InstructionKind::Borrow { arg_index, local } => BorrowMarker {
@@ -3999,15 +4082,15 @@ impl Verifier {
                             _ => break,
                         };
                         actual.push(marker);
-                        spans.push(instructions[index].span);
                         index += 1;
                     }
                     if index >= instructions.len()
                         || !matches!(instructions[index].kind, InstructionKind::Call { .. })
                     {
-                        for (marker, span) in actual.iter().zip(&spans) {
+                        for (marker, instruction) in actual.iter().zip(&instructions[start..index])
+                        {
                             self.error(
-                                *span,
+                                instruction.span,
                                 format!(
                                     "orphaned borrow marker {} must immediately precede a call in the same block",
                                     format_borrow_marker(marker)
@@ -4031,7 +4114,7 @@ impl Verifier {
                         );
                     }
                     index += 1;
-                    let mut ends: Vec<(usize, LocalId)> = Vec::new();
+                    ends.clear();
                     while index < instructions.len() {
                         match &instructions[index].kind {
                             InstructionKind::EndBorrow { arg_index, local } => {
@@ -4042,12 +4125,12 @@ impl Verifier {
                         }
                     }
                     if let Some(expected) = &expected {
-                        let expected_ends: Vec<(usize, LocalId)> = expected
+                        let expected_ends = expected
                             .iter()
                             .rev()
-                            .map(|marker| (marker.arg_index, marker.local))
-                            .collect();
-                        if ends != expected_ends {
+                            .map(|marker| (marker.arg_index, marker.local));
+                        if !ends.iter().copied().eq(expected_ends.clone()) {
+                            let expected_ends: Vec<_> = expected_ends.collect();
                             self.error(
                                 call_span,
                                 format!(
@@ -5424,7 +5507,7 @@ fn compute_flow_states(
             }
             let changed = match &mut states[successor] {
                 None => {
-                    states[successor] = Some(incoming_state.clone());
+                    states[successor] = Some(incoming_state);
                     true
                 }
                 Some(existing) => {

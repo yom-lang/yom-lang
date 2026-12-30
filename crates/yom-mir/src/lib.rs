@@ -24,7 +24,7 @@ pub use ir::{
 };
 pub use lower::lower_module;
 pub use verify::{
-    EnvGrants, ForeignGrants, VerifiedMir, verify_module, verify_module_with_env,
+    EnvGrants, ForeignGrants, ForeignSignature, VerifiedMir, verify_module, verify_module_with_env,
     verify_module_with_grants,
 };
 pub use yom_hir::CallTarget;

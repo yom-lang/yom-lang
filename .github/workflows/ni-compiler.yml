@@ -2,7 +2,7 @@ name: NI compiler qualification
 
 on:
   push:
-    branches: [ni/phase4, ni/http-package]
+    branches: [ni/phase4, ni/http-package, ni/yni]
     paths:
       - crates/**
       - Cargo.toml

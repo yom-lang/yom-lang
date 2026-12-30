@@ -439,6 +439,7 @@ pub(crate) fn load_project_modules(
     let mut state = LoadState {
         loaded: Vec::new(),
         loaded_by_identity: HashMap::new(),
+        native_symbols: HashMap::new(),
         module_identities: HashMap::new(),
         protected_paths: Vec::new(),
         stack: Vec::new(),
@@ -479,6 +480,7 @@ fn record_protected_path(paths: &mut Vec<PathBuf>, path: &Path) {
 struct LoadState {
     loaded: Vec<LoadedModule>,
     loaded_by_identity: HashMap<ModuleIdentity, usize>,
+    native_symbols: HashMap<String, String>,
     module_identities: HashMap<String, ModuleIdentity>,
     protected_paths: Vec<PathBuf>,
     stack: Vec<(PathBuf, String)>,
@@ -743,6 +745,22 @@ fn load_imports(
                 }
             };
             record_protected_path(&mut state.protected_paths, &canonical_manifest);
+            for export in &package.exports {
+                let symbol = sources
+                    .file(export.symbol_span.file())
+                    .expect("validated export")
+                    .text();
+                let owner = format!("{name}.{}", export.name);
+                if let Some(previous) = state
+                    .native_symbols
+                    .insert(symbol.to_owned(), owner.clone())
+                {
+                    return Err(vec![Diagnostic::error(
+                        DiagnosticCode::UNKNOWN_MODULE,
+                        format!("duplicate native symbol `{symbol}` declared by `{previous}` and `{owner}`"),
+                    ).with_span(import.span)]);
+                }
+            }
             record_protected_path(&mut state.protected_paths, &canonical_descriptor);
             record_protected_path(&mut state.protected_paths, &package.artifact_file);
             let source_id = package

@@ -7,6 +7,21 @@ these are not additional phase-exit tasks or completion credits.
 
 ## Phase 4 dispatch and isolation
 
+**Owner-approved priority: Yom Native Interface.** Resume native compiler
+work before further packaging or caching. Lead-owned `ni/yni` forks the
+accepted PM-01 integration at `b50e5cd`. Its isolated compiler changes
+require the same review and both-host checks as YC-01. No Alpha 5 merge.
+
+| YNI sequence | Outcome |
+|---|---|
+| [YNI-01](native/YNI-01.json) | Concrete signatures, target ABI, ownership and verifier through codegen ([ADR-036](../docs/ADR-036.md)) |
+| Adapter tooling | Derive C and Rust declarations from the same signature. Check actual header/crate bindings; require explicit annotations where ownership cannot be inferred. |
+| Outputs and errors | Caller-owned bytes, text validation, lengths and structured results. Exercise zlib and real HTTP data. |
+| Resource handoff | Coordinate SQLite owner/close semantics and failure paths with P5 gates. |
+| Language join | Reconcile each step against ADR-032 canonical identities, generic specialization, trait calls and contracts. Never transport a Rust trait object or Yom generic layout directly. |
+
+Only YNI-01 is dispatched here. Refine subsequent orders after review.
+
 | Suborder | Start after | Independent acceptance |
 |---|---|---|
 | [NI-01](native/NI-01.json) | P3 gate; interface review before code | Same native harness against C and Rust |

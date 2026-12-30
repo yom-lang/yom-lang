@@ -3397,11 +3397,16 @@ impl<'a> FunctionLowerer<'a> {
             return self.lower_function_call(target, args, result_ty, span);
         }
         if matches!(target, CallTarget::Foreign(_)) {
-            // Native-package export (ADR-034): the reviewed profile
-            // reads its single string argument for the call only, so
+            // Native-package exports read arguments for the call only, so
             // it takes the ordinary read-mode call path (borrow
             // markers, Result destination and drop flag included).
-            return self.lower_call_with_modes(target, &[ParamMode::Read], args, result_ty, span);
+            return self.lower_call_with_modes(
+                target,
+                &vec![ParamMode::Read; args.len()],
+                args,
+                result_ty,
+                span,
+            );
         }
         if let CallTarget::Env(op) = target {
             // Trusted `std.env` intrinsics (ADR-029): the ordinary

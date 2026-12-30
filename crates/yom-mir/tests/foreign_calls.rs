@@ -208,6 +208,31 @@ fn valid_call_module() -> MirModule {
     call_module(vec![Operand::Local(lid(0))], Some(lid(1)), 0)
 }
 
+#[test]
+#[ignore = "manual release-mode measurement, no wall-clock assertions"]
+fn verifier_scaling() {
+    let grants = ForeignGrants::new([target_span()]);
+    for count in [100, 1000, 10000] {
+        let mut module = valid_call_module();
+        let instructions = &mut module.functions[0].blocks[0].instructions;
+        let call = instructions[1..].to_vec();
+        for _ in 1..count {
+            instructions.extend_from_slice(&call);
+        }
+        let verify = || verify_module_with_grants(&module, None, &grants).unwrap();
+        drop(verify());
+        let mut samples = [0; 9];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            let verified = verify();
+            *sample = start.elapsed().as_nanos();
+            drop(std::hint::black_box(verified));
+        }
+        samples.sort_unstable();
+        println!("{count} calls: median {} ns", samples[4]);
+    }
+}
+
 fn expect_e9000(diagnostics: &[yom_diagnostics::Diagnostic], needle: &str) {
     assert!(
         !diagnostics.is_empty(),
@@ -241,6 +266,88 @@ fn default_and_env_only_verification_reject_foreign() {
     let diagnostics =
         verify_module_with_env(&module, &env).expect_err("env-only verification must reject");
     expect_e9000(&diagnostics, "foreign");
+}
+
+#[test]
+fn typed_grant_checks_later_operands_markers_and_layout() {
+    use yom_mir::ForeignSignature;
+    let signature = ForeignSignature::signed(&[Primitive::String, Primitive::Int]).unwrap();
+    let grants = ForeignGrants::typed([(target_span(), signature)]);
+    let module = call_module(
+        vec![Operand::Local(lid(0)), Operand::Local(lid(2))],
+        Some(lid(1)),
+        0,
+    );
+    let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
+    assert_eq!(
+        verify(&module).unwrap().foreign_signature(target_span()),
+        Some(signature)
+    );
+    let mut bad = module.clone();
+    bad.functions[0].blocks[0].instructions.remove(0);
+    assert!(verify(&bad).is_err());
+    let mut bad = module.clone();
+    bad.functions[0].blocks[0].instructions.remove(1);
+    expect_e9000(&verify(&bad).unwrap_err(), "missing borrow");
+    let mut bad = module.clone();
+    bad.enums[0].variants[1].payload[0].offset = 0;
+    expect_e9000(&verify(&bad).unwrap_err(), "foreign call destination");
+    let bad = call_module(
+        vec![Operand::Local(lid(0)), Operand::Local(lid(0))],
+        Some(lid(1)),
+        0,
+    );
+    expect_e9000(&verify(&bad).unwrap_err(), "foreign call argument");
+}
+
+#[test]
+fn multiple_string_borrows_end_in_reverse_order_after_a_scalar_call() {
+    use yom_mir::ForeignSignature;
+    let scalar = span(60, 80);
+    let grants = ForeignGrants::typed([
+        (scalar, ForeignSignature::signed(&[Primitive::Int]).unwrap()),
+        (
+            target_span(),
+            ForeignSignature::signed(&[Primitive::String; 2]).unwrap(),
+        ),
+    ]);
+    let mut module = call_module(vec![Operand::Local(lid(0)); 2], Some(lid(1)), 0);
+    let body = &mut module.functions[0].blocks[0].instructions;
+    body.insert(
+        1,
+        instr(
+            InstructionKind::Call {
+                dest: Some(lid(1)),
+                target: CallTarget::Foreign(scalar),
+                args: vec![Operand::Local(lid(2))],
+            },
+            sp(),
+        ),
+    );
+    body.insert(
+        3,
+        instr(
+            InstructionKind::Borrow {
+                arg_index: 1,
+                local: lid(0),
+            },
+            sp(),
+        ),
+    );
+    body.insert(
+        5,
+        instr(
+            InstructionKind::EndBorrow {
+                arg_index: 1,
+                local: lid(0),
+            },
+            sp(),
+        ),
+    );
+    let verify = |m: &MirModule| verify_module_with_grants(m, None, &grants);
+    verify(&module).expect("distinct read positions may borrow the same local");
+    module.functions[0].blocks[0].instructions.swap(5, 6);
+    expect_e9000(&verify(&module).unwrap_err(), "EndBorrow markers");
 }
 
 #[test]

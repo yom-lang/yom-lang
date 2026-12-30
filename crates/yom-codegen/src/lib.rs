@@ -185,8 +185,7 @@ pub fn emit_object_for_target(
     )
     .map_err(|error| CodegenError::Module(error.to_string()))?;
     let module = ObjectModule::new(object_builder);
-    let mir = verified.module();
-    let mut context = emit::CodegenContext::new(module, mir, sources, target)?;
+    let mut context = emit::CodegenContext::new(module, verified, sources, target)?;
     context.emit_module(entry)?;
     let product = context.finish();
     let bytes = product

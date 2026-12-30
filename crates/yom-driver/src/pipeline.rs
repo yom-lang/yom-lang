@@ -519,7 +519,7 @@ fn build_external_signatures(
             ))));
         };
         if let PreparedBody::Native(package) = &module.body {
-            // ADR-034: native exports use the one reviewed profile
+            // ADR-036: native exports use the validated profile
             // signature directly, never the restricted source
             // canonicalization below.
             let Some(export) = package
@@ -534,12 +534,25 @@ fn build_external_signatures(
                     module.loaded.dotted_path()
                 ))));
             };
+            let params = export.1.signature.params();
             external_signatures.insert(
                 external.symbol,
                 ExternalFunctionInfo {
-                    params: vec![CanonicalType::Primitive(Primitive::String)],
-                    param_modes: vec![yom_hir::ParamMode::Read],
-                    param_names: vec!["input".to_owned()],
+                    params: params
+                        .iter()
+                        .copied()
+                        .map(CanonicalType::Primitive)
+                        .collect(),
+                    param_modes: vec![yom_hir::ParamMode::Read; params.len()],
+                    param_names: (0..params.len())
+                        .map(|i| {
+                            if i == 0 {
+                                "input".to_owned()
+                            } else {
+                                format!("input{}", i + 1)
+                            }
+                        })
+                        .collect(),
                     return_type: CanonicalType::Result(
                         Box::new(CanonicalType::Primitive(Primitive::Int)),
                         Box::new(CanonicalType::Primitive(Primitive::Int)),
@@ -1149,13 +1162,16 @@ pub(crate) fn analyze_graph(
     // `None`); foreign grants contain only validated native export
     // spans, so default/env-only paths still reject forged targets.
     let env_grants = host_grants(&prepared, &bases, merged_keys);
-    let foreign_grants = yom_mir::ForeignGrants::new(
+    let foreign_grants = yom_mir::ForeignGrants::typed(
         prepared
             .iter()
             .filter_map(|module| match &module.body {
-                PreparedBody::Native(package) => {
-                    Some(package.exports.iter().map(|export| export.symbol_span))
-                }
+                PreparedBody::Native(package) => Some(
+                    package
+                        .exports
+                        .iter()
+                        .map(|export| (export.symbol_span, export.signature)),
+                ),
                 PreparedBody::Source { .. } => None,
             })
             .flatten(),
