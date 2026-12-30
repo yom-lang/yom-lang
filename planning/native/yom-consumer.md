@@ -44,3 +44,25 @@ through independent review before changing the language boundary.
 
 This is an isolated integration target. A public FFI, arbitrary imports,
 SQLite packages and asynchronous callbacks retain their separate gates.
+
+## Required compiler join (not part of the NI-02 SDK)
+
+At `ee9b6bb` the driver resolves source packages only and links a single
+generated object plus its own runtime. No external package can add a new
+verified call target. A linker override alone cannot establish a typed call.
+
+Propose a bounded, independently reviewed Phase 4 integration order before
+changing shared files. Isolate it from ongoing language edits; defer the
+join when an owner of a shared file is active.
+
+| Owner | Proposed change | Evidence required |
+|---|---|---|
+| Project loader and driver | Extend `project.rs::load_manifest`, `modules.rs` and `pipeline.rs::build_file` to resolve an explicit local package with a reviewed descriptor. | Reject target, ABI and digest mismatches before linking. No build scripts or implicit discovery. |
+| Compiler | Resolve the approved signature through normal type, ownership and MIR verification. Reject forged or unbound targets, including calls in pure contracts. | No bytecount-specific syntax or intrinsic. Raw foreign calls remain gated. |
+| Backend and runtime | Lower the verified binding using the target C convention. Borrow UTF-8 for the call, check status before conversion and map errors into `Result`. | Keep storage alive throughout the call. The existing `yom_string_len` uses `strlen`; do not infer arbitrary binary-buffer support from the raw embedded-zero fixture. |
+| Linker | Supply only verified native inputs to `link_entry_inner` and `linker_args`. | No runtime-symbol substitution, executable search-path changes or provider code execution during checking. |
+| Interpreter and tools | Require a reviewed host adapter or an explicit unsupported-execution diagnostic. | No fallback value. Retain source diagnostics and contract locations. |
+
+Review this scope against P5.02–06, P5.17–20 and ADR-010/033 before dispatch.
+Use the existing Alpha 5 integration owner for shared changes. This proposal
+does not claim completion of those orders.
