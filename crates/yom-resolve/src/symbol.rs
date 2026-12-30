@@ -40,8 +40,12 @@ pub enum SymbolKind {
     Struct,
     /// A nominal enum type declaration (P3.06).
     Enum,
+    /// A trait declaration (ADR-032).
+    Trait,
     /// A method declared inside a struct.
     Method,
+    /// A method signature declared inside a trait (ADR-032).
+    TraitMethod,
     /// A function parameter or method receiver.
     Parameter,
     /// A `let`/`var` local binding.

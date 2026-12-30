@@ -14,6 +14,25 @@ P4.02 recognizes explicit arguments on a named call:
 `identity[u8](1)` supplies one type. Without the following call, `a[i]`
 is still indexing. See [inference and the execution gate](TYPE_SYSTEM.md).
 
+## Alpha 5 trait declarations (P4.04)
+
+`trait`, `impl` and `extends` are reserved keywords (ADR-032).
+`Self` is a compiler-known type name inside trait signatures.
+
+```ebnf
+trait_decl = [ "pub" ] "trait" IDENT [ type_params ] [ "extends" type { "+" type } ] ":" NEWLINE INDENT
+              { trait_method } DEDENT ;
+trait_method = "fn" IDENT "(" ( "self" | "mut self" )
+                { "," param } ")" [ "->" type ] NEWLINE
+                [ NEWLINE INDENT { contract_clause } DEDENT ] ;
+```
+
+A trait body contains signatures only: no method body and no trailing colon.
+Contracts under a signature are indented one level further and use the same
+`requires`/`ensures` syntax as functions. Supertrait references use
+`extends` with `+` separators. `impl` blocks are reserved for the next
+implementation stage.
+
 ## Core EBNF (foundation subset)
 ```ebnf
 module = { import | function | test } EOF ;

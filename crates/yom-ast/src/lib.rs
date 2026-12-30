@@ -101,6 +101,8 @@ pub struct Module {
     pub structs: Vec<StructDecl>,
     /// Enum declarations in source order.
     pub enums: Vec<EnumDecl>,
+    /// Trait declarations in source order (ADR-032).
+    pub traits: Vec<TraitDecl>,
     /// Function declarations in source order.
     pub functions: Vec<Function>,
     /// Test declarations in source order.
@@ -115,6 +117,7 @@ impl Module {
         self.imports.is_empty()
             && self.structs.is_empty()
             && self.enums.is_empty()
+            && self.traits.is_empty()
             && self.functions.is_empty()
             && self.tests.is_empty()
     }
@@ -174,6 +177,42 @@ pub struct EnumVariant {
     /// Span of the explicit discriminant token, when present.
     pub discriminant_span: Option<SourceSpan>,
     /// The full variant span.
+    pub span: SourceSpan,
+}
+
+/// One trait declaration (ADR-032). A trait names methods that implementing
+/// types must define; it contains signatures only, never bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitDecl {
+    /// Trait type parameters in declaration order.
+    pub type_params: Vec<Ident>,
+    /// Whether the trait is marked `pub`.
+    pub is_pub: bool,
+    /// The trait name.
+    pub name: Ident,
+    /// Supertraits named after `extends`, in written order.
+    pub supertraits: Vec<TypeExpr>,
+    /// Method signatures in declaration order.
+    pub methods: Vec<TraitMethod>,
+    /// The full declaration span.
+    pub span: SourceSpan,
+}
+
+/// A method signature inside a trait declaration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraitMethod {
+    /// Method name.
+    pub name: Ident,
+    /// Require receiver (`self` or `mut self`); invalid declarations are
+    /// reported by the type checker.
+    pub receiver: Option<Receiver>,
+    /// Parameters after the receiver.
+    pub params: Vec<Param>,
+    /// Declared return type; `None` means `void`.
+    pub return_type: Option<TypeExpr>,
+    /// Contract clauses in source order.
+    pub contracts: Vec<ContractClause>,
+    /// The full signature span.
     pub span: SourceSpan,
 }
 
@@ -788,6 +827,7 @@ mod tests {
             imports: vec![import],
             structs: Vec::new(),
             enums: Vec::new(),
+            traits: Vec::new(),
             functions: vec![function],
             tests: vec![test],
             span: span(0, 80),
@@ -824,6 +864,7 @@ mod tests {
             imports: Vec::new(),
             structs: Vec::new(),
             enums: Vec::new(),
+            traits: Vec::new(),
             functions: Vec::new(),
             tests: Vec::new(),
             span: span(0, 0),

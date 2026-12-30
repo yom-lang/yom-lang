@@ -146,6 +146,14 @@ impl DiagnosticCode {
     /// `Result.Err:`) names an unknown tag, or the enclosing function
     /// does not return a compiler-known `Result[T, E]` (ADR-025, P3.32).
     pub const INVALID_RESULT_SELECTOR: Self = Self::new("E2027");
+    /// Invalid trait declaration (ADR-032).
+    pub const INVALID_TRAIT: Self = Self::new("E2028");
+    /// Invalid trait implementation (ADR-032).
+    pub const INVALID_TRAIT_IMPL: Self = Self::new("E2029");
+    /// Trait bound not satisfied (ADR-032).
+    pub const TRAIT_BOUND_NOT_SATISFIED: Self = Self::new("E2030");
+    /// Ambiguous method call (ADR-032).
+    pub const AMBIGUOUS_METHOD: Self = Self::new("E2031");
     /// Invalid or unsupported generic use (ADR-032).
     pub const INVALID_GENERIC: Self = Self::new("E2032");
 

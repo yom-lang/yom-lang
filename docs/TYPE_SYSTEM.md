@@ -387,6 +387,39 @@ outcome clauses remain gated in this slice.
 Other generic bodies, public templates and generic `main` still produce
 `E2032` even if unused.
 
+### Trait declarations (P4.04, in progress)
+
+Declare a trait with method signatures only; signatures have no body and no
+trailing colon:
+
+```yom
+trait Shape:
+    fn area(self) -> float
+    fn rename(mut self, name: string) -> string
+        requires name != ""
+        ensures result != ""
+```
+
+`pub trait` is accepted, and traits can take type parameters and extend
+other traits:
+
+```yom
+trait Named:
+    fn name(self) -> string
+
+trait Fingerprint extends Named + Equatable:
+    fn fingerprint(self) -> int
+        requires self.name() != ""
+```
+
+`Self` denotes the implementing type inside a trait signature. Supertrait
+cycles, unknown supertraits, wrong type arguments, duplicate methods,
+missing receivers and conflicting inherited signatures are rejected with
+`E2028`. Contract checking for trait methods is deferred until implementations
+exist. The compiler-known protocol names (`Copy`, `Clone`, `Transfer`,
+`ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`, `Display`) are
+reserved in the type namespace, while they may be named as supertraits.
+
 Bundled [argument bindings](ADR-029.md#one-call-contract) use ordinary
 read, mut and take checking for trusted calls, including move diagnostics.
 [ADR-030](ADR-030.md) adds the reserved sealed owner `JsonValue` (8-byte

@@ -20,6 +20,9 @@ Generic structs and enums support primitive and aggregate arguments, inference f
 payloads, concrete layouts and ordinary ownership. Unit variants need type
 context. Generic struct invariants can read fixed primitive fields.
 Predicates over symbolic values and general bodies remain gated.
+[P4.04](phase-04/P4.04.json) trait declarations are in progress: parser,
+resolver and checker accept method signatures, generic traits, supertraits
+and validate reserved names, cycles and conflicting inherited signatures.
 
 **Windows first:** use this workstation's native VS Code, ordinary PowerShell
 and per-user `%LOCALAPPDATA%\Programs\Yom\bin\yom.exe` layout as the reference

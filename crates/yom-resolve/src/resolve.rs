@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use yom_ast::{
     Block, ContractClause, ContractKind, EnumDecl, Expr, ExprKind, Function, Ident, Module, Stmt,
-    StmtKind, StructDecl, Test,
+    StmtKind, StructDecl, Test, TraitDecl,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode, RelatedDiagnostic, Severity};
 use yom_source::SourceSpan;
@@ -501,6 +501,20 @@ impl Resolver {
             self.check_type_params(&enumeration.type_params);
             self.declare(&enumeration.name, SymbolKind::Enum, false, true);
         }
+        for declaration in &module.traits {
+            self.check_type_params(&declaration.type_params);
+            self.declare(&declaration.name, SymbolKind::Trait, false, true);
+            for method in &declaration.methods {
+                let symbol = self.resolution.symbols_mut().insert(
+                    format!("{}.{}", declaration.name.name, method.name.name),
+                    SymbolKind::TraitMethod,
+                    false,
+                    Some(method.name.span),
+                    self.scopes.depth(),
+                );
+                self.resolution.record(method.name.span, symbol);
+            }
+        }
         for function in &module.functions {
             self.check_type_params(&function.type_params);
             self.declare(&function.name, SymbolKind::Function, false, true);
@@ -533,6 +547,9 @@ impl Resolver {
         }
         for structure in &module.structs {
             self.resolve_struct(structure);
+        }
+        for declaration in &module.traits {
+            self.resolve_trait(declaration);
         }
         for function in &module.functions {
             self.resolve_function(function);
@@ -728,6 +745,41 @@ impl Resolver {
         // occurrences (payload types are checked by name in yom-types,
         // like struct field types); the enum name itself was declared
         // with the other module symbols above.
+    }
+
+    fn resolve_trait(&mut self, declaration: &TraitDecl) {
+        for method in &declaration.methods {
+            self.scopes.push_scope();
+            if let Some(receiver) = method.receiver {
+                let self_symbol = self.resolution.symbols_mut().insert(
+                    "self",
+                    SymbolKind::Parameter,
+                    receiver.mode == yom_ast::ReceiverMode::Mut,
+                    Some(receiver.span),
+                    self.scopes.depth(),
+                );
+                self.resolution.record(receiver.span, self_symbol);
+                let _ = self.scopes.declare("self", self_symbol);
+            }
+            for param in &method.params {
+                self.declare(
+                    &param.name,
+                    SymbolKind::Parameter,
+                    param.mode == yom_ast::ParamMode::Mut,
+                    true,
+                );
+            }
+            let non_void = method
+                .return_type
+                .as_ref()
+                .is_some_and(|ty| ty.name.name != "void");
+            let mut result_symbol: Option<SymbolId> = None;
+            for clause in &method.contracts {
+                let allow_result = non_void && clause.kind == ContractKind::Ensures;
+                self.resolve_contract_clause(clause, allow_result, &mut result_symbol);
+            }
+            self.scopes.pop_scope();
+        }
     }
 
     fn resolve_struct(&mut self, structure: &StructDecl) {

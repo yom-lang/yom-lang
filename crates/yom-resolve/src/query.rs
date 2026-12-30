@@ -33,12 +33,16 @@ pub fn visible_symbol_ids(
     for symbol in resolution.symbols().symbols() {
         let module_scope = match symbol.kind {
             SymbolKind::Builtin => true,
-            SymbolKind::Function | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Module => {
-                symbol.span.is_some()
-            }
-            SymbolKind::Method | SymbolKind::Parameter | SymbolKind::Local | SymbolKind::Result => {
-                false
-            }
+            SymbolKind::Function
+            | SymbolKind::Struct
+            | SymbolKind::Enum
+            | SymbolKind::Trait
+            | SymbolKind::Module => symbol.span.is_some(),
+            SymbolKind::Method
+            | SymbolKind::TraitMethod
+            | SymbolKind::Parameter
+            | SymbolKind::Local
+            | SymbolKind::Result => false,
         };
         if module_scope {
             add_visible(&mut visible, resolution, symbol.id);

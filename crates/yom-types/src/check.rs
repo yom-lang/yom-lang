@@ -1,6 +1,7 @@
 //! Type inference and checking for the Phase 1 foundation.
 
 mod generics;
+mod traits;
 pub use generics::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
 
 use std::collections::{HashMap, HashSet};
@@ -168,6 +169,25 @@ fn os_enum_from_name(name: &str) -> Option<OsEnum> {
 /// constructor syntax at all.
 fn is_reserved_sealed_type(name: &str) -> bool {
     matches!(name, "Arguments" | "ProcessOutput" | "JsonValue" | "Child")
+}
+
+/// Compiler-known protocol trait names reserved in the type namespace
+/// (ADR-032, owner decision U-9).
+pub const PROTOCOL_TRAIT_NAMES: [&str; 9] = [
+    "Copy",
+    "Clone",
+    "Transfer",
+    "ShareSafe",
+    "Equatable",
+    "Hashable",
+    "Ordered",
+    "Iterator",
+    "Display",
+];
+
+/// Returns whether `name` is a reserved protocol trait name.
+pub fn is_protocol_trait_name(name: &str) -> bool {
+    PROTOCOL_TRAIT_NAMES.contains(&name)
 }
 
 /// Returns the sealed owned type named `name` (ADR-029/ADR-030/
@@ -1442,6 +1462,8 @@ struct TypeChecker<'a, 'm> {
     struct_symbols: HashMap<String, SymbolId>,
     struct_templates: HashMap<SymbolId, &'m yom_ast::StructDecl>,
     enum_templates: HashMap<SymbolId, (&'m yom_ast::EnumDecl, Vec<u32>)>,
+    trait_symbols: HashMap<String, SymbolId>,
+    trait_declarations: HashMap<SymbolId, &'m yom_ast::TraitDecl>,
     nominal_instances: HashMap<(SymbolId, Vec<Type>), SymbolId>,
     nominal_arguments: HashMap<SymbolId, (SymbolId, Vec<Type>)>,
     // During declaration resolution, fields may refer to incomplete types.
@@ -1539,6 +1561,8 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             struct_symbols: HashMap::new(),
             struct_templates: HashMap::new(),
             enum_templates: HashMap::new(),
+            trait_symbols: HashMap::new(),
+            trait_declarations: HashMap::new(),
             nominal_instances: HashMap::new(),
             nominal_arguments: HashMap::new(),
             pending_structs: Some(Vec::new()),
@@ -1761,6 +1785,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             || name.name == "JsonError"
             || os_enum_from_name(&name.name).is_some()
             || is_reserved_sealed_type(&name.name)
+            || is_protocol_trait_name(&name.name)
         {
             self.error(
                 DiagnosticCode::BUILTIN_TYPE_REDEFINED,
@@ -1829,6 +1854,14 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                     .insert(enumeration.name.name.clone(), symbol);
             }
         }
+        for declaration in &module.traits {
+            if let Some(symbol) = self.resolution.symbol_at(declaration.name.span) {
+                self.trait_symbols
+                    .insert(declaration.name.name.clone(), symbol);
+                self.trait_declarations.insert(symbol, declaration);
+            }
+        }
+        self.validate_trait_declarations(module);
         // Display names are available before any field/payload type is
         // resolved so interned `Option[T]` specializations created
         // during that resolution get readable names (`Option[int]`,
@@ -8308,7 +8341,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Function
             | SymbolKind::Struct
             | SymbolKind::Enum
-            | SymbolKind::Method => {
+            | SymbolKind::Trait
+            | SymbolKind::Method
+            | SymbolKind::TraitMethod => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,
                     format!(
@@ -9142,7 +9177,9 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             | SymbolKind::Result
             | SymbolKind::Struct
             | SymbolKind::Enum
+            | SymbolKind::Trait
             | SymbolKind::Method
+            | SymbolKind::TraitMethod
             | SymbolKind::Module => {
                 self.error(
                     DiagnosticCode::INVALID_CALL,

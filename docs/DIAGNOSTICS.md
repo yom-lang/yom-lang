@@ -1,5 +1,12 @@
 # Diagnostics
 
+`E2028` (error, ADR-032): invalid trait declaration: a reserved protocol or
+compiler type name, a duplicate method, a method without a `self`/`mut self`
+receiver, an unknown or wrongly instantiated supertrait, a supertrait cycle,
+or conflicting inherited method signatures. Fix the trait header or signature
+at the reported location. `E2029`–`E2031` are reserved for trait
+implementations, unsatisfied bounds and ambiguous methods.
+
 `E2032` (error, ADR-032): invalid or unsupported generic use. If the checker
 cannot infer a parameter, supply the expected result type where applicable
 or write all type arguments. If typed arguments disagree, the conflict

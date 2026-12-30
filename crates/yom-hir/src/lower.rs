@@ -1290,7 +1290,9 @@ impl Lowerer<'_> {
                     Some(
                         SymbolKind::Struct
                         | SymbolKind::Enum
+                        | SymbolKind::Trait
                         | SymbolKind::Method
+                        | SymbolKind::TraitMethod
                         | SymbolKind::Module,
                     ) => {
                         return Err(self.internal(
