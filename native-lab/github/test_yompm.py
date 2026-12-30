@@ -12,6 +12,9 @@ import yompm as pm
 EXAMPLE = Path(__file__).resolve().parent / "example/library"
 ID = "github.com/team/math@v1.0.0"
 COMMIT = "a" * 40
+WINDOWS = os.name == "nt"
+SUFFIX = ".lib" if WINDOWS else ".a"
+REPORT = "native-static-libs: " + ("m.lib" if WINDOWS else "-lm")
 ROOT = Path("vendor/arithmetic")
 ENTRY = "src/library.yom"
 
@@ -136,11 +139,21 @@ class Lab(unittest.TestCase):
 
     def test_links_and_rollback(self):
         Path("other").mkdir()
-        pm.VENDOR.symlink_to("other")
-        self.cli("add", ID, error="file type")
-        pm.VENDOR.unlink()
+        if WINDOWS:
+            import _winapi
+            _winapi.CreateJunction(str(Path("other").absolute()), str(pm.VENDOR.absolute()))
+            try:
+                self.cli("add", ID, error="file type")
+            finally:
+                pm.VENDOR.rmdir()
+        else:
+            pm.VENDOR.symlink_to("other")
+            self.cli("add", ID, error="file type")
+            pm.VENDOR.unlink()
         with patch.object(Path, "replace", side_effect=OSError("failed lock")):
             self.cli("add", ID, calls=3, error="failed lock")
+        if WINDOWS:
+            return
         self.cli("add", ID, calls=3)
         (ROOT / ENTRY).unlink()
         (ROOT / ENTRY).symlink_to(Path("other").absolute())
@@ -166,21 +179,23 @@ class Lab(unittest.TestCase):
             self.files = native if path.startswith("/other/") else source
             return get(domain, path, limit)
         self.fetch = route
-        native["lib/zipped.a"] = b"changed"
+        native["lib/zipped" + SUFFIX] = b"changed"
         self.cli("restore", error="digest", calls=5)
-        native["lib/zipped.a"] = b"fixture"
+        native["lib/zipped" + SUFFIX] = b"fixture"
         self.cli("restore", calls=5)
         self.cli("verify")
 
     def test_pack(self):
         self.assertEqual(pkg.library_names("native-static-libs: a.lib b.lib a.lib", pkg.WINDOWS),
                          ["a", "b"])
-        Path("input.a").write_bytes(b"fixture")
-        args = ["pack", "math", "1.0.0", "count", "yom_math_v1_count", "input.a", "note", "out"]
-        for bad in ["-lm -Wl,foo", "-lm ../x.a", "-lbad/path", ""]:
+        library = "input" + SUFFIX
+        Path(library).write_bytes(b"fixture")
+        args = ["pack", "math", "1.0.0", "count", "yom_math_v1_count", library, "note", "out"]
+        for bad in ["m.lib /foo", "../x.lib", "bad/path.lib", ""] if WINDOWS else [
+                "-lm -Wl,foo", "-lm ../x.a", "-lbad/path", ""]:
             Path("note").write_text("native-static-libs: " + bad)
             self.cli(*args, error="native-static" if not bad else "unsupported")
-        Path("note").write_text("note: native-static-libs: -lm -lc -lm")
+        Path("note").write_text("note: " + REPORT + (" c.lib m.lib" if WINDOWS else " -lc -lm"))
         self.cli(*args)
         self.cli(*args, error="destination exists")
         obj = pkg.decode(Path("out/native.json").read_bytes())
@@ -189,7 +204,7 @@ class Lab(unittest.TestCase):
 
     def native(self, name):
         self.files = pkg.assemble(name, "1.0.0", "count", "yom_shared_v1_count",
-                                  b"fixture", "native-static-libs: -lm")
+                                  b"fixture", REPORT)
 
     def test_native_symbols(self):
         self.native("first")
@@ -202,7 +217,8 @@ class Lab(unittest.TestCase):
     def test_native_metadata(self):
         self.native("first")
         raw = self.files["native.json"]
-        for key, value in [("schema", True), ("abi_major", 2), ("target", pkg.WINDOWS),
+        other = pkg.LINUX if WINDOWS else pkg.WINDOWS
+        for key, value in [("schema", True), ("abi_major", 2), ("target", other),
                            ("system_libraries", ["-lm"])]:
             self.files["native.json"] = pkg.encode({**pkg.decode(raw), key: value})
             self.cli("add", ID, calls=3, error=key)
@@ -211,7 +227,7 @@ class Lab(unittest.TestCase):
         self.files["native.json"] = b'{"schema":1,' + raw[1:]
         self.cli("add", ID, calls=3, error="duplicate")
         self.files["native.json"] = raw
-        self.files["lib/first.a"] = b"changed"
+        self.files["lib/first" + SUFFIX] = b"changed"
         self.cli("add", ID, calls=4, error="digest")
 
 

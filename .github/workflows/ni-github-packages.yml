@@ -1,0 +1,48 @@
+name: GitHub package qualification
+on:
+  push:
+    branches: [ni/github-packages]
+    paths:
+      - native-lab/github/**/*.py
+      - native-lab/github/example/**
+      - .github/workflows/ni-github-packages.yml
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Exercise package fixtures and live public repositories
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $binary = 'yom'
+          if ($IsWindows) {
+            $binary = 'yom.exe'
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (!$vs) { throw 'MSVC x64 tools missing' }
+            Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          }
+          rustup default stable
+          rustc -vV
+          Set-Location native-lab/github
+          python -m unittest -v test_yompm
+          Set-Location ../..
+          cargo build --locked -p yom-cli
+          $yom = (Resolve-Path "target/debug/$binary").Path
+          Set-Location native-lab/github
+          python qualify.py $yom

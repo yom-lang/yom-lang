@@ -1,0 +1,7 @@
+pub fn needed(goal: int, available: int) -> int:
+    requires goal >= 0
+    requires available >= 0
+    ensures result >= 0
+    if goal > available:
+        return goal - available
+    return 0
