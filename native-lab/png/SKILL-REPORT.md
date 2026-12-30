@@ -112,6 +112,16 @@ the skill as written fails, misleads, or cannot be completed.
   should state the consumer's runtime model and warn that probe
   linkage does not prove consumer linkage.
 
+- D11 (environment hazard, AGENTS/skill silent): the default rbuild
+  profile syncs every worktree to the SAME remote source dir and
+  target volume. A concurrent sync from another worktree (dx/alpha5
+  trait work) overwrote sources mid-job and produced phantom
+  compile errors referencing code that does not exist at this
+  branch's commit (job 3563e6a15a87). Fresh CI builds are the
+  unaffected oracle. Authors should either use a per-worktree
+  rbuild project (the native-lab/.rbuild.json pattern) for
+  qualification runs or treat mixed-source failures accordingly.
+
 ## Decisions that required reading beyond the skill
 
 - libpng API selection (low-level vs simplified): required png.h
@@ -215,9 +225,20 @@ honestly as gaps G1/G7 rather than papered over.
 
 ## Reproducibility by another agent
 
-TBD after implementation: whether this report + INTERFACE.md +
-check.py suffice for a fresh agent to rebuild both archives and pass
-both hosts without asking the author.
+Assessment after implementation: a fresh agent with only this
+report, INTERFACE.md and check.py would still have needed three
+things that cost remote jobs to discover here: (1) the canonical
+cross-module signature restriction (D8/L6 - now documented in this
+report, absent from the skill); (2) the Windows /MT-vs-/MD consumer
+link interaction (D10); (3) that the rbuild remote source/target is
+shared across worktrees, so concurrent syncs can mix sources
+mid-job (observed once; the skill/AGENTS do not warn about it).
+With D8/D10 folded into the skill and the shared-builder caveat
+noted, the remaining path (interface -> spike -> provider ->
+check.py -> dual-host CI) is fully scripted in this package and
+was executed end-to-end (Linux rbuild job 2db22f34b836; Actions
+run 52852668233 both hosts). Verdict: reproducible with the
+documented pitfalls; not yet reproducible from the skill alone.
 
 ## Recommended improvements (ranked)
 
