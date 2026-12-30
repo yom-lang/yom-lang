@@ -2,7 +2,7 @@
   "id": "PM-01",
   "phase": 4,
   "title": "First request-library native package (ureq http_demo)",
-  "status": "review",
+  "status": "completed",
   "required_phase_gate": "P3",
   "dependencies": ["YC-01"],
   "specifications": [
@@ -68,6 +68,7 @@
   ],
   "review_required": true,
   "evidence": [
+    "Independent design/implementation review ACCEPT (ses_d39de78e9ffeD6GWMMIK9PwOrL): no blocking findings. It confirmed validated system_libraries, real independent ureq Cargo staticlib, linker arg safety, artifact checks, loopback tests, and package-manager seed boundaries.",
     "Linux fmt check passed: rbuild 20261230T135753Z-6d402879a5af.",
     "Linux native::tests 12 passed (20261230T134055Z-24123fec3e02).",
     "Linux linker::tests 19 passed (20261230T134055Z-194d34e2fb9a).",
