@@ -126,6 +126,20 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 }
 
 #[test]
+fn generic_forwarding_transfers_and_writes_back() {
+    let source = concat!(
+        "fn pass[T](take x: T) -> T:\n    return x\n",
+        "fn replace[T](mut dst: T, take src: T):\n    dst = pass(move src)\n",
+        "fn relay[T](mut dst: T, take src: T):\n    let next = pass(move src)\n",
+        "    replace(mut dst, move next)\n",
+        "fn main():\n    var text = \"old\"\n    let fresh = \"new\"\n",
+        "    relay(mut text, move fresh)\n    print(text)\n",
+        "    var n = 1\n    let m = 8\n    relay(mut n, move m)\n    print(n)\n",
+    );
+    parity("forward_modes", source, 6, "new\n8\n");
+}
+
+#[test]
 fn generic_procedures_forward_and_drop_owned_arguments() {
     let source = concat!(
         "fn log[T](x: T, n: int):\n    ensures n >= 0\n",
@@ -630,6 +644,34 @@ fn invalid_templates_and_ownership_fail_before_codegen() {
         ),
         (
             "fn bad[T](x: T) -> T:\n    let y = x\n    return y\nfn main():\n    let s = \"s\"\n    print(bad(s))\n",
+            "E2001",
+        ),
+        (
+            "fn drop_it[T](take x: T):\n    return\nfn bad[T](take x: T):\n    drop_it(x)\nfn main():\n    print(0)\n",
+            "E2010",
+        ),
+        (
+            "fn drop_it[T](take x: T):\n    return\nfn bad[T](x: T):\n    drop_it(move x)\nfn main():\n    print(0)\n",
+            "E2001",
+        ),
+        (
+            "fn bad[T](x: T, y: T):\n    x = y\nfn main():\n    print(0)\n",
+            "E2004",
+        ),
+        (
+            "fn edit[T](mut x: T):\n    return\nfn bad[T](x: T):\n    edit(mut x)\nfn main():\n    print(0)\n",
+            "E2004",
+        ),
+        (
+            "fn both[T](mut x: T, y: T):\n    return\nfn bad[T](mut x: T):\n    both(mut x, x)\nfn main():\n    print(0)\n",
+            "E2021",
+        ),
+        (
+            "fn edit[T](mut x: T) -> int:\n    return 1\nfn both[T](x: T, n: int):\n    return\nfn bad[T](mut x: T):\n    both(x, edit(mut x))\nfn main():\n    print(0)\n",
+            "E2021",
+        ),
+        (
+            "fn drop_it[T](take x: T):\n    return\nfn bad[T](take x: T) -> T:\n    drop_it(move x)\n    return x\nfn main():\n    let n = 1\n    print(bad(move n))\n",
             "E2001",
         ),
         (

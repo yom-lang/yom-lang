@@ -2637,7 +2637,9 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
     fn remap_value(value: &mut TemplateValue, map: &dyn Fn(SymbolId) -> SymbolId) {
         match value {
             TemplateValue::Fixed(expr) => remap_expr(expr, map),
-            TemplateValue::Variant(_, _, payload) => remap_value(payload, map),
+            TemplateValue::Variant(_, _, payload) | TemplateValue::Argument(_, _, payload) => {
+                remap_value(payload, map)
+            }
             TemplateValue::Call(_, args) => {
                 for arg in args {
                     remap_value(arg, map);
@@ -2656,8 +2658,11 @@ fn remap_template(block: &mut yom_hir::TemplateBlock, map: &dyn Fn(SymbolId) -> 
                 }
                 remap_template(body, map);
             }
+            TemplateStmt::Assign(target, value) => {
+                remap_value(target, map);
+                remap_value(value, map);
+            }
             TemplateStmt::Bind(_, _, _, value)
-            | TemplateStmt::Assign(_, value)
             | TemplateStmt::Return(value)
             | TemplateStmt::Expr(value)
             | TemplateStmt::Assert(value) => remap_value(value, map),

@@ -4,8 +4,8 @@
 [P4.01](phase-04/P4.01.json) generic declaration parsing independently accepted
 at `a9dd7e1`. [P4.02](phase-04/P4.02.json) inference independently accepted
 at `2a81cd1`. [P4.03](phase-04/P4.03.json) is in progress. Private templates
-support inferred and annotated locals, reassignment, and nested read-only
-generic calls in initializers, conditions, statements and returns. Procedures
+support inferred and annotated locals, reassignment, and nested generic
+calls with read, `mut` and `move` arguments. Procedures
 check postconditions on bare return and fallthrough. Each specialization checks
 ownership. Recursive calls reuse reserved instances. Contracts can check concrete
 primitive parameters and results. Generic bodies support assertions,

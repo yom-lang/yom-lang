@@ -210,7 +210,7 @@ at runtime; it is a value, not a type argument.
 
 Generic bodies can use initialized `let` and `var` bindings for concrete
 primitive expressions. Each specialization has its own local bindings.
-As in concrete functions, only `var` allows reassignment.
+As in concrete functions, use `var` for a local that will be reassigned.
 
 The initializer can also be a parameter or local of type `T`. For example:
 
@@ -228,10 +228,27 @@ fn select[T](take x: T, take y: T, replace: bool) -> T:
 can be copied. A binding of type `T` cannot receive a different type
 parameter `U`, even if one call happens to use `int` for both.
 
-A generic call with read parameters can initialize a binding or supply
+A generic call can initialize a binding or supply
 a new value for a mutable binding. For example, `let next: T = walk(x, n)`
 stores the result of one call. The callee's contracts run at that call,
 before the caller uses `next`.
+
+To replace a caller's value, pass the destination as `mut` and transfer
+the replacement with `move`. The same spelling works inside a generic
+helper:
+
+```yom
+fn replace[T](mut dst: T, take src: T):
+    dst = src
+
+fn relay[T](mut dst: T, take src: T):
+    replace(mut dst, move src)
+```
+
+`replace(dst, src)` would pass two reads. With the explicit modifiers,
+the caller sees the new `dst` and `src` is consumed, even for `int`.
+Keep the arguments distinct: `replace(mut x, move x)` would transfer
+the very binding being updated.
 
 Generic functions can use ordinary `requires` and `ensures` on values of
 known primitive type. For example, instead of duplicating the same check

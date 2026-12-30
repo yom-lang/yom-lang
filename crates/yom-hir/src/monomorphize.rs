@@ -17,6 +17,18 @@ fn specialize_value(
 ) -> Option<HirExpr> {
     use crate::TemplateValue;
     match value {
+        TemplateValue::Argument(span, mode, inner) => {
+            let inner = Box::new(specialize_value(inner, instance, params, results)?);
+            Some(HirExpr {
+                ty: inner.ty,
+                span: *span,
+                kind: match mode {
+                    yom_ast::ParamMode::Take => HirExprKind::MoveArg(inner),
+                    yom_ast::ParamMode::Mut => HirExprKind::MutArg(inner),
+                    _ => return None,
+                },
+            })
+        }
         TemplateValue::Variant(site, variant_index, payload) => {
             let enum_symbol = *instance.constructors.get(site)?;
             Some(HirExpr {
@@ -90,8 +102,12 @@ fn specialize_block(
                     value: Some(expression(value, ty)?),
                 }
             }
-            TemplateStmt::Assign(index, value) => {
-                let (symbol, target_ty) = binding(*index)?;
+            TemplateStmt::Assign(target, value) => {
+                let target = specialize_value(target, instance, params, results)?;
+                let HirExprKind::Local(symbol) = target.kind else {
+                    return None;
+                };
+                let target_ty = target.ty;
                 HirStmtKind::Assign {
                     target: crate::HirLValue::Local(symbol),
                     target_ty,

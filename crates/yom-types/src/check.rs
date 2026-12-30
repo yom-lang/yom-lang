@@ -1465,6 +1465,7 @@ struct TypeChecker<'a, 'm> {
     /// symbol (P3.01). Used to tell an owned `take` parameter from a
     /// borrowed read/`mut` one when a value is moved or mutated through.
     current_param_modes: HashMap<SymbolId, ParamMode>,
+    symbolic_roots: HashSet<SymbolId>,
     /// Resolved symbols introduced by `with` bindings in the current
     /// function (P3.12, ADR-023). A use resolving to one of these
     /// symbols is a whole-owner use of a scoped owner, which the
@@ -1543,6 +1544,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
             field_defaults: HashMap::new(),
             local_types: HashMap::new(),
             current_param_modes: HashMap::new(),
+            symbolic_roots: HashSet::new(),
             scoped_symbols: HashSet::new(),
             current_return: Type::void(),
             loop_depth: 0,
@@ -2387,6 +2389,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         self.current_return = return_type;
         self.local_types.clear();
         self.current_param_modes.clear();
+        self.symbolic_roots.clear();
         self.scoped_symbols.clear();
         self.loop_depth = 0;
         self.current_self_struct = self_struct;
@@ -5945,6 +5948,11 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         let operand = unwrap_argument(expr);
         match &operand.kind {
             ExprKind::Name(_) => {
+                // An unconstrained binding may hold a handle across later operands.
+                let root = self.place_root(operand)?;
+                if self.symbolic_roots.contains(&root) {
+                    return Some(root);
+                }
                 let ty = self.place_type(operand)?;
                 let is_handle = matches!(
                     ty,
@@ -5958,7 +5966,7 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
                         | Type::Primitive(Primitive::String | Primitive::Buffer)
                 );
                 if is_handle || argument_mode(expr) == ParamMode::Mut {
-                    self.place_root(operand)
+                    Some(root)
                 } else {
                     None
                 }

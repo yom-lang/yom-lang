@@ -404,7 +404,10 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    requires positive(n)\n    ensures result == old(n)\n",
             "    ensures result < 10\n    var total = n - 1\n    total = total + 1\n    return total\n",
             "fn id[T](x: T) -> T:\n    return x\n",
-            "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
+            "fn replace[T](mut dst: T, take src: T):\n    dst = src\n",
+            "fn forward[T](x: T, n: int) -> int:\n    var arg = 0\n    let input = n\n",
+            "    replace(mut arg, move input)\n    let local: T = x\n",
+            "    let answer = id(checked(Option.Some(local), id(arg)))\n    return answer\n",
             "struct Box[T]:\n    value: T\n",
             "enum Item[T]:\n    Value(T) = 7\n",
             "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n",
@@ -435,6 +438,16 @@ fn private_generic_contracts_relocate_with_their_module() {
         first_line(&output.stderr),
         "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
     );
+}
+
+#[test]
+fn generic_forwarding_keeps_callee_contract_span() {
+    let source = concat!(
+        "fn accept[T](take x: T, n: int):\n    requires n > 0\n    print(n)\n",
+        "fn relay[T](take x: T):\n    accept(move x, 0)\n",
+        "fn main():\n    let text = \"owned\"\n    relay(move text)\n",
+    );
+    assert_native_contract_failure(source, "relay", "", "precondition", "accept", 2, 5);
 }
 
 #[test]

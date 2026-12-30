@@ -243,11 +243,40 @@ impl Lowerer<'_> {
         self.symbolic_locals.get(&id).copied()
     }
 
+    fn template_binding(
+        &self,
+        expr: &Expr,
+        request: &yom_types::GenericInstance,
+    ) -> Option<crate::TemplateValue> {
+        let ExprKind::Name(name) = &expr.kind else {
+            return None;
+        };
+        if let Some(index) = self.symbolic_local(name) {
+            return Some(crate::TemplateValue::Local(index, expr.span));
+        }
+        let id = self.resolution.symbol_at(name.span)?;
+        let symbol = self.instance_locals.get(&id)?;
+        let index = request.params.iter().position(|p| p.symbol == *symbol)?;
+        Some(crate::TemplateValue::Parameter(index, expr.span))
+    }
+
     fn template_value(
         &mut self,
         expr: &Expr,
         request: &yom_types::GenericInstance,
     ) -> Result<crate::TemplateValue, Box<Diagnostic>> {
+        if let ExprKind::MoveArg(inner) | ExprKind::MutArg(inner) = &expr.kind {
+            let mode = if matches!(expr.kind, ExprKind::MoveArg(_)) {
+                yom_ast::ParamMode::Take
+            } else {
+                yom_ast::ParamMode::Mut
+            };
+            return Ok(crate::TemplateValue::Argument(
+                expr.span,
+                mode,
+                Box::new(self.template_value(inner, request)?),
+            ));
+        }
         if let Some(&symbol) = request.constructors.get(&expr.span)
             && let ExprKind::Call { callee, args, .. } = &expr.kind
             && let ExprKind::Member { object, field } = &callee.kind
@@ -271,18 +300,8 @@ impl Lowerer<'_> {
                 .collect::<Result<_, _>>()?;
             return Ok(crate::TemplateValue::Call(expr.span, args));
         }
-        if let ExprKind::Name(name) = &expr.kind {
-            if let Some(index) = self.symbolic_local(name) {
-                return Ok(crate::TemplateValue::Local(index, expr.span));
-            }
-            let id = self.symbol_at(name, "template parameter")?;
-            if let Some(index) = request
-                .params
-                .iter()
-                .position(|p| self.instance_locals.get(&id) == Some(&p.symbol))
-            {
-                return Ok(crate::TemplateValue::Parameter(index, expr.span));
-            }
+        if let Some(binding) = self.template_binding(expr, request) {
+            return Ok(binding);
         }
         Ok(crate::TemplateValue::Fixed(self.lower_expr(expr)?))
     }
@@ -311,10 +330,8 @@ impl Lowerer<'_> {
                     target,
                     op: yom_ast::AssignOp::Assign,
                     value,
-                } if let ExprKind::Name(name) = &target.kind
-                    && let Some(index) = self.symbolic_local(name) =>
-                {
-                    TemplateStmt::Assign(index, self.template_value(value, request)?)
+                } if let Some(binding) = self.template_binding(target, request) => {
+                    TemplateStmt::Assign(Box::new(binding), self.template_value(value, request)?)
                 }
                 StmtKind::Let { .. } | StmtKind::Assign { .. } => {
                     let mut local = self.lower_statement(stmt)?;

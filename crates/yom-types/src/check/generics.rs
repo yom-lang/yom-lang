@@ -701,30 +701,32 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
                 StmtKind::Assign { target, op, value }
                     if let ExprKind::Name(name) = &target.kind
-                        && let Some(id) = self.resolution.symbol_at(name.span)
-                        && let Some(&slot) = body.slots.get(&id)
-                        && self.resolution.symbols().get(id)?.kind == SymbolKind::Local
-                        && !(slot.resolve(&[]).is_some() && self.fixed_expression(value, None)) =>
+                        && let Some(id) = self.resolution.symbol_at(name.span) =>
                 {
+                    let binding = self.resolution.symbols().get(id)?;
+                    if binding.kind == SymbolKind::Local
+                        && self.fixed_expression(target, None)
+                        && self.fixed_expression(value, None)
+                    {
+                        self.check_statement(statement);
+                        continue;
+                    }
+                    let slot = *body.slots.get(&id)?;
                     if *op != AssignOp::Assign {
                         return None;
                     }
-                    if !self.resolution.symbols().get(id)?.mutable {
+                    if !binding.mutable {
                         self.error(
                             DiagnosticCode::IMMUTABLE_ASSIGNMENT,
-                            "use `var` for a binding that is reassigned",
+                            if binding.kind == SymbolKind::Parameter {
+                                "use a `mut` parameter to replace the caller's value"
+                            } else {
+                                "use `var` for a binding that is reassigned"
+                            },
                             target.span,
                         );
                     }
                     self.template_operand(f, body, value, Some(slot))?;
-                }
-                StmtKind::Assign { target, value, .. }
-                    if let ExprKind::Name(name) = &target.kind
-                        && let Some(id) = self.resolution.symbol_at(name.span)
-                        && self.resolution.symbols().get(id)?.kind == SymbolKind::Local
-                        && self.fixed_expression(value, None) =>
-                {
-                    self.check_statement(statement);
                 }
                 StmtKind::Expr(expr) if let ExprKind::Call { callee, args, .. } = &expr.kind => {
                     if self.is_builtin_callee(callee)
@@ -850,6 +852,12 @@ impl<'m> TypeChecker<'_, 'm> {
             inputs: indices,
         };
         self.check_template_block(&f.body, f, &mut body)?;
+        for (&id, slot) in &body.slots {
+            if matches!(slot, GenericSlot::Parameter(_)) {
+                self.symbolic_roots.insert(id);
+            }
+        }
+        self.check_borrow_overlaps_block(&f.body);
         // Inference visits stronger evidence first; expansion follows source order.
         body.calls.sort_by_key(|call| call.span.start());
         if result != GenericSlot::Fixed(Primitive::Void) && !block_always_returns(&f.body) {
@@ -926,21 +934,19 @@ impl<'m> TypeChecker<'_, 'm> {
         let template = self.resolution.symbol_at(name.span)?;
         let sig = self.generics.get(&template)?;
         let out = GenericSlot::from_result(&sig.output)?;
-        if sig.inputs.len() != args.len()
-            || sig
-                .declaration
-                .params
-                .iter()
-                .any(|p| p.mode != ParamMode::Read)
-        {
+        if sig.inputs.len() != args.len() {
             return None;
         }
+        let params = &sig.declaration.params;
         let mut slots = vec![None; sig.declaration.type_params.len()];
         let inputs = sig
             .inputs
             .iter()
             .map(GenericSlot::from_pattern)
             .collect::<Option<Vec<_>>>()?;
+        for (arg, param) in args.iter().zip(params) {
+            self.check_argument_mode(arg, param.mode, &param.name.name, &name.name);
+        }
         if let Some(explicit) = type_args {
             if explicit.len() != slots.len() {
                 self.error(
@@ -968,7 +974,10 @@ impl<'m> TypeChecker<'_, 'm> {
             slots[i] = slots[i].or(expected.map(ForwardType::Direct));
         }
         let mut constructors = Vec::new();
-        let mut operands: Vec<_> = inputs.into_iter().zip(args).collect();
+        let mut operands: Vec<_> = inputs
+            .into_iter()
+            .zip(args.iter().map(unwrap_argument))
+            .collect();
         operands.sort_by_cached_key(|(_, arg)| self.evidence_priority(arg));
         for (slot, arg) in operands {
             let context = match slot {

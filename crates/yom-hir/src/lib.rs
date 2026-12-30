@@ -57,6 +57,8 @@ pub enum TemplateValue {
     Local(usize, SourceSpan),
     /// Direct call identified by its expression span.
     Call(SourceSpan, Vec<TemplateValue>),
+    /// Explicit transfer or exclusive borrow, retaining the modifier span.
+    Argument(SourceSpan, yom_ast::ParamMode, Box<TemplateValue>),
     /// Single-payload constructor with a per-instance enum identity.
     Variant(SourceSpan, usize, Box<TemplateValue>),
     /// A checked expression independent of the substitution.
@@ -68,8 +70,8 @@ pub enum TemplateValue {
 pub enum TemplateStmt {
     /// Local index, source name, mutability and initializer.
     Bind(usize, String, bool, TemplateValue),
-    /// Reassign an existing symbolic local.
-    Assign(usize, TemplateValue),
+    /// Reassign a local or a mutable parameter.
+    Assign(Box<TemplateValue>, TemplateValue),
     /// A fully checked statement independent of the substitution.
     Fixed(Box<HirStmt>),
     /// Call evaluated for its effects.
