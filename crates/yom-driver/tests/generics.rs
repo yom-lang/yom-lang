@@ -125,13 +125,15 @@ fn recursive_edges_reuse_reserved_keys_before_depth_checks() {
 fn generic_struct_fields_supply_context_before_literal_defaults() {
     let source = concat!(
         "struct Duo[T]:\n    left: T\n    right: T\n",
+        "struct Tag[T]:\n    value: int\n",
         "fn id[T](x: T) -> T:\n    return x\n",
         "fn main():\n    let n: u8 = 7\n",
         "    let a = Duo { right: id(2), left: n }\n",
         "    let b: Duo[u8] = a\n    print(b.left)\n    print(b.right)\n",
         "    let c = Duo { left: 4, right: 9 }\n    print(c.right)\n",
+        "    let tag: Tag[bool] = Tag { value: c.left }\n    print(tag.value)\n",
     );
-    parity("inferred_pair", source, 1, "7\n2\n9\n");
+    parity("inferred_pair", source, 1, "7\n2\n9\n4\n");
 }
 
 #[test]
@@ -269,6 +271,14 @@ fn generic_contracts_use_concrete_parameters_across_instances() {
 fn invalid_templates_and_ownership_fail_before_codegen() {
     let path = std::env::temp_dir().join(format!("generic-errors-{}.yom", std::process::id()));
     for (source, code) in [
+        (
+            "struct Box[T]:\n    value: T\n    n: int = 0\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
+        (
+            "struct Box[T]:\n    value: T\n    fn count(self) -> int:\n        return 1\nfn main():\n    print(0)\n",
+            "E2032",
+        ),
         (
             "struct Duo[T]:\n    a: T\n    b: T\nfn main():\n    let d = Duo { a: 1 }\n",
             "E2017",

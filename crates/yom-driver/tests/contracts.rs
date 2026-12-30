@@ -404,7 +404,8 @@ fn private_generic_contracts_relocate_with_their_module() {
             "    ensures result < 10\n    var total = n - 1\n    total = total + 1\n    return total\n",
             "fn id[T](x: T) -> T:\n    return x\n",
             "fn forward[T](x: T, n: int) -> int:\n    let arg = n\n    let local: T = x\n    let answer = id(checked(local, id(arg)))\n    return answer\n",
-            "pub fn count(n: int) -> int:\n    return forward(true, n)\n",
+            "struct Box[T]:\n    value: T\n",
+            "pub fn count(n: int) -> int:\n    let boxed = id(Box { value: n })\n    return forward(true, boxed.value)\n",
         ),
     )
     .unwrap();
@@ -414,7 +415,8 @@ fn private_generic_contracts_relocate_with_their_module() {
         concat!(
             "import counts\n",
             "fn checked[T](x: T, n: int) -> int:\n    return n\n",
-            "fn main():\n    print(checked(true, 12))\n    print(counts.count(10))\n",
+            "struct Box[T]:\n    flag: bool\n    value: T\n",
+            "fn main():\n    let b = Box { flag: true, value: 12 }\n    print(checked(b, b.value))\n    print(counts.count(10))\n",
         ),
     )
     .unwrap();
@@ -428,6 +430,17 @@ fn private_generic_contracts_relocate_with_their_module() {
         first_line(&output.stderr),
         "fatal error: postcondition failed in function `counts.checked` at line 6, column 5"
     );
+}
+
+#[test]
+fn generic_fields_run_in_written_order_before_construction() {
+    let source = concat!(
+        "struct Duo[T]:\n    a: T\n    b: T\n",
+        "fn left[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn right[T](x: T, n: int) -> T:\n    requires n > 0\n    return x\n",
+        "fn main():\n    let d = Duo { b: left(1, 0), a: right[u8](2, 0) }\n",
+    );
+    assert_native_contract_failure(source, "field_order", "", "precondition", "left", 5, 5);
 }
 
 #[test]

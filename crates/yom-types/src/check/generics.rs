@@ -259,14 +259,8 @@ impl<'m> TypeChecker<'_, 'm> {
             );
             return Type::Error;
         }
-        operands.sort_by_cached_key(|(value, _)| self.evidence_priority(value));
-        for (value, pattern) in operands {
-            let expected = self.substitute(&pattern, &bindings, value.span);
-            let actual = self.infer_expr_inner(value, expected);
-            self.info.record_expr(value.span, actual);
-            if !self.constrain(&pattern, actual, value.span, &mut bindings) {
-                return Type::Error;
-            }
+        if !self.check_operands(&mut operands, &mut bindings) {
+            return Type::Error;
         }
         let Some(types) = bindings.values.into_iter().collect::<Option<Vec<_>>>() else {
             self.error(
@@ -890,6 +884,25 @@ impl<'m> TypeChecker<'_, 'm> {
         Pattern::Known(self.resolve_type(ty, allow_void))
     }
 
+    // Inference order only. Lowering retains the original AST evaluation order.
+    fn check_operands<P: std::borrow::Borrow<Pattern>>(
+        &mut self,
+        operands: &mut [(&Expr, P)],
+        bindings: &mut Bindings<'_>,
+    ) -> bool {
+        operands.sort_by_cached_key(|(arg, _)| self.evidence_priority(unwrap_argument(arg)));
+        for (arg, pattern) in operands.iter() {
+            let pattern = pattern.borrow();
+            let context = self.substitute(pattern, bindings, arg.span);
+            let actual = self.infer_expr_inner(arg, context);
+            self.info.record_expr(arg.span, actual);
+            if !self.constrain(pattern, actual, arg.span, bindings) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn constrain(
         &mut self,
         pattern: &Pattern,
@@ -1046,14 +1059,8 @@ impl<'m> TypeChecker<'_, 'm> {
             .zip(&sig.inputs)
             .map(|(arg, pattern)| self.payload_constraint(arg, pattern, |c| constructors.push(c)))
             .collect();
-        operands.sort_by_cached_key(|(arg, _)| self.evidence_priority(unwrap_argument(arg)));
-        for (arg, pattern) in operands {
-            let context = self.substitute(pattern, &bindings, arg.span);
-            let actual = self.infer_expr_inner(arg, context);
-            self.info.record_expr(arg.span, actual);
-            if !self.constrain(pattern, actual, arg.span, &mut bindings) {
-                return Type::Error;
-            }
+        if !self.check_operands(&mut operands, &mut bindings) {
+            return Type::Error;
         }
         let mut types = Vec::with_capacity(names.len());
         for (param, value) in names.iter().zip(&bindings.values) {
