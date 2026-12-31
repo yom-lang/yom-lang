@@ -1,5 +1,6 @@
 {
-  "id":"F02-01A","title":"Reconcile Alpha 5 checking and proof-limit changes before G1","phase":4,"required_phase_gate":"P3","status":"in_progress","dependencies":["F02-01"],"base":"4d6cc12","alpha":"859ec98","owner":"Lead","review_required":true,
+  "id":"F02-01A","title":"Reconcile Alpha 5 checking and proof-limit changes before G1","phase":4,"required_phase_gate":"P3","status":"review","dependencies":["F02-01"],"base":"4d6cc12","alpha":"859ec98","owner":"Lead","review_required":true,
+  "handoff":"Desk validation: 11 then 3 changed files traced. Both pinned simulations conflict only in pipeline.rs; see overlay §0. Lead aligned mixed fixture with arithmetic and its branch-2 removal. No integrated run.",
   "evidence":["Independent interface ACCEPT d8fcaea; ready then dispatched to lane C."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F02.md","planning/native/foundation/F03.md","planning/native/foundation/F05.md","planning/native/foundation/identity.md","docs/ADR-032.md","docs/ADR-039.md","docs/CONTRACTS.md"],
   "scope":["Lane C: desk delta from 1918f5d to 2d0743d, overlay onto the reviewed identity design. Reuse the Alpha implementation and reconcile with the native dispatcher.","Then trace 2d0743d to 859ec98 in check/generics/implementations.rs, tests/traits.rs and docs/TYPE_SYSTEM.md. Preserve visible_concrete_and_generic_trait_impls_are_ambiguous: mixed and generic each exactly [E2031]. Distinguish visibility, ambiguity and coherence errors."],

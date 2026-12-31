@@ -12,7 +12,7 @@ passed independent interface review at `c3d4fc7` and entered delivery review:
 [D names](native/F08-01.json), [E portability](native/F12-01.json) and
 [F instrumentation](native/F12-04.json). Alpha 5 `1918f5d` introduces project
 type merging; `git merge-tree` with `62c56ff` conflicts in `pipeline.rs`.
-Repeat simulation `2d0743d` (Alpha) × `4d6cc12` (native) still conflicts only
+Simulation `dx/alpha5` (then `2d0743d`) × `4d6cc12` (native) conflicts only
 in `pipeline.rs` (tree `ffbee51d71d3f8691da5a02459682b7a3a6aa766`).
 `859ec98` × `1903a0e` still conflicts only in `pipeline.rs` (tree
 `9326e109accbba45921f1bb8aca0242dc83c832f`). The [Alpha delta](native/F02-01A.json)
@@ -30,7 +30,9 @@ passed remote tests and independent review at `392047b` (arithmetic only).
 [both hosts](https://github.com/yom-lang/yom-lang/actions/runs/52917928839)
 at `4d6cc12`; all three preparations rejected the `/MD` control.
 C passed independent design review at `809071b`, completing all six opening
-slices. The Alpha delta passed interface review at `d8fcaea` and is underway.
+slices. The [Alpha delta overlay](native/foundation/identity-alpha-delta.md)
+is in review. Alpha `0baad4a` changes planning only since `859ec98`;
+its simulation with `4d6cc12` still conflicts only in `pipeline.rs`.
 The [per-child measurement collector](native/F01-04B.json) awaits interface review.
 
 [YNI-01](native/YNI-01.json) mixed native
