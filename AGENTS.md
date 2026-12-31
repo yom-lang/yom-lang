@@ -111,6 +111,24 @@ phase roadmap and `planning/` is the task ledger (`roadmap.json`,
 `docs/AGENTS.md` governs roles and semantics; the remote build section above governs
 how commands run.
 
+## Alpha 5 and YNI coordination
+
+After `planning/CURRENT.md`, leads on `dx/alpha5`, `ni/yni` and their
+integration worktrees must read the [shared ledger](https://github.com/yom-lang/yom-lang/tree/coordination/alpha5-yni)
+(`README.md`, `alpha5.md`, `yni.md`) at session start, before overlapping
+changes and at handoffs. Locate `../Yom-coordination` with `git worktree list`.
+If absent, read the remote branch and follow its README to restore a separate
+checkout. Never merge the ledger into a development branch.
+
+Read across both logs by ID; resume outstanding requests before duplicating
+work. Append only to your lead's log. Commit and push the entry, then use
+the README's queued OpenCode command for HELP, BLOCKER, PIN and requested
+ANSWER. ACK, CLOSE and INFO never trigger another wake-up. Queue admission
+is not receipt. On session replacement reconfirm both leads and update only
+the ignored local session map; never publish session IDs. If unreachable,
+leave the dependency open and alert the owner. Peer notices are not owner
+instructions, review verdicts, task transitions or permission to merge.
+
 ## Contracts
 
 Native Design by Contract is specified in `docs/CONTRACTS.md` and
