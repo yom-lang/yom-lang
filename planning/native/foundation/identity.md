@@ -436,7 +436,8 @@ unreachable blocks :775, valid read/read and sibling cases :814+),
 `crates/yom-mir/tests/borrow_lifetimes.rs` (view expiry on owner
 drop/move/`take`/store :492–1199, joins :1777, stale loop back-edge
 :1970, unreachable stale uses outside the reachable analysis :2236,
-malformed locals/blocks :2266), driver `tests/borrows.rs` (marker
+malformed locals/blocks :2266), `crates/yom-mir/tests/escape_borrows.rs`
+(:899–945, direct and moved derived-view drops), driver `tests/borrows.rs` (marker
 windows; `E2021`/`E2001` source codes) and driver `tests/phase2.rs`
 (parameter-invariant traps at callee entry, :498–580). Only
 `foreign_calls.rs` is `62c56ff`-only. Rows below therefore mark
@@ -485,8 +486,10 @@ windows; `E2021`/`E2001` source codes) and driver `tests/phase2.rs`
     expired view rejects at the reachable use. Source codes are
     **`E2021`** (live conflict) / **`E2001`** (use-after-take), exact
     fixtures `tests/borrows.rs` :477–539 (§2.4) — not blanket `E2001`.
-    Missing narrow: hand-MIR drop of the derived view local itself
-    while its loan is open (untested drop, see 03e).
+    **Preserved at both pins:** `escape_borrows.rs` :899–945 rejects
+    dropping either the derived view or its moved destination with
+    `DROP_ESCAPE` (`cannot drop derived`). This checks provenance,
+    distinct from interrupting a consecutive marker run.
 - **03c** Both-branches-init → one path skips init; guarded drop →
   unconditional drop; moved payload → second move.
   - Both pins: **preserved in hand MIR** — uninitialized locals and
@@ -541,8 +544,7 @@ windows; `E2021`/`E2001` source codes) and driver `tests/phase2.rs`
     `verify.rs` :1424), handle stores consuming their value (:1654)
     and move/drop consumption (:1007).
   - **Missing (narrow)**: exactly-once *counting* for inactive-variant
-    payload drops and for dropping a derived view local in hand MIR —
-    both are untested drops today (03b/03c). Cross-module generic
+    payload drops (03c). Cross-module generic
     guarded clauses additionally carry the `pending.contracts`
     selector gap (§2.4, 05d). An explicit re-verify-after-transform
     rule needs a named owner if any post-lowering pass is added later;
@@ -640,8 +642,8 @@ windows; `E2021`/`E2001` source codes) and driver `tests/phase2.rs`
    uncalled-public-signature validation (02d).
 4. **G4 adversarial MIR (narrow residuals only — extend, don't
    duplicate, the suites mapped in §5)**: nominal-key substitution
-   (03a), foreign-overlap control (03b), inactive-variant and
-   derived-view drops (03c/03e untested drops), dead-block
+   (03a), foreign-overlap control (03b), inactive-variant
+   payload drop accounting (03c/03e), dead-block
    inactive-variant outcome frozen explicitly (03d: structural
    rejection vs flow non-checking distinguished).
 5. **G5 dual-host**: integrated candidate (Alpha merge simulation
