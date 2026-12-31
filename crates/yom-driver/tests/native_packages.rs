@@ -788,6 +788,157 @@ fn functions_only_relay_and_native_leaf_run_together() {
     assert_eq!(build_and_run(&fixture, "mixed-relay"), "-7\n5\n0\n");
 }
 
+const MIXED_POINT_ARITHMETIC_SOURCE: &str = concat!(
+    "pub struct Point:\n",
+    "    x: int\n",
+    "    y: int\n\n",
+    "pub trait Shape:\n",
+    "    fn area(self) -> int\n",
+    "        ensures result >= 0\n\n",
+    "impl Shape for Point:\n",
+    "    fn area(self) -> int:\n",
+    "        return self.x * self.y\n\n",
+    "pub fn measure[T: Shape](item: T) -> int:\n",
+    "    return item.area()\n",
+);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MixedPointVariant {
+    Direct,
+    Generic,
+    NonEntryNative,
+}
+
+fn prepare_mixed_point_fixture(label: &str, variant: MixedPointVariant) -> Fixture {
+    let (imports, area_print, count_call) = match variant {
+        MixedPointVariant::Direct => (
+            "import arithmetic\nimport relay\nimport bytecount\n\n",
+            "print(p.area())",
+            "bytecount.count(\"café\")",
+        ),
+        MixedPointVariant::Generic => (
+            "import arithmetic\nimport relay\nimport bytecount\n\n",
+            "print(arithmetic.measure(p))",
+            "bytecount.count(\"café\")",
+        ),
+        MixedPointVariant::NonEntryNative => (
+            "import arithmetic\nimport relay\n\n",
+            "print(p.area())",
+            "arithmetic.count(\"café\")",
+        ),
+    };
+    let mut source = String::new();
+    source.push_str(imports);
+    source.push_str(include_str!("support/exercise.yom"));
+    source.push_str("\nfn main():\n");
+    source.push_str("    let p: arithmetic.Point = arithmetic.Point { x: 2, y: 3 }\n");
+    source.push_str("    ");
+    source.push_str(area_print);
+    source.push('\n');
+    source.push_str("    let n: Result[int, int] = Result.Ok(-7)\n");
+    source.push_str(
+        "    match relay.number(n):\n        case Result.Ok(value):\n            print(value)\n",
+    );
+    source.push_str("        case Result.Err(code):\n            assert false\n");
+    source.push_str("    match ");
+    source.push_str(count_call);
+    source.push_str(":\n        case Result.Ok(value):\n            print(value)\n");
+    source.push_str("        case Result.Err(code):\n            assert false\n");
+    source.push_str("    let base = live_allocations()\n");
+    source.push_str("    exercise()\n    print(live_allocations() - base)\n");
+    let fixture = prepare_fixture(label, ProviderKind::C, &source);
+    let app_manifest = if variant == MixedPointVariant::NonEntryNative {
+        String::from(concat!(
+            "schema_version = 1\n",
+            "\n",
+            "[package]\n",
+            "name = \"bytecount_app\"\n",
+            "version = \"0.1.0\"\n",
+            "entry = \"main.yom\"\n",
+            "\n",
+            "[dependencies]\n",
+            "arithmetic = { path = \"../arithmetic\" }\n",
+            "relay = { path = \"../relay\" }\n",
+        ))
+    } else {
+        format!(
+            "{APP_MANIFEST}arithmetic = {{ path = \"../arithmetic\" }}\nrelay = {{ path = \"../relay\" }}\n"
+        )
+    };
+    write_text(&fixture.source.with_file_name("yom.toml"), &app_manifest);
+    write_text(
+        &fixture.root.join("relay/yom.toml"),
+        "schema_version = 1\n\n[package]\nname = \"relay\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+    );
+    write_text(
+        &fixture.root.join("relay/src/lib.yom"),
+        include_str!("support/relay.yom"),
+    );
+    let arithmetic_manifest = if variant == MixedPointVariant::NonEntryNative {
+        concat!(
+            "schema_version = 1\n\n[package]\nname = \"arithmetic\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n\n[dependencies]\n",
+            "bytecount = { path = \"../bytecount\" }\n",
+        )
+    } else {
+        "schema_version = 1\n\n[package]\nname = \"arithmetic\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n"
+    };
+    write_text(
+        &fixture.root.join("arithmetic/yom.toml"),
+        arithmetic_manifest,
+    );
+    let arithmetic_source = if variant == MixedPointVariant::NonEntryNative {
+        format!(
+            "import bytecount\n\n{MIXED_POINT_ARITHMETIC_SOURCE}\npub fn count(input: string) -> Result[int, int]:\n    return bytecount.count(input)\n"
+        )
+    } else {
+        MIXED_POINT_ARITHMETIC_SOURCE.to_owned()
+    };
+    write_text(
+        &fixture.root.join("arithmetic/src/lib.yom"),
+        &arithmetic_source,
+    );
+    fixture
+}
+
+#[test]
+fn mixed_point_direct_relay_and_native_leaf_run_together() {
+    let fixture = prepare_mixed_point_fixture("mixed-point-direct", MixedPointVariant::Direct);
+    let check = check_file(&fixture.source);
+    assert!(!check.internal);
+    assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    assert_eq!(
+        build_and_run(&fixture, "mixed-point-direct"),
+        "6\n-7\n5\n0\n"
+    );
+}
+
+#[test]
+fn mixed_point_generic_relay_and_native_leaf_run_together() {
+    let fixture = prepare_mixed_point_fixture("mixed-point-generic", MixedPointVariant::Generic);
+    let check = check_file(&fixture.source);
+    assert!(!check.internal);
+    assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    assert_eq!(
+        build_and_run(&fixture, "mixed-point-generic"),
+        "6\n-7\n5\n0\n"
+    );
+}
+
+#[test]
+fn mixed_point_direct_relay_and_non_entry_native_leaf_run_together() {
+    let fixture = prepare_mixed_point_fixture(
+        "mixed-point-non-entry-native",
+        MixedPointVariant::NonEntryNative,
+    );
+    let check = check_file(&fixture.source);
+    assert!(!check.internal);
+    assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    assert_eq!(
+        build_and_run(&fixture, "mixed-point-non-entry-native"),
+        "6\n-7\n5\n0\n"
+    );
+}
+
 #[test]
 fn c_provider_compiles_and_prints_cafe_byte_count() {
     let fixture = prepare_fixture("c-provider", ProviderKind::C, ACCEPTANCE_SOURCE);
