@@ -7,9 +7,9 @@ use common::lower_source;
 use yom_diagnostics::DiagnosticCode;
 use yom_hir::CallTarget;
 use yom_mir::{
-    BasicBlock, Instruction, InstructionKind, IterMode, IterSourceKind, LocalId, MirEnum,
-    MirEnumField, MirField, MirFunction, MirLocal, MirModule, MirStruct, MirVariant, ParamMode,
-    Terminator, TerminatorKind, verify_module,
+    BasicBlock, BlockLexicalMutLoops, Instruction, InstructionKind, IterMode, IterSourceKind,
+    LexicalMutLoopBinding, LocalId, MirEnum, MirEnumField, MirField, MirFunction, MirLocal,
+    MirModule, MirStruct, MirVariant, ParamMode, Terminator, TerminatorKind, verify_module,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -104,6 +104,7 @@ fn function(locals: Vec<MirLocal>, instructions: Vec<Instruction>) -> MirFunctio
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -124,6 +125,7 @@ fn function_blocks(
         return_type,
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -2546,6 +2548,57 @@ fn lowered_unreachable_mut_loops_verify() {
 }
 
 #[test]
+fn lowered_unreachable_enclosing_mut_loop_mutations_verify() {
+    let source = concat!(
+        "fn dead_after_break():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        break\n",
+        "        x += 1\n",
+        "fn dead_after_continue():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        continue\n",
+        "        x += 2\n",
+        "fn dead_after_return() -> int:\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        return 7\n",
+        "        x += 3\n",
+        "    return 0\n",
+        "fn dead_after_if_exit(flag: bool):\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        if flag:\n",
+        "            break\n",
+        "        else:\n",
+        "            break\n",
+        "        x += 4\n",
+        "fn dead_nested_bindings():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    var ys: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        for mut y in ys:\n",
+        "            break\n",
+        "            x += 1\n",
+        "            y += 2\n",
+    );
+    let module = lower_source(source);
+    let writebacks = module
+        .functions
+        .iter()
+        .flat_map(|function| function.blocks.iter())
+        .flat_map(|block| block.instructions.iter())
+        .filter(|instruction| matches!(instruction.kind, InstructionKind::IterWriteBack { .. }))
+        .count();
+    assert_eq!(
+        writebacks, 6,
+        "all dead enclosing-binding updates lower writebacks"
+    );
+    verify_module(&module).expect("dead enclosing mut-loop mutations verify");
+}
+
+#[test]
 fn unreachable_forged_iteration_writes_are_rejected() {
     let forged_writeback = module(
         vec![list_struct(0, Type::int())],
@@ -2812,4 +2865,17 @@ fn unreachable_cross_root_iteration_merges_are_checked() {
         ),
     );
     verify_module(&matching_roots).expect("matching active roots verify");
+
+    // Lexical loop context cannot be forged on an unrelated/equal-span block.
+    let mut forged_context = matching_roots;
+    forged_context.functions[0].lexical_mut_loops = vec![BlockLexicalMutLoops {
+        block: 1,
+        bindings: vec![LexicalMutLoopBinding {
+            binding: lid(1),
+            root: lid(0),
+            slot: lid(3),
+            source: IterSourceKind::List,
+        }],
+    }];
+    expect_invalid(&forged_context, "outside its enclosing loop span");
 }

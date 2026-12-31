@@ -2697,6 +2697,7 @@ mod tests {
             return_type: result_ty,
             span: span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         };
         let caller = MirFunction {
             symbol: Some(SymbolId::from_index(2)),
@@ -2707,6 +2708,7 @@ mod tests {
             return_type: Type::Primitive(Primitive::Void),
             span: span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         };
         let module = MirModule {
             structs: Vec::new(),

@@ -2135,6 +2135,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         };
@@ -2199,6 +2200,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         }
@@ -2273,6 +2275,7 @@ mod tests {
                     return_type: Type::void(),
                     span,
                     destruction_hook_for: None,
+                    lexical_mut_loops: Vec::new(),
                 },
                 MirFunction {
                     symbol: Some(SymbolId::from_index(1)),
@@ -2283,6 +2286,7 @@ mod tests {
                     return_type: Type::void(),
                     span,
                     destruction_hook_for: None,
+                    lexical_mut_loops: Vec::new(),
                 },
             ],
             tests: Vec::new(),
@@ -2332,6 +2336,7 @@ mod tests {
             return_type: Type::void(),
             span,
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         }
     }
 
@@ -2482,6 +2487,7 @@ mod tests {
                         return_type: Type::void(),
                         span,
                         destruction_hook_for: None,
+                        lexical_mut_loops: Vec::new(),
                     },
                     MirFunction {
                         symbol: Some(SymbolId::from_index(1)),
@@ -2499,6 +2505,7 @@ mod tests {
                         return_type: Type::void(),
                         span,
                         destruction_hook_for: None,
+                        lexical_mut_loops: Vec::new(),
                     },
                 ],
                 tests: Vec::new(),
@@ -2712,6 +2719,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         }
@@ -3306,6 +3314,7 @@ mod tests {
                 return_type: Type::void(),
                 span,
                 destruction_hook_for: None,
+                lexical_mut_loops: Vec::new(),
             }],
             tests: Vec::new(),
         };

@@ -16,10 +16,11 @@ use yom_types::{
 
 use crate::borrow::borrow_marker;
 use crate::ir::{
-    BasicBlock, BinaryOp, BlockId, ContractTrapInput, EnumEdge, Instruction, InstructionKind,
-    IterMode, IterSourceKind, LocalId, MAX_CONTRACT_DETAIL_INPUTS, MirEnum, MirEnumField, MirField,
-    MirFunction, MirLocal, MirModule, MirStruct, MirTest, MirVariant, Operand, Terminator,
-    TerminatorKind, TrapKind, is_valid_contract_detail_label,
+    BasicBlock, BinaryOp, BlockId, BlockLexicalMutLoops, ContractTrapInput, EnumEdge, Instruction,
+    InstructionKind, IterMode, IterSourceKind, LexicalMutLoopBinding, LocalId,
+    MAX_CONTRACT_DETAIL_INPUTS, MirEnum, MirEnumField, MirField, MirFunction, MirLocal, MirModule,
+    MirStruct, MirTest, MirVariant, Operand, Terminator, TerminatorKind, TrapKind,
+    is_valid_contract_detail_label,
 };
 
 /// Lowers a typed HIR module into MIR functions, methods, tests and struct
@@ -324,16 +325,17 @@ fn lower_function(
     if lowerer.exit_entry.is_none() {
         lowerer.emit_take_drops(function.span);
     }
-    let (locals, blocks) = lowerer.finish()?;
+    let lowered = lowerer.finish()?;
     Ok(MirFunction {
         symbol: Some(function.symbol),
         name: function.name.clone(),
         params,
-        locals,
-        blocks,
+        locals: lowered.locals,
+        blocks: lowered.blocks,
         return_type: function.return_type,
         span: function.span,
         destruction_hook_for: function.destruction_hook_for,
+        lexical_mut_loops: lowered.lexical_mut_loops,
     })
 }
 
@@ -344,16 +346,17 @@ fn lower_test(
 ) -> Result<MirTest, Box<Diagnostic>> {
     let mut lowerer = FunctionLowerer::new(module, Type::void(), test.span, Vec::new(), None);
     lowerer.lower_block(&test.body)?;
-    let (locals, blocks) = lowerer.finish()?;
+    let lowered = lowerer.finish()?;
     let function = MirFunction {
         symbol: None,
         name: format!("test #{index}"),
         params: Vec::new(),
-        locals,
-        blocks,
+        locals: lowered.locals,
+        blocks: lowered.blocks,
         return_type: Type::void(),
         span: test.span,
         destruction_hook_for: None,
+        lexical_mut_loops: lowered.lexical_mut_loops,
     };
     Ok(MirTest {
         name: test.name.clone(),
@@ -465,14 +468,22 @@ struct OpenBlock {
     instructions: Vec<Instruction>,
     terminator: Option<Terminator>,
     span: SourceSpan,
+    lexical_mut_loops: Vec<LexicalMutLoopBinding>,
+}
+
+struct LoweredFunction {
+    locals: Vec<MirLocal>,
+    blocks: Vec<BasicBlock>,
+    lexical_mut_loops: Vec<BlockLexicalMutLoops>,
 }
 
 impl OpenBlock {
-    fn new(span: SourceSpan) -> Self {
+    fn new(span: SourceSpan, lexical_mut_loops: Vec<LexicalMutLoopBinding>) -> Self {
         Self {
             instructions: Vec::new(),
             terminator: None,
             span,
+            lexical_mut_loops,
         }
     }
 }
@@ -567,7 +578,7 @@ impl<'a> FunctionLowerer<'a> {
         Self {
             module,
             locals: Vec::new(),
-            blocks: vec![OpenBlock::new(entry_span)],
+            blocks: vec![OpenBlock::new(entry_span, Vec::new())],
             current: 0,
             symbols: HashMap::new(),
             loops: Vec::new(),
@@ -680,7 +691,18 @@ impl<'a> FunctionLowerer<'a> {
 
     fn new_block(&mut self, span: SourceSpan) -> BlockId {
         let id = BlockId::from_index(self.blocks.len());
-        self.blocks.push(OpenBlock::new(span));
+        let mut lexical_mut_loops: Vec<LexicalMutLoopBinding> = self
+            .mut_loop_bindings
+            .iter()
+            .map(|(binding, metadata)| LexicalMutLoopBinding {
+                binding: *binding,
+                root: metadata.root,
+                slot: metadata.slot,
+                source: metadata.source,
+            })
+            .collect();
+        lexical_mut_loops.sort_by_key(|binding| binding.binding.index());
+        self.blocks.push(OpenBlock::new(span, lexical_mut_loops));
         id
     }
 
@@ -1583,7 +1605,7 @@ impl<'a> FunctionLowerer<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<(Vec<MirLocal>, Vec<BasicBlock>), Box<Diagnostic>> {
+    fn finish(mut self) -> Result<LoweredFunction, Box<Diagnostic>> {
         let return_void = self.return_type.is_void();
         let exit_entry = self.exit_entry;
         let exit_index = exit_entry.map(BlockId::index);
@@ -1690,20 +1712,31 @@ impl<'a> FunctionLowerer<'a> {
         }
 
         let mut blocks = Vec::with_capacity(self.blocks.len());
-        for open in self.blocks.drain(..) {
+        let mut lexical_mut_loops = Vec::new();
+        for (block_index, open) in self.blocks.drain(..).enumerate() {
             let terminator = open.terminator.unwrap_or(Terminator {
                 kind: TerminatorKind::Trap {
                     kind: TrapKind::Unreachable,
                 },
                 span: open.span,
             });
+            if !open.lexical_mut_loops.is_empty() {
+                lexical_mut_loops.push(BlockLexicalMutLoops {
+                    block: block_index,
+                    bindings: open.lexical_mut_loops,
+                });
+            }
             blocks.push(BasicBlock {
                 instructions: open.instructions,
                 terminator,
                 span: open.span,
             });
         }
-        Ok((self.locals, blocks))
+        Ok(LoweredFunction {
+            locals: self.locals,
+            blocks,
+            lexical_mut_loops,
+        })
     }
 
     fn lower_block(&mut self, block: &HirBlock) -> Result<(), Box<Diagnostic>> {

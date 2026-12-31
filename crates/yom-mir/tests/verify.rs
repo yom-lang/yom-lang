@@ -159,6 +159,7 @@ fn function(
         return_type,
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 

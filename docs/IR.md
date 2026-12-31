@@ -101,9 +101,15 @@ active status is propagated through the CFG region dominated by the
 found-true successor and ends on found-false/exit or any path bypassing the
 body entry; dominance and active-state dataflow run for the entry component
 and separately over all unreachable blocks, seeding every unreachable
-zero-predecessor/cycle-source root empty and merging every path between
-unreachable blocks so dead-code loops verify while cross-root bypasses cannot
-launder forged unreachable writes); rejection is `E9000`. Ownership/verifier keep rejecting moves,
+zero-predecessor/cycle-source root empty except that lowering records
+lexically enclosing `for mut` bindings per block in
+`MirFunction::lexical_mut_loops`, so disconnected dead blocks inside a loop
+body inherit their enclosing binding while remaining in that lexical context;
+each context entry must match a mutable `IterNext` binding/root/slot/source
+and a block span properly inside that loop's span; all paths between
+unreachable blocks merge, so dead-code loops and dead updates of enclosing
+bindings verify while cross-root bypasses cannot launder forged unreachable
+writes); rejection is `E9000`. Ownership/verifier keep rejecting moves,
 takes, returns (including Copy aggregate borrowed views), stores, drops,
 destination replacement, in-place stores, `buffer_push`, and enum unpacking
 of borrowed loop locals and transitive Read-derived views (including taint

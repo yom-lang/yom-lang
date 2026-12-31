@@ -7263,6 +7263,7 @@ mod tests {
             return_type: Type::void(),
             span: env_span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         }
     }
 
@@ -11036,6 +11037,7 @@ mod tests {
             return_type: Type::void(),
             span: env_span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         };
         let mut locals = vec![Some(Value::Collection(collection))];
         runner

@@ -154,6 +154,7 @@ fn interpreter_reports_live_allocation_leak_on_normal_exit() {
         return_type: Type::void(),
         span,
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let module = MirModule {
         enums: Vec::new(),
@@ -206,6 +207,7 @@ fn void_main(locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirFunction {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 

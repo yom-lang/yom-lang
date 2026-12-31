@@ -85,6 +85,7 @@ fn function(
         return_type,
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -299,6 +300,7 @@ fn branch_function(
         return_type,
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -1247,6 +1249,7 @@ fn read_view_move_laundering_is_rejected_in_ownership() {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let diagnostics = validate_module(&module(vec![mut_derived]));
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

@@ -1168,6 +1168,7 @@ mod tests {
             return_type: Type::void(),
             span: test_span(),
             destruction_hook_for: None,
+            lexical_mut_loops: Vec::new(),
         }
     }
 

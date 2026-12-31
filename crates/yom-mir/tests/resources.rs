@@ -112,6 +112,7 @@ fn hook_function() -> MirFunction {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: Some(sym(TICKET_SYM)),
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -125,6 +126,7 @@ fn main_function(locals: Vec<MirLocal>, blocks: Vec<BasicBlock>) -> MirFunction 
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     }
 }
 
@@ -255,6 +257,7 @@ fn zero_field_resource_verifies_and_runs() {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: Some(sym(TICKET_SYM)),
+        lexical_mut_loops: Vec::new(),
     };
     let main = main_function(
         vec![plain(empty_ty, "e")],
@@ -448,6 +451,7 @@ fn main_and_test_bodies_cannot_be_hooks() {
             return_type: Type::void(),
             span: sp(),
             destruction_hook_for: Some(sym(TICKET_SYM)),
+            lexical_mut_loops: Vec::new(),
         },
     });
     expect_invalid(&module, "test body cannot be a destruction hook");
@@ -664,6 +668,7 @@ fn drop_module(param_local: MirLocal) -> MirModule {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let main = main_function(Vec::new(), vec![block(Vec::new(), ret_none())]);
     MirModule {
@@ -738,6 +743,7 @@ fn mut_resource_parameter_replacement_is_rejected() {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let main = main_function(Vec::new(), vec![block(Vec::new(), ret_none())]);
     let module = MirModule {
@@ -1111,6 +1117,7 @@ fn mut_resource_drop_then_reinitialization_is_rejected() {
         return_type: Type::void(),
         span: sp(),
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let main = main_function(Vec::new(), vec![block(Vec::new(), ret_none())]);
     let module = MirModule {

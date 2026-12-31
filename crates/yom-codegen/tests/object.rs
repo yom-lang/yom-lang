@@ -209,6 +209,7 @@ fn invalid_main_signature_is_rejected_before_object_emission() {
         return_type: Type::void(),
         span,
         destruction_hook_for: None,
+        lexical_mut_loops: Vec::new(),
     };
     let module = MirModule {
         enums: Vec::new(),

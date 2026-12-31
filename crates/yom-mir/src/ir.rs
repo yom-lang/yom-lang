@@ -283,6 +283,31 @@ pub enum IterMode {
     Take,
 }
 
+/// A mutable `for` loop binding lexically enclosing a lowered MIR block
+/// (ADR-041). Preserved by lowering for disconnected dead-code blocks inside
+/// a `for mut` body so structural verification can seed the enclosing loop's
+/// active binding instead of inferring lexical context from CFG reachability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LexicalMutLoopBinding {
+    /// Borrowed mutable loop binding local.
+    pub binding: LocalId,
+    /// Iteration root local.
+    pub root: LocalId,
+    /// Iteration slot local.
+    pub slot: LocalId,
+    /// Iteration source kind.
+    pub source: IterSourceKind,
+}
+
+/// Sparse per-block lexical `for mut` loop context recorded by lowering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockLexicalMutLoops {
+    /// Index into the function's basic blocks.
+    pub block: usize,
+    /// Mutable loop bindings lexically enclosing that block.
+    pub bindings: Vec<LexicalMutLoopBinding>,
+}
+
 /// MIR instruction forms for Phase 1 and Phase 2.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InstructionKind {
@@ -703,6 +728,11 @@ pub struct MirFunction {
     /// to a hook function are invalid MIR; only the guarded drop path
     /// invokes it.
     pub destruction_hook_for: Option<SymbolId>,
+    /// Sparse per-block lexically enclosing `for mut` loop bindings recorded
+    /// by lowering (ADR-041); empty for hand-built MIR. Structural
+    /// verification uses these only to seed disconnected unreachable blocks
+    /// lowered inside a mutable loop body.
+    pub lexical_mut_loops: Vec<BlockLexicalMutLoops>,
 }
 
 impl MirFunction {

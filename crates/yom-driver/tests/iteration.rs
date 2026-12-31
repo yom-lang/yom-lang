@@ -1631,6 +1631,59 @@ fn unreachable_mut_loops_verify_and_execute() {
 }
 
 #[test]
+fn unreachable_enclosing_mut_loop_binding_updates_execute() {
+    let source = concat!(
+        "fn dead_after_break():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        break\n",
+        "        x += 1\n",
+        "fn dead_after_continue():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        continue\n",
+        "        x += 2\n",
+        "fn dead_after_return() -> int:\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        return 7\n",
+        "        x += 3\n",
+        "    return 0\n",
+        "fn dead_after_if_exit(flag: bool):\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    xs.push(1)\n",
+        "    for mut x in xs:\n",
+        "        if flag:\n",
+        "            break\n",
+        "        else:\n",
+        "            break\n",
+        "        x += 4\n",
+        "fn dead_nested_bindings():\n",
+        "    var xs: List[int] = List[int]()\n",
+        "    var ys: List[int] = List[int]()\n",
+        "    for mut x in xs:\n",
+        "        for mut y in ys:\n",
+        "            break\n",
+        "            x += 1\n",
+        "            y += 2\n",
+        "fn main():\n",
+        "    dead_after_break()\n",
+        "    dead_after_continue()\n",
+        "    print(dead_after_return())\n",
+        "    dead_after_if_exit(true)\n",
+        "    dead_nested_bindings()\n",
+        "    print(0)\n",
+    );
+    assert_eq!(
+        run_parity("unreachable_enclosing_mut_binding", source),
+        "7\n0\n"
+    );
+}
+
+#[test]
 fn mut_loop_conditional_and_match_arm_returns_execute() {
     let conditional = concat!(
         "fn pick(mut xs: List[int]) -> int:\n",

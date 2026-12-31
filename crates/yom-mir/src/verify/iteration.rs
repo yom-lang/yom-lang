@@ -2,7 +2,7 @@
 //! (ADR-041).
 
 use super::*;
-use crate::ir::{IterMode, IterSourceKind};
+use crate::ir::{IterMode, IterSourceKind, LexicalMutLoopBinding};
 use std::collections::{HashSet, VecDeque};
 use yom_types::CollectionKind;
 
@@ -259,6 +259,78 @@ impl Verifier {
         }
     }
 
+    fn validate_lexical_mut_loops(&mut self, function: &MirFunction) {
+        if function.lexical_mut_loops.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        for entry in &function.lexical_mut_loops {
+            let block_index = entry.block;
+            if block_index >= function.blocks.len() {
+                self.error(
+                    function.span,
+                    format!("lexical mut-loop context names undefined basic block {block_index}"),
+                );
+                continue;
+            }
+            if !seen.insert(block_index) {
+                self.error(
+                    function.blocks[block_index].span,
+                    format!("duplicate lexical mut-loop context for block {block_index}"),
+                );
+                continue;
+            }
+            let block = &function.blocks[block_index];
+            for binding in &entry.bindings {
+                let matching_span = function
+                    .blocks
+                    .iter()
+                    .flat_map(|header| header.instructions.iter())
+                    .find_map(|instruction| match &instruction.kind {
+                        InstructionKind::IterNext {
+                            dest,
+                            root,
+                            slot,
+                            source,
+                            mode: IterMode::Mut,
+                            ..
+                        } if *dest == binding.binding
+                            && *root == binding.root
+                            && *slot == binding.slot
+                            && *source == binding.source =>
+                        {
+                            Some(instruction.span)
+                        }
+                        _ => None,
+                    });
+                let Some(iter_span) = matching_span else {
+                    self.error(
+                        block.span,
+                        format!(
+                            "lexical mut-loop context for block {block_index} names binding {} without a matching mutable IterNext",
+                            binding.binding
+                        ),
+                    );
+                    continue;
+                };
+                let inside = iter_span.file() == block.span.file()
+                    && iter_span.start() <= block.span.start()
+                    && block.span.end() <= iter_span.end()
+                    && (iter_span.start() < block.span.start()
+                        || block.span.end() < iter_span.end());
+                if !inside {
+                    self.error(
+                        block.span,
+                        format!(
+                            "lexical mut-loop context for block {block_index} names binding {} outside its enclosing loop span",
+                            binding.binding
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
     /// Validates the function-wide coupling between `IterNext` and
     /// `IterWriteBack`: every writeback must name the currently active
     /// mutable iteration binding (same root, slot and source), and every
@@ -268,6 +340,7 @@ impl Verifier {
     /// call on the loop binding, so missing, duplicated, out-of-order, reused
     /// or forged writebacks are rejected structurally.
     pub(super) fn verify_iteration_structure(&mut self, function: &MirFunction) {
+        self.validate_lexical_mut_loops(function);
         let entry_states = iteration_entry_states(function);
         let mut_bindings: HashSet<LocalId> = function
             .blocks
@@ -329,7 +402,7 @@ impl Verifier {
                                     root: *root,
                                     slot: *slot,
                                     source: *source,
-                                    body: iteration_body_entry(function, block_index),
+                                    body: Some(iteration_body_entry(function, block_index)),
                                 },
                             );
                         } else {
@@ -456,8 +529,10 @@ struct ActiveMutIteration {
     root: LocalId,
     slot: LocalId,
     source: IterSourceKind,
-    /// The found-true successor that starts this loop body region.
-    body: usize,
+    /// The found-true successor that starts this loop body region, or `None`
+    /// for a binding lexically enclosing a disconnected dead-code block
+    /// lowered inside a `for mut` body.
+    body: Option<usize>,
 }
 
 fn iteration_body_entry(function: &MirFunction, block_index: usize) -> usize {
@@ -502,7 +577,7 @@ fn step_active_iterations(
                     root: *root,
                     slot: *slot,
                     source: *source,
-                    body,
+                    body: Some(body),
                 },
             );
         } else {
@@ -520,6 +595,33 @@ fn meet_active_iterations(
         .filter(|(binding, metadata)| incoming.get(*binding) == Some(*metadata))
         .map(|(binding, metadata)| (*binding, metadata.clone()))
         .collect()
+}
+
+fn lexical_bindings_for_block(
+    function: &MirFunction,
+    block_index: usize,
+) -> Option<&[LexicalMutLoopBinding]> {
+    function
+        .lexical_mut_loops
+        .iter()
+        .find(|entry| entry.block == block_index)
+        .map(|entry| entry.bindings.as_slice())
+}
+
+fn lexical_binding_present(
+    function: &MirFunction,
+    block_index: usize,
+    binding: LocalId,
+    metadata: &ActiveMutIteration,
+) -> bool {
+    lexical_bindings_for_block(function, block_index).is_some_and(|bindings| {
+        bindings.iter().any(|lexical| {
+            lexical.binding == binding
+                && lexical.root == metadata.root
+                && lexical.slot == metadata.slot
+                && lexical.source == metadata.source
+        })
+    })
 }
 
 /// CFG components used by the structural active-iteration analysis.
@@ -693,7 +795,23 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
     let mut queue = VecDeque::new();
     let mut queued = vec![false; block_count];
     for &root in &components.roots {
-        entries[root] = Some(HashMap::new());
+        let mut initial = HashMap::new();
+        if components.component[root] == 1
+            && let Some(lexical_bindings) = lexical_bindings_for_block(function, root)
+        {
+            for binding in lexical_bindings {
+                initial.insert(
+                    binding.binding,
+                    ActiveMutIteration {
+                        root: binding.root,
+                        slot: binding.slot,
+                        source: binding.source,
+                        body: None,
+                    },
+                );
+            }
+        }
+        entries[root] = Some(initial);
         queued[root] = true;
         queue.push_back(root);
     }
@@ -737,15 +855,18 @@ fn iteration_entry_states(function: &MirFunction) -> Vec<HashMap<LocalId, Active
             {
                 incoming.remove(&dest);
             }
-            // Active status belongs to the loop-body region dominated by
-            // the found-true successor. Blocks reached through the found-false
-            // exit (or any other path bypassing the body entry) are outside.
-            incoming.retain(|_, metadata| {
-                dominators
+            // CFG-active status belongs to the loop-body region dominated
+            // by the found-true successor. Lexical dead-code context belongs
+            // to blocks lowered inside the same loop body. Blocks reached
+            // through a found-false exit or any other bypassing path lose the
+            // binding.
+            incoming.retain(|binding, metadata| match metadata.body {
+                Some(body) => dominators
                     .get(successor)
-                    .and_then(|row| row.get(metadata.body))
+                    .and_then(|row| row.get(body))
                     .copied()
-                    .unwrap_or(false)
+                    .unwrap_or(false),
+                None => lexical_binding_present(function, successor, *binding, metadata),
             });
             let changed = match &mut entries[successor] {
                 None => {
