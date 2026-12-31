@@ -1,5 +1,7 @@
 {
-  "id":"F02-02A","title":"Freeze functions-only mixed source and native execution before dispatcher integration","phase":4,"required_phase_gate":"P3","status":"changes_requested","dependencies":["F02-01A","F01-01"],"base":"d24c2b9","alpha":"cc7c62c","owner":"Lead","review_required":true,
+  "id":"F02-02A","title":"Freeze functions-only mixed source and native execution before dispatcher integration","phase":4,"required_phase_gate":"P3","status":"testing","dependencies":["F02-01A","F01-01"],"base":"d24c2b9","alpha":"cc7c62c","owner":"Lead","review_required":true,
+  "handoff":"Initial YomYNI01 20261231T101804Z-ad5e1d42adbf passed 15 native_packages and 19 project_modules. Restored the blank separator before main explicitly in both concat! calls; final rerun required.",
+  "dispatch":"Independent interface ACCEPT 85c030b; ready then dispatched to Lead.",
   "review":"Interface changes requested at c8373e6: Lead expanded the F02 test envelope and pinned Alpha. Validate on native d24c2b9 sources now; rerun unchanged on the integrated cc7c62c candidate before routing acceptance.",
   "specifications":["planning/native/foundation/F02.md","planning/native/foundation/identity-alpha-delta.md §6.1","planning/native/foundation/execution.md","docs/ADR-039.md"],
   "allowed_files":["crates/yom-driver/tests/native_packages.rs","crates/yom-driver/tests/project_modules.rs","crates/yom-driver/tests/support/relay.yom","crates/yom-driver/tests/support/exercise.yom"],

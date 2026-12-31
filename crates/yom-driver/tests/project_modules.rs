@@ -102,15 +102,7 @@ fn result_app(root: &TempDir, library: &str, main: &str) -> PathBuf {
     root.write("app/src/lib.yom", &format!("import relay\n\n{main}"))
 }
 
-const RELAY: &str = r#"pub fn number(value: Result[int, int]) -> Result[int, int]:
-    return value
-
-pub fn text(take value: Result[string, int]) -> Result[string, int]:
-    return value
-
-pub fn bytes(take value: Result[buffer, int]) -> Result[buffer, int]:
-    return value
-"#;
+const RELAY: &str = include_str!("support/relay.yom");
 
 #[test]
 fn concrete_results_preserve_values_and_ownership_across_packages() {
@@ -118,40 +110,15 @@ fn concrete_results_preserve_values_and_ownership_across_packages() {
     let app = result_app(
         &root,
         RELAY,
-        r#"fn exercise():
-    let n: Result[int, int] = Result.Ok(-7)
-    match relay.number(n):
-        case Result.Ok(value):
-            assert value == -7
-        case Result.Err(code):
-            assert false
-    let s: Result[string, int] = Result.Ok("a\0é")
-    match relay.text(move s):
-        case Result.Ok(value):
-            assert value == "a\0é"
-        case Result.Err(code):
-            assert false
-    let b: Result[buffer, int] = Result.Ok(buffer_new())
-    match relay.bytes(move b):
-        case Result.Ok(value):
-            assert buffer_len(value) == 0
-        case Result.Err(code):
-            assert false
-    let bad: Result[buffer, int] = Result.Err(1)
-    match relay.bytes(move bad):
-        case Result.Ok(value):
-            assert false
-        case Result.Err(code):
-            assert code == 1
-    let unused: Result[string, int] = Result.Ok("discarded")
-    let ignored = relay.text(move unused)
-    discard_result(ignored)
-
-fn main():
+        concat!(
+            include_str!("support/exercise.yom"),
+            "\n",
+            r#"fn main():
     let base = live_allocations()
     exercise()
     print(live_allocations() - base)
 "#,
+        ),
     );
     assert_eq!(run_native("relay", &app), "0\n");
 }

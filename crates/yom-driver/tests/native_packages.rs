@@ -519,6 +519,7 @@ fn build_and_run(fixture: &Fixture, label: &str) -> String {
         outcome.diagnostics
     );
     assert!(!outcome.internal, "{label}: build must not be internal");
+    assert!(outcome.diagnostics.is_empty(), "{:?}", outcome.diagnostics);
     assert_eq!(outcome.artifact.as_deref(), Some(executable.as_path()));
     let output = Command::new(&executable)
         .output()
@@ -743,6 +744,48 @@ fn duplicate_symbols_rejected_before_check_or_link() {
         &format!("import other\n{ACCEPTANCE_SOURCE}"),
     );
     reject();
+}
+
+#[test]
+fn functions_only_relay_and_native_leaf_run_together() {
+    let source = concat!(
+        "import relay\nimport bytecount\n\n",
+        include_str!("support/exercise.yom"),
+        "\n",
+        r#"fn main():
+    let n: Result[int, int] = Result.Ok(-7)
+    match relay.number(n):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            assert false
+    match bytecount.count("café"):
+        case Result.Ok(value):
+            print(value)
+        case Result.Err(code):
+            assert false
+    let base = live_allocations()
+    exercise()
+    print(live_allocations() - base)
+"#,
+    );
+    let fixture = prepare_fixture("mixed-relay", ProviderKind::C, source);
+    write_text(
+        &fixture.source.with_file_name("yom.toml"),
+        &format!("{APP_MANIFEST}relay = {{ path = \"../relay\" }}\n"),
+    );
+    write_text(
+        &fixture.root.join("relay/yom.toml"),
+        "schema_version = 1\n\n[package]\nname = \"relay\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+    );
+    write_text(
+        &fixture.root.join("relay/src/lib.yom"),
+        include_str!("support/relay.yom"),
+    );
+    let check = check_file(&fixture.source);
+    assert!(!check.internal);
+    assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
+    assert_eq!(build_and_run(&fixture, "mixed-relay"), "-7\n5\n0\n");
 }
 
 #[test]

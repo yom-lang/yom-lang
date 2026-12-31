@@ -1,0 +1,8 @@
+pub fn number(value: Result[int, int]) -> Result[int, int]:
+    return value
+
+pub fn text(take value: Result[string, int]) -> Result[string, int]:
+    return value
+
+pub fn bytes(take value: Result[buffer, int]) -> Result[buffer, int]:
+    return value
