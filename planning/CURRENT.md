@@ -38,8 +38,9 @@ review at `0967bac`, all 10 remote Linux controls and [both CI hosts](https://gi
 at `484623a`. Independent implementation review passed; paired collection remains outstanding.
 [Generic contract selector relocation](native/F05-03A.json) passed the red/green
 HIR regression and [typed grant and marker controls](native/F03-02A.json)
-passed focused verification. Both passed independent implementation review
-and are in qualification at `9be9995`.
+passed focused verification. Both completed independent review, remote workspace
+and [dual-host qualification](https://github.com/yom-lang/yom-lang/actions/runs/52944353318)
+at `9be9995`. Next: [functions-only mixed package execution](native/F02-02A.json).
 Alpha `68b6226` adds trait contract checking and lowering; its simulation
 with `f14aece` still conflicts only in `pipeline.rs` (tree
 `f1fd570bb9be1675f4318026399c6b156b2a36d2`). Reconcile inherited clause
@@ -50,6 +51,11 @@ For 05d, distinguish the synthetic HIR failure from source reachability:
 the old lowering passed `None` for the generic return type. Alpha `68b6226`
 resolves it before lowering selectors. Cross-module source execution, inherited
 guards, predicate counts and payload cleanup still need integrated evidence.
+At `cc7c62c`, `program.rs` rewrites trait and function clause expressions
+before checking. `lower_contracts` looks up effective clauses by declaration,
+applies symbol overrides per clause and emits the concrete owner. Preserve this
+ordering and original trait spans; relocate the resulting selector with its
+return layout during HIR merge, without reapplying inheritance.
 
 [YNI-01](native/YNI-01.json) mixed native
 signatures passed Linux and Windows qualification and independent review.
