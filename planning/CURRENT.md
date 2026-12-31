@@ -3,9 +3,10 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty-two bounded foundation assignments completed, not twenty-two capabilities.
-[F03-03A](native/F03-03A.json) is in progress on `ni/f03-03a`. Test-only
+[F03-03A](native/F03-03A.json) is testing on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with
-identical layout on `ed065f7`. Trusted identity enforcement is underway.
+identical layout on `ed065f7`. Candidate `dc9b27c` rejected it and passed
+115 focused tests and Clippy. Formatting correction and qualification remain.
 Completed: [public type fixtures](native/F02-03A.json) and
 [project declaration keys](native/F02-03B.json) in separate worktrees
 from `38bccb7`. All four strengthened fixtures passed on the unchanged
