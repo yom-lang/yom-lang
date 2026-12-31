@@ -1,6 +1,8 @@
 {
   "id":"F03-04B","title":"Bind collection Option results and receivers to checker facts across module merging",
   "phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "red":"Clean cad370887c182941a56053af451b9c21aaba70c9 checkout-index with dedicated YomYNI01 config only: rbuild cargo test --locked -p yom-mir --test collections collection_option_destination 20261231T232940Z-18c32470fe58 exit 101. Three prior controls passed. Genuine symbol 1 verified; changing only destination to lookalike symbol 2 incorrectly returned VerifiedMir. Production implementation authorized.",
+  "red_candidate":"cad370887c182941a56053af451b9c21aaba70c9; tests only, symbol 1 to 2 destination substitution.",
   "dispatch":"verifier-builder in ../Yom-collection-identities on ni/collection-identities from 7994247. Test-only substitution first; Lead holds YomYNI01.",
   "design_review":"Independent ACCEPT 9f322b7, B1–B3 closed. P3 approved and all six predecessors completed.",
   "base":"7994247a1d617af524d7d2a8b3cfd261debaed06","alpha":"a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991",
