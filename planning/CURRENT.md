@@ -7,8 +7,9 @@ In progress: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays
 separate at `38bccb7` × `a53f01d` per A5-012. All three designs accepted.
-F02 `29be72e` awaits shared testing. F08 regression `d64843a` reproduced
-the orphan virtual source. Stage 5
+F02 `29be72e` and F08 `199f962` are testing together at `6d9aca8`.
+All 14 focused tests passed, including the orphan virtual source regression
+first reproduced at `d64843a`. Native formatting corrections pending. Stage 5
 checkpoint `05a7342` awaits remote reproduction before runtime edits.
 [F03-03A](native/F03-03A.json) passed independent review on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with

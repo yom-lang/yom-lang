@@ -1,6 +1,7 @@
 {
   "id":"F02-04A","title":"Project recursive canonical types from actual checker interning identities","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
-  "candidate":"29be72eed0595662705ba4a6a7a236a8b3a618e9 on a15c7cb; fast-forwarded into ni/f02-f08-join for shared qualification. Check index shift for pre-materialized builtins when declared enums are prepended. No test results yet.",
+  "candidate":"29be72eed0595662705ba4a6a7a236a8b3a618e9 on a15c7cb; fast-forwarded into ni/f02-f08-join for shared qualification. Check index shift for pre-materialized builtins when declared enums are prepended.",
+  "preflight":"Clean 6d9aca833f9bd2b386ee4417c65ea7546643af44 YomYNI01 rbuild passed 20261231T182951Z-2451f9075622; --no-sync --profile fmt failed in native.rs only 20261231T183047Z-867c6b8ac387. rbuild --no-sync cargo test --locked -p yom-types --lib --test os_enums canonical_identity passed 3 including index shift 20261231T183100Z-db16e194b326. Full rerun required.",
   "design":"Independent ACCEPT b2affcf individually and with F08, no blockers. P3 approved and dependencies completed. Include error display rename and template exclusion controls.",
   "base":"a15c7cbe43e0dafc3493632071525af4c84cd8e0","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18","dependencies":["F02-03A","F02-03B","F03-03A"],
   "specifications":["ni/yni@e5baf93 planning/native/foundation/{execution,dispatch,F02,F03,identity}.md section 2","Candidate docs/{TYPE_SYSTEM,CONTRACTS,ADR-016,ADR-020,ADR-021,ADR-029,ADR-030,ADR-031,ADR-032,ADR-039}.md"],
