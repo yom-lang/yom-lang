@@ -169,10 +169,11 @@ correction):
   depth returns to 0.
 - **(B) Monomorphization expansion depth** (`request_instance`,
   `generics.rs:2693`). The instance worklist carries `depth`,
-  incremented per nested template/method call; at `depth == 64` (or
-  the separate `MAX_GENERIC_INSTANCES = 4096` count) expansion emits
+  incremented per nested template/method call; at `depth == 64` expansion emits
   `E2032` `"generic expansion depth exceeds 64; shorten the generic
-  call chain"` and returns. This limit bounds *instance expansion of
+  call chain"` and returns. The separate `MAX_GENERIC_INSTANCES = 4096`
+  count limit emits `E2032` `"generic instance limit exceeded; reduce
+  distinct type arguments"`. These limits bound *instance expansion of
   checked bodies*, not bound proof.
 
 At `1918f5d` both(A)-failure and genuine absence collapsed to
@@ -373,7 +374,8 @@ marked new.
    `impl[T] Marker for Box[T]`; app `impl arithmetic.Marker for
    arithmetic.Box[int]`, then (added at `2d0743d`) `impl[U]
    arithmetic.Marker for arithmetic.Box[U]`. Each variant: exactly
-   `[E2029, E2029]`, overlapping message, one related span.
+   `[E2029, E2029]` and an overlapping implementations message.
+   Only the first variant asserts one related span on the overlap.
 7. **New** `private_traits_do_not_leak_into_imported_concrete_method_lookup`
    — three subcases, each exactly `[E2010]`:
    (a) dep `pub struct Point`, private `trait Secret`, `impl Secret
@@ -384,18 +386,29 @@ marked new.
    app `b.tag()` → `[E2010]` (invisible candidates do not become
    ambiguity).
    (c) dep private `trait Required`, private `trait Hidden`,
-   `impl[T: Required] Hidden for Box[T]`; app `b.mark()` → `[E2010]`
-   (visibility preempts bound proof; `attach` skips the header).
+   `impl[T: Required] Hidden for Box[T]` defines `mark`, but only
+   the dependency is rewritten. The app still calls `b.tag()` →
+   `[E2010]` (missing `tag`; only the code is asserted). This cannot
+   demonstrate filtering before bound proof. **Additional G1 control:**
+   replace only `b.tag()` with `b.mark()` in (c); expect exactly
+   `[E2010]` for missing `mark`, with no bound diagnostic. Check the
+   filter order separately in source; the output alone cannot prove it.
 8. **New** `dependency_reserved_names_and_test_bodies_are_checked` —
-   dependency-only declarations, app merely `import arithmetic`:
+   dependency-only declarations, app imports `arithmetic` and prints `0`:
    `pub struct InputError` → exactly `[E2023]`; `pub struct float`
    → `[E2023]`; `pub enum Arguments` → `[E2023]`; `pub trait
-   Iterator` → exactly `[E2028]`. Then a dependency `test "bad":
-   let x: int = "not an int"` with a well-typed app: oracle is
+   Iterator` → exactly `[E2028]`. Then a dependency with
+   `pub struct Marker` (field `value: int`, forcing merged branch 1),
+   `pub fn add(a: int, b: int) -> int` returning `a + b` and
+   `test "bad": let x: int = "not an int"`. App imports `arithmetic`
+   and runs `print(arithmetic.add(1, 2))`: oracle is
    *includes* `E2005` (TYPE_MISMATCH) — any-match, not an exact list.
 9. **New** `imported_project_function_is_not_a_checked_predicate_helper`
-   — dep `pub fn is_zero(n: int) -> bool: return n == 0`; app
-   `requires arithmetic.is_zero(n)`. Oracle: exactly `[E2013]`.
+   — dep `pub struct Marker` (field `value: int`, forcing merged branch 1)
+   and `pub fn is_zero(n: int) -> bool: return n == 0`; app imports
+   `arithmetic`, defines `fn check(n: int) -> int` with
+   `requires arithmetic.is_zero(n)` returning `n`, and prints `check(0)`.
+   Oracle: exactly `[E2013]`.
 10. **New** `merged_project_graphs_keep_bundled_std_modules_working`
     — dep and app import `std.math`; stdout `100\n3\n` (§1.1).
 11. **New** `public_signatures_cannot_expose_private_types` — dep
@@ -430,17 +443,19 @@ exact construction: `trait Value { fn get(self) -> int }`;
 `struct Leaf { n: int }`; `struct Box[T] { value: T }`;
 `impl Value for Leaf`; `impl[T: Value] Value for Box[T]` returning
 `self.value.get()`; `b0 = Leaf { n: 5 }`, then `b1..b64` each
-`Box { value: b{i-1} }`. At `1918f5d` that is the whole fixture.
-At `2d0743d`/`859ec98` (unchanged between them) it adds
-`struct Tagged[T: Value] { value: T }`, `fn measure[T: Value](x: T)
--> int { return x.get() }`, `fn forward[T: Value](x: T) -> int {
-return measure(x) }`, and these oracles:
+`Box { value: b{i-1} }`. **Preserved at all three Alpha pins:**
 
 - Two `print(b64.get())` calls: no errors, and
   `generic_instances().len() == 64` exactly (reuse: the second call
   hits the existing instance; not 128).
 - Append `b65 = Box { value: b64 }`, `print(b65.get())`: diagnostics
   non-empty, **all** `E2032`, count not asserted.
+
+**Added at `2d0743d`, retained at `859ec98`:** `struct Tagged[T: Value]
+{ value: T }`, `fn measure[T: Value](x: T) -> int { return x.get() }`,
+`fn forward[T: Value](x: T) -> int { return measure(x) }`, and these
+independent replacements of the `b65.get()` print:
+
 - Replace that print with `print(measure(b65))`: exactly one
   diagnostic, `E2032` (§1.4 gate).
 - Replace with `print(forward(b65))`: exactly one `E2032`. The
@@ -601,10 +616,15 @@ are labeled.
   still missing; same-shape foreign `Result` substitution still
   untested at `4d6cc12`. Checker `E2032`/`E2031` are not 03a
   evidence. → G4 outstanding, unchanged.
-- **03b** (grants/markers/overlap): verifier half unchanged
-  (native-only). Source half gains fixture §3.2 (`[E2031]`×2 at
-  `859ec98`), replacing a desk-traced silent concrete resolution at
-  `2d0743d` for the mixed case. The hand-MIR foreign-overlap control
+- **G1 supplemental source regressions** (no dedicated 02–05 row):
+  T1 §1.5 keeps locality-failing generic headers for structural overlap
+  checks without making them selectable. Rerun §3.1 fixtures 3 and 6
+  for duplicate and overlap diagnostics, including the generic variant
+  and their distinct related-site assertions. T2 adds §3.2 mixed and
+  generic visible-method selection (`[E2031]` each at `859ec98`).
+  These change G1 and G5 source evidence, not MIR grant checks.
+- **03b** (grants/markers/overlap): unchanged at both transitions.
+  The hand-MIR foreign-overlap control
   (alias check ignores `Foreign`; structural marker check is the
   enforcement) is still absent. → G2 must rerun `foreign_calls.rs`
   on the candidate and add the foreign-overlap control; G4
