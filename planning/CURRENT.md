@@ -3,6 +3,10 @@
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
 Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty-three bounded foundation assignments completed, not twenty-three capabilities.
+Next implementation group: [checker-backed recursive projection](native/F02-04A.json)
+and [native export normalization](native/F08-02A.json) share a qualification
+candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays
+separate at `38bccb7` × `a53f01d` per A5-012. Orders pending design review.
 [F03-03A](native/F03-03A.json) passed independent review on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with
 identical layout on `ed065f7`. Corrected `a15c7cb` rejected it and passed
