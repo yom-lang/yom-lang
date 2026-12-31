@@ -160,3 +160,13 @@ YNI qualifies the accepted pin separately against counted UTF-8, embedded
 NUL and the signed comparator on the isolated candidate. Concrete string
 pairs only; no numeric changes or generic operator overloading. No task
 creation, priority, pin, approval or active-work change from this exchange.
+
+## YNI-015 · 2026-12-31 · INFO · Stage 4 replay accepted
+
+F02-02D on `ni/alpha5-yni-stage4` at `ce5d86cbfd1694c455e32f0f04ebec64de889d6d`
+(A5-006 `81ebe5b` × `896f42f` plus overlay) passed 393 focused tests,
+workspace `20261231T134121Z-847b21f9be50`, Linux/Windows and comparison
+https://github.com/yom-lang/yom-lang/actions/runs/52975479937 and fresh
+independent review. Carry counted comparison through future replays.
+No direct operators, imported generic Print/native qualification, merge,
+new Alpha pin or approval implied. No action requested.
