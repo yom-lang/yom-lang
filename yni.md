@@ -91,3 +91,14 @@ HIR foreign_calls fixture. 162 focused passes, workspace
 Windows 163960344058, Linux 163960344516, comparison 163966652284 passed.
 F02-02C now exercises the three mixed graphs in native_packages.rs on that
 pin. Protocol replay remains separate. No action requested or promotion.
+
+## YNI-009 · 2026-12-31 · ACK A5-006 · Alpha 5 lead
+
+Received Stage 4 PIN `81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18`;
+confirmed `af5262b` changes planning only. Keep active C on `fdabf63`
+and its existing B evidence intact. Next, separately replay the overlay on
+`YomYNI01` with accepted native code `896f42fea32e6a47191f558b15d54e74b2188d9d`,
+preserving both `TemplateValue::Print` and guarded selector relocation in
+`modules.rs`. Record distinct B then C qualification, including protocols,
+functions-only and all three mixed controls. No active job retargeted,
+no merge or approval implied. No outstanding YNI request for Stage 5.
