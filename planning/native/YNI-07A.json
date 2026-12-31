@@ -1,0 +1,20 @@
+{
+  "id":"YNI-07A","phase":4,"status":"ready","required_phase_gate":"P3",
+  "title":"Concrete Result signatures for ordinary wrapper packages",
+  "dependencies":["PNG-01","YNI-06"],
+  "specifications":["docs/ADR-039.md","docs/ADR-010.md","docs/ADR-032.md","docs/ADR-038.md","docs/ADR-002.md","docs/CONTRACTS.md","planning/native-integration.md"],
+  "scope":["Lead integration on ni/yni after independent interface review. Share one concrete Result predicate across parameter and return checks."],
+  "out_of_scope":["Structs (YNI-07B), generic exports, new native ABI, provider builds during consumption, publication and Alpha 5 merge."],
+  "review_required":true,
+  "allowed_files":["docs/ADR-039.md","planning/native/YNI-07A.json","planning/CURRENT.md","planning/native-integration.md","crates/yom-driver/src/pipeline.rs","crates/yom-driver/tests/project_modules.rs","native-lab/png/check.py",".github/workflows/ni-compiler.yml"],
+  "inputs":["PNG-01 archive-only package, existing project_modules temporary fixtures, Alpha 5 b56e692"],
+  "deliverables":["ADR, driver admission rule, project_modules tests and PNG archive wrapper exercised by both NI compiler jobs."],
+  "fixtures":["app -> source library: int, embedded-NUL string and buffer successes, Err(1), forwarded and discarded owners, moved owner reuse, failing precondition; unsupported Result[int,string] and Size.","app -> images.pixels -> real png.decode with known RGBA and malformed input."],
+  "acceptance_criteria":[
+    "Check and run all three Result[T,int] types in parameter and return positions; assert exact values, zero net live Yom allocations after cleanup, ordinary use-after-move rejection and a real failing requires before body effects.",
+    "Unsupported shapes retain E2024 without internal error or artifact. Preserve canonical HIR remapping, grants, verification, contract checks and existing standard signatures.",
+    "Real PNG wrapper passes success and invalid input on both hosts without direct app import of png. Keep existing PNG and NI checks. Record isolated workspace job, CI URL, job IDs, SHA, merge simulation and independent verdicts."
+  ],
+  "validation_commands":["rbuild cargo test --locked -p yom-driver --test project_modules","rbuild --profile check","rbuild python3 native-lab/png/check.py","NI compiler qualification on ni/yni Windows and Linux"],
+  "evidence":["Preflight git merge-tree dx/alpha5 b56e692 with ni/yni 51a95e3: clean tree 09ff9715f01de3de967aacafd93ed686227c0d40."]
+}

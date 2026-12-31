@@ -16,7 +16,9 @@ review and both hosts at `8257b98`.
 **`ni/png-libpng`:** [PNG-01](native/PNG-01.json) accepted after both hosts
 at `0395d4e` and isolated workspace validation at `d847f4b`. The
 [skill evaluation](../native-lab/png/SKILL-REPORT.md) records the packed
-dimensions workaround and remaining authoring gaps. Integration is separate.
+dimensions workaround and remaining authoring gaps. Integrated into `ni/yni`
+at `51a95e3`. [YNI-07A](native/YNI-07A.json) concrete source-package results
+are in interface review; YNI-07B covers nominal structs next.
 
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`

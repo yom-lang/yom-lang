@@ -21,6 +21,8 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 | [YNI-05](native/YNI-05.json) | Generated C adapter for bounded zlib streams with pinned upstream sources. |
 | [YNI-06](native/YNI-06.json) | AI-assisted native package authoring skill and executable C/Rust consumer examples. |
 | [PNG-01](native/PNG-01.json) | Independent author trial accepted on `ni/png-libpng`: libpng with prefixed zlib, archive coexistence and [skill evaluation](../native-lab/png/SKILL-REPORT.md). |
+| [YNI-07A](native/YNI-07A.json) | Concrete source-package Result signatures and archive-only PNG wrapper. |
+| YNI-07B | After 07A, review nominal struct identity, visibility and contracts for structured wrapper results. |
 | Resource handoff | Coordinate SQLite owner/close semantics and failure paths with P5 gates. |
 | Language join | Reconcile each step against ADR-032 canonical identities, generic specialization, trait calls and contracts. Never transport a Rust trait object or Yom generic layout directly. |
 
