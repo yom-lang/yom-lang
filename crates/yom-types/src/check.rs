@@ -1,7 +1,9 @@
 //! Type inference and checking for the Phase 1 foundation.
 
+mod contracts;
 mod generics;
 mod traits;
+pub use contracts::{EffectiveContractClause, EffectiveContracts};
 pub use generics::{GenericInstance, GenericParameter, GenericSlot, MAX_GENERIC_INSTANCES};
 
 use std::collections::{HashMap, HashSet};
@@ -1076,6 +1078,7 @@ pub struct TypeInfo {
     function_infos: Vec<(SymbolId, FunctionInfo)>,
     structs: Vec<StructInfo>,
     enums: Vec<EnumInfo>,
+    effective_contracts: HashMap<SymbolId, EffectiveContracts>,
     method_targets: Vec<(SourceSpan, SymbolId)>,
     /// Number of compiler-interned enum and generic instance/parameter
     /// symbols allocated past the resolution symbol
@@ -1094,6 +1097,12 @@ impl TypeInfo {
     /// Unique requests in deterministic first-use order.
     pub fn generic_instances(&self) -> &[GenericInstance] {
         &self.instances
+    }
+
+    /// Effective contract of a trait implementation method, when inherited or
+    /// refined clauses exist.
+    pub fn effective_contracts(&self, symbol: SymbolId) -> Option<&EffectiveContracts> {
+        self.effective_contracts.get(&symbol)
     }
 
     /// Concrete arguments in declaration order for a resolved generic call.
@@ -2453,6 +2462,10 @@ impl<'a, 'm> TypeChecker<'a, 'm> {
         // invariant or selected default in a predicate is checked, so
         // declaration order never matters for a helper use.
         self.compute_predicate_helpers(module);
+        for declaration in &module.traits {
+            self.check_trait_contracts(declaration);
+        }
+        self.prepare_trait_contracts(module);
 
         self.validate_default_expansion(module);
 

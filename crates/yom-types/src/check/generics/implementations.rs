@@ -4,7 +4,7 @@ use super::*;
 #[derive(Clone)]
 pub(in crate::check) struct ImplHeader<'m> {
     index: usize,
-    decl: &'m yom_ast::ImplDecl,
+    pub(in crate::check) decl: &'m yom_ast::ImplDecl,
     bounds: Vec<Vec<TypeExpr>>,
     trait_id: SymbolId,
     target: Pattern,

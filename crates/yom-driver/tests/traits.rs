@@ -850,6 +850,167 @@ fn bound_declarations_validate_trait_names_and_arity() {
 }
 
 #[test]
+fn trait_contracts_are_inherited_and_additive_ensure_checks_apply() {
+    let source = concat!(
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires bonus >= 0\n",
+        "        ensures result >= bonus\n",
+        "        ensures result <= 100\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, delta: int) -> int:\n",
+        "        requires delta >= 0\n",
+        "        ensures result >= 10\n",
+        "        return self.correct + delta\n",
+        "struct Box[T]:\n",
+        "    value: T\n",
+        "impl[T: Scored] Scored for Box[T]:\n",
+        "    fn score(self, bonus: int) -> int:\n",
+        "        return self.value.score(bonus)\n",
+        "fn evaluate[T: Scored](item: T, bonus: int) -> int:\n",
+        "    return item.score(bonus)\n",
+        "fn main():\n",
+        "    let exam = Exam { correct: 7 }\n",
+        "    print(exam.score(3))\n",
+        "    print(evaluate(exam, 4))\n",
+        "    let boxed = Box { value: exam }\n",
+        "    print(boxed.score(5))\n",
+        "    print(evaluate(boxed, 6))\n",
+    );
+    assert_eq!(run_parity("trait_contracts", source), "10\n11\n12\n13\n");
+}
+
+#[test]
+fn trait_contracts_type_check_and_reject_strengthened_preconditions() {
+    let non_bool = checked(concat!(
+        "trait Scored:\n",
+        "    fn score(self) -> int\n",
+        "        ensures result\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&non_bool).contains(&"E2012".to_owned()),
+        "{:?}",
+        non_bool.diagnostics
+    );
+    let impure = checked(concat!(
+        "trait Noisy:\n",
+        "    fn run(self, n: int) -> int\n",
+        "        ensures print(n) == n\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&impure).contains(&"E2013".to_owned()),
+        "{:?}",
+        impure.diagnostics
+    );
+    let generic_result = checked(concat!(
+        "trait Boxed[T]:\n",
+        "    fn get(self) -> T\n",
+        "        ensures result == result\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&generic_result).contains(&"E2032".to_owned()),
+        "{:?}",
+        generic_result.diagnostics
+    );
+    let strengthened = checked(concat!(
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires bonus >= 0\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, delta: int) -> int:\n",
+        "        requires delta >= -1\n",
+        "        return self.correct + delta\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(
+        codes(&strengthened),
+        ["E2029"],
+        "{:?}",
+        strengthened.diagnostics
+    );
+    assert!(
+        strengthened.diagnostics[0]
+            .message
+            .contains("cannot strengthen inherited preconditions")
+    );
+    let added = checked(concat!(
+        "trait Scored:\n",
+        "    fn score(self) -> int\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self) -> int:\n",
+        "        requires self.correct > 0\n",
+        "        return self.correct\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert_eq!(codes(&added), ["E2029"], "{:?}", added.diagnostics);
+}
+
+#[test]
+fn trait_contracts_allow_checked_helpers_matching_clauses_and_selectors() {
+    let source = concat!(
+        "fn nonnegative(n: int) -> bool:\n",
+        "    return n >= 0\n",
+        "trait Scored:\n",
+        "    fn score(self, bonus: int) -> int\n",
+        "        requires nonnegative(bonus)\n",
+        "        ensures result >= bonus\n",
+        "    fn check(self, n: int) -> Result[int, string]\n",
+        "        ensures Result.Ok: n > 0\n",
+        "struct Exam:\n",
+        "    correct: int\n",
+        "impl Scored for Exam:\n",
+        "    fn score(self, delta: int) -> int:\n",
+        "        requires nonnegative(delta)\n",
+        "        ensures result >= delta\n",
+        "        return self.correct + delta\n",
+        "    fn check(self, n: int) -> Result[int, string]:\n",
+        "        return Result.Ok(n)\n",
+        "fn main():\n",
+        "    let exam = Exam { correct: 7 }\n",
+        "    print(exam.score(3))\n",
+        "    match exam.check(2):\n",
+        "        case Result.Ok(value):\n",
+        "            print(value)\n",
+        "        case Result.Err(message):\n",
+        "            print(0)\n",
+    );
+    assert_eq!(run_parity("trait_contract_selectors", source), "10\n2\n");
+}
+
+#[test]
+fn trait_contracts_preserve_old_and_result_symbol_mapping() {
+    let source = concat!(
+        "trait Increment:\n",
+        "    fn bump(self, delta: int) -> int\n",
+        "        requires delta >= 0\n",
+        "        ensures result == old(delta) + 1\n",
+        "struct Inc:\n",
+        "    base: int\n",
+        "impl Increment for Inc:\n",
+        "    fn bump(self, amount: int) -> int:\n",
+        "        return amount + 1\n",
+        "fn main():\n",
+        "    let inc = Inc { base: 0 }\n",
+        "    print(inc.bump(4))\n",
+    );
+    assert_eq!(run_parity("trait_old_contract", source), "5\n");
+}
+
+#[test]
 fn visible_concrete_and_generic_trait_impls_are_ambiguous() {
     let mixed = checked(concat!(
         "trait A:\n    fn m(self) -> int\n",

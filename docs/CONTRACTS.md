@@ -14,6 +14,14 @@ binds `self` to its own layout and preserves the original clause location.
 Using an unconstrained field or the whole generic receiver in an invariant
 is rejected before lowering (`E2032`).
 
+Trait contracts (P4.19–P4.20) are type-checked in the declaration's universal
+context and inherited effectively: trait `requires`, trait `ensures`, then
+additive implementation `ensures`. Matching implementation clauses are not
+duplicated, added or nonmatching `requires` are rejected (`E2029`), and
+inherited clauses retain their trait spans while the failing function is the
+concrete implementation method. Direct, generic-bound and cross-package calls
+run the same lowered implementation clauses.
+
 Status: adopted design direction; staged implementation, subject to phase-gate review. ADR-002 governs contracts; ADR-001 remains authoritative for ownership.
 
 ## Function contracts (P1)

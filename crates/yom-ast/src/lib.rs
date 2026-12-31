@@ -274,6 +274,10 @@ impl Module {
                     continue;
                 };
                 let mut f = method.clone();
+                f.name = Ident::new(
+                    format!("{}.{}", decl.target.name.name, method.name.name),
+                    method.name.span,
+                );
                 f.type_params.clone_from(&decl.type_params);
                 f.type_param_bounds.clone_from(&decl.type_param_bounds);
                 for bounds in &mut f.type_param_bounds {

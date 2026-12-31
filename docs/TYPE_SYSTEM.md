@@ -408,8 +408,8 @@ trait Named:
     fn name(self) -> string
 
 trait Fingerprint extends Named + Equatable:
-    fn fingerprint(self) -> int
-        requires self.name() != ""
+    fn fingerprint(self, weight: int) -> int
+        requires weight >= 0
 ```
 
 `Self` denotes the implementing type inside a trait signature. `Self` is a
@@ -417,9 +417,9 @@ compiler-known type name and cannot be declared as a struct, resource, enum or
 type parameter (`E2023`). Supertrait
 cycles, unknown supertraits, duplicate methods, missing receivers and
 conflicting inherited signatures are rejected with `E2028`; wrong supertrait
-type argument counts are `E2032`. Trait contract clauses are parsed and name-
-resolved; predicate typing and inherited contract enforcement are deferred to
-`P4.19`–`P4.20`. The compiler-known protocol names (`Copy`, `Clone`,
+type argument counts are `E2032`. Trait contract predicates are type-checked
+for every implementation; see Trait contracts below. The compiler-known
+protocol names (`Copy`, `Clone`,
 `Transfer`, `ShareSafe`, `Equatable`, `Hashable`, `Ordered`, `Iterator`,
 `Display`) are reserved in the type namespace, while they may be named as
 supertraits.
@@ -484,9 +484,7 @@ implementation. Resource targets, sealed owners (`Arguments`, `ProcessOutput`,
 implementations are rejected until later stages (`E2029` or `E2032`).
 Invalid target spellings such as `void` or bare `Option`/`Result` are rejected
 first with `E2006`. Implementations of traits with protocol supertraits are
-rejected while protocol implementations are unsupported. Trait contract inheritance is
-deferred to `P4.19`–`P4.20`; contracts written on an implementation method are
-currently checked as ordinary method contracts.
+rejected while protocol implementations are unsupported.
 
 ### Generic bounds (P4.06, in progress)
 
@@ -578,6 +576,55 @@ its own. It overlaps the generic implementation above (`E2029`), even
 if `Circle` does not currently implement `Shape`. The compiler compares
 the target and trait arguments together, using the same substitution
 for repeated parameters. Bounds never make overlapping headers disjoint.
+
+### Trait contracts (P4.19–P4.20)
+
+A trait method may declare `requires` and `ensures` clauses using the same
+contract language as ordinary functions:
+
+```yom
+trait Scored:
+    fn score(self, bonus: int) -> int
+        requires bonus >= 0
+        ensures result >= bonus
+        ensures result <= 100
+
+struct Exam:
+    correct: int
+
+impl Scored for Exam:
+    fn score(self, delta: int) -> int:
+        ensures result >= 10
+        return self.correct + delta
+```
+
+Trait declarations are type-checked in their universal declaration context:
+only concrete scalar parameters, concrete results, and fixed fields may be
+used, so every implementation can satisfy the predicate. Standard purity,
+`bool`, `result`, `old(...)`, selector and `Result` rules apply. Invalid trait
+predicates report the usual contract errors (`E2012`, `E2013`, `E2019`,
+`E2027`) or `E2032` when a predicate depends on a generic or `Self` value.
+
+Every implementation's effective contract is constructed before
+specialization:
+
+1. the trait's substituted `requires` clauses,
+2. the trait's substituted `ensures` clauses,
+3. additive `ensures` clauses written on the implementation.
+
+Trait clauses are compared structurally to implementation clauses after
+mapping parameters by position, preserving resolved identities, operand order,
+literal values, projections, `old`, `result` and selectors. A matching
+implementation clause adds no duplicate check or capture; the inherited clause
+keeps its original trait span and order. A nonmatching or added `requires` is
+rejected with `E2029` because it strengthens the precondition. A nonmatching
+`ensures` is accepted as an additional postcondition; inherited postconditions
+remain enforced, so an implementation cannot remove or weaken them.
+
+The effective clauses are lowered into the concrete implementation's MIR, so
+direct calls, generic bound calls and cross-package calls all run the same
+checks exactly once. Failures keep the trait clause source span while naming
+the concrete implementation function, such as `Exam.score`.
 
 ### Cross-package types and traits (Stage 2b)
 

@@ -1,8 +1,8 @@
 //! Lowering checked AST + resolution + type information into typed HIR.
 
 use yom_ast::{
-    Block, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode, ReceiverMode, Stmt,
-    StmtKind, StructDecl, Test, UnaryOp,
+    Block, ContractClause, EnumDecl, Expr, ExprKind, Function, Ident, Module, ParamMode,
+    ReceiverMode, Stmt, StmtKind, StructDecl, Test, UnaryOp,
 };
 use yom_diagnostics::{Diagnostic, DiagnosticCode};
 use yom_resolve::{Resolution, SymbolId, SymbolKind};
@@ -33,6 +33,7 @@ pub fn lower_module(
         type_info,
         instance_locals: Default::default(),
         contract_receivers: Default::default(),
+        contract_symbol_overrides: Default::default(),
         symbolic_locals: Default::default(),
         invariant_instance: None,
         propagation_return: None,
@@ -195,7 +196,20 @@ pub fn lower_module(
                 lowerer.contract_receivers.insert(id, symbol);
             }
         }
-        let contracts = lowerer.lower_contracts(function, request.target, None)?;
+        if let Some(id) = type_info
+            .effective_contracts(request.template)
+            .and_then(|contracts| contracts.result_symbol)
+        {
+            let fresh = request
+                .result_symbol
+                .ok_or_else(|| lowerer.internal(request.span, "missing generic result binding"))?;
+            lowerer.instance_locals.insert(id, fresh);
+            if let Some(Type::Struct(symbol)) = request.resolve(request.result) {
+                lowerer.contract_receivers.insert(id, symbol);
+            }
+        }
+        let return_type = request.resolve(request.result);
+        let contracts = lowerer.lower_contracts(function, request.target, return_type)?;
         lowerer.contract_receivers.clear();
         let block = lowerer.template_block(&function.body, request)?;
         instances.push(crate::HirInstance {
@@ -261,6 +275,7 @@ struct Lowerer<'a> {
     /// Key by binding, since two parameters may use different layouts of
     /// the same generic struct in one contract.
     contract_receivers: std::collections::HashMap<SymbolId, SymbolId>,
+    contract_symbol_overrides: std::collections::HashMap<SymbolId, SymbolId>,
     symbolic_locals: std::collections::HashMap<SymbolId, usize>,
     module: &'a Module,
     resolution: &'a Resolution,
@@ -960,7 +975,11 @@ impl Lowerer<'_> {
                 span: param.span,
             });
         }
-        let result_symbol = self.result_symbol(function);
+        let result_symbol = self
+            .type_info
+            .effective_contracts(symbol)
+            .and_then(|contracts| contracts.result_symbol)
+            .or_else(|| self.result_symbol(function));
         let contracts = self.lower_contracts(function, symbol, Some(return_type))?;
         let previous_return = self.propagation_return.replace(return_type);
         let body_result = self.lower_block(&function.body);
@@ -1008,59 +1027,85 @@ impl Lowerer<'_> {
         symbol: SymbolId,
         return_type: Option<Type>,
     ) -> Result<Vec<HirContractClause>, Box<Diagnostic>> {
+        let declaration_symbol = self.symbol_at(&function.name, "contract declaration")?;
+        if let Some(effective) = self
+            .type_info
+            .effective_contracts(declaration_symbol)
+            .cloned()
+        {
+            let mut contracts = Vec::with_capacity(effective.clauses.len());
+            for (ordinal, inherited) in effective.clauses.iter().enumerate() {
+                self.contract_symbol_overrides =
+                    inherited.symbol_overrides.iter().copied().collect();
+                let lowered =
+                    self.lower_contract_clause(&inherited.clause, ordinal, symbol, return_type);
+                self.contract_symbol_overrides.clear();
+                contracts.push(lowered?);
+            }
+            return Ok(contracts);
+        }
         let mut contracts = Vec::with_capacity(function.contracts.len());
         for (ordinal, clause) in function.contracts.iter().enumerate() {
-            let expr = self.lower_expr(&clause.expr)?;
-            // Guarded `ensures` selector (P3.32, ADR-025): the checker
-            // has already rejected unknown tags and non-`Result`
-            // returns with `E2027`, so re-adopt the return
-            // specialization fail-closed (exactly like `?`
-            // propagation) and carry its symbol as selector metadata
-            // for MIR dispatch and module-merge relocation.
-            let selector = match &clause.selector {
-                None => None,
-                Some(selector) => {
-                    let return_type = return_type.ok_or_else(|| {
-                        self.internal(selector.span, "unsupported generic selector")
-                    })?;
-                    if clause.kind != ContractKind::Ensures {
-                        return Err(self.internal(
-                            selector.span,
-                            "outcome selector on a non-`ensures` clause in checked AST",
-                        ));
-                    }
-                    let tag = match selector.tag.name.as_str() {
-                        "Ok" => HirResultTag::Ok,
-                        "Err" => HirResultTag::Err,
-                        other => {
-                            return Err(self.internal(
-                                selector.span,
-                                format!("unknown `Result` selector tag `{other}` in checked AST"),
-                            ));
-                        }
-                    };
-                    let (enum_symbol, _, _, _) = self.result_specialization(
-                        return_type,
-                        selector.span,
-                        "guarded `ensures` return",
-                    )?;
-                    Some(HirContractSelector {
-                        tag,
-                        enum_symbol,
-                        span: selector.span,
-                    })
-                }
-            };
-            contracts.push(HirContractClause {
-                owner: symbol,
-                ordinal,
-                kind: clause.kind,
-                selector,
-                expr,
-                span: clause.span,
-            });
+            contracts.push(self.lower_contract_clause(clause, ordinal, symbol, return_type)?);
         }
         Ok(contracts)
+    }
+
+    fn lower_contract_clause(
+        &mut self,
+        clause: &ContractClause,
+        ordinal: usize,
+        symbol: SymbolId,
+        return_type: Option<Type>,
+    ) -> Result<HirContractClause, Box<Diagnostic>> {
+        let expr = self.lower_expr(&clause.expr)?;
+        // Guarded `ensures` selector (P3.32, ADR-025): the checker
+        // has already rejected unknown tags and non-`Result`
+        // returns with `E2027`, so re-adopt the return
+        // specialization fail-closed (exactly like `?`
+        // propagation) and carry its symbol as selector metadata
+        // for MIR dispatch and module-merge relocation.
+        let selector = match &clause.selector {
+            None => None,
+            Some(selector) => {
+                let return_type = return_type
+                    .ok_or_else(|| self.internal(selector.span, "unsupported generic selector"))?;
+                if clause.kind != ContractKind::Ensures {
+                    return Err(self.internal(
+                        selector.span,
+                        "outcome selector on a non-`ensures` clause in checked AST",
+                    ));
+                }
+                let tag = match selector.tag.name.as_str() {
+                    "Ok" => HirResultTag::Ok,
+                    "Err" => HirResultTag::Err,
+                    other => {
+                        return Err(self.internal(
+                            selector.span,
+                            format!("unknown `Result` selector tag `{other}` in checked AST"),
+                        ));
+                    }
+                };
+                let (enum_symbol, _, _, _) = self.result_specialization(
+                    return_type,
+                    selector.span,
+                    "guarded `ensures` return",
+                )?;
+                Some(HirContractSelector {
+                    tag,
+                    enum_symbol,
+                    span: selector.span,
+                })
+            }
+        };
+        Ok(HirContractClause {
+            owner: symbol,
+            ordinal,
+            kind: clause.kind,
+            selector,
+            expr,
+            span: clause.span,
+        })
     }
 
     fn lower_test(&mut self, test: &Test) -> Result<HirTest, Box<Diagnostic>> {
@@ -1303,7 +1348,12 @@ impl Lowerer<'_> {
             ExprKind::BoolLit(value) => HirExprKind::Literal(ConstValue::Bool(*value)),
             ExprKind::StringLit(value) => HirExprKind::Literal(ConstValue::String(value.clone())),
             ExprKind::Name(ident) => {
-                let symbol = self.symbol_at(ident, "name")?;
+                let resolved = self.symbol_at(ident, "name")?;
+                let symbol = self
+                    .contract_symbol_overrides
+                    .get(&resolved)
+                    .copied()
+                    .unwrap_or(resolved);
                 match self
                     .resolution
                     .symbols()

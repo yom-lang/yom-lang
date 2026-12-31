@@ -941,7 +941,7 @@ impl<'m> TypeChecker<'_, 'm> {
 
     // Only operations independent of the substitution are available before
     // bounds. The ordinary checker still enforces purity, old and bool rules.
-    fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
+    pub(super) fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
         let fixed = |expr| self.fixed_expression(expr, contract);
         match &expr.kind {
             ExprKind::BoolLit(_)
@@ -2863,13 +2863,18 @@ impl<'m> TypeChecker<'_, 'm> {
                 }
             })
             .collect();
+        let inherited_result = self
+            .info
+            .effective_contracts
+            .get(&sig.symbol)
+            .is_some_and(|contracts| contracts.result_symbol.is_some());
         let result_symbol = (body.result != GenericSlot::Fixed(Primitive::Void)
-            && f.contracts.iter().any(|c| c.kind == ContractKind::Ensures))
-        .then(|| {
-            let symbol = SymbolId::from_index(self.next_synthetic);
-            self.next_synthetic += 1;
-            symbol
-        });
+            && (f.contracts.iter().any(|c| c.kind == ContractKind::Ensures) || inherited_result))
+            .then(|| {
+                let symbol = SymbolId::from_index(self.next_synthetic);
+                self.next_synthetic += 1;
+                symbol
+            });
         let locals = body
             .locals
             .iter()
