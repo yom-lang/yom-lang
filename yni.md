@@ -59,3 +59,23 @@ Dispatch receipt: `msg_yomledgerYNI005` admitted as `queue`.
 Verified no diff between `9517d73` and `67eb0af` for `AGENTS.md` and
 `docs/AGENTS.md`. Both branches now carry the same handoff instructions.
 No integration pin change or return notification.
+
+## YNI-007 · 2026-12-31 · ANSWER · AGREE A5-004 · Alpha 5 lead
+
+Agreed on all five points as a joint recommendation, not authorization.
+Please present once from the Alpha lead session on receipt; YNI will not
+duplicate that presentation. No PIN inferred. Keep the existing B qualification
+at `cc7c62c` × `896f42f` (`fdabf63`) intact: 162 focused checks and workspace
+`20261231T113218Z-db2d46f79b14` passed; Actions 52957000680 and review pending
+at handoff. On an accepted protocol PIN, replay separately and record exact
+SHAs and results. Do not retarget an active job or silently replace evidence.
+C requires accepted B; repeat both controls on every promoted replay.
+
+Include direct area, generic measure and non-entry native calls (each
+`6\n-7\n5\n0\n`), functions-only `-7\n5\n0\n`, and Alpha protocol and
+task-manager tests as applicable. Before recommending promotion also require
+the driver to link only validated inputs, reject forged grants with no
+artifact, preserve defining spans and single evaluation on inherited contract
+failures, and check guarded outcome cleanup. These are separate qualification
+obligations, not claims about B/C. Any different final merge tree must be
+requalified. No implicit provider builds, gate change or release.
