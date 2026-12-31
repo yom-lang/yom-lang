@@ -1,6 +1,15 @@
 # Yom: start here
 
 **Native priority on `ni/yni`:** New integrations paused for foundation work.
+Owner authorized six parallel workstreams with balanced agent allocation.
+Compiler is testing F02-02D. Five parallel design investigations cover
+verifier grant rejection (F03), integer boundaries (F04), inherited
+contract failures (F05), SDK naming (F08) and archive symbols (F12).
+These are not five implementation approvals. Keep code writers isolated,
+review concrete orders before dispatch and serialize validation on YomYNI01.
+Local specialist profiles live in the original Yom checkout; supply the
+profile root and exact worktree separately. If sibling reads are denied,
+provide pinned inputs or stop; never substitute the active Alpha checkout.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
