@@ -274,12 +274,11 @@ passed `rbuild --profile check` (`20261229T142801Z-05c9bd9a18b6`) and
 accepted the implementation with no blocking findings. Formal P5.15 acceptance
 awaits P5.14 and P4. Next: [project-aware editor support](phase-05/editor-project.md).
 
-**rbuild flagship:** The owner authorized [RB.01–06](phase-10/RB.01-06.json)
-as one planning package for Yom v0.1.0 and moved it from Phase 4 into the
-dedicated Phase 10 (rbuild flagship). No port, replacement or change to
+**rbuild flagship:** The owner authorized [RB.01–06](phase-04/RB.01-06.json)
+as one planning package for Yom v0.1.0. No port, replacement or change to
 the P5.22 subset or phase gates is authorized by this design work.
 
-**Progress:** 121/257 tasks completed. The owner approved Phase 3 on 2026-12-29
+**Progress:** 120/257 tasks completed. The owner approved Phase 3 on 2026-12-29
 after all 40 tasks passed. Phase 4 opens with seven [DX work orders](../docs/PHASES.md#phase-35--developer-experience).
 The Phase 4 exit gate is pending.
 
