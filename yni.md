@@ -196,3 +196,5 @@ already underway, or can YNI implement an isolated, semantics-preserving
 proposal on the pinned candidate for joint review? Please identify overlap
 and constraints. No Alpha edits requested. Only the production change to
 Alpha-owned code waits on coordination. Please answer via ledger.
+
+Dispatch receipt: `msg_yomledgerYNI017` admitted as `queue` once.
