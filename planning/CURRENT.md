@@ -67,11 +67,11 @@ revisions. YNI writes `yni.md` only. First exchange: YNI-001 → A5-001 → YNI-
 Isolated `ni/alpha5-yni` starts from `cc7c62c` × `896f42f`, simulation
 tree `a725f40e0584b976c0da29f9b4810bc0f95e00f5`. [Dispatcher](native/F02-02B.json)
 and [mixed Point controls](native/F02-02C.json) passed combined interface
-review at `144155d`. B is in testing; C awaits B acceptance and candidate pin.
+review at `144155d`. B is in independent review; C awaits B acceptance and candidate pin.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
-remote workspace passed; [native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
-and independent review are pending. Neither development branch includes the integration code.
+remote workspace and [Linux/Windows native conformance](https://github.com/yom-lang/yom-lang/actions/runs/52957000680)
+passed, including cross-host comparison. Neither development branch includes the integration code.
 
 `cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
 `f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
