@@ -17,9 +17,12 @@ profiles do not travel with a clone. [F04-01](native/F04-01.json) and
 [F12-03](native/F12-03.json) passed combined order review at `643f74c`
 and entered independent document review in separate worktrees from
 `a9732e1` (conversion `fafafb9` needs corrections, inventory `25dd3ed`
-accepted individually). F03-02B, F05-03B and F08-01A are scoped for a
-single integrated qualification on the isolated Stage 4 pin. No executable
-changes or new semantics are authorized by these two orders.
+accepted individually). Neither document authorizes new semantics.
+[F03-02B](native/F03-02B.json), [F05-03B](native/F05-03B.json) and
+[F08-01A](native/F08-01A.json) passed combined design review at `ef0abbf`.
+Implementation is in progress in three isolated worktrees based on `ce5d86c`.
+Lead owns one integrated qualification on `ni/f03-f05-join`, including a
+fresh CLI build before the SDK check.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
