@@ -938,6 +938,28 @@ fn generic_impl_preserves_receiver_modes_and_trait_arguments() {
 }
 
 #[test]
+fn generic_impl_expansion_reuses_targets_and_respects_depth() {
+    let mut source = String::from(concat!(
+        "trait Value:\n    fn get(self) -> int\n",
+        "struct Leaf:\n    n: int\nstruct Box[T]:\n    value: T\n",
+        "impl Value for Leaf:\n    fn get(self) -> int:\n        return self.n\n",
+        "impl[T: Value] Value for Box[T]:\n    fn get(self) -> int:\n        return self.value.get()\n",
+        "fn main():\n    let b0 = Leaf { n: 5 }\n",
+    ));
+    for i in 0..64 {
+        source.push_str(&format!("    let b{} = Box {{ value: b{i} }}\n", i + 1));
+    }
+    let result = checked(&format!(
+        "{source}    print(b64.get())\n    print(b64.get())\n"
+    ));
+    assert!(!result.has_errors(), "{:?}", result.diagnostics);
+    assert_eq!(result.info.generic_instances().len(), 64);
+    source.push_str("    let b65 = Box { value: b64 }\n    print(b65.get())\n");
+    let too_deep = checked(&source);
+    assert!(codes(&too_deep).contains(&"E2032".to_owned()));
+}
+
+#[test]
 fn specialized_impl_and_generic_supertraits_use_concrete_layouts() {
     let source = concat!(
         "trait Base:\n    fn base(self) -> int\n",

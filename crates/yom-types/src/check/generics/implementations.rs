@@ -399,6 +399,15 @@ impl<'m> TypeChecker<'_, 'm> {
             return None;
         }
         let values = slots.into_iter().collect::<Option<Vec<_>>>()?;
+        // A probe that fails to match a concrete leaf is not an expansion.
+        if self.impl_proof.depth > MAX_EXPANSION_DEPTH {
+            self.error(
+                DiagnosticCode::INVALID_GENERIC,
+                "generic implementation proof exceeds 64 levels",
+                span,
+            );
+            return None;
+        }
         let mut known = HashMap::new();
         // Every parameter occurs strictly below the target constructor, so
         // nested bound checks descend to a strictly smaller receiver.
@@ -431,14 +440,6 @@ impl<'m> TypeChecker<'_, 'm> {
         args: Option<&[Pattern]>,
         span: SourceSpan,
     ) -> Option<Vec<Pattern>> {
-        if self.impl_proof.depth == MAX_EXPANSION_DEPTH {
-            self.error(
-                DiagnosticCode::INVALID_GENERIC,
-                "generic implementation proof exceeds 64 levels",
-                span,
-            );
-            return None;
-        }
         self.impl_proof.depth += 1;
         let result = self.applies(h, caller, target, args, span);
         self.impl_proof.depth -= 1;
