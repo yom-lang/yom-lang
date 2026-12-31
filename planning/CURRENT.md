@@ -11,8 +11,9 @@ F02 `29be72e` and F08 `7bffa13` passed individual and combined review at `a7d4a9
 after native formatting corrections ([CI](https://github.com/yom-lang/yom-lang/actions/runs/53018027963)).
 All 14 focused tests, SDK, workspace (2,062 tests) and dual-host CI passed.
 Stage 5 checkpoint `05a7342` reproduced native hash truncation at embedded
-NUL; both regressions passed after correction. `1d4d5c4` is testing after
-adding missing collection metadata to a synthetic test fixture.
+NUL; both regressions passed after correction. `89509ce` is in independent
+review after 2,077 workspace tests, release collections and protocols,
+and [dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/53020718504) passed.
 [F03-03A](native/F03-03A.json) passed independent review on `ni/f03-03a`. Test-only
 `4823f08` reproduced acceptance of a different foreign result enum with
 identical layout on `ed065f7`. Corrected `a15c7cb` rejected it and passed
