@@ -13,6 +13,11 @@ and both hosts at `1421070`. [YNI-06](native/YNI-06.json) AI-assisted package
 [authoring skill](../.agents/skills/yom-yni/SKILL.md) passed independent
 review and both hosts at `8257b98`.
 
+**`ni/png-libpng`:** [PNG-01](native/PNG-01.json) accepted after both hosts
+at `0395d4e` and isolated workspace validation at `d847f4b`. The
+[skill evaluation](../native-lab/png/SKILL-REPORT.md) records the packed
+dimensions workaround and remaining authoring gaps. Integration is separate.
+
 **Parallel Phase 4:** [Native integration](native-integration.md) approved
 2026-12-30. [NI-01](native/NI-01.json) independently accepted on `ni/phase4`
 after both hosts passed at `c877799`. [NI-02](native/NI-02.json) is

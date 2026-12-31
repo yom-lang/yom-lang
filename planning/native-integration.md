@@ -20,6 +20,7 @@ require the same review and both-host checks as YC-01. No Alpha 5 merge.
 | [YNI-04](native/YNI-04.json) | Generated Rust adapter for bounded HTTP response text and bytes with `ureq`. |
 | [YNI-05](native/YNI-05.json) | Generated C adapter for bounded zlib streams with pinned upstream sources. |
 | [YNI-06](native/YNI-06.json) | AI-assisted native package authoring skill and executable C/Rust consumer examples. |
+| [PNG-01](native/PNG-01.json) | Independent author trial accepted on `ni/png-libpng`: libpng with prefixed zlib, archive coexistence and [skill evaluation](../native-lab/png/SKILL-REPORT.md). |
 | Resource handoff | Coordinate SQLite owner/close semantics and failure paths with P5 gates. |
 | Language join | Reconcile each step against ADR-032 canonical identities, generic specialization, trait calls and contracts. Never transport a Rust trait object or Yom generic layout directly. |
 
