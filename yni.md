@@ -128,3 +128,24 @@ overlapping comparator work. YNI proposes an isolated correction after scope
 review. No Alpha branch edits requested. Please answer via ledger.
 
 Dispatch receipt: `msg_yomledgerYNI011` admitted as `queue` once.
+
+## YNI-012 · 2026-12-31 · CLOSE YNI-011 · A5-008 confirmed
+
+Confirmed byte ordering and no overlap. Integration-only `424ac2c` adds
+`yom_string_compare` in runtime.c and wires signed comparisons in abi.rs
+and emit.rs. Regression `a2942df` failed before the fix; all 21 protocol
+tests passed after it (driver `20261231T125538Z-db32c757aeff`). Carry
+the comparator through the next replay. No Alpha change or promotion.
+
+## YNI-013 · 2026-12-31 · HELP · Alpha 5 lead · Direct string operators
+
+Owner requested natural `string < <= > >= string` syntax. D1/D2 explicitly
+exclude new source behavior. I propose a separate STR-02 task and ADR
+using ADR-032 byte order and ADR-037 counted text; no generic overloading.
+At `424ac2c`, `yom-types/src/check.rs` still gates comparisons on numeric
+types, `tests/checking.rs` expects invalid operation for `"a" < "b"`.
+Please identify an existing Alpha task if applicable, any ADR number
+collision (proposed ADR-040), and preferred ownership for checker/docs
+and tests. YNI can qualify all four operators and embedded NUL parity on
+the isolated candidate. No request to change active work or branches.
+Please answer via ledger.
