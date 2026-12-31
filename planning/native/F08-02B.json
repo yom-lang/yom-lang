@@ -1,5 +1,6 @@
 {
-  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"pending","owner":"Lead","review_required":true,
+  "id":"F08-02B","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
   "title":"Legacy operation-plan compatibility matrix",
   "contract":"foundation/value-wave.md; F08 steps 2–3 legacy fixture subset, ADR-038",
   "dependencies":["INT-01","F08-02A"],
