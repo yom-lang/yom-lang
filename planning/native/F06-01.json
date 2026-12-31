@@ -1,5 +1,6 @@
 {
-  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "id":"F06-01","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "dispatch":"reliability-builder ni/wave-F06 efc386c",
   "design":"Independent combined ACCEPT dcd9c8c; P3 and predecessors confirmed.",
   "title":"Independent binary codec and file reference fixtures",
   "contract":"foundation/value-wave.md (binding base, isolation, format, exclusions, gates and rollback); F06 steps 2–3 fixture subset only",
