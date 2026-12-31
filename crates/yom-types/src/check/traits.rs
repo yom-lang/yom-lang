@@ -212,6 +212,22 @@ impl<'m> TypeChecker<'_, 'm> {
                 } else {
                     Type::void()
                 };
+                let (param_types, return_type) = if !method.contracts.is_empty()
+                    && self.diagnostics.len() == diagnostics_before
+                {
+                    let contract_params = method
+                        .params
+                        .iter()
+                        .map(|param| self.trait_contract_type(&param.ty, declaration))
+                        .collect();
+                    let contract_return = method
+                        .return_type
+                        .as_ref()
+                        .map_or_else(Type::void, |ty| self.trait_contract_type(ty, declaration));
+                    (contract_params, contract_return)
+                } else {
+                    (param_types, return_type)
+                };
                 self.trait_method_types
                     .insert(method.name.span, (param_types, return_type));
                 if self.diagnostics.len() > diagnostics_before {

@@ -1118,6 +1118,152 @@ fn trait_contracts_allow_fixed_fields_of_concrete_struct_results() {
 }
 
 #[test]
+fn trait_contracts_allow_fixed_fields_of_concrete_generic_instances() {
+    let source = concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Band:\n",
+        "    fn clamp(self, b: Box[int]) -> int\n",
+        "        requires b.tag >= 0\n",
+        "        ensures result >= b.tag\n",
+        "    fn make(self, seed: int) -> Box[int]\n",
+        "        ensures result.tag >= seed\n",
+        "struct Reader:\n",
+        "    base: int\n",
+        "    kept: int\n",
+        "impl Band for Reader:\n",
+        "    fn clamp(self, b: Box[int]) -> int:\n",
+        "        return b.tag + self.base\n",
+        "    fn make(self, seed: int) -> Box[int]:\n",
+        "        return Box { tag: seed + self.base, value: self.kept }\n",
+        "fn main():\n",
+        "    let reader = Reader { base: 1, kept: 9 }\n",
+        "    let boxed = Box { tag: 2, value: 7 }\n",
+        "    print(reader.clamp(boxed))\n",
+        "    print(reader.make(4).tag)\n",
+    );
+    assert_eq!(
+        run_parity("trait_contract_generic_instance_field", source),
+        "3\n5\n"
+    );
+}
+
+#[test]
+fn trait_contracts_allow_fixed_fields_of_generic_struct_templates() {
+    let source = concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Tagged[T]:\n",
+        "    fn tag_of(self, b: Box[T]) -> int\n",
+        "        requires b.tag >= 0\n",
+        "        ensures result >= b.tag\n",
+        "    fn pack(self, seed: int, take value: T) -> Box[T]\n",
+        "        ensures result.tag >= seed\n",
+        "struct Holder[U]:\n",
+        "    base: int\n",
+        "impl[U] Tagged[U] for Holder[U]:\n",
+        "    fn tag_of(self, b: Box[U]) -> int:\n",
+        "        return b.tag\n",
+        "    fn pack(self, seed: int, take value: U) -> Box[U]:\n",
+        "        return Box { tag: seed, value: value }\n",
+        "fn main():\n",
+        "    let holder: Holder[int] = Holder { base: 1 }\n",
+        "    let boxed = Box { tag: 2, value: 7 }\n",
+        "    print(holder.tag_of(boxed))\n",
+        "    let value = 9\n",
+        "    let packed = holder.pack(4, move value)\n",
+        "    print(packed.tag)\n",
+    );
+    assert_eq!(
+        run_parity("trait_contract_generic_template_field", source),
+        "2\n4\n"
+    );
+}
+
+#[test]
+fn trait_contracts_allow_generic_trait_fields_in_concrete_impls() {
+    let source = concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Tagged[T]:\n",
+        "    fn tag_of(self, b: Box[T]) -> int\n",
+        "        requires b.tag >= 0\n",
+        "        ensures result >= b.tag\n",
+        "    fn pack(self, seed: int) -> Box[T]\n",
+        "        requires seed >= 0\n",
+        "        ensures result.tag >= seed\n",
+        "struct Reader:\n",
+        "    base: int\n",
+        "impl Tagged[int] for Reader:\n",
+        "    fn tag_of(self, b: Box[int]) -> int:\n",
+        "        return b.tag\n",
+        "    fn pack(self, seed: int) -> Box[int]:\n",
+        "        return Box { tag: seed, value: self.base }\n",
+        "fn main():\n",
+        "    let reader = Reader { base: 0 }\n",
+        "    let boxed = Box { tag: 3, value: 9 }\n",
+        "    print(reader.tag_of(boxed))\n",
+        "    print(reader.pack(5).tag)\n",
+    );
+    assert_eq!(
+        run_parity("trait_contract_generic_trait_concrete_impl", source),
+        "3\n5\n"
+    );
+}
+
+#[test]
+fn trait_contracts_reject_dependent_generic_struct_fields_and_self_fields() {
+    let dependent_param = checked(concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Band[T]:\n",
+        "    fn pick(self, b: Box[T]) -> int\n",
+        "        requires b.value > 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&dependent_param).contains(&"E2032".to_owned()),
+        "{:?}",
+        dependent_param.diagnostics
+    );
+    let dependent_result = checked(concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Band[T]:\n",
+        "    fn pick(self, b: Box[T]) -> Box[T]\n",
+        "        ensures result.value >= 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&dependent_result).contains(&"E2032".to_owned()),
+        "{:?}",
+        dependent_result.diagnostics
+    );
+    let self_field = checked(concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Band:\n",
+        "    fn pick(self) -> int\n",
+        "        requires self.tag >= 0\n",
+        "fn main():\n",
+        "    print(0)\n",
+    ));
+    assert!(
+        codes(&self_field).contains(&"E2032".to_owned()),
+        "{:?}",
+        self_field.diagnostics
+    );
+}
+
+#[test]
 fn trait_contracts_preserve_old_and_result_symbol_mapping() {
     let source = concat!(
         "trait Increment:\n",

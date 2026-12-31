@@ -585,9 +585,15 @@ impl Lowerer<'_> {
         if !self.contract_receivers.is_empty()
             && let ExprKind::Name(name) = &expr.kind
             && let Some(id) = self.resolution.symbol_at(name.span)
-            && let Some(&symbol) = self.contract_receivers.get(&id)
         {
-            return Ok(Type::Struct(symbol));
+            let id = self
+                .contract_symbol_overrides
+                .get(&id)
+                .copied()
+                .unwrap_or(id);
+            if let Some(&symbol) = self.contract_receivers.get(&id) {
+                return Ok(Type::Struct(symbol));
+            }
         }
         match (self.type_info.expr_type(expr.span), self.invariant_instance) {
             (Some(Type::Struct(id)), Some((template, instance))) if id == template => {
@@ -980,7 +986,26 @@ impl Lowerer<'_> {
             .effective_contracts(symbol)
             .and_then(|contracts| contracts.result_symbol)
             .or_else(|| self.result_symbol(function));
-        let contracts = self.lower_contracts(function, symbol, Some(return_type))?;
+        let mut concrete_receivers = Vec::new();
+        for param in &function.params {
+            if let Some(id) = self.resolution.symbol_at(param.name.span)
+                && let Some(Type::Struct(receiver)) = self.type_info.symbol_type(id)
+            {
+                self.contract_receivers.insert(id, receiver);
+                concrete_receivers.push(id);
+            }
+        }
+        if let Some(id) = result_symbol
+            && let Type::Struct(receiver) = return_type
+        {
+            self.contract_receivers.insert(id, receiver);
+            concrete_receivers.push(id);
+        }
+        let contracts = self.lower_contracts(function, symbol, Some(return_type));
+        for id in concrete_receivers {
+            self.contract_receivers.remove(&id);
+        }
+        let contracts = contracts?;
         let previous_return = self.propagation_return.replace(return_type);
         let body_result = self.lower_block(&function.body);
         self.propagation_return = previous_return;

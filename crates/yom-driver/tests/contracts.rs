@@ -593,6 +593,35 @@ fn inherited_trait_contracts_run_once_with_trait_spans_and_impl_name() {
 }
 
 #[test]
+fn inherited_trait_contracts_check_fixed_fields_of_generic_structs() {
+    let source = concat!(
+        "struct Box[T]:\n",
+        "    tag: int\n",
+        "    value: T\n",
+        "trait Tagged:\n",
+        "    fn read(self, b: Box[int]) -> int\n",
+        "        requires b.tag >= 0\n",
+        "        ensures result >= b.tag\n",
+        "struct S:\n",
+        "    base: int\n",
+        "impl Tagged for S:\n",
+        "    fn read(self, b: Box[int]) -> int:\n",
+        "        return b.tag\n",
+        "fn main():\n",
+        "    print(S { base: 0 }.read(Box { tag: -1, value: 9 }))\n",
+    );
+    assert_native_contract_failure(
+        source,
+        "trait-field-pre",
+        "",
+        "precondition",
+        "S.read",
+        6,
+        9,
+    );
+}
+
+#[test]
 fn generic_implementation_inherits_trait_contracts() {
     let source = concat!(
         "trait Scored:\n",

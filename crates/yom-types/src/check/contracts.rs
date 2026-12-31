@@ -89,31 +89,19 @@ impl TypeChecker<'_, '_> {
     /// Type-check trait method contracts in their universal declaration
     /// context. Expressions depending on generic/Self values are rejected
     /// because they cannot be proved valid for every implementation.
-    fn trait_contract_type(&self, ty: Type) -> Type {
-        match ty {
-            Type::Error => Type::Error,
-            Type::Enum(symbol) if symbol.index() == u32::MAX as usize => Type::Error,
-            Type::Struct(symbol) if self.struct_templates.contains_key(&symbol) => Type::Error,
-            Type::Enum(symbol) if self.enum_templates.contains_key(&symbol) => Type::Error,
-            other => other,
-        }
-    }
-
     pub(super) fn check_trait_contracts(&mut self, declaration: &yom_ast::TraitDecl) {
         for method in &declaration.methods {
             if method.contracts.is_empty() || self.invalid_trait_methods.contains(&method.name.span)
             {
                 continue;
             }
-            let Some((param_types, raw_return_type)) =
+            let Some((param_types, return_type)) =
                 self.trait_method_types.get(&method.name.span).cloned()
             else {
                 continue;
             };
-            let return_type = self.trait_contract_type(raw_return_type);
             self.begin_context(return_type, None);
-            for (param, raw_ty) in method.params.iter().zip(param_types) {
-                let ty = self.trait_contract_type(raw_ty);
+            for (param, ty) in method.params.iter().zip(param_types) {
                 if ty.is_error() {
                     continue;
                 }

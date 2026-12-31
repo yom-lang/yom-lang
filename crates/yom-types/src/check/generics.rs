@@ -939,6 +939,60 @@ impl<'m> TypeChecker<'_, 'm> {
         }
     }
 
+    /// Resolves a trait method signature type for universal contract checking.
+    /// Concrete nominal instantiations keep their substituted layout, generic
+    /// struct templates keep their identity so fixed primitive fields remain
+    /// accessible, and any `Self`/trait-parameter dependency becomes the error
+    /// type so predicates using the whole value are rejected.
+    pub(super) fn trait_contract_type(
+        &mut self,
+        ty: &TypeExpr,
+        declaration: &yom_ast::TraitDecl,
+    ) -> Type {
+        if ty.array.is_some() {
+            return Type::Error;
+        }
+        if ty.name.name == "Self"
+            || declaration
+                .type_params
+                .iter()
+                .any(|param| param.name == ty.name.name)
+        {
+            return Type::Error;
+        }
+        if let Some(&symbol) = self.struct_symbols.get(&ty.name.name) {
+            let Some(&decl) = self.struct_templates.get(&symbol) else {
+                return Type::Struct(symbol);
+            };
+            let args = ty.type_args.as_deref().unwrap_or_default();
+            if args.len() != decl.type_params.len() {
+                return Type::Error;
+            }
+            let mut types = Vec::with_capacity(args.len());
+            let mut concrete = true;
+            for arg in args {
+                let resolved = self.trait_contract_type(arg, declaration);
+                concrete &= !resolved.is_error();
+                types.push((resolved, arg.span));
+            }
+            if concrete {
+                return self.intern_nominal(symbol, types, ty.span);
+            }
+            return Type::Struct(symbol);
+        }
+        if let Some(&symbol) = self.enum_symbols.get(&ty.name.name) {
+            return if self.enum_templates.contains_key(&symbol) {
+                Type::Error
+            } else {
+                Type::Enum(symbol)
+            };
+        }
+        if let Some(primitive) = Primitive::from_name(&ty.name.name) {
+            return Type::Primitive(primitive);
+        }
+        sealed_type_from_name(&ty.name.name).unwrap_or(Type::Error)
+    }
+
     // Only operations independent of the substitution are available before
     // bounds. The ordinary checker still enforces purity, old and bool rules.
     pub(super) fn fixed_expression(&self, expr: &Expr, contract: Option<bool>) -> bool {
@@ -964,11 +1018,21 @@ impl<'m> TypeChecker<'_, 'm> {
             ExprKind::Name(name) => {
                 self.resolution.symbol_at(name.span).is_some_and(|id| {
                     match self.resolution.symbols().get(id).map(|s| s.kind) {
-                        Some(SymbolKind::Parameter) => self.info.symbol_type(id).is_some(),
+                        Some(SymbolKind::Parameter) => {
+                            self.info.symbol_type(id).is_some_and(|ty| {
+                                ty.as_primitive().is_some_and(|p| p != Primitive::Void)
+                            })
+                        }
                         Some(SymbolKind::Local) => {
                             contract.is_none() && self.info.symbol_type(id).is_some()
                         }
-                        Some(SymbolKind::Result) => contract == Some(true),
+                        Some(SymbolKind::Result) => {
+                            contract == Some(true)
+                                && matches!(
+                                    self.current_return,
+                                    Type::Primitive(primitive) if primitive != Primitive::Void
+                                )
+                        }
                         _ => false,
                     }
                 })
