@@ -6,9 +6,9 @@ use common::lower_source;
 use yom_diagnostics::DiagnosticCode;
 use yom_hir::CallTarget;
 use yom_mir::{
-    BasicBlock, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField, MirFunction,
-    MirLocal, MirModule, MirStruct, MirVariant, Operand, ParamMode, Terminator, TerminatorKind,
-    verify_module,
+    BasicBlock, CollectionFacts, Instruction, InstructionKind, LocalId, MirEnum, MirEnumField,
+    MirField, MirFunction, MirLocal, MirModule, MirStruct, MirVariant, Operand, ParamMode,
+    Terminator, TerminatorKind, verify_module, verify_module_with_facts,
 };
 use yom_resolve::SymbolId;
 use yom_source::{SourceId, SourceSpan};
@@ -1160,14 +1160,18 @@ fn option_enum(symbol: usize, name: &str, payload: Type) -> MirEnum {
 }
 
 fn list_pop_module(name: &str) -> MirModule {
-    let list_string = Type::Struct(SymbolId::from_index(0));
+    non_copy_pop(name, string_ty())
+}
+
+fn non_copy_pop(name: &str, payload: Type) -> MirModule {
+    let list_ty = Type::Struct(SymbolId::from_index(0));
     let option_ty = Type::Enum(SymbolId::from_index(1));
     module_full(
-        vec![option_enum(1, name, string_ty())],
-        vec![list_struct(0, string_ty())],
+        vec![option_enum(1, name, payload)],
+        vec![list_struct(0, payload)],
         vec![function(
             vec![],
-            vec![local(list_string, true), local(option_ty, true)],
+            vec![local(list_ty, true), local(option_ty, true)],
             vec![
                 collection_call(Some(lid(0)), CollectionOp::New, false, Vec::new()),
                 borrow_mut(0, lid(0)),
@@ -1183,48 +1187,150 @@ fn list_pop_module(name: &str) -> MirModule {
     )
 }
 
+fn list_binding(index: usize, element: Type) -> (SymbolId, CollectionInfo) {
+    (
+        SymbolId::from_index(index),
+        CollectionInfo {
+            kind: CollectionKind::List,
+            arguments: vec![element],
+        },
+    )
+}
+
+fn pop_facts(payload: Type) -> CollectionFacts {
+    let option = (SymbolId::from_index(1), payload);
+    CollectionFacts::from_pairs([option], [list_binding(0, payload)])
+}
+
+fn verify_pop(
+    module: &MirModule,
+    facts: &CollectionFacts,
+) -> Result<yom_mir::VerifiedMir, Vec<yom_diagnostics::Diagnostic>> {
+    verify_module_with_facts(module, None, &Default::default(), facts)
+}
+
+fn expect_pop_error(module: &MirModule, facts: &CollectionFacts, needle: &str) {
+    let diagnostics = verify_pop(module, facts).expect_err("pop must be rejected");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == DiagnosticCode::INVALID_MIR
+                && diagnostic.span == Some(sp())
+                && diagnostic.message.contains(needle)
+        }),
+        "expected {needle:?} at pop, got {diagnostics:?}"
+    );
+}
+
 #[test]
 fn collection_option_destination_rejects_duplicate_symbol_identity() {
     let mut module = list_pop_module("Option[string]");
     let duplicate = option_enum(2, "Option[string]", string_ty());
     module.enums.push(duplicate);
-    verify_module(&module).expect("pop into genuine Option symbol 1 verifies");
+    let facts = pop_facts(string_ty());
+    verify_pop(&module, &facts).expect("pop into genuine Option symbol 1 verifies");
 
     module.functions[0].locals[1].ty = Type::Enum(SymbolId::from_index(2));
-    let diagnostics = verify_module(&module).expect_err("pop into lookalike symbol 2 must fail");
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::INVALID_MIR
-                && diagnostic.span == Some(sp())
-                && diagnostic.message.contains("untrusted Option destination")
-        }),
-        "expected untrusted Option destination diagnostic at pop, got {diagnostics:?}"
+    expect_pop_error(&module, &facts, "untrusted Option destination");
+}
+
+#[test]
+fn collection_option_destination_rejects_unbound_receiver() {
+    let mut module = list_pop_module("Option[string]");
+    module.structs.push(list_struct(3, string_ty()));
+    let facts = pop_facts(string_ty());
+    verify_pop(&module, &facts).expect("bound receiver verifies");
+    module.functions[0].locals[0].ty = Type::Struct(SymbolId::from_index(3));
+    expect_pop_error(&module, &facts, "untrusted collection receiver");
+}
+
+#[test]
+fn collection_option_destination_requires_matching_facts() {
+    let module = list_pop_module("Option[string]");
+    expect_invalid(&module, "untrusted collection receiver");
+    for options in [vec![], vec![(SymbolId::from_index(1), Type::int())]] {
+        let facts = CollectionFacts::from_pairs(options, [list_binding(0, string_ty())]);
+        expect_pop_error(&module, &facts, "untrusted Option destination");
+    }
+}
+
+#[test]
+fn collection_option_destination_coalesces_only_identical_bindings() {
+    let module = list_pop_module("Option[string]");
+    let option = (SymbolId::from_index(1), string_ty());
+    let list = list_binding(0, string_ty());
+    let repeated = CollectionFacts::from_pairs([option; 2], [list.clone(), list.clone()]);
+    verify_pop(&module, &repeated).expect("identical bindings coalesce");
+
+    let wrong = (option.0, Type::int());
+    let other = list_binding(0, Type::int());
+    let mut malformed = module;
+    malformed.enums[0].variants.clear();
+    for facts in [
+        CollectionFacts::from_pairs([option, wrong], [list.clone()]),
+        CollectionFacts::from_pairs([wrong, option], [list.clone()]),
+        CollectionFacts::from_pairs([option], [list.clone(), other.clone()]),
+        CollectionFacts::from_pairs([option], [other, list.clone()]),
+        CollectionFacts::from_pairs([option], [list, list_binding(1, string_ty())]),
+    ] {
+        let errors = verify_pop(&malformed, &facts).expect_err("conflict precedes MIR checks");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, DiagnosticCode::INVALID_MIR);
+        assert_eq!(errors[0].span, None);
+        assert_eq!(errors[0].message, "conflicting collection identity facts");
+    }
+}
+
+#[test]
+fn collection_option_destination_accepts_nominal_payload() {
+    let symbol = SymbolId::from_index(3);
+    let payload = Type::Struct(symbol);
+    let mut module = non_copy_pop("Option[Item]", payload);
+    module.structs.push(MirStruct {
+        symbol,
+        name: "Item".to_owned(),
+        fields: vec![MirField {
+            name: "value".to_owned(),
+            ty: string_ty(),
+            offset: 0,
+        }],
+        destruction_hook: None,
+        copyable: false,
+        collection: None,
+        layout: Layout { size: 8, align: 8 },
+    });
+    verify_pop(&module, &pop_facts(payload)).expect("nominal Item payload verifies");
+}
+
+#[test]
+fn collection_option_destination_checks_nested_collection_metadata() {
+    let inner = Type::Struct(SymbolId::from_index(3));
+    let mut module = non_copy_pop("Option[List[int]]", inner);
+    module.structs.push(list_struct(3, Type::int()));
+    let facts = CollectionFacts::from_pairs(
+        [(SymbolId::from_index(1), inner)],
+        [list_binding(0, inner), list_binding(3, Type::int())],
     );
+    verify_pop(&module, &facts).expect("nested List[int] payload verifies");
+    module.structs[1] = list_struct(3, string_ty());
+    expect_pop_error(&module, &facts, "untrusted collection receiver");
 }
 
 #[test]
 fn collection_option_destination_must_be_canonical_shell() {
-    verify_module(&list_pop_module("Option[string]")).expect("canonical Option shell verifies");
-    expect_invalid(
-        &list_pop_module("user.Option[string]"),
-        "canonical `Option[...]` shell",
-    );
-    expect_invalid(
-        &list_pop_module("CustomOption"),
-        "canonical `Option[...]` shell",
-    );
+    let facts = pop_facts(string_ty());
+    let canonical = list_pop_module("Option[string]");
+    verify_pop(&canonical, &facts).expect("canonical Option shell verifies");
+    for name in ["user.Option[string]", "CustomOption"] {
+        let module = list_pop_module(name);
+        expect_pop_error(&module, &facts, "canonical `Option[...]` shell");
+    }
 }
 
 fn expect_invalid_option_shape(module: &MirModule) {
-    let diagnostics =
-        verify_module(module).expect_err("noncanonical Option shape must be rejected");
-    assert!(
-        diagnostics.iter().any(|diagnostic| {
-            diagnostic.code == DiagnosticCode::INVALID_MIR
-                && diagnostic.span == Some(sp())
-                && diagnostic.message.contains("is not the canonical `Option[")
-        }),
-        "expected canonical Option shape diagnostic at pop, got {diagnostics:?}"
+    expect_pop_error(
+        module,
+        &pop_facts(string_ty()),
+        "is not the canonical `Option[",
     );
 }
 

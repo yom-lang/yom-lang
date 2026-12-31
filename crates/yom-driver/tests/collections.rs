@@ -61,7 +61,9 @@ fn run_parity(label: &str, source: &str) -> String {
     let mir = yom_mir::lower_module(&module).unwrap();
     let errors = yom_ownership::validate_module(&mir);
     assert!(errors.is_empty(), "{errors:?}");
-    let verified = yom_mir::verify_module(&mir).unwrap();
+    let facts = yom_mir::CollectionFacts::from_checked(&checked.info);
+    let verified =
+        yom_mir::verify_module_with_facts(&mir, None, &Default::default(), &facts).unwrap();
     let interpreted = Interpreter::new().run_main(&verified);
     assert!(
         matches!(interpreted.outcome, ExecutionOutcome::Exited { code: 0 }),

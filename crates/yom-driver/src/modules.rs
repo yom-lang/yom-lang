@@ -2445,6 +2445,45 @@ pub(crate) fn validate_env_trusted_grant(
     }
 }
 
+/// Keep every checker pair until relocation, including potentially conflicting
+/// bindings that map to one merged symbol.
+#[derive(Default)]
+pub(crate) struct CollectionBindings {
+    options: Vec<(SymbolId, Type)>,
+    collections: Vec<(SymbolId, yom_types::CollectionInfo)>,
+}
+
+impl CollectionBindings {
+    pub(crate) fn checked(info: &yom_types::TypeInfo) -> Self {
+        Self {
+            options: info.option_bindings().collect(),
+            collections: info
+                .structs()
+                .iter()
+                .filter_map(|s| Some((s.symbol, s.collection.clone()?)))
+                .collect(),
+        }
+    }
+
+    fn remap(&mut self, map: &dyn Fn(SymbolId) -> SymbolId) {
+        for (symbol, payload) in &mut self.options {
+            *symbol = map(*symbol);
+            remap_type(payload, map);
+        }
+        for (symbol, collection) in &mut self.collections {
+            *symbol = map(*symbol);
+            for argument in &mut collection.arguments {
+                remap_type(argument, map);
+            }
+        }
+    }
+}
+
+pub(crate) struct MergedIdentities {
+    pub enum_keys: HashMap<CanonicalType, SymbolId>,
+    pub collections: yom_mir::CollectionFacts,
+}
+
 /// One bundled module's lowered HIR plus the size of its local symbol
 /// table, ready to merge into the entry module's identity space.
 pub(crate) struct BundledHir {
@@ -2459,6 +2498,7 @@ pub(crate) struct BundledHir {
     /// merge remaps these structurally instead of by offset; source
     /// declarations are absent from this map and keep offset mapping.
     pub enum_keys: HashMap<SymbolId, CanonicalType>,
+    pub bindings: CollectionBindings,
     /// Placeholder symbols in this module mapped to their already-offset
     /// target symbols in the merged program.
     pub external_targets: HashMap<SymbolId, SymbolId>,
@@ -2495,11 +2535,12 @@ pub(crate) fn merge_hir_modules(
     external_targets: &HashMap<SymbolId, SymbolId>,
     bundled: Vec<BundledHir>,
     entry_enum_keys: &HashMap<SymbolId, CanonicalType>,
-) -> (HirModule, HashMap<CanonicalType, SymbolId>) {
+    mut bindings: CollectionBindings,
+) -> (HirModule, MergedIdentities) {
     if !external_targets.is_empty() {
-        remap_hir_module(&mut entry, &|symbol| {
-            external_targets.get(&symbol).copied().unwrap_or(symbol)
-        });
+        let map = |symbol| external_targets.get(&symbol).copied().unwrap_or(symbol);
+        remap_hir_module(&mut entry, &map);
+        bindings.remap(&map);
     }
     let span = entry.span;
     let mut structs = entry.structs;
@@ -2558,7 +2599,7 @@ pub(crate) fn merge_hir_modules(
         // source declarations are remapped and appended below.
         let detached_enums = std::mem::take(&mut imported.hir.enums);
         let external_targets = &imported.external_targets;
-        remap_hir_module(&mut imported.hir, &|symbol| {
+        let map = |symbol: SymbolId| {
             if let Some(target) = external_targets.get(&symbol) {
                 return *target;
             }
@@ -2566,7 +2607,11 @@ pub(crate) fn merge_hir_modules(
                 .get(&symbol)
                 .copied()
                 .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
-        });
+        };
+        remap_hir_module(&mut imported.hir, &map);
+        imported.bindings.remap(&map);
+        bindings.options.extend(imported.bindings.options);
+        bindings.collections.extend(imported.bindings.collections);
         let prefix = imported.path.join(".");
         for function in &mut imported.hir.functions {
             function.name = format!("{prefix}.{}", function.name);
@@ -2581,15 +2626,10 @@ pub(crate) fn merge_hir_modules(
             if synthetic_locals.contains(&definition.symbol) {
                 continue;
             }
-            definition.symbol = SymbolId::from_index(offset + definition.symbol.index());
+            definition.symbol = map(definition.symbol);
             for variant in &mut definition.variants {
                 for field in &mut variant.payload {
-                    remap_type(&mut field.ty, &|symbol| {
-                        local_map
-                            .get(&symbol)
-                            .copied()
-                            .unwrap_or_else(|| SymbolId::from_index(offset + symbol.index()))
-                    });
+                    remap_type(&mut field.ty, &map);
                 }
             }
             enums.push(definition);
@@ -2607,7 +2647,11 @@ pub(crate) fn merge_hir_modules(
         tests,
         span,
     };
-    (merged, merged_keys)
+    let identities = MergedIdentities {
+        enum_keys: merged_keys,
+        collections: yom_mir::CollectionFacts::from_pairs(bindings.options, bindings.collections),
+    };
+    (merged, identities)
 }
 
 /// Returns the canonical form of an exporter-local type under that
@@ -3882,9 +3926,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         assert_eq!(merged.structs.len(), 1);
@@ -4021,9 +4067,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys: HashMap::new(),
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         assert_eq!(merged.functions.len(), 1);
@@ -4244,9 +4292,11 @@ mod tests {
                 hir: imported,
                 symbol_count: 20,
                 enum_keys,
+                bindings: Default::default(),
                 external_targets: HashMap::new(),
             }],
             &HashMap::new(),
+            Default::default(),
         );
 
         // The compiler-known enum is allocated fresh past every

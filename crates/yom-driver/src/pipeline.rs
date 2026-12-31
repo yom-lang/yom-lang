@@ -739,9 +739,10 @@ fn finish_verified_analysis(
     warnings: Vec<Diagnostic>,
     prepared: &[PreparedModule],
     bases: &HashMap<crate::modules::ModuleIdentity, usize>,
-    merged_keys: HashMap<CanonicalType, SymbolId>,
+    identities: crate::modules::MergedIdentities,
     mir: &yom_mir::MirModule,
 ) -> Analysis {
+    let merged_keys = identities.enum_keys;
     // Bind each validated native export signature to its trusted
     // merged-graph `Result[success, int]` symbol before `host_grants`
     // consumes `merged_keys`. The symbol comes only from that exact
@@ -781,7 +782,12 @@ fn finish_verified_analysis(
             .flatten(),
     )
     .with_result_symbols(result_symbols);
-    match yom_mir::verify_module_with_grants(mir, env_grants.as_ref(), &foreign_grants) {
+    match yom_mir::verify_module_with_facts(
+        mir,
+        env_grants.as_ref(),
+        &foreign_grants,
+        &identities.collections,
+    ) {
         Ok(verified) => Analysis {
             sources,
             verified: Some(verified),
@@ -1240,6 +1246,7 @@ pub(crate) fn analyze_graph(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
+                bindings: crate::modules::CollectionBindings::checked(info),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1257,12 +1264,13 @@ pub(crate) fn analyze_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
+        crate::modules::CollectionBindings::checked(&checked.info),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1331,7 +1339,7 @@ pub(crate) fn analyze_graph(
         warnings,
         &prepared,
         &bases,
-        merged_keys,
+        identities,
         &mir,
     )
 }
@@ -1645,6 +1653,7 @@ fn analyze_merged_project_graph(
                 hir,
                 symbol_count: resolution.symbols().len() + info.synthetic_symbol_count(),
                 enum_keys: enum_keys.clone(),
+                bindings: crate::modules::CollectionBindings::checked(info),
                 external_targets: module_external_targets,
             }),
             Err(error) => {
@@ -1662,12 +1671,13 @@ fn analyze_merged_project_graph(
         }
     }
     let entry_enum_keys = canonical_enum_keys(&checked.info);
-    let (mut merged_hir, merged_keys) = crate::modules::merge_hir_modules(
+    let (mut merged_hir, identities) = crate::modules::merge_hir_modules(
         hir,
         entry_total,
         &external_targets,
         bundled_hirs,
         &entry_enum_keys,
+        crate::modules::CollectionBindings::checked(&checked.info),
     );
     if let Err(error) = yom_hir::monomorphize(&mut merged_hir) {
         let internal = error.code == DiagnosticCode::INTERNAL_ERROR;
@@ -1729,7 +1739,7 @@ fn analyze_merged_project_graph(
         warnings,
         &prepared,
         &bases,
-        merged_keys,
+        identities,
         &mir,
     )
 }
@@ -2461,23 +2471,116 @@ mod collection_project_tests {
     use super::*;
     use yom_mir::{ExecutionOutcome, Interpreter};
 
-    #[test]
-    fn non_generic_collection_exports_run_in_interpreter() {
+    fn run_project(label: &str, library: Option<&str>, source: &str, expected: &str) {
         let root = std::env::temp_dir().join(format!(
-            "yom-collection-project-interpreter-{}",
+            "yom-collection-project-{label}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("lists/src")).unwrap();
-        fs::create_dir_all(root.join("app/src")).unwrap();
-        fs::write(
-            root.join("lists/yom.toml"),
-            "schema_version = 1\n\n[package]\nname = \"lists\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join("lists/src/lib.yom"),
+        fs::create_dir_all(&root).unwrap();
+        let main = if let Some(library) = library {
+            fs::create_dir_all(root.join("lists/src")).unwrap();
+            fs::create_dir_all(root.join("app/src")).unwrap();
+            fs::write(
+                root.join("lists/yom.toml"),
+                "schema_version = 1\n\n[package]\nname = \"lists\"\nversion = \"0.1.0\"\nentry = \"src/lib.yom\"\n",
+            )
+            .unwrap();
+            fs::write(root.join("lists/src/lib.yom"), library).unwrap();
+            fs::write(
+                root.join("app/yom.toml"),
+                "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\nlists = { path = \"../lists\" }\n",
+            )
+            .unwrap();
+            root.join("app/src/main.yom")
+        } else {
+            root.join("main.yom")
+        };
+        fs::write(&main, source).unwrap();
+        let analysis = analyze_path(&main);
+        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
+        assert!(
+            !has_error_diagnostics(&analysis.diagnostics),
+            "{:?}",
+            analysis.diagnostics
+        );
+        let verified = analysis.verified.expect("verified MIR");
+        let result = Interpreter::new().run_main(&verified);
+        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
+        assert_eq!(result.stdout, expected);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn collection_identity_separate_dependency() {
+        // No nominal declarations, generics or public collection types:
+        // the dependency's symbols must pass through separate HIR relocation.
+        run_project(
+            "separate",
+            Some(concat!(
+                "fn helper() -> int:\n",
+                "    var xs: List[int] = List[int]()\n",
+                "    xs.push(7)\n",
+                "    match xs.pop():\n",
+                "        case Option.Some(value):\n",
+                "            return value\n",
+                "        case Option.None:\n",
+                "            return 0\n",
+                "pub fn seven() -> int:\n",
+                "    return helper()\n",
+            )),
+            "import lists\nfn main():\n    print(lists.seven())\n",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn collection_identity_merged_nominal_payload() {
+        run_project(
+            "merged",
+            Some(concat!(
+                "pub struct Item:\n",
+                "    value: int\n",
+                "pub fn seven() -> int:\n",
+                "    var xs: List[Item] = List[Item]()\n",
+                "    xs.push(Item { value: 7 })\n",
+                "    match xs.pop():\n",
+                "        case Option.Some(item):\n",
+                "            return item.value\n",
+                "        case Option.None:\n",
+                "            return 0\n",
+            )),
+            "import lists\nfn main():\n    print(lists.seven())\n",
+            "7\n",
+        );
+    }
+
+    #[test]
+    fn collection_identity_standalone_nested_payload() {
+        run_project(
+            "nested",
+            None,
             concat!(
+                "fn main():\n",
+                "    var outer: List[List[int]] = List[List[int]]()\n",
+                "    var inner: List[int] = List[int]()\n",
+                "    inner.push(7)\n",
+                "    outer.push(move inner)\n",
+                "    match outer.pop():\n",
+                "        case Option.Some(value):\n",
+                "            print(value.len())\n",
+                "        case Option.None:\n",
+                "            print(0)\n",
+            ),
+            "1\n",
+        );
+    }
+
+    #[test]
+    fn non_generic_collection_exports_run_in_interpreter() {
+        run_project(
+            "exports",
+            Some(concat!(
                 "pub fn add_one(mut xs: List[int], value: int):\n",
                 "    xs.push(value)\n",
                 "pub fn first_int(xs: List[int]) -> int:\n",
@@ -2490,17 +2593,7 @@ mod collection_project_tests {
                 "    var xs: List[int] = List[int]()\n",
                 "    xs.push(9)\n",
                 "    return xs\n",
-            ),
-        )
-        .unwrap();
-        fs::write(
-            root.join("app/yom.toml"),
-            "schema_version = 1\n\n[package]\nname = \"app\"\nversion = \"0.1.0\"\nentry = \"src/main.yom\"\n\n[dependencies]\nlists = { path = \"../lists\" }\n",
-        )
-        .unwrap();
-        let main = root.join("app/src/main.yom");
-        fs::write(
-            &main,
+            )),
             concat!(
                 "import lists\n",
                 "fn main():\n",
@@ -2510,21 +2603,8 @@ mod collection_project_tests {
                 "    let other: List[int] = lists.make_list()\n",
                 "    print(lists.first_int(other))\n",
             ),
-        )
-        .unwrap();
-        let analysis = analyze_path(&main);
-        assert!(!analysis.internal, "{:?}", analysis.diagnostics);
-        assert!(
-            !analysis
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error)
+            "7\n9\n",
         );
-        let verified = analysis.verified.expect("verified MIR");
-        let result = Interpreter::new().run_main(&verified);
-        assert_eq!(result.outcome, ExecutionOutcome::Exited { code: 0 });
-        assert_eq!(result.stdout, "7\n9\n");
-        let _ = fs::remove_dir_all(root);
     }
 }
 
@@ -2912,7 +2992,10 @@ mod driver_signed_grant_tail {
             Vec::new(),
             &prepared,
             &HashMap::new(),
-            merged_keys,
+            crate::modules::MergedIdentities {
+                enum_keys: merged_keys,
+                collections: Default::default(),
+            },
             &mir,
         )
     }
@@ -3008,6 +3091,44 @@ mod driver_signed_grant_tail {
         );
         assert_only_e9000(&outcome.diagnostics, needle);
         assert_eq!(outcome.diagnostics, expected);
+    }
+
+    #[test]
+    fn collection_identity_conflict_preserves_warnings_and_blocks_emission() {
+        let signature = ForeignSignature::signed(&[Primitive::String]).unwrap();
+        let package = synthetic_package(target_span(), signature);
+        let warning = Diagnostic::warning(DiagnosticCode::new("W0001"), "prior warning");
+        let symbol = SymbolId::from_index(1);
+        let string = Type::Primitive(Primitive::String);
+        let options = [(symbol, Type::int()), (symbol, string)];
+        let collections = yom_mir::CollectionFacts::from_pairs(options, []);
+        let analysis = finish_verified_analysis(
+            SourceMap::new(),
+            Vec::new(),
+            vec![warning.clone()],
+            &[synthetic_prepared(package)],
+            &HashMap::new(),
+            crate::modules::MergedIdentities {
+                enum_keys: trusted_result_keys(RESULT_SYMBOL),
+                collections,
+            },
+            &valid_call_module(),
+        );
+        assert!(analysis.internal);
+        assert!(analysis.verified.is_none());
+        assert!(analysis.native_inputs.is_empty());
+        assert_eq!(analysis.diagnostics.len(), 2);
+        assert_eq!(analysis.diagnostics[0], warning);
+        let error = &analysis.diagnostics[1];
+        assert_eq!(error.code, DiagnosticCode::INVALID_MIR);
+        assert_eq!(error.span, None);
+        assert_eq!(error.message, "conflicting collection identity facts");
+        let temp = TempDir::new("collection-conflict");
+        let output = temp.path.join("app");
+        let outcome = finish_build(analysis, &output);
+        assert!(outcome.internal);
+        assert_eq!(outcome.artifact, None);
+        assert!(!output.exists());
     }
 
     #[test]

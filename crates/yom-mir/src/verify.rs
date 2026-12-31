@@ -22,6 +22,7 @@ mod borrow_lifetimes;
 mod collections;
 mod env_calls;
 
+pub use collections::CollectionFacts;
 pub use env_calls::EnvGrants;
 
 /// Grants for validated native-package foreign calls (ADR-034):
@@ -231,7 +232,7 @@ impl VerifiedMir {
 /// when they are structurally and type-correct, but reads inside them are
 /// not subject to the reachable-path initialization or lifetime analyses.
 pub fn verify_module(module: &MirModule) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_inner(module, None, ForeignGrants::default())
+    verify_module_with_grants(module, None, &ForeignGrants::default())
 }
 
 /// Verifies `module` with a trusted `std.env`/`std.fs`/`std.json`/`std.process`
@@ -253,7 +254,7 @@ pub fn verify_module_with_env(
     module: &MirModule,
     grants: &EnvGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_inner(module, Some(grants.clone()), ForeignGrants::default())
+    verify_module_with_grants(module, Some(grants), &ForeignGrants::default())
 }
 
 /// Verifies `module` with optional trusted env grants plus native
@@ -275,15 +276,26 @@ pub fn verify_module_with_grants(
     env: Option<&EnvGrants>,
     foreign: &ForeignGrants,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    verify_module_inner(module, env.cloned(), foreign.clone())
+    verify_module_with_facts(module, env, foreign, &CollectionFacts::default())
 }
 
-fn verify_module_inner(
+/// Verify with independent checker identities in the module's symbol space.
+/// Collection operations returning Option require both bindings; entry points
+/// without facts reject those operations. Conflicts reject the entire context
+/// before inspecting MIR, even when the conflicting symbols are unused.
+pub fn verify_module_with_facts(
     module: &MirModule,
-    grants: Option<EnvGrants>,
-    foreign_grants: ForeignGrants,
+    env: Option<&EnvGrants>,
+    foreign: &ForeignGrants,
+    facts: &CollectionFacts,
 ) -> Result<VerifiedMir, Vec<Diagnostic>> {
-    let mut verifier = Verifier::new_with_grants(grants, foreign_grants);
+    if facts.invalid {
+        return Err(vec![Diagnostic::error(
+            DiagnosticCode::INVALID_MIR,
+            "conflicting collection identity facts",
+        )]);
+    }
+    let mut verifier = Verifier::new_with_grants(env.cloned(), foreign.clone(), facts.clone());
     verifier.verify(module);
     if verifier.diagnostics.is_empty() {
         Ok(VerifiedMir {
@@ -317,6 +329,8 @@ struct Verifier {
     /// Driver-only native foreign grants (ADR-034); empty outside
     /// [`verify_module_with_grants`], rejecting every foreign call.
     foreign_grants: ForeignGrants,
+    collection_facts: CollectionFacts,
+    untrusted_types: Option<HashSet<Type>>,
 }
 
 /// The module's nominal metadata maps, passed together to the flow and
@@ -328,7 +342,11 @@ pub(super) struct NominalMaps<'a> {
 }
 
 impl Verifier {
-    fn new_with_grants(env_grants: Option<EnvGrants>, foreign_grants: ForeignGrants) -> Self {
+    fn new_with_grants(
+        env_grants: Option<EnvGrants>,
+        foreign_grants: ForeignGrants,
+        collection_facts: CollectionFacts,
+    ) -> Self {
         Self {
             signatures: HashMap::new(),
             structs: HashMap::new(),
@@ -337,6 +355,8 @@ impl Verifier {
             resource_hooks: HashSet::new(),
             env_grants,
             foreign_grants,
+            collection_facts,
+            untrusted_types: None,
         }
     }
 

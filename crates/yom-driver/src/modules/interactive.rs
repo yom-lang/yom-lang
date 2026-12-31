@@ -1274,6 +1274,7 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
             hir,
             symbol_count: 10,
             enum_keys: keys.into_iter().collect(),
+            bindings: Default::default(),
             external_targets: std::collections::HashMap::new(),
         };
     let (merged, _) = merge_hir_modules(
@@ -1302,6 +1303,7 @@ fn merge_allocates_fresh_ids_for_missing_synthetic_keys() {
             ),
         ],
         &std::collections::HashMap::new(),
+        Default::default(),
     );
     let input_defs: Vec<_> = merged
         .enums

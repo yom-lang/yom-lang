@@ -1,8 +1,8 @@
 //! Control-flow MIR, verifier and reference interpreter for Yom.
 //!
 //! Lowering turns typed HIR into non-SSA functions with typed locals, basic
-//! blocks, instructions and explicit terminators. `verify_module` is the only
-//! constructor of the opaque [`VerifiedMir`] token accepted by the reference
+//! blocks, instructions and explicit terminators. Only the verifier can
+//! construct the opaque [`VerifiedMir`] token accepted by the reference
 //! interpreter and (in `yom-codegen`) by object emission.
 
 mod borrow;
@@ -24,8 +24,8 @@ pub use ir::{
 };
 pub use lower::lower_module;
 pub use verify::{
-    EnvGrants, ForeignGrants, ForeignSignature, VerifiedMir, verify_module, verify_module_with_env,
-    verify_module_with_grants,
+    CollectionFacts, EnvGrants, ForeignGrants, ForeignSignature, VerifiedMir, verify_module,
+    verify_module_with_env, verify_module_with_facts, verify_module_with_grants,
 };
 pub use yom_hir::CallTarget;
 pub use yom_hir::UnaryOp;

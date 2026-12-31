@@ -1233,6 +1233,20 @@ impl TypeInfo {
         &self.enums
     }
 
+    /// Checker-interned Option symbols and their exact graph-local payloads,
+    /// including nominal types without a portable canonical key.
+    pub fn option_bindings(&self) -> impl Iterator<Item = (SymbolId, Type)> + '_ {
+        self.builtin_enums
+            .iter()
+            .filter_map(|(&symbol, &(kind, index))| {
+                let BuiltinEnum::Option(payload) = kind else {
+                    return None;
+                };
+                let info = self.enums.get(index)?;
+                (info.symbol == symbol && info.template.is_none()).then_some((symbol, payload))
+            })
+    }
+
     /// Looks up enum metadata by symbol.
     pub fn enum_by_symbol(&self, symbol: SymbolId) -> Option<&EnumInfo> {
         self.enums.iter().find(|info| info.symbol == symbol)

@@ -3,6 +3,100 @@
 use super::*;
 use yom_types::{CollectionInfo, CollectionKind, CollectionOp};
 
+/// Independent checker bindings for Option-returning collection operations.
+/// Default is empty. Conflicting bindings permanently invalidate the context.
+#[derive(Clone, Debug, Default)]
+pub struct CollectionFacts {
+    options: HashMap<SymbolId, Type>,
+    collections: HashMap<SymbolId, CollectionInfo>,
+    pub(super) invalid: bool,
+}
+
+impl CollectionFacts {
+    /// Use the checker that produced a standalone module, before any relocation.
+    pub fn from_checked(info: &yom_types::TypeInfo) -> Self {
+        Self::from_pairs(
+            info.option_bindings(),
+            info.structs()
+                .iter()
+                .filter_map(|s| Some((s.symbol, s.collection.clone()?))),
+        )
+    }
+
+    /// Bind trusted checker pairs after relocation into one symbol space.
+    /// Never derive these pairs from the MIR being verified. Identical repeats
+    /// coalesce; disagreement within or across kinds rejects verification.
+    pub fn from_pairs(
+        options: impl IntoIterator<Item = (SymbolId, Type)>,
+        collections: impl IntoIterator<Item = (SymbolId, CollectionInfo)>,
+    ) -> Self {
+        let mut facts = Self::default();
+        for (symbol, payload) in options {
+            if *facts.options.entry(symbol).or_insert(payload) != payload {
+                facts.invalid = true;
+            }
+        }
+        for (symbol, info) in collections {
+            let previous = facts.collections.get(&symbol);
+            if facts.options.contains_key(&symbol) || previous.is_some_and(|old| old != &info) {
+                facts.invalid = true;
+            } else {
+                facts.collections.insert(symbol, info);
+            }
+        }
+        facts
+    }
+
+    // Propagate collection mismatches to all containing types once per module.
+    // MIR edges locate reachable metadata, never establish trusted bindings.
+    // A reverse worklist handles shared subgraphs and cycles without recursion.
+    fn mismatches(&self, verifier: &Verifier) -> HashSet<Type> {
+        let mut parents = HashMap::<Type, Vec<Type>>::new();
+        let mut pending = Vec::new();
+        let mut edge = |parent, child| {
+            let child = match child {
+                Type::Array {
+                    element: ArrayElement::Struct(symbol),
+                    ..
+                } => Type::Struct(symbol),
+                Type::Struct(_) | Type::Enum(_) => child,
+                _ => return,
+            };
+            parents.entry(child).or_default().push(parent);
+        };
+        for (&symbol, structure) in &verifier.structs {
+            let ty = Type::Struct(symbol);
+            if structure.collection.as_ref() != self.collections.get(&symbol) {
+                pending.push(ty);
+            }
+            if let Some(info) = &structure.collection {
+                for &argument in &info.arguments {
+                    edge(ty, argument);
+                }
+            }
+            for field in &structure.fields {
+                edge(ty, field.ty);
+            }
+        }
+        for (&symbol, enumeration) in &verifier.enums {
+            for variant in &enumeration.variants {
+                for field in &variant.payload {
+                    edge(Type::Enum(symbol), field.ty);
+                }
+            }
+        }
+        let mut invalid = HashSet::new();
+        while let Some(ty) = pending.pop() {
+            if invalid.insert(ty)
+                && let Some(containers) = parents.get(&ty)
+            {
+                pending.extend(containers);
+            }
+        }
+        invalid
+    }
+}
+
 impl Verifier {
     pub(super) fn collection_info_of_type(&self, ty: Type) -> Option<CollectionInfo> {
         let Type::Struct(symbol) = ty else {
@@ -13,7 +107,14 @@ impl Verifier {
             .and_then(|structure| structure.collection.clone())
     }
 
-    fn check_option_shell(&mut self, dest_ty: Type, payload: Type, span: SourceSpan, op: &str) {
+    fn check_option_shell(
+        &mut self,
+        receiver: Type,
+        dest_ty: Type,
+        payload: Type,
+        span: SourceSpan,
+        op: &str,
+    ) {
         let Type::Enum(symbol) = dest_ty else {
             self.error(
                 span,
@@ -58,6 +159,19 @@ impl Verifier {
                     "`{op}` destination `{dest_ty}` is not the canonical `Option[{payload}]` shell"
                 ),
             );
+            return;
+        }
+        if self.untrusted_types.is_none() {
+            self.untrusted_types = Some(self.collection_facts.mismatches(self));
+        }
+        if self
+            .untrusted_types
+            .as_ref()
+            .is_some_and(|bad| bad.contains(&receiver))
+        {
+            self.error(span, format!("`{op}` untrusted collection receiver"));
+        } else if self.collection_facts.options.get(&symbol) != Some(&payload) {
+            self.error(span, format!("`{op}` untrusted Option destination"));
         }
     }
 
@@ -463,6 +577,7 @@ impl Verifier {
                     Some(dest) => {
                         if let Some(dest_ty) = self.local_type(function, dest, span) {
                             self.check_option_shell(
+                                receiver_ty,
                                 dest_ty,
                                 payload,
                                 span,
