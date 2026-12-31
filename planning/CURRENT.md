@@ -14,11 +14,12 @@ both malformed collection Option shapes reproduced and corrected;
 combined `7994247` passed all ten remote jobs (2,106 workspace tests).
 [Dual-host CI and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53051246871)
 passed. Shared candidate `ni/alpha5-yni-integration` advanced by fast-forward
-to `7994247`. [F03-04B](native/F03-04B.json) testing on
+to `7994247`. [F03-04B](native/F03-04B.json) in review on
 `ni/collection-identities`: equal-shape Option symbol substitution reproduced
 at `cad3708`; candidate `b30241e` binds collection receivers and destinations
 to checked identities. All ten remote jobs passed (2,116 workspace tests).
-[CI](https://github.com/yom-lang/yom-lang/actions/runs/53056794127) and independent acceptance pending.
+[Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53056794127)
+passed; independent acceptance pending.
 The original integration baseline `efc386c` combined `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
 completed after independent ACCEPT: 2,103 workspace tests and
