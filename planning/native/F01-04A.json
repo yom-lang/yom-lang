@@ -1,5 +1,6 @@
 {
-  "id":"F01-04A","title":"Exact paired statistics and two-job threshold arithmetic","phase":4,"required_phase_gate":"P3","status":"pending","dependencies":["F01-03"],"base":"1d1a2e9","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F01-04A","title":"Exact paired statistics and two-job threshold arithmetic","phase":4,"required_phase_gate":"P3","status":"in_progress","dependencies":["F01-03"],"base":"1d1a2e9","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT 1637346; ready then dispatched to Lead."],
   "specifications":["planning/native/foundation/F01.md","planning/native/foundation/execution.md","planning/native/foundation/measurement.md"],
   "scope":["Lane B on ni/yni. Pure Python 3.11 standard library arithmetic over prevalidated samples for one case, axis, batch, host and metric. Lead authorizes these two benchmark files under the paired workflow envelope."],
   "out_of_scope":["Timing, process collection, raw record validation, job independence checks, clock resolution, growth gate, CI configuration, production edits, real performance verdicts."],

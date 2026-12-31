@@ -1,5 +1,6 @@
 {
-  "id":"F01-01E","title":"Freeze trusted editor native-import rejection","status":"pending","phase":4,"required_phase_gate":"P3","dependencies":["F01-01"],"base":"33676b6","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "id":"F01-01E","title":"Freeze trusted editor native-import rejection","status":"in_progress","phase":4,"required_phase_gate":"P3","dependencies":["F01-01"],"base":"33676b6","alpha":"1918f5d","owner":"Lead","review_required":true,
+  "evidence":["Independent interface ACCEPT 4909284; ready then dispatched to Lead."],
   "specifications":["planning/native/foundation/execution.md","planning/native/foundation/F01.md","planning/native/foundation/F10.md","docs/ADR-034.md"],
   "scope":["Lane A on ni/yni: exercise the historical trusted editor rejection directly in the driver integration suite. Capture the source-package control first."],
   "out_of_scope":["Production changes, descriptor projection, artifact validation, F10 parity, provider preparation, modifying the 31 frozen vectors."],
