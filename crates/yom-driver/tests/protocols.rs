@@ -690,3 +690,30 @@ fn manual_copy_and_clone_implementations_are_rejected() {
         );
     }
 }
+
+#[test]
+fn counted_string_ordering_matches_interpreter() {
+    let source = concat!(
+        "fn ordered[T: Ordered](a: T, b: T) -> bool:\n",
+        "    return a.less_than(b)\n",
+        "fn main():\n",
+        "    print(ordered(\"apple\", \"banana\"))\n",
+        "    print(ordered(\"banana\", \"apple\"))\n",
+        "    print(ordered(\"same\", \"same\"))\n",
+        "    print(ordered(\"\", \"a\"))\n",
+        "    print(ordered(\"a\", \"\"))\n",
+        "    print(ordered(\"a\", \"a\\0\"))\n",
+        "    print(ordered(\"a\\0b\", \"a\\0c\"))\n",
+        "    print(ordered(\"a\\0c\", \"a\\0b\"))\n",
+        "    print(ordered(\"z\", \"é\"))\n",
+        "    print(ordered(\"é\", \"z\"))\n",
+        "    print(\"a\\0b\".less_than(\"a\\0c\"))\n",
+        "    print(\"a\\0b\" == \"a\\0c\")\n",
+        "    print(\"a\\0b\" != \"a\\0c\")\n",
+        "    print(\"a\\0b\" == \"a\\0b\")\n",
+    );
+    assert_eq!(
+        run_parity("counted_string_ordering", source),
+        "true\nfalse\nfalse\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\n"
+    );
+}
