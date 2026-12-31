@@ -10,6 +10,11 @@ review concrete orders before dispatch and serialize validation on YomYNI01.
 Local specialist profiles live in the original Yom checkout; supply the
 profile root and exact worktree separately. If sibling reads are denied,
 provide pinned inputs or stop; never substitute the active Alpha checkout.
+All seven local specialist profiles passed independent re-review after
+correcting abort cleanup guidance. OpenCode project discovery confirmed
+the model variants and updated reliability prompt. These untracked local
+profiles do not travel with a clone. [F04-01](native/F04-01.json) and
+[F12-03](native/F12-03.json) are pending design-only orders.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.
 The [15 foundation work orders](native/foundation/README.md) and
