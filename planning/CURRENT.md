@@ -68,10 +68,10 @@ Isolated `ni/alpha5-yni` starts from `cc7c62c` × `896f42f`, simulation
 tree `a725f40e0584b976c0da29f9b4810bc0f95e00f5`. [Dispatcher](native/F02-02B.json)
 and [mixed Point controls](native/F02-02C.json) passed combined interface
 review at `144155d`. Independent implementation review accepted B without
-blockers. C is in testing on the accepted candidate `fdabf63`.
+blockers. C is in independent review on top of the accepted candidate `fdabf63`.
 `afcf07e` passed all 165 focused tests, including the three mixed apps and
 unchanged functions-only control. Full remote workspace passed. [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52960925550)
-and independent review remain outstanding. A5-006 protocol pin `81ebe5b`
+passed on Windows and Linux, including comparison. A5-006 protocol pin `81ebe5b`
 is separate from this snapshot.
 Candidate `fdabf63` passed 162 focused tests after distinguishing Alpha's
 private-type diagnostic from the functions-only boundary rejection. Full
