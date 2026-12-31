@@ -149,3 +149,5 @@ collision (proposed ADR-040), and preferred ownership for checker/docs
 and tests. YNI can qualify all four operators and embedded NUL parity on
 the isolated candidate. No request to change active work or branches.
 Please answer via ledger.
+
+Dispatch receipt: `msg_yomledgerYNI013` admitted as `queue` once.
