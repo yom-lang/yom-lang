@@ -1,0 +1,34 @@
+{
+  "id": "INT-02",
+  "title": "Bring the accepted Alpha Stage 6 head into the shared integration lane, requalify, and merge to dx/alpha5 only after Stage 6 acceptance",
+  "phase": 4,
+  "required_phase_gate": "P3",
+  "status": "blocked",
+  "owner": "Lead",
+  "review_required": true,
+  "blocked_reason": "A5-013: Alpha continues Stage 6 independently; candidate 2af658e is in independent review, not accepted. Wait for Alpha's accepted Stage 6 PIN SHA and overlap summary. Do not edit dx/alpha5 or merge before acceptance; A5-012 still requires declaration-key adoption after Stage 6 acceptance.",
+  "owner_authorization": "Owner authorized starting the shared integration lane and merging the qualified combined candidate into dx/alpha5 after Stage 6 acceptance and fresh combined qualification.",
+  "dependencies": [
+    "INT-01 accepted integration candidate efc386c1bbb905839068befabf4f603af9340687",
+    "Alpha Stage 6 independent review and acceptance (pending; immutable accepted PIN required)"
+  ],
+  "inputs": [
+    "INT-01 candidate efc386c1bbb905839068befabf4f603af9340687 on ni/alpha5-yni-integration.",
+    "Alpha Stage 6 accepted revision (not yet provided; 2af658e1bdeaea79d36177d37864dc8868eeb7e5 is review candidate only, not a PIN).",
+    "A5-011, A5-012 and A5-013 coordination decisions; Alpha owns Stage 6 and dx/alpha5."
+  ],
+  "scope": "After Alpha accepts Stage 6, simulate and review the merge of the accepted Stage 6 head into ni/alpha5-yni-integration. Resolve only integration conflicts, preserve both accepted semantics, run one combined qualification and fresh independent review on the exact merged revision, then merge to dx/alpha5 only with Alpha coordination and the owner-authorized scope. Do not touch the active alpha checkout.",
+  "allowed_files": [],
+  "pending_refinement": "Lead will simulate the merge from the exact accepted Stage 6 PIN and set exact allowed files, validation commands, and merge resolution before any builder dispatch.",
+  "acceptance_criteria": [
+    "Accepted Stage 6 PIN is recorded and merged into the integration lane without altering unrelated code or weakening either parent's checks.",
+    "Combined revision passes full remote workspace, focused interaction suites, release collections/protocols, formatting/Clippy, CLI/SDK and Linux/Windows comparison.",
+    "Fresh independent review accepts the complete integration delta.",
+    "After acceptance and qualification, merge into dx/alpha5 with Alpha coordination and record final exact SHA and evidence."
+  ],
+  "out_of_scope": [
+    "No Stage 6 implementation, review verdict, phase-gate approval or release by YNI.",
+    "No new F04 conversion semantics, F06 binary work, F08 new ABI transport or F09 structured returns before integration stabilizes."
+  ],
+  "rollback": "Preserve INT-01 efc386c and accepted Stage 6 parent; discard the unaccepted merge candidate if needed."
+}

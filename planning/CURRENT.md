@@ -5,12 +5,12 @@ Owner authorized six parallel workstreams with balanced agent allocation.
 Twenty-six bounded foundation assignments completed, not twenty-six capabilities.
 Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
 at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
-`89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json).
-Remote YomYNI01 passed all jobs including 2,103 workspace tests;
+`89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now
+completed after independent ACCEPT: 2,103 workspace tests and
 [Linux, Windows and comparison](https://github.com/yom-lang/yom-lang/actions/runs/53025043513)
-passed; independent combined review is underway. No `dx/alpha5` merge
-until Alpha Stage 6 is accepted and this combined candidate is requalified
-on that accepted head.
+passed. Next [INT-02](native/INT-02.json) is blocked pending Alpha's
+accepted Stage 6 PIN per A5-013; no `dx/alpha5` merge before Stage 6
+acceptance and fresh combined qualification on that accepted head.
 Accepted: [checker-backed recursive projection](native/F02-04A.json)
 and [native export normalization](native/F08-02A.json) share a qualification
 candidate based on `a15c7cb`. [Stage 5 replay](native/F07-01A.json) stays

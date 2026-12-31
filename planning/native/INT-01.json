@@ -3,10 +3,11 @@
   "title": "Assemble the accepted YNI stack and Alpha Stage 5 collections replay into one shared integration candidate",
   "phase": 4,
   "required_phase_gate": "P3",
-  "status": "review",
+  "status": "completed",
   "owner": "Lead",
   "review_required": true,
   "candidate": "efc386c1bbb905839068befabf4f603af9340687",
+  "acceptance": "Independent ACCEPT of candidate efc386c1bbb905839068befabf4f603af9340687, no blockers. Verified exact three-way merge, only check.rs conflict resolved by union, both parent deltas preserved, Stage 5 collection/declaration/foreign result interactions intact. YomYNI01 2103 tests and CI 53025043513 Windows/Linux/comparison passed. Integration candidate only; no Stage 6, phase gate, release or dx/alpha5 merge. Optional doc-comment cleanup deferred. Stage 6 requalification tracked by INT-02.",
   "validation": "Clean checkout-index YomYNI01 with dedicated config only: rbuild 20261231T192535Z-7d41563d3f99; --no-sync thereafter: fmt 20261231T192708Z-d83b5c533d22, canonical_identity 3 20261231T192715Z-320b05922032, native_plan 11 20261231T192733Z-bbd211d0a4de, yom-types 262 20261231T192756Z-a94b4b6dd34b, synthetic selector 1 20261231T192817Z-16b189e23fa3, project collection 1 20261231T192822Z-e87551ec558b, counted_collection_ 2 20261231T192826Z-8a5f42cf87b0, release collections/protocols 49 20261231T192837Z-9d228e8960a5, release MIR collections 11 20261231T192945Z-3ce2f58ea4d5, signed tail 6 20261231T192952Z-830b0e34fad0, mixed driver 70 20261231T192959Z-989aaa6a6b2d, MIR verify/foreign 48 20261231T193021Z-1a8201b2c1b6, codegen foreign 3 20261231T193029Z-df24695f2785, ownership 4 20261231T193034Z-c06026c12798, CLI build 20261231T193039Z-fa5e81be9832, SDK 20261231T193048Z-5610cbf6929d, --profile check 2103 20261231T193117Z-01fb658498dc. Counts overlap. CI https://github.com/yom-lang/yom-lang/actions/runs/53025043513 passed Windows 164187339599, Linux 164187340051, comparison 164193348598; integrated main 164187342110 skipped as expected.",
   "owner_authorization": "Owner directed starting the integration lane now so accepted work is not kept in isolated branches. No dx/alpha5 merge, release, ABI freeze or phase-gate approval is implied; Stage 6 remains Alpha-owned and A5-012 still defers declaration-key adoption until after Stage 6 acceptance.",
   "inputs": [
