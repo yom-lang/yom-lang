@@ -6,7 +6,9 @@ Twenty bounded foundation assignments completed, not twenty capabilities.
 In progress: [public type fixtures](native/F02-03A.json) and
 [project declaration keys](native/F02-03B.json) in separate worktrees
 from `38bccb7`. All four strengthened fixtures passed on the unchanged
-compiler (`fd11805`); joined registry candidate `ed065f7` is testing.
+compiler (`fd11805`); joined registry candidate `ed065f7` passed all six
+focused tests and the remote workspace (2,042 passed). [Dual-host CI](https://github.com/yom-lang/yom-lang/actions/runs/52999798981)
+and independent review are outstanding.
 A5-010 permits an isolated proposal only; YNI-017 remains open.
 Keep code writers isolated,
 review concrete orders before dispatch and serialize validation on YomYNI01.

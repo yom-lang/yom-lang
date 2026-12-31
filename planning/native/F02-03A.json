@@ -1,6 +1,7 @@
 {
   "id":"F02-03A","title":"Exercise public nominal results and diamond identity on real projects","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
   "candidate":"Clean fd118056622a2c486936a150e1e17073e5f243f1 test-only on 38bccb7. Strengthened baseline rbuild cargo test --locked -p yom-driver --lib --test project_modules public_nominal passed all 4 including 3 live in Ok and 4/4 across show(true) 20261231T162011Z-97e266c118f3. --no-sync --profile fmt passed 20261231T162100Z-20a5feb05087.",
+  "joined_validation":"All four unchanged fixture tests passed with the two registry tests on ed065f7978db193fba8b0d13e606a24d8a608a95 in 20261231T162213Z-87418f267036. Shared qualification evidence in F02-03B.json.",
   "baseline":"Clean a7647f1d0ed1796dd8e2c4180b4af43a50db6a42 YomYNI01 rbuild cargo test --locked -p yom-driver --lib --test project_modules public_nominal passed all 4 tests 20261231T161549Z-1998881ee569 including 4 allocations/frees. These observable behaviors predate the registry. --no-sync --profile fmt failed 20261231T161824Z-a5e40a619841; returned four hunks and required success-arm 3-live control to builder.",
   "dispatch":"builder in ../Yom-yni-f02-03a at 38bccb7; Lead owns remote YomYNI01 throughout characterization then integrated qualification.",
   "review":"Individual and combined design ACCEPT a2541a4. P3 approved, all five prerequisites completed. Verify predicted counts before joining.",
