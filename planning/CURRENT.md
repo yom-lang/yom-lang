@@ -41,7 +41,10 @@ HIR regression and [typed grant and marker controls](native/F03-02A.json)
 passed focused verification. Both completed independent review, remote workspace
 and [dual-host qualification](https://github.com/yom-lang/yom-lang/actions/runs/52944353318)
 at `9be9995`. [Functions-only mixed package execution](native/F02-02A.json)
-passed initial focused testing; final qualification pending.
+passed initial focused testing and independent implementation review at `b90844e`;
+[final qualification](https://github.com/yom-lang/yom-lang/actions/runs/52946927299) pending.
+`cc7c62c` × `b90844e` still conflicts only in `pipeline.rs` (simulation tree
+`f0cae2bc90077d0b095374061c8926b8d0323a14`). Rerun the same test on integrated sources.
 Alpha `68b6226` adds trait contract checking and lowering; its simulation
 with `f14aece` still conflicts only in `pipeline.rs` (tree
 `f1fd570bb9be1675f4318026399c6b156b2a36d2`). Reconcile inherited clause
