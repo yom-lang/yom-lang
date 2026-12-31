@@ -9,6 +9,9 @@ F06-01 binary reference corpus, F08-02B schema 3 tests and F09-01 logical
 outcome proposal. `ni/value-wave` at `73e32ae` also carries F12-03 for
 joint review. YomYNI01 and [CI](https://github.com/yom-lang/yom-lang/actions/runs/53048250474)
 passed (2,104 workspace tests); no production adoption.
+[F03-04A](native/F03-04A.json) in progress from INT-01 on
+`ni/identity-hardening`: reproduce malformed collection Option shapes
+before correcting the shared verifier helper. Trusted identity remains open.
 Owner authorized a shared integration lane now: `ni/alpha5-yni-integration`
 at `efc386c` combines accepted stack `a7d4a91` with Stage 5 replay
 `89509ce` (merge base `38bccb7`). See [INT-01](native/INT-01.json), now

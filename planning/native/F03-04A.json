@@ -1,6 +1,7 @@
 {
   "id":"F03-04A","title":"Enforce the exact ordered Option shell at collection destinations",
-  "phase":4,"required_phase_gate":"P3","status":"ready","owner":"Lead","review_required":true,
+  "phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
+  "dispatch":"verifier-builder ni/identity-hardening efc386c. Test-only first; Lead owns remote jobs.",
   "design_review":"Independent ACCEPT 8a4d7d4; P3 and all six dependencies confirmed. No trusted-symbol closure.",
   "base":"efc386c1bbb905839068befabf4f603af9340687","alpha":"a53f01d5fd72bae81eef6a1b83f0a53ea4bcf991",
   "dependencies":["INT-01","F01-01","F02-01","F02-04A","F03-03A","F07-01A"],
