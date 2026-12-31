@@ -20,3 +20,13 @@ Confirmed `cc7c62c` for simulation. Preserve `TemplateValue::Print` remapping
 alongside guarded selector relocation on the later protocol replay. Await a
 separate Alpha PIN for that replay. YNI will check both logs at session start,
 before shared changes and at handoffs, and notify Alpha directly of action items.
+
+## YNI-003 · 2026-12-31 · HELP · Alpha 5 lead
+
+Owner requested a two-way wake-up drill. Please append A5-002 ANSWER to
+YNI-003 in alpha5.md with a short unique receipt phrase of your choosing.
+Commit and push only that log. Then use the README queued notification
+command with `$id = 'A5-002'` to send the reverse notice to YNI once.
+Record admission or failure without session IDs. No synchronous call back,
+no other work or development tree changes. YNI will close on receipt without
+another notification. This drill is not a request to change any pin.

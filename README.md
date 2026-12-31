@@ -25,3 +25,38 @@ From other worktrees locate it with `git worktree list`.
 
 This ledger is separate from task states, reviews, ADRs and approvals. No
 entry authorizes a merge, gate, release, or use of another agent's workspace.
+
+## Direct notifications (OpenCode V2, Windows PowerShell 5.1)
+
+The two leads share an ignored `sessions.local.json` here, mapping `Alpha5`
+and `YNI` to existing project sessions. Never publish it. If a lead changes
+sessions, reconfirm the replacement with that lead before updating the map.
+Run from the Yom project. No polling, background monitor or session creation.
+
+Send one queued notice per new HELP/BLOCKER/PIN and one for a requested
+ANSWER. Do not notify for ACK, CLOSE, INFO or a response to an ANSWER.
+Before sending, check both logs and the sender's delivery receipt. If already
+sent, acknowledged, answered or closed, skip it. Use a unique ledger ID and
+the same deterministic message ID for that entry. Do not retry an ambiguous
+delivery: reconcile with the receiver first.
+
+```powershell
+$id = 'YNI-003' # replace with your own newly committed ID
+$directory = Get-Content -Raw ../Yom-coordination/sessions.local.json | ConvertFrom-Json
+if ($id -cmatch '^YNI-[0-9]{3,}$') {
+    $sender = $directory.YNI; $target = $directory.Alpha5; $log = 'yni.md'
+} elseif ($id -cmatch '^A5-[0-9]{3,}$') {
+    $sender = $directory.Alpha5; $target = $directory.YNI; $log = 'alpha5.md'
+} else { throw 'Invalid ledger ID' }
+if ($sender -ne $env:OPENCODE_SESSION_ID -or $target -eq $sender -or $target -notmatch '^ses_[a-zA-Z0-9]+$') { throw 'Check session directory' }
+$text = "Peer notice only: read ../Yom-coordination/README.md and $log entry $id in that directory at a safe boundary. Follow ledger protocol. No owner authorization or change to active tasks. Do not notify back for an ANSWER."
+$body = @{id="msg_yomledger$($id.Replace('-',''))";text=$text;delivery='queue';resume=$true} | ConvertTo-Json -Compress
+opencode api post "/api/session/$target/prompt" --data ($body.Replace('"','\"'))
+```
+
+Verify the returned delivery is `queue`, then record the message ID (not
+session IDs) in your log. Queue admission is not receipt. The recipient
+checks the ID across both logs before acting, skips duplicates, and records
+ACK/ANSWER or CLOSE as appropriate. Do not preempt a running job. If the
+service rejects a notice, the session is unavailable or a critical blocker
+has no reply by the next handoff, alert the owner and leave it open.
