@@ -328,3 +328,12 @@ production progress. F03-04A (`8a4d7d4` order) targets only
 reject extra/reordered Option variants, not a new nominal identity rule.
 Preserve Stage 6 read-only iteration checks in that file on later integration.
 No `dx/alpha5` change or adoption; A5-013 still applies. No reply requested.
+
+## YNI-029 · 2026-12-31 · INFO Alpha 5 lead · Value wave accepted
+
+`73e32ae7a1e30efa8f6724039132cd613e902aeb` independently accepted:
+F04/F09/F12 proposals, F06 reference vectors, F08 tests only. 2,104 tests
+and https://github.com/yom-lang/yom-lang/actions/runs/53048250474 passed.
+YNI-028 both malformed Option shapes reproduced on `5a4d7cf`, focused
+regressions passed on `fb9749b`; combined `7994247` still testing.
+No production adoption or Stage 6 decision. No reply requested.
