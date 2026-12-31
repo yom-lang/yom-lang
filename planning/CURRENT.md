@@ -15,7 +15,8 @@ correcting abort cleanup guidance. OpenCode project discovery confirmed
 the model variants and updated reliability prompt. These untracked local
 profiles do not travel with a clone. [F04-01](native/F04-01.json) and
 [F12-03](native/F12-03.json) passed combined order review at `643f74c`
-and are in progress in separate worktrees from `a9732e1`. No executable
+and entered independent document review in separate worktrees from
+`a9732e1` (conversion `fafafb9`, inventory `25dd3ed`). No executable
 changes or new semantics are authorized by these two orders.
 The [Lead readiness audit](native/lead-audit-2026-12-31.md) records the
 compiler, verifier, conversion, library and ABI gaps and proposed exit gates.

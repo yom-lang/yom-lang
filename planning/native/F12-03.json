@@ -1,5 +1,6 @@
 {
-  "id":"F12-03","phase":4,"required_phase_gate":"P3","status":"testing","owner":"Lead","review_required":true,
+  "id":"F12-03","phase":4,"required_phase_gate":"P3","status":"review","owner":"Lead","review_required":true,
+  "candidate":"a9732e1..25dd3ed022dd8a8d18ff2829d2748c95ceb41d76. Document only. Lead compared gate mapping, closure and declared symbol examples with portability and four native-lab inputs; no measurements, tool execution or host pass claimed.",
   "dispatch":"reliability-builder, ../Yom-yni-f12 ni/f12-03 at a9732e1. Document only; no remote jobs. Lead owns integration.",
   "title":"Design offline archive symbol inventory and collision controls",
   "base":"91cb6aa63183fd28c74b060fba1c62171c9ed990","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18",
