@@ -35,6 +35,14 @@ Specifications: [execution rules](execution.md), [F12](F12.md),
 | **B. Expected directives** | What a correct archive for this target *should* contain | COFF machine `AMD64`; static-CRT `/DEFAULTLIB` set; ELF `ET_REL` x86-64 | The norm the measurement is compared against. Fixed by §2 policy per target and package class. |
 | **C. Measured objects** | Per-member facts extracted from the final `.lib`/`.a` bytes | `dumpbin /directives /symbols`, `nm -g`, member list, recorded symbol sets | The only layer that can pass or fail the preparation gate. Recorded in the dependency record (§4). |
 
+**No fabricated measurements.** Nothing in §2–§5 is an observed fact about
+any existing archive unless it cites recipe text (layer A) or an existing
+check. Where §2 states what an archive *should* contain, or §5 states what
+a vector *must* produce, that is a norm (layer B) for the future archive
+validation required by §3.0 — no directive list, symbol census, toolchain
+version, or system-library list for an existing archive is asserted
+anywhere in this document.
+
 Two failure modes this separation exists to prevent, both already observed:
 
 - **Flag satisfied, consumer link failed.** PNG built `/MD` linked in its own
@@ -80,9 +88,14 @@ other archives are present. The PNG recipe already conforms; the zlib
 recipe (`/MD`) and the skill guide's `/MD` instruction
 (`.agents/skills/yom-yni/qualification.md` §3) **do not** — correcting them
 is a separate, Lead-approved flag-change slice, out of scope here. Until
-that slice lands, a preparation inventory conforming to this design would
-reject the current zlib Windows archive at the preparation gate (§5, B3);
-that is the intended, visible outcome, not a silent pass.
+that slice lands, a preparation inventory conforming to this design
+**rejects the current zlib Windows archive at the preparation gate**
+(§5, B3); that is the intended, visible outcome, not a silent pass.
+Consequently the current Windows zlib archive also fails the 12a vectors
+that include it (A1, A2) and the zlib-alone baseline (A4) *under this
+design* until the correction lands (§5). Its historical probe/consumer
+successes are layer-A/B evidence from before this design, not a
+preparation pass.
 
 ### 2.3 Rust archives: measured, never inferred from a C switch
 
@@ -91,24 +104,46 @@ is established only from measured objects:
 
 - **Class R1 — `no_std` staticlib** (`native-lab/bytecount/provider.rs`:
   direct `rustc -C panic=abort`, custom abort panic handler, no std).
-  Expected: no std runtime objects, no CRT default-library dependence
-  beyond the C `abort` it references. Verified by measurement, not by the
-  recipe comment.
-- **Class R2 — std staticlib** (`native-lab/http_body`: Cargo `staticlib`,
-  `panic = "abort"`, locked `ureq 3.6.1`, `default-features = false`).
-  Expected directives and unresolved imports are whatever the recorded
-  `rustc` actually emitted; the packager records the *final*
-  `--print native-static-libs` note verbatim in the dependency record
-  (today `check.py` already transforms it: last note wins, `-l`/`.lib`
-  stripped, `/defaultlib:msvcrt` mapped to the bare name `msvcrt`,
-  deduplicated, 1–64 valid bare names). The descriptor's
-  `system_libraries` is the packager's declared link input derived from
-  that measurement (ADR-035); the preparation gate (§3) cross-checks it
-  against the measured unresolved set. A measured `/DEFAULTLIB:msvcrt`
-  dependence in an R2 archive is neither auto-accepted by analogy with
-  C `/MD` nor auto-rejected by analogy with §2.2: it is accepted only for
-  the specific qualified package whose allocator boundary has been
-  measured (§2.4), and recorded as a fact.
+  Expected *(norm, NOT measured)*: no std runtime objects, no CRT
+  default-library dependence beyond the C `abort` it references. To be
+  verified by the §3.0 validation, not by the recipe comment.
+- **Class R2 — std staticlib** (`native-lab/http_body`). Actual recipe
+  trace (layer A, read from `native-lab/http_body/check.py`,
+  `Cargo.toml`, `Cargo.lock`):
+  - `Cargo.toml`: `crate-type = ["staticlib"]`, `publish = false`, an
+    empty `[workspace]` isolating it from the repo workspace,
+    `ureq = { version = "=3.6.1", default-features = false }`, and
+    `[profile.release] panic = "abort"`. `Cargo.lock` (version 4) pins
+    `ureq 3.6.1` and its transitive crates with checksums.
+  - `prepare()` copies `Cargo.toml`/`Cargo.lock`/`src`, runs the SDK
+    generator, then builds with the **host** `cargo`:
+    `cargo rustc --release --locked --target <TARGET> --target-dir target
+    -- --print native-static-libs`, and copies the resulting
+    `http_body.lib`/`libhttp_body.a` into the package.
+  - `system_libraries(output)` takes **all** lines containing
+    `native-static-libs:`, uses only the **last** note (`notes[-1]`),
+    splits it on whitespace, maps the single Windows token
+    `/defaultlib:msvcrt` (case-insensitive) to `msvcrt`, otherwise strips
+    a leading `-l` and trailing `.lib`, skips duplicates (first occurrence
+    kept), requires every resulting name to match
+    `^[A-Za-z][A-Za-z0-9_]*$` (any other token spelling — e.g. a different
+    `/defaultlib:…` token — fails here), and requires 1–64 names. The
+    result becomes the descriptor's `system_libraries` verbatim
+    (ADR-035's stated derivation).
+  - **Not pinned today:** the `rustc`/`cargo` version is whatever the
+    preparation host provides; the raw note text, the full command
+    output, and the toolchain identity are not recorded anywhere. The
+    `Cargo.lock` pins crates, not the compiler that emitted the note.
+  Policy therefore: directives and unresolved imports are whatever a
+  **pinned** `rustc` actually emitted, recorded per §3.0 (exact version,
+  verbatim note output, transform above). The descriptor's
+  `system_libraries` is accepted as the ADR-035 derivation of that exact
+  note (§2.6) — including transitive entries with no direct unresolved
+  symbol — and cross-checked against the measured unresolved set (§3.2).
+  A measured `/DEFAULTLIB:msvcrt` dependence in an R2 archive is neither
+  auto-accepted by analogy with C `/MD` nor auto-rejected by analogy with
+  §2.2: it is accepted only for the specific package whose allocator
+  boundary has been measured under §3.0 (§2.4), and recorded as a fact.
 
 ### 2.4 Allocator boundary
 
@@ -148,17 +183,33 @@ is established only from measured objects:
 ### 2.6 System libraries
 
 Declared `system_libraries` (ADR-035: ≤64 unique bare names matching
-`^[A-Za-z][A-Za-z0-9_]*$`, no paths/flags/search paths) must *explain*
-measured unresolved references (§3): every unresolved symbol assigned to
-the “declared system library” owner class must be covered by a declared
-library, and every declared library must be used by some measured
-unresolved reference or a recorded default-library directive — an
-undeclared dependency (the historical Linux PNG `pow`/`floor` → `-lm`
-case, now declared) and a stale declaration are both preparation rejects.
-The driver already re-validates the spelling at load and again in the
-linker (`collect_system_libraries`); this design adds the cross-check
-against measured need, at preparation only. The consumer never discovers
-libraries itself.
+`^[A-Za-z][A-Za-z0-9_]*$`, no paths/flags/search paths) are justified by
+exactly two sources, both recorded (§3.0, §4):
+
+1. **Measured need:** a library whose measured export set (§3.2) covers
+   some unresolved symbol of the archive, or which a measured
+   default-library directive names. An unresolved symbol explained *only*
+   by an undeclared library is an undeclared-dependency reject (the
+   historical Linux PNG `pow`/`floor` → `-lm` case, now declared).
+2. **Pinned rustc note (R2 only):** the exact transformed
+   `native-static-libs` set *N* from the pinned build (§2.3 trace). Per
+   ADR-035 that note is the authoritative statement of a Rust staticlib's
+   host-link requirements, including transitive requirements of the
+   bundled std and its dependencies that may have **no direct unresolved
+   symbol** in the archive's member inventory (e.g. default-library-only
+   or transitively-required libraries). Entries of *N* are therefore
+   **accepted even where no direct unresolved symbol maps to them**;
+   requiring a direct use would reject valid pinned-note entries and
+   contradict ADR-035. Acceptance still requires the library to exist and
+   be measurable on the packager host (§3.0); its measured-but-unused
+   status is recorded as “transitive (pinned note)”.
+
+Any declared entry justified by neither source is a stale-declaration
+reject. The driver already re-validates the spelling at load and again in
+the linker (`collect_system_libraries`); this design adds the §3.2
+cross-check against measured need and the pinned note, at preparation
+only. The consumer never discovers libraries itself, and attribution
+never depends on declaration or manifest order (§3.2).
 
 ## 3. Preparation inventory: exact checks
 
@@ -167,6 +218,34 @@ Explicit preparation (packager run, never the consumer) inspects the
 the exact bytes whose SHA-256 goes into the descriptor), per target, using
 host tools already used by the recipes: `dumpbin` (Windows) or `nm`
 (Linux), plus the archive member list (`lib /LIST` / `ar t`).
+
+### 3.0 Future archive validation (prerequisite to any gate claim)
+
+No archive — including the existing png, zlib, http_body, and bytecount
+artifacts — may be described as passing any check in this document until
+a follow-on slice has actually measured it on each target host and
+recorded the results. That validation must, per archive and target:
+
+- pin and record the exact producers: `cl`/`cc`/`ar`/`lib`/`dumpbin`/
+  `nm` versions, and for Rust `cargo`/`rustc --version --verbose` output
+  (host and target), the exact command lines, and the `Cargo.lock` digest
+  (R2);
+- for R2, capture the **verbatim** `--print native-static-libs` output
+  (all notes, not only the last), apply the §2.3 transform explicitly,
+  and record both layers; if multiple differing notes appear, the
+  archive is inconclusive until the note-selection rule is revised —
+  the current last-note-wins behaviour is recorded as-is, not silently
+  generalised;
+- enumerate the measured baselines of §3.2 (*R*, *S*, and each declared
+  system library's export set) from the pinned toolchain files, with
+  file digests;
+- emit the §3.1 inventory and §4 record from those measurements only.
+
+Anything that cannot be measured this way is **inconclusive, never a
+pass**: no symbol list, directive set, CRT class, or system-library list
+may be hand-entered into a record, copied from a recipe flag, or carried
+over from a historical link/run success. Historical runs (e.g.
+52858371823) remain layer-A/B evidence until superseded by such a record.
 
 ### 3.1 Per-member facts recorded
 
@@ -182,10 +261,33 @@ collisions are judged on globals, which is what linkers resolve.
 
 Let each package *i* in the consumer graph have global defined set *Gᵢ*
 (code ∪ data), unresolved set *Uᵢ*, declared exports *Eᵢ* (descriptor),
-and a member-level provenance map for every symbol. Let *R* be the Yom
-runtime archive's defined set and *S* the toolchain-default CRT/libc set
-for the target (measured baseline, §2.6). Checks, all **set operations —
-commutative, therefore manifest-order independent by construction**:
+and a member-level provenance map for every symbol. The other owner sets
+are **measured baselines, defined by procedure** (§3.0 records the inputs
+and digests; no baseline below is asserted to have been measured yet):
+
+- ***R* (consumer runtime):** global defined symbols enumerated from the
+  exact `yom_runtime::runtime_archive()` bytes for the target that the
+  pinned consumer build embeds, recorded with that build's identity.
+- ***S* (toolchain default):** the set the host link driver supplies
+  without any declaration. Measured per target from the pinned toolchain
+  alone: Windows — union of defined globals (`dumpbin /LINKERMEMBER` or
+  `/symbols`) over each static CRT archive file that the pinned `cl`
+  `/MT` default search selects (recorded `cl` version, resolved library
+  directories, each file's name and SHA-256); Linux — union of defined
+  dynamic symbols (`nm -D --defined-only` or equivalent) over the system
+  runtime files the pinned `cc`/`ld` resolves by default for the host
+  triple (recorded versions, resolved paths, digests). If this
+  enumeration cannot be produced on the packager host, *S* is
+  inconclusive and preparation fails — it is never approximated from
+  memory or assumed to be “the usual libc symbols”.
+- ***X_L* (declared library *L*):** export/defined set of library *L*
+  measured the same way from the pinned host file for *L* (`.lib` on
+  Windows, shared object on Linux), recorded with digest. An *L* that
+  cannot be located and measured makes preparation inconclusive (§3.0),
+  even for a pinned-note transitive entry (§2.6).
+
+Checks, all **set operations — commutative, therefore manifest-order
+independent by construction**:
 
 1. **Descriptor truth:** *Eᵢ ⊆ Gᵢ*. A declared export absent from the
    measured archive is a preparation reject (pre-link form of the
@@ -196,12 +298,27 @@ commutative, therefore manifest-order independent by construction**:
    and COMDAT duplicates are not exceptions in this design; they are
    recorded and rejected like any other overlap (conservative; revisit
    only with measured evidence that a class needs them).
-3. **Unresolved closure:** every *u ∈ Uᵢ* is explained by exactly one
-   owner class: another package's *Gⱼ*, *R*, *S*, or a declared system
-   library (§2.6). Unexplained symbols reject at preparation, naming the
+3. **Unresolved closure and deterministic attribution:** pass/fail is
+   computed on unions only — *u* is explained iff
+   *u ∈ (⋃ⱼ≠ᵢ Gⱼ) ∪ R ∪ S ∪ (⋃_{L∈Dᵢ} X_L)*, where *Dᵢ* is package *i*'s
+   declared set. Unexplained symbols reject at preparation, naming the
    referencing package, member, and symbol. This moves today's
    linker-reported undefined references (e.g. PNG `/MD`'s `__imp_` set)
-   to a deterministic pre-link gate with both owners named.
+   to a deterministic pre-link gate.
+   Attribution (for the record and diagnostics) is then computed as a
+   pure function of the same sets, independent of manifest, declaration,
+   and argv order: for each *u*, its owner set is
+   *( {package j : u ∈ Gⱼ} ∪ {runtime if u ∈ R} ∪ {toolchain-default if
+   u ∈ S} ∪ {L ∈ Dᵢ : u ∈ X_L} )*, recorded sorted by class rank
+   (package, runtime, toolchain-default, system library) then name.
+   A symbol defined by several owner classes records **all** of them —
+   no first-match choice is ever made, so reordering inputs cannot
+   change the record. (Same-graph attribution is unique in practice:
+   check 2 has already rejected any *u* defined by two packages.)
+   Declared-set validity is checked separately per §2.6: *Dᵢ* must equal
+   justified-need ∪ pinned-note-*Nᵢ* (§2.6 sources 1–2); a note entry
+   with no attributed symbol is recorded “transitive (pinned note)” and
+   accepted, while an entry in neither source rejects as stale.
 4. **No order exploitation:** because both linkers extract only needed
    archive members (and GNU `ld` extraction is order-sensitive), a
    collision that a given order happens to mask is still a reject.
@@ -248,9 +365,11 @@ own ADR). Fields:
   and verified in the recipes), or crate name/version and lockfile digest
   (`ureq 3.6.1` et al. in `native-lab/http_body/Cargo.lock`), features
   (`default-features = false`, PNG SIMD options off, `ZLIB_CONST`).
-- **Build:** compiler/toolchain identity, recipe flags (layer A, kept for
-  provenance, never used as evidence), member list, measured machine,
-  CRT class per §2, panic class per §2.5, allocator owner per §2.4.
+- **Build:** compiler/toolchain identity per §3.0 (exact versions,
+  verbatim rustc note and its transform for R2), recipe flags (layer A,
+  kept for provenance, never used as evidence), member list, measured
+  machine, CRT class per §2, panic class per §2.5, allocator owner per
+  §2.4, and the digests of the measured *R*/*S*/*X_L* baseline inputs.
 - **Composition:** dependency IDs — the png package's internal edge to
   its embedded zlib 1.4 (prefixed identity, distinct from the standalone
   `zlib` package), declared `system_libraries`, exports *Eᵢ*, digests/
@@ -293,10 +412,10 @@ P/L/D failures, staged temps cleaned for K failures.
 
 | ID | Combination | Exact preparation checks | Expected outcome / gate |
 |---|---|---|---|
-| A1 | png + standalone zlib + http_body, manifest order png, zlib, http | §3.2 all pass: `png_*`/`z_*`/`png_z_errmsg` disjoint from standalone `inflate`/`deflate`/`compress`/`crc32`/`adler32`/`zlibVersion`/`z_errmsg`; unresolved closure assigns libm (png, Linux), `ws2_32`/`bcrypt`/`advapi32`/`msvcrt`-class (http, per measured note) to declared system libraries; Windows C archives measure `/MT` (§2.2 — requires the out-of-scope zlib recipe correction first, §2.2), Rust panic symbols abort-class (§2.5) | Runs on both hosts in clean offline consumer: provider sources removed, network blocked, failing Cargo/builder recorders on PATH, **zero preparation** (execution.md consumer rule). Existing per-package stdout and zero-live-delta assertions retained per package. |
+| A1 | png + standalone zlib + http_body, manifest order png, zlib, http | §3.2 all pass on §3.0-measured inventories: `png_*`/`z_*`/`png_z_errmsg` disjoint from standalone `inflate`/`deflate`/`compress`/`crc32`/`adler32`/`zlibVersion`/`z_errmsg`; unresolved closure per §3.2(3) against measured *R*/*S* and each package's declared set (whatever the §3.0-validated runs record — no library list is asserted here); Windows C archives measure `/MT` (§2.2); Rust panic symbols abort-class (§2.5) | **Blocked today on Windows:** with the current `/MD` zlib recipe this vector fails preparation (§5 B3) and cannot pass — the separate `/MT` correction slice is a prerequisite, after which A1 must produce the §3.0 records. Once unblocked: runs on both hosts in clean offline consumer: provider sources removed, network blocked, failing Cargo/builder recorders on PATH, **zero preparation** (execution.md consumer rule). Existing per-package stdout and zero-live-delta assertions retained per package. |
 | A2 | Same three, reversed manifest order (http, zlib, png) | Identical §3.2 sets (order-independent by construction); system-library set identical | Byte-identical outcome to A1 (same exit/stdout). Any order dependence = design failure, not a pass. |
 | A3 | http_body (R2, std) + bytecount (R1, `no_std`) Rust staticlibs, both orders | §3.2(2) over both inventories including mangled std symbols, `rust_eh_personality`/panic-runtime symbols, allocator symbols; §2.5 abort-class for both | **Either** deterministic run in both orders, **or** explicit preparation reject naming every colliding symbol and both owners (`http`/`bytecount`), before any link. Which outcome holds is a measured fact for the implementation slice to record — this design does not prejudge it, and forbids resolving it by link order. |
-| A4 | Each of png, zlib, http alone (regression baseline) | §3.2(1) exports ⊆ defined; closure vs *R*/*S*/declared libs | Unchanged existing qualifications pass on both hosts. |
+| A4 | Each of png, zlib, http alone (regression baseline) | §3.2(1) exports ⊆ defined; closure vs measured *R*/*S*/declared libs per §3.2(3) | png alone and http alone: existing qualifications remain the baseline, subject to §3.0 inventories actually passing. zlib alone: **Linux unchanged; Windows fails preparation under B3 with the current `/MD` recipe until the `/MT` correction lands** — its historical standalone probe/consumer success is not an A4 pass under this design. This resolves the former A4-vs-B3 contradiction in favour of B3 for Windows C archives. |
 
 ### 12b — targeted rejections
 
@@ -304,7 +423,7 @@ P/L/D failures, staged temps cleaned for K failures.
 |---|---|---|---|
 | B1 | Private **code** collision: PNG built without `Z_PREFIX` + standalone zlib | P | `inflate`, `deflate`, `compress`, `crc32`, `adler32`, `zlibVersion` (code) in both *G* sets → reject naming `png` (embedded zlib member) and `zlib`. |
 | B2 | Private **data** collision incl. `z_errmsg`: PNG with `Z_PREFIX` but without the `z_errmsg` rename + standalone zlib | P | `z_errmsg` (data) in both *G* sets → reject naming both owners and kind=data. This is the historically observed failure the current rename exists to prevent; data must be checked, not only functions. |
-| B3 | Wrong CRT: C archive measuring dynamic-CRT dependence (`/DEFAULTLIB:msvcrt` from `/MD`, `_RuntimeLibrary` mismatch, `__imp_` allocation-family refs) presented for the `/MT` consumer | P | Directives + allocator-group measurement (§2.4, §3.1) → reject naming the package. Moves detection before the linker's unresolved-`__imp_` failure seen in run 52850776799. Rust archives are **not** judged by this flag rule (§2.3). |
+| B3 | Wrong CRT: C archive measuring dynamic-CRT dependence (`/DEFAULTLIB:msvcrt` from `/MD`, `_RuntimeLibrary` mismatch, `__imp_` allocation-family refs) presented for the `/MT` consumer — **the current standalone zlib Windows archive is a concrete instance** | P | Directives + allocator-group measurement (§2.4, §3.1) → reject naming the package. Moves detection before the linker's unresolved-`__imp_` failure seen in run 52850776799. Rust archives are **not** judged by this flag rule (§2.3). Until the separate `/MT` correction slice, this reject also blocks A1/A2/A4(zlib, Windows) (§2.2, §5 A1/A4). |
 | B4 | Dependency cycle (`a → b → a` through source facades; native packages declaring `[dependencies]` is already rejected by `project.rs`) | L (plan) | Cycle reported with the full package path, before staging/linking; no artifact. Existing module import-cycle detection is the precedent; the composition graph gets the same treatment. |
 | B5 | Wrong target, two sub-cases: (i) descriptor `target` ≠ host triple; (ii) descriptor claims host triple but measured COFF/ELF machine is not x86-64 (digest recomputed to match) | L for (i) — existing E2024; P for (ii) — new | (i) rejects at load today. (ii) rejects at preparation on measured machine (§3.1); today it would slip through load (digest matches the descriptor's lie) to a linker error — named gap, §6. |
 | B6 | Post-validation tamper: artifact byte flipped after load, before link | K | Existing: linker re-reads and re-digests staged source bytes (`linker.rs`), mismatch rejects before linker invocation, temps cleaned, no exe. Descriptor+artifact tampered together: caught only at D by record comparison (§4) — stated limit of K. |
@@ -326,15 +445,19 @@ P/L/D failures, staged temps cleaned for K failures.
    for png+zlib; it does not prove CRT compatibility, and run
    52858371823's workflow scope does not include http co-linkage,
    reversed-order runs, or any inventory check.
-3. **Rust archives:** the measured `native-static-libs` note is consumed
-   but the verbatim tokens, `rustc` version, panic/unwind symbol census,
-   and allocator symbol forms are nowhere recorded for http_body;
-   bytecount's `no_std` claim is a recipe comment, unmeasured.
+3. **Rust archives:** the `native-static-libs` note is consumed and
+   transformed by `http_body/check.py` (§2.3 trace), but the verbatim
+   tokens, any pinned `rustc` version (none is pinned today), the
+   panic/unwind symbol census, and allocator symbol forms are nowhere
+   recorded; bytecount's `no_std` claim is a recipe comment, unmeasured.
 4. **http_body + bytecount co-linkage has never been attempted**; their
    symbol inventories are unknown, so A3's run-vs-reject outcome is open.
-5. **Linux defaults are implicit**: nothing records which libc/libm
-   symbols each archive expects, nor tests whether GNU `ld` extraction
-   order masks a private collision (§3.2(4) exists because of this).
+5. **Baselines *R*/*S*/*X_L* are defined (§3.2) but unmeasured**: no
+   toolchain-default symbol set, per-library export set, or runtime set
+   has been enumerated for any target, and nothing records which
+   libc/libm symbols each archive expects, nor tests whether GNU `ld`
+   extraction order masks a private collision (§3.2(4) exists because
+   of this).
 6. **Notices/provenance do not ship** (§4): licence bytes are verified
    only inside the preparation workdir; the consumer package has no
    record to check at D, and the driver reads no provenance today.
@@ -345,9 +468,12 @@ P/L/D failures, staged temps cleaned for K failures.
 
 ## 7. Follow-on slices this design enables (all out of scope here)
 
-1. Preparation inventory tooling in the PNG/zlib/HTTP recipes emitting
-   the §3.1 facts + §4 record; Windows audit extended to the Linux
-   audit's absence checks plus code/data and unresolved classification.
+1. §3.0 future archive validation + preparation inventory tooling in
+   the PNG/zlib/HTTP recipes emitting the §3.1 facts + §4 record
+   (including measured *R*/*S*/*X_L* baselines and the pinned rustc
+   note records — values come from those runs, never hand-entered);
+   Windows audit extended to the Linux audit's absence checks plus
+   code/data and unresolved classification.
 2. Lead-approved flag alignment: zlib recipe and skill guide to `/MT`
    (§2.2), then re-qualification of zlib alone and png+zlib both hosts —
    with the §3 inventory attached as evidence, replacing inference from
@@ -359,10 +485,14 @@ P/L/D failures, staged temps cleaned for K failures.
    packager's explicit check, and consumer load/link guarantees remain
    exactly ADR-034/035's.
 
-**Desk-review mapping:** layer distinction §1; architecture/runtime/
-allocator/panic/libraries §2; provenance §4; private defined/unresolved
-code-and-data checks §3; 12a §5 A1–A4 (both orders, clean offline
-consumer, zero preparation); 12b §5 B1–B8 (incl. `z_errmsg`, both
-collision owners named in B1/B2); unconditional prohibitions honoured —
-no reliance on link order, no inference of Rust compatibility from C
-flags (§2.3), no flag changes in this slice.
+**Desk-review mapping:** layer distinction §1 (with no-fabricated-
+measurements rule); architecture/runtime/allocator/panic/libraries §2;
+measured baselines *R*/*S*/*X_L*, deterministic attribution, and
+pinned-note transitive acceptance §§2.6, 3.0, 3.2; provenance §4;
+private defined/unresolved code-and-data checks §3; 12a §5 A1–A4 (both
+orders, clean offline consumer, zero preparation; A1/A2/A4-zlib blocked
+on Windows by B3 until the separate `/MT` correction); 12b §5 B1–B8
+(incl. `z_errmsg`, both collision owners named in B1/B2);
+unconditional prohibitions honoured — no reliance on link order, no
+inference of Rust compatibility from C flags (§2.3), no flag changes
+in this slice.
