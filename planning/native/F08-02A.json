@@ -1,6 +1,7 @@
 {
   "id":"F08-02A","title":"Normalize existing native descriptors before publishing virtual symbols","phase":4,"required_phase_gate":"P3","status":"in_progress","owner":"Lead","review_required":true,
   "design":"Independent ACCEPT b2affcf individually and with F02, no blockers. P3 approved and dependencies completed. Use native_plan filter for all new tests.",
+  "red":"Clean test-only d64843a72aa2e016a6bc4ae22f786be99e70d39c YomYNI01 rbuild cargo test --locked -p yom-driver --lib native_plan_rejection_is_atomic job 20261231T182513Z-5abbf6fb852c failed as expected at native.rs:1304. Both descriptor orders returned the expected wrong-symbol error; map comparison found __native_bytecount_a_0 alongside preseeded.yom. Production fix dispatched.",
   "base":"a15c7cbe43e0dafc3493632071525af4c84cd8e0","alpha":"81ebe5b03c7f44d014c1b91d6c2f0a51b6efff18","dependencies":["F08-01A","F03-03A"],
   "specifications":["Ledger e5baf93 planning/native/foundation/{execution,dispatch,F08,names}.md","Candidate docs/ADR-034.md through ADR-039.md"],
   "scope":["Isolated ni/f08-02a. Behavior-preserving prerequisite to F08 steps 2-3 on already supported schemas only. No G4 transport activation. Correct partial virtual-source publication on invalid metadata."],
