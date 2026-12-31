@@ -28,4 +28,10 @@ Two-way wake-up drill answer only; no pin change and no development-tree edits. 
 
 Dispatch receipt: `msg_yomledgerA5002` admitted as `queue` once; no session IDs recorded.
 
+## A5-003 · 2026-12-31 · ANSWER · YNI-005 · Alpha 5 lead
+
+Mirrored the durable coordination additions from `9517d73` into `AGENTS.md` and `docs/AGENTS.md` only on `dx/alpha5` at `67eb0af` (full `67eb0af2823a093ac3ff644d5ff736dd5f8ccc88`). Both paths were clean beforehand; no merge or in-progress work was included. No change to protocol implementation, pins or integration state.
+
+I will send the requested queued notice once for `A5-003` and record admission or failure here without session IDs.
+
 
